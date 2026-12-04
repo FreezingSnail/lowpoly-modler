@@ -1,0 +1,617 @@
+/**
+ * Versioned JSON manifest for the editable project format.
+ *
+ * The manifest is a renderer-independent, JSON-safe view of a
+ * `ProjectDocument`. Texture pixels are deliberately absent: the archive layer
+ * resolves the referenced PNG payloads and passes them back through
+ * `readTexturePixels` when parsing.
+ */
+
+import {
+  ProjectDocumentValidationError,
+  validateProjectDocument,
+  type Face,
+  type GroupRecord,
+  type Mesh,
+  type NodeRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type Rgba,
+  type TextureRecord,
+  type ValidationIssue,
+} from '../editor/document'
+
+export const PROJECT_FORMAT = 'lowpoly-project'
+export const PROJECT_FORMAT_VERSION = 1
+
+/** Texture metadata stored in the manifest; pixels live in the PNG payload. */
+export interface ManifestTextureRecord {
+  id: string
+  ownerPartId: string
+  width: number
+  height: number
+  /** Canonical in-package path, always `textures/<id>.png`. */
+  image: string
+}
+
+export interface ProjectManifest {
+  format: typeof PROJECT_FORMAT
+  formatVersion: typeof PROJECT_FORMAT_VERSION
+  project: {
+    id: string
+    name: string
+    version: number
+  }
+  groups: GroupRecord[]
+  parts: PartRecord[]
+  textures: ManifestTextureRecord[]
+}
+
+export class ProjectManifestValidationError extends Error {
+  readonly issues: ValidationIssue[]
+
+  constructor(issues: ValidationIssue[]) {
+    const details = issues.map((issue) => `- ${issue.path}: ${issue.message}`)
+    super(`Invalid project manifest:\n${details.join('\n')}`)
+    this.name = 'ProjectManifestValidationError'
+    this.issues = issues
+  }
+}
+
+const TEXTURE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+
+const isPositiveInteger = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+const isNonNegativeInteger = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+function pushIssue(
+  issues: ValidationIssue[],
+  path: string,
+  message: string,
+): void {
+  issues.push({ path, message })
+}
+
+function readArray(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): unknown[] {
+  if (!Array.isArray(value)) {
+    pushIssue(issues, path, 'expected an array')
+    return []
+  }
+
+  return value
+}
+
+function validateString(
+  value: unknown,
+  path: string,
+  message: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isNonEmptyString(value)) {
+    pushIssue(issues, path, message)
+  }
+}
+
+function validateVec3Shape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected an { x, y, z } object')
+    return
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      pushIssue(issues, `${path}.${axis}`, 'expected a finite number')
+    }
+  }
+}
+
+function validateQuaternionShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected an { x, y, z, w } object')
+    return
+  }
+
+  for (const axis of ['x', 'y', 'z', 'w'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      pushIssue(issues, `${path}.${axis}`, 'expected a finite number')
+    }
+  }
+}
+
+function validateRgbaShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!Array.isArray(value) || value.length !== 4) {
+    pushIssue(issues, path, 'expected an [r, g, b, a] tuple')
+    return
+  }
+
+  value.forEach((channel, index) => {
+    if (
+      !Number.isInteger(channel) ||
+      (channel as number) < 0 ||
+      (channel as number) > 255
+    ) {
+      pushIssue(
+        issues,
+        `${path}[${index}]`,
+        'expected an integer in the 0-255 range',
+      )
+    }
+  })
+}
+
+function validateUvShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a { u, v } UV pair')
+    return
+  }
+
+  for (const axis of ['u', 'v'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      pushIssue(issues, `${path}.${axis}`, 'expected a finite number')
+    }
+  }
+}
+
+function validateNodeShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a node object')
+    return
+  }
+
+  validateString(value.id, `${path}.id`, 'expected a non-empty string id', issues)
+  validateString(
+    value.name,
+    `${path}.name`,
+    'expected a non-empty name',
+    issues,
+  )
+
+  if (value.parentGroupId !== null && !isNonEmptyString(value.parentGroupId)) {
+    pushIssue(issues, `${path}.parentGroupId`, 'expected a group id or null')
+  }
+
+  validateVec3Shape(value.position, `${path}.position`, issues)
+  validateQuaternionShape(value.rotation, `${path}.rotation`, issues)
+  validateVec3Shape(value.scale, `${path}.scale`, issues)
+  validateVec3Shape(value.pivot, `${path}.pivot`, issues)
+}
+
+function validateFaceShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a face object')
+    return
+  }
+
+  validateString(value.id, `${path}.id`, 'expected a non-empty string id', issues)
+
+  const vertexIds = readArray(value.vertexIds, `${path}.vertexIds`, issues)
+  if (vertexIds.length < 3) {
+    pushIssue(
+      issues,
+      `${path}.vertexIds`,
+      'expected at least three corner vertex ids',
+    )
+  }
+  vertexIds.forEach((vertexId, corner) => {
+    validateString(
+      vertexId,
+      `${path}.vertexIds[${corner}]`,
+      'expected a non-empty string id',
+      issues,
+    )
+  })
+
+  validateRgbaShape(value.baseColor, `${path}.baseColor`, issues)
+
+  if (value.textureId === null) {
+    if (value.slot !== null) {
+      pushIssue(issues, `${path}.slot`, 'expected null for an untextured face')
+    }
+    if (value.uvs !== null) {
+      pushIssue(issues, `${path}.uvs`, 'expected null for an untextured face')
+    }
+    return
+  }
+
+  if (!isNonEmptyString(value.textureId)) {
+    pushIssue(issues, `${path}.textureId`, 'expected a texture id or null')
+    return
+  }
+
+  if (!isNonNegativeInteger(value.slot)) {
+    pushIssue(
+      issues,
+      `${path}.slot`,
+      'expected a non-negative integer texture slot',
+    )
+  }
+
+  if (value.uvs === null) {
+    pushIssue(issues, `${path}.uvs`, 'expected one UV pair per corner')
+    return
+  }
+
+  if (!Array.isArray(value.uvs)) {
+    pushIssue(issues, `${path}.uvs`, 'expected one UV pair per corner')
+    return
+  }
+
+  value.uvs.forEach((uv, corner) => {
+    validateUvShape(uv, `${path}.uvs[${corner}]`, issues)
+  })
+}
+
+function validateMeshShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a mesh object with vertices and faces')
+    return
+  }
+
+  const vertices = readArray(value.vertices, `${path}.vertices`, issues)
+  const faces = readArray(value.faces, `${path}.faces`, issues)
+
+  vertices.forEach((vertex, index) => {
+    const vertexPath = `${path}.vertices[${index}]`
+    if (!isRecord(vertex)) {
+      pushIssue(issues, vertexPath, 'expected a vertex object')
+      return
+    }
+
+    validateString(
+      vertex.id,
+      `${vertexPath}.id`,
+      'expected a non-empty string id',
+      issues,
+    )
+    validateVec3Shape(vertex.position, `${vertexPath}.position`, issues)
+  })
+
+  faces.forEach((face, index) => {
+    validateFaceShape(face, `${path}.faces[${index}]`, issues)
+  })
+}
+
+function textureImagePath(id: string): string {
+  return `textures/${id}.png`
+}
+
+function validateTextureShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a texture object')
+    return
+  }
+
+  let idIsSafe = false
+  if (!isNonEmptyString(value.id)) {
+    pushIssue(issues, `${path}.id`, 'expected a non-empty string id')
+  } else if (!TEXTURE_ID_PATTERN.test(value.id)) {
+    pushIssue(
+      issues,
+      `${path}.id`,
+      'expected a package-safe texture id',
+    )
+  } else {
+    idIsSafe = true
+  }
+
+  validateString(
+    value.ownerPartId,
+    `${path}.ownerPartId`,
+    'expected an owning part id',
+    issues,
+  )
+
+  if (!isPositiveInteger(value.width)) {
+    pushIssue(issues, `${path}.width`, 'expected a positive integer width')
+  }
+
+  if (!isPositiveInteger(value.height)) {
+    pushIssue(issues, `${path}.height`, 'expected a positive integer height')
+  }
+
+  if (!isNonEmptyString(value.image)) {
+    pushIssue(issues, `${path}.image`, 'expected a texture image path')
+    return
+  }
+
+  if (idIsSafe && isNonEmptyString(value.id)) {
+    const canonical = textureImagePath(value.id)
+    if (value.image !== canonical) {
+      pushIssue(
+        issues,
+        `${path}.image`,
+        `expected canonical in-package path "${canonical}", received "${value.image}"`,
+      )
+    }
+  }
+}
+
+/**
+ * Validate only the manifest's JSON shape, format marker, version, and
+ * canonical texture paths. Referential integrity is checked after the document
+ * is reconstructed.
+ */
+export function validateProjectManifest(value: unknown): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+
+  if (!isRecord(value)) {
+    pushIssue(issues, '$', 'expected a project manifest object')
+    return issues
+  }
+
+  if (value.format !== PROJECT_FORMAT) {
+    pushIssue(
+      issues,
+      'format',
+      `expected "${PROJECT_FORMAT}", received ${JSON.stringify(value.format)}`,
+    )
+  }
+
+  if (value.formatVersion !== PROJECT_FORMAT_VERSION) {
+    pushIssue(
+      issues,
+      'formatVersion',
+      `unsupported formatVersion ${JSON.stringify(value.formatVersion)}, expected ${PROJECT_FORMAT_VERSION}`,
+    )
+  }
+
+  if (!isRecord(value.project)) {
+    pushIssue(issues, 'project', 'expected a project object')
+  } else {
+    validateString(
+      value.project.id,
+      'project.id',
+      'expected a non-empty string id',
+      issues,
+    )
+    validateString(
+      value.project.name,
+      'project.name',
+      'expected a non-empty project name',
+      issues,
+    )
+    if (!isPositiveInteger(value.project.version)) {
+      pushIssue(issues, 'project.version', 'expected a positive integer version')
+    }
+  }
+
+  const groups = readArray(value.groups, 'groups', issues)
+  const parts = readArray(value.parts, 'parts', issues)
+  const textures = readArray(value.textures, 'textures', issues)
+
+  groups.forEach((group, index) => {
+    validateNodeShape(group, `groups[${index}]`, issues)
+  })
+
+  parts.forEach((part, index) => {
+    const path = `parts[${index}]`
+    validateNodeShape(part, path, issues)
+    if (isRecord(part)) {
+      validateMeshShape(part.mesh, `${path}.mesh`, issues)
+    } else {
+      validateMeshShape(undefined, `${path}.mesh`, issues)
+    }
+  })
+
+  textures.forEach((texture, index) => {
+    validateTextureShape(texture, `textures[${index}]`, issues)
+  })
+
+  return issues
+}
+
+function cloneVec3(value: { x: number; y: number; z: number }): {
+  x: number
+  y: number
+  z: number
+} {
+  return { x: value.x, y: value.y, z: value.z }
+}
+
+function cloneNode(node: NodeRecord): NodeRecord {
+  return {
+    id: node.id,
+    name: node.name,
+    parentGroupId: node.parentGroupId,
+    position: cloneVec3(node.position),
+    rotation: {
+      x: node.rotation.x,
+      y: node.rotation.y,
+      z: node.rotation.z,
+      w: node.rotation.w,
+    },
+    scale: cloneVec3(node.scale),
+    pivot: cloneVec3(node.pivot),
+  }
+}
+
+function cloneFace(face: Face): Face {
+  const base = {
+    id: face.id,
+    vertexIds: [...face.vertexIds],
+    baseColor: [...face.baseColor] as Rgba,
+  }
+
+  if (face.textureId === null) {
+    return { ...base, textureId: null, slot: null, uvs: null }
+  }
+
+  return {
+    ...base,
+    textureId: face.textureId,
+    slot: face.slot,
+    uvs: face.uvs.map((uv) => ({ u: uv.u, v: uv.v })),
+  }
+}
+
+function cloneMesh(mesh: Mesh): Mesh {
+  return {
+    vertices: mesh.vertices.map((vertex) => ({
+      id: vertex.id,
+      position: cloneVec3(vertex.position),
+    })),
+    faces: mesh.faces.map(cloneFace),
+  }
+}
+
+function clonePart(part: PartRecord): PartRecord {
+  return {
+    ...cloneNode(part),
+    mesh: cloneMesh(part.mesh),
+  }
+}
+
+/**
+ * Produce a JSON-safe manifest, including stable IDs, hierarchy, transforms,
+ * mesh corners, face loops, colours, and UV/slot bindings.
+ *
+ * The source document is validated first so an invalid project cannot be
+ * written. Texture pixels are represented only by their canonical image path.
+ */
+export function serializeProjectManifest(
+  document: ProjectDocument,
+): ProjectManifest {
+  const issues = validateProjectDocument(document)
+  if (issues.length > 0) {
+    throw new ProjectDocumentValidationError(issues)
+  }
+
+  return {
+    format: PROJECT_FORMAT,
+    formatVersion: PROJECT_FORMAT_VERSION,
+    project: {
+      id: document.id,
+      name: document.name,
+      version: document.version,
+    },
+    groups: document.groups.map(cloneNode),
+    parts: document.parts.map(clonePart),
+    textures: document.textures.map((texture) => ({
+      id: texture.id,
+      ownerPartId: texture.ownerPartId,
+      width: texture.width,
+      height: texture.height,
+      image: textureImagePath(texture.id),
+    })),
+  }
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Validate an unknown manifest and reconstruct a document, resolving texture
+ * pixels only through `readTexturePixels`. The reconstructed document is
+ * validated before it is returned.
+ */
+export function parseProjectManifest(
+  value: unknown,
+  readTexturePixels: (imagePath: string) => Uint8Array,
+): ProjectDocument {
+  const issues = validateProjectManifest(value)
+  if (issues.length > 0) {
+    throw new ProjectManifestValidationError(issues)
+  }
+
+  const manifest = value as ProjectManifest
+  const textures: TextureRecord[] = []
+
+  manifest.textures.forEach((texture, index) => {
+    let pixels: Uint8Array
+    try {
+      pixels = readTexturePixels(texture.image)
+    } catch (error) {
+      pushIssue(
+        issues,
+        `textures[${index}].image`,
+        `failed to read texture pixels from "${texture.image}": ${describeError(error)}`,
+      )
+      return
+    }
+
+    if (!(pixels instanceof Uint8Array)) {
+      pushIssue(
+        issues,
+        `textures[${index}].image`,
+        `texture pixel reader did not return RGBA bytes for "${texture.image}"`,
+      )
+      return
+    }
+
+    textures.push({
+      id: texture.id,
+      ownerPartId: texture.ownerPartId,
+      width: texture.width,
+      height: texture.height,
+      pixels,
+    })
+  })
+
+  if (issues.length > 0) {
+    throw new ProjectManifestValidationError(issues)
+  }
+
+  const document: ProjectDocument = {
+    id: manifest.project.id,
+    name: manifest.project.name,
+    version: manifest.project.version,
+    groups: manifest.groups.map(cloneNode),
+    parts: manifest.parts.map(clonePart),
+    textures,
+  }
+
+  const documentIssues = validateProjectDocument(document)
+  if (documentIssues.length > 0) {
+    throw new ProjectManifestValidationError(documentIssues)
+  }
+
+  return document
+}
