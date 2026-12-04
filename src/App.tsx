@@ -45,6 +45,7 @@ import {
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import TextureCanvas from './ui/TextureCanvas'
+import { exportProjectGlbFile } from './ui/exportFile'
 import {
   openProjectFile,
   saveProjectFile,
@@ -195,6 +196,8 @@ export default function App() {
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
@@ -706,6 +709,27 @@ export default function App() {
     })
   }
 
+  const handleExportGlb = async (): Promise<void> => {
+    setExportError(null)
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before exporting')
+      return
+    }
+
+    setExporting(true)
+    try {
+      const exported = await exportProjectGlbFile(session.document)
+      setStatus(`Exported ${exported.filename}`)
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : 'Could not export GLB',
+      )
+      setStatus('Export failed · project preserved')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const handleOpenProjectClick = (): void => {
     setFileError(null)
     projectFileInputRef.current?.click()
@@ -1012,6 +1036,14 @@ export default function App() {
           >
             Save
           </button>
+          <button
+            type="button"
+            data-project-export=""
+            onClick={handleExportGlb}
+            disabled={exporting}
+          >
+            Export GLB
+          </button>
           <input
             ref={projectFileInputRef}
             type="file"
@@ -1312,6 +1344,15 @@ export default function App() {
                 data-project-error=""
               >
                 {fileError}
+              </p>
+            )}
+            {exportError !== null && (
+              <p
+                className="panel-status panel-status--error"
+                role="alert"
+                data-export-error=""
+              >
+                {exportError}
               </p>
             )}
           </div>

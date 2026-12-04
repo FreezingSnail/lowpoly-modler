@@ -17,8 +17,11 @@ export const PROJECT_FILE_EXTENSION = '.lowpoly'
 
 const INVALID_FILENAME_CHARACTERS = /[\\/:*?"<>|\u0000-\u001f]+/g
 
-/** Build a safe download name from the project's display name. */
-export function projectFileName(projectName: string): string {
+/** Build a safe download name from a display name and file extension. */
+export function downloadFileName(
+  projectName: string,
+  extension: string,
+): string {
   const base = projectName
     .trim()
     .replace(INVALID_FILENAME_CHARACTERS, '-')
@@ -27,7 +30,12 @@ export function projectFileName(projectName: string): string {
     .slice(0, 80)
     .trim()
 
-  return `${base.length > 0 ? base : 'project'}${PROJECT_FILE_EXTENSION}`
+  return `${base.length > 0 ? base : 'project'}${extension}`
+}
+
+/** Build a safe download name from the project's display name. */
+export function projectFileName(projectName: string): string {
+  return downloadFileName(projectName, PROJECT_FILE_EXTENSION)
 }
 
 export interface EncodedProjectFile {
