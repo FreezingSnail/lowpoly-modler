@@ -1,0 +1,559 @@
+import { describe, expect, it } from 'vitest'
+import {
+  assertValidProjectDocument,
+  createPart,
+  createProject,
+  type Face,
+  type MappedFace,
+  type PartRecord,
+  type ProjectDocument,
+  type Rgba,
+  type SolidFace,
+  type TextureRecord,
+  type Uv,
+} from '../editor/document'
+import { pullFace } from '../editor/pullFace'
+import { createBoxMesh } from '../editor/primitives'
+import { EditorSession } from '../editor/session'
+import {
+  PAINT_PAGE_HEIGHT,
+  PAINT_PAGE_WIDTH,
+  PAINT_SLOT_SIZE,
+  allocateUv,
+  allocateUvEdit,
+  paintPageTextureId,
+  paintSlotLocation,
+  type PaintRegionAllocation,
+} from './allocateUv'
+
+const NEUTRAL: Rgba = [200, 200, 200, 255]
+
+function boxDocument(): ProjectDocument {
+  const mesh = createBoxMesh({ idPrefix: 'box', baseColor: NEUTRAL })
+  const part = createPart({ id: 'box', name: 'Box', mesh })
+  return createProject({
+    id: 'project-box',
+    name: 'Boxes',
+    parts: [part],
+  })
+}
+
+function findPart(document: ProjectDocument, partId: string): PartRecord {
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    throw new Error(`missing part ${partId}`)
+  }
+  return part
+}
+
+function findFace(part: PartRecord, faceId: string): Face {
+  const face = part.mesh.faces.find((candidate) => candidate.id === faceId)
+  if (face === undefined) {
+    throw new Error(`missing face ${faceId}`)
+  }
+  return face
+}
+
+function mappedFaces(part: PartRecord): MappedFace[] {
+  return part.mesh.faces.filter(
+    (face): face is MappedFace => face.textureId !== null,
+  )
+}
+
+function findTexture(
+  document: ProjectDocument,
+  textureId: string,
+): TextureRecord {
+  const texture = document.textures.find(
+    (candidate) => candidate.id === textureId,
+  )
+  if (texture === undefined) {
+    throw new Error(`missing texture ${textureId}`)
+  }
+  return texture
+}
+
+function slotPixels(
+  texture: TextureRecord,
+  slot: number,
+): Uint8Array {
+  const location = paintSlotLocation(slot)
+  const pixels = new Uint8Array(PAINT_SLOT_SIZE * PAINT_SLOT_SIZE * 4)
+
+  for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+    const source =
+      ((location.y + row) * PAINT_PAGE_WIDTH + location.x) * 4
+    pixels.set(
+      texture.pixels.subarray(source, source + PAINT_SLOT_SIZE * 4),
+      row * PAINT_SLOT_SIZE * 4,
+    )
+  }
+
+  return pixels
+}
+
+function fillSlot(
+  document: ProjectDocument,
+  textureId: string,
+  slot: number,
+  color: Rgba,
+): ProjectDocument {
+  const location = paintSlotLocation(slot)
+  return {
+    ...document,
+    textures: document.textures.map((texture) => {
+      if (texture.id !== textureId) {
+        return texture
+      }
+
+      const pixels = texture.pixels.slice()
+      for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+        for (let column = 0; column < PAINT_SLOT_SIZE; column += 1) {
+          const byte =
+            ((location.y + row) * PAINT_PAGE_WIDTH + location.x + column) * 4
+          pixels[byte] = color[0]
+          pixels[byte + 1] = color[1]
+          pixels[byte + 2] = color[2]
+          pixels[byte + 3] = color[3]
+        }
+      }
+
+      return { ...texture, pixels }
+    }),
+  }
+}
+
+function rectOf(allocation: PaintRegionAllocation): {
+  left: number
+  top: number
+  right: number
+  bottom: number
+} {
+  return {
+    left: allocation.x,
+    top: allocation.y,
+    right: allocation.x + PAINT_SLOT_SIZE,
+    bottom: allocation.y + PAINT_SLOT_SIZE,
+  }
+}
+
+function rectanglesOverlap(
+  left: PaintRegionAllocation,
+  right: PaintRegionAllocation,
+): boolean {
+  const a = rectOf(left)
+  const b = rectOf(right)
+  return (
+    a.left < b.right &&
+    b.left < a.right &&
+    a.top < b.bottom &&
+    b.top < a.bottom
+  )
+}
+
+function expectUvsInsideSlot(
+  uvs: readonly Uv[],
+  allocation: PaintRegionAllocation,
+): void {
+  for (const uv of uvs) {
+    expect(uv.u * PAINT_PAGE_WIDTH).toBeGreaterThanOrEqual(
+      allocation.x + 0.5,
+    )
+    expect(uv.u * PAINT_PAGE_WIDTH).toBeLessThanOrEqual(
+      allocation.x + PAINT_SLOT_SIZE - 0.5,
+    )
+    expect(uv.v * PAINT_PAGE_HEIGHT).toBeGreaterThanOrEqual(
+      allocation.y + 0.5,
+    )
+    expect(uv.v * PAINT_PAGE_HEIGHT).toBeLessThanOrEqual(
+      allocation.y + PAINT_SLOT_SIZE - 0.5,
+    )
+  }
+}
+
+function expectSlotFilled(
+  texture: TextureRecord,
+  slot: number,
+  color: Rgba,
+): void {
+  const pixels = slotPixels(texture, slot)
+  for (let index = 0; index < pixels.length; index += 4) {
+    expect(Array.from(pixels.slice(index, index + 4))).toEqual([
+      color[0],
+      color[1],
+      color[2],
+      color[3],
+    ])
+  }
+}
+
+describe('allocateUv', () => {
+  it('gives a box six nonoverlapping paint regions on one 256 x 265 page', () => {
+    const start = boxDocument()
+    const box = findPart(start, 'box')
+
+    const result = allocateUv(
+      start,
+      'box',
+      box.mesh.faces.map((face) => face.id),
+    )
+
+    assertValidProjectDocument(result.document)
+    expect(result.document.textures).toHaveLength(1)
+    expect(result.allocations).toHaveLength(6)
+    expect(result.allocations.map((allocation) => allocation.slot)).toEqual([
+      0, 1, 2, 3, 4, 5,
+    ])
+
+    const texture = result.document.textures[0]
+    expect(texture.id).toBe(paintPageTextureId('box', 0))
+    expect(texture.ownerPartId).toBe('box')
+    expect(texture.width).toBe(256)
+    expect(texture.height).toBe(265)
+    expect(texture.pixels).toHaveLength(256 * 265 * 4)
+
+    for (let index = 0; index < result.allocations.length; index += 1) {
+      const allocation = result.allocations[index]
+      expect(allocation.textureId).toBe(texture.id)
+      expect(allocation.pageIndex).toBe(0)
+      expect(allocation.localSlot).toBe(index)
+      expect(allocation.column).toBe(index)
+      expect(allocation.row).toBe(0)
+      expectUvsInsideSlot(allocation.uvs, allocation)
+      expectSlotFilled(texture, allocation.slot, NEUTRAL)
+
+      for (
+        let otherIndex = index + 1;
+        otherIndex < result.allocations.length;
+        otherIndex += 1
+      ) {
+        expect(
+          rectanglesOverlap(allocation, result.allocations[otherIndex]),
+        ).toBe(false)
+      }
+    }
+
+    const mapped = mappedFaces(findPart(result.document, 'box'))
+    expect(mapped).toHaveLength(6)
+    mapped.forEach((face, index) => {
+      expect(face.textureId).toBe(texture.id)
+      expect(face.slot).toBe(index)
+      expect(face.uvs).toHaveLength(face.vertexIds.length)
+      expectUvsInsideSlot(face.uvs, result.allocations[index])
+    })
+
+    // The page starts transparent outside the allocated slots.
+    expect(Array.from(texture.pixels.slice(0, 4))).toEqual([200, 200, 200, 255])
+    expect(
+      Array.from(
+        texture.pixels.slice(256 * PAINT_PAGE_WIDTH * 4, 256 * PAINT_PAGE_WIDTH * 4 + 4),
+      ),
+    ).toEqual([0, 0, 0, 0])
+  })
+
+  it('preserves a painted cap, its UVs and neighbours when new sides are allocated', () => {
+    const start = boxDocument()
+    const box = findPart(start, 'box')
+    const first = allocateUv(
+      start,
+      'box',
+      box.mesh.faces.map((face) => face.id),
+    )
+
+    const top = findFace(findPart(first.document, 'box'), 'box-face-top') as MappedFace
+    const capColor: Rgba = [12, 34, 56, 255]
+    const painted = fillSlot(
+      first.document,
+      top.textureId,
+      top.slot,
+      capColor,
+    )
+
+    const beforePull = findPart(painted, 'box')
+    const beforeCap = findFace(beforePull, 'box-face-top') as MappedFace
+    const beforeCapPixels = slotPixels(
+      findTexture(painted, beforeCap.textureId),
+      beforeCap.slot,
+    )
+    const neighbourIds = [
+      'box-face-bottom',
+      'box-face-front',
+      'box-face-back',
+      'box-face-right',
+      'box-face-left',
+    ]
+    const beforeNeighbours = new Map(
+      neighbourIds.map((faceId) => [
+        faceId,
+        findFace(beforePull, faceId) as MappedFace,
+      ]),
+    )
+    const beforeNeighbourPixels = new Map(
+      [...beforeNeighbours.values()].map((face) => [
+        face.id,
+        slotPixels(findTexture(painted, face.textureId), face.slot),
+      ]),
+    )
+
+    const pulled = pullFace(painted, 'box', 'box-face-top', 0.5)
+    const allocated = allocateUv(
+      pulled.document,
+      'box',
+      pulled.sideFaceIds,
+    )
+
+    assertValidProjectDocument(allocated.document)
+    const afterBox = findPart(allocated.document, 'box')
+    const afterCap = findFace(afterBox, 'box-face-top') as MappedFace
+    const afterTexture = findTexture(allocated.document, afterCap.textureId)
+
+    // The cap keeps its slot, texture and exact per-corner UVs; only its
+    // corner vertex ids moved with the pull.
+    expect(afterCap.textureId).toBe(beforeCap.textureId)
+    expect(afterCap.slot).toBe(beforeCap.slot)
+    expect(afterCap.uvs).toEqual(beforeCap.uvs)
+    expect(Array.from(slotPixels(afterTexture, afterCap.slot))).toEqual(
+      Array.from(beforeCapPixels),
+    )
+
+    // Existing neighbours are untouched by the side allocation.
+    for (const faceId of neighbourIds) {
+      const before = beforeNeighbours.get(faceId)!
+      const after = findFace(afterBox, faceId) as MappedFace
+      expect(after).toEqual(before)
+      expect(Array.from(slotPixels(afterTexture, after.slot))).toEqual(
+        Array.from(beforeNeighbourPixels.get(faceId)!),
+      )
+    }
+
+    expect(allocated.allocations).toHaveLength(4)
+    const existingSlots = new Set(
+      mappedFaces(afterBox)
+        .filter((face) => !pulled.sideFaceIds.includes(face.id))
+        .map((face) => face.slot),
+    )
+    for (const allocation of allocated.allocations) {
+      expect(existingSlots.has(allocation.slot)).toBe(false)
+      existingSlots.add(allocation.slot)
+      expectSlotFilled(afterTexture, allocation.slot, NEUTRAL)
+      expectUvsInsideSlot(allocation.uvs, allocation)
+      const side = findFace(afterBox, allocation.faceId) as MappedFace
+      expect(side.textureId).toBe(afterTexture.id)
+      expect(side.slot).toBe(allocation.slot)
+      expect(side.uvs).toEqual(allocation.uvs)
+    }
+
+    // No two of the ten regions overlap.
+    const all = mappedFaces(afterBox).map((face) => {
+      const location = paintSlotLocation(face.slot)
+      return {
+        faceId: face.id,
+        textureId: face.textureId,
+        slot: face.slot,
+        pageIndex: location.pageIndex,
+        localSlot: location.localSlot,
+        column: location.column,
+        row: location.row,
+        x: location.x,
+        y: location.y,
+        uvs: face.uvs,
+      } satisfies PaintRegionAllocation
+    })
+    for (let left = 0; left < all.length; left += 1) {
+      for (let right = left + 1; right < all.length; right += 1) {
+        expect(rectanglesOverlap(all[left], all[right])).toBe(false)
+      }
+    }
+  })
+
+  it('starts page two when the 65th face needs a slot', () => {
+    const vertices = [
+      { id: 'many-a', position: { x: 0, y: 0, z: 0 } },
+      { id: 'many-b', position: { x: 1, y: 0, z: 0 } },
+      { id: 'many-c', position: { x: 0, y: 1, z: 0 } },
+    ]
+    const faces: SolidFace[] = Array.from({ length: 65 }, (_, index) => ({
+      id: `many-face-${index}`,
+      vertexIds: ['many-a', 'many-b', 'many-c'],
+      baseColor: [10 + index, 20, 30, 255],
+      textureId: null,
+      slot: null,
+      uvs: null,
+    }))
+    const part = createPart({
+      id: 'many',
+      name: 'Many faces',
+      mesh: { vertices, faces },
+    })
+    const start = createProject({
+      id: 'project-many',
+      name: 'Many',
+      parts: [part],
+    })
+
+    const result = allocateUv(
+      start,
+      'many',
+      faces.map((face) => face.id),
+    )
+
+    assertValidProjectDocument(result.document)
+    expect(result.document.textures).toHaveLength(2)
+    expect(result.allocations).toHaveLength(65)
+
+    const firstPage = result.document.textures[0]
+    const secondPage = result.document.textures[1]
+    for (const page of [firstPage, secondPage]) {
+      expect(page.width).toBe(256)
+      expect(page.height).toBe(265)
+      expect(page.pixels).toHaveLength(256 * 265 * 4)
+      expect(page.ownerPartId).toBe('many')
+    }
+    expect(firstPage.id).toBe(paintPageTextureId('many', 0))
+    expect(secondPage.id).toBe(paintPageTextureId('many', 1))
+
+    const firstPageAllocations = result.allocations.slice(0, 64)
+    const secondPageAllocations = result.allocations.slice(64)
+    expect(
+      firstPageAllocations.map((allocation) => allocation.slot),
+    ).toEqual(Array.from({ length: 64 }, (_, index) => index))
+    expect(
+      firstPageAllocations.every(
+        (allocation) =>
+          allocation.pageIndex === 0 &&
+          allocation.textureId === firstPage.id,
+      ),
+    ).toBe(true)
+
+    expect(secondPageAllocations).toHaveLength(1)
+    expect(secondPageAllocations[0].slot).toBe(64)
+    expect(secondPageAllocations[0].localSlot).toBe(0)
+    expect(secondPageAllocations[0].pageIndex).toBe(1)
+    expect(secondPageAllocations[0].textureId).toBe(secondPage.id)
+    expect(secondPageAllocations[0].column).toBe(0)
+    expect(secondPageAllocations[0].row).toBe(0)
+    expectUvsInsideSlot(
+      secondPageAllocations[0].uvs,
+      secondPageAllocations[0],
+    )
+
+    // Every slot on page one is painted; only slot zero on page two is.
+    for (let slot = 0; slot < 64; slot += 1) {
+      expectSlotFilled(firstPage, slot, faces[slot].baseColor)
+    }
+    expectSlotFilled(secondPage, 0, faces[64].baseColor)
+    expect(Array.from(slotPixels(secondPage, 1))).toEqual(
+      new Array(PAINT_SLOT_SIZE * PAINT_SLOT_SIZE * 4).fill(0),
+    )
+
+    const mapped = mappedFaces(findPart(result.document, 'many'))
+    expect(mapped).toHaveLength(65)
+    expect(mapped[64].slot).toBe(64)
+    expect(mapped[64].textureId).toBe(secondPage.id)
+  })
+
+  it('fills free slots without moving existing allocations', () => {
+    const start = boxDocument()
+    const box = findPart(start, 'box')
+    const faceIds = box.mesh.faces.map((face) => face.id)
+    const paintedColor: Rgba = [1, 2, 3, 255]
+
+    const first = allocateUv(start, 'box', [faceIds[0]])
+    const firstFace = findFace(findPart(first.document, 'box'), faceIds[0]) as MappedFace
+    const painted = fillSlot(
+      first.document,
+      firstFace.textureId,
+      firstFace.slot,
+      paintedColor,
+    )
+    const paintedPixels = slotPixels(
+      findTexture(painted, firstFace.textureId),
+      firstFace.slot,
+    )
+
+    const second = allocateUv(painted, 'box', [faceIds[1], faceIds[2]])
+    const secondFace = findFace(findPart(second.document, 'box'), faceIds[0]) as MappedFace
+    const texture = findTexture(second.document, secondFace.textureId)
+
+    expect(second.allocations.map((allocation) => allocation.slot)).toEqual([
+      1, 2,
+    ])
+    expect(secondFace).toEqual(firstFace)
+    expect(Array.from(slotPixels(texture, firstFace.slot))).toEqual(
+      Array.from(paintedPixels),
+    )
+  })
+
+  it('applies and undoes through the editor session as one step', () => {
+    const start = boxDocument()
+    const box = findPart(start, 'box')
+    const faceIds = box.mesh.faces.map((face) => face.id)
+    const session = new EditorSession(start)
+
+    expect(session.apply(allocateUvEdit('box', faceIds))).toBe(true)
+    expect(session.canUndo).toBe(true)
+    expect(mappedFaces(findPart(session.document, 'box'))).toHaveLength(6)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+})
+
+describe('allocateUv validation', () => {
+  it('rejects empty, duplicate, unknown and already mapped faces', () => {
+    const start = boxDocument()
+    const box = findPart(start, 'box')
+    const faceIds = box.mesh.faces.map((face) => face.id)
+
+    expect(() => allocateUv(start, 'box', [])).toThrow('empty face selection')
+    expect(() =>
+      allocateUv(start, 'box', [faceIds[0], faceIds[0]]),
+    ).toThrow('duplicate face ids')
+    expect(() => allocateUv(start, 'box', ['missing'])).toThrow(
+      'unknown face',
+    )
+    expect(() => allocateUv(start, 'missing', [faceIds[0]])).toThrow(
+      'unknown part',
+    )
+
+    const mapped = allocateUv(start, 'box', [faceIds[0]])
+    expect(() => allocateUv(mapped.document, 'box', [faceIds[0]])).toThrow(
+      'already mapped',
+    )
+  })
+
+  it('rejects degenerate faces before changing the document', () => {
+    const part = createPart({
+      id: 'flat',
+      name: 'Flat',
+      mesh: {
+        vertices: [
+          { id: 'flat-a', position: { x: 0, y: 0, z: 0 } },
+          { id: 'flat-b', position: { x: 1, y: 0, z: 0 } },
+          { id: 'flat-c', position: { x: 2, y: 0, z: 0 } },
+        ],
+        faces: [
+          {
+            id: 'flat-face',
+            vertexIds: ['flat-a', 'flat-b', 'flat-c'],
+            baseColor: NEUTRAL,
+            textureId: null,
+            slot: null,
+            uvs: null,
+          },
+        ],
+      },
+    })
+    const start = createProject({
+      id: 'project-flat',
+      name: 'Flat',
+      parts: [part],
+    })
+
+    expect(() => allocateUv(start, 'flat', ['flat-face'])).toThrow(
+      'degenerate',
+    )
+    expect(start.textures).toEqual([])
+    expect(findPart(start, 'flat').mesh.faces[0]).toEqual(part.mesh.faces[0])
+  })
+})
