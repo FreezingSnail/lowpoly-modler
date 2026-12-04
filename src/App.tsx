@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
 import type {
   GroupRecord,
@@ -39,6 +45,10 @@ import {
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import TextureCanvas from './ui/TextureCanvas'
+import {
+  openProjectFile,
+  saveProjectFile,
+} from './ui/projectFile'
 import Viewport, {
   type EditorMode,
   type PaintTool,
@@ -184,11 +194,14 @@ export default function App() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
   const viewportRef = useRef<ViewportHandle>(null)
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
+  const projectFileInputRef = useRef<HTMLInputElement>(null)
+  const openRequestRef = useRef(0)
   const addMenuRef = useRef<HTMLDivElement>(null)
   const renameSettledRef = useRef(false)
   const renameCancelledRef = useRef(false)
@@ -680,6 +693,77 @@ export default function App() {
     }
   }
 
+  const handleSaveProject = (): void => {
+    setFileError(null)
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before saving')
+      return
+    }
+
+    applyAction(() => {
+      const saved = saveProjectFile(session.document)
+      setStatus(`Saved ${saved.filename}`)
+    })
+  }
+
+  const handleOpenProjectClick = (): void => {
+    setFileError(null)
+    projectFileInputRef.current?.click()
+  }
+
+  const handleProjectFileChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> => {
+    const input = event.currentTarget
+    const file = input.files?.[0] ?? null
+    input.value = ''
+    if (file === null) {
+      return
+    }
+
+    const requestId = openRequestRef.current + 1
+    openRequestRef.current = requestId
+    setFileError(null)
+
+    try {
+      const opened = await openProjectFile(file)
+      if (requestId !== openRequestRef.current) {
+        return
+      }
+
+      if (paintStrokeRef.current !== null) {
+        const stroke = paintStrokeRef.current
+        paintStrokeRef.current = null
+        stroke.cancel()
+      }
+      if (session.isEditing) {
+        session.cancel()
+      }
+      shapeDragBaselineRef.current = null
+      shapePullResultRef.current = null
+
+      // Replacing the document validates again and starts a fresh history.
+      session.replaceDocument(opened.document)
+
+      setSelectedPartIds([])
+      setSelectedFaceId(null)
+      setSelectedCornerIds([])
+      setEditorMode('object')
+      setAddOpen(false)
+      setRenamingId(null)
+      setRenameValue('')
+      setStatus(`Opened ${opened.filename} · fresh edit history`)
+    } catch (error) {
+      if (requestId !== openRequestRef.current) {
+        return
+      }
+      setFileError(
+        error instanceof Error ? error.message : 'Could not open project file',
+      )
+      setStatus('Open failed · current project preserved')
+    }
+  }
+
   const startRename = (part: PartRecord): void => {
     renameSettledRef.current = false
     renameCancelledRef.current = false
@@ -912,6 +996,31 @@ export default function App() {
     >
       <header className="toolbar" aria-label="Toolbar">
         <span className="brand">{APP_NAME}</span>
+
+        <div className="toolbar-group" aria-label="Project files">
+          <button
+            type="button"
+            data-project-open=""
+            onClick={handleOpenProjectClick}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            data-project-save=""
+            onClick={handleSaveProject}
+          >
+            Save
+          </button>
+          <input
+            ref={projectFileInputRef}
+            type="file"
+            accept=".lowpoly,application/zip"
+            hidden
+            data-project-file-input=""
+            onChange={handleProjectFileChange}
+          />
+        </div>
 
         <div className="toolbar-group" aria-label="Transform tools">
           {transformTools.map((tool) => (
@@ -1194,6 +1303,15 @@ export default function App() {
             {status !== null && (
               <p className="panel-status" role="status" aria-live="polite">
                 {status}
+              </p>
+            )}
+            {fileError !== null && (
+              <p
+                className="panel-status panel-status--error"
+                role="alert"
+                data-project-error=""
+              >
+                {fileError}
               </p>
             )}
           </div>

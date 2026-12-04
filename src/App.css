@@ -663,3 +663,9 @@
   background: #262b34;
   color: #cfe3f5;
 }
+
+.panel-status--error {
+  background: #4a2026;
+  color: #ffc2c9;
+  white-space: pre-wrap;
+}
