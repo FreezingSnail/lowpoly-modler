@@ -38,6 +38,7 @@ import {
   setNodeLocalTransform,
   type NodeLocalTransform,
 } from './viewport/partTransform'
+import TextureCanvas from './ui/TextureCanvas'
 import Viewport, {
   type EditorMode,
   type PaintTool,
@@ -575,6 +576,7 @@ export default function App() {
       })
       stroke.addSample(sample)
       paintStrokeRef.current = stroke
+      setSelectedFaceId(sample.faceId)
       setStatus('Painting…')
     } catch (error) {
       paintStrokeRef.current = null
@@ -635,9 +637,8 @@ export default function App() {
     }
 
     setEditorMode('paint')
-    setSelectedFaceId(null)
     setSelectedCornerIds([])
-    setStatus('Paint mode · drag on the model to paint')
+    setStatus('Paint mode · drag on the model or 2D canvas to paint')
   }
 
   const toggleShapeMode = (): void => {
@@ -1076,6 +1077,17 @@ export default function App() {
             onPaintEnd={handlePaintEnd}
             onPaintCancel={handlePaintCancel}
           />
+          {editorMode === 'paint' && (
+            <TextureCanvas
+              document={document}
+              partId={primaryPartId}
+              selectedFaceId={effectiveFaceId}
+              onPaintStart={handlePaintStart}
+              onPaintSample={handlePaintSample}
+              onPaintEnd={handlePaintEnd}
+              onPaintCancel={handlePaintCancel}
+            />
+          )}
         </section>
 
         <aside className="parts-panel" aria-label="Parts panel">
