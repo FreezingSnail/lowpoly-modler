@@ -16,20 +16,33 @@ import {
 } from 'react'
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
-import type { ProjectDocument } from '../editor/document'
+import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
 import {
   ViewportCamera,
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
+import { readPartHit } from './meshGeometry'
 import {
   worldMatrixToLocalTransform,
   type NodeLocalTransform,
 } from './partTransform'
 import { DocumentScene } from './sceneObjects'
+import {
+  axisDragAmount,
+  faceNormal,
+  normalizedScreenDirection,
+  pointCentroid,
+  pullDragDistance,
+} from './shapeMath'
 
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
+
+/** Object mode transforms whole parts; Shape mode edits corners and faces. */
+export type EditorMode = 'object' | 'shape'
+
+export type ShapeAxis = 'x' | 'y' | 'z'
 
 export interface ViewportHandle {
   /** Look along the requested document axis with the orthographic camera. */
@@ -44,7 +57,24 @@ export interface ViewportProps {
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
   snapEnabled: boolean
+  mode: EditorMode
+  selectedFaceId: string | null
+  selectedCornerIds: readonly string[]
   onSelectPart: (partId: string | null) => void
+  /** Select a part and face together from a Shape-mode click. */
+  onPickShape: (partId: string | null, faceId: string | null) => void
+  /** Add or remove one corner from the Shape-mode selection. */
+  onToggleCorner: (vertexId: string) => void
+  /** Begin one undoable Shape drag. */
+  onShapeDragStart?: () => void
+  /** Move selected corners along one part-local axis. */
+  onCornerDragPreview?: (axis: ShapeAxis, delta: number) => void
+  /** Pull the selected face along its normal. */
+  onPullPreview?: (distance: number) => void
+  /** Finish the Shape drag so the session records one history step. */
+  onShapeDragEnd?: () => void
+  /** Scale the selected cap by a relative factor. */
+  onCapScale?: (factor: number) => void
   /** Begin one undoable transform gesture. */
   onTransformStart?: () => void
   /** Intermediate local transform while a handle is being dragged. */
@@ -75,6 +105,8 @@ interface ViewportRuntime {
   requestRender: () => void
   setSelection: (partId: string | null) => void
   syncTransform: () => void
+  syncShapeScene: () => void
+  syncShapeOverlay: () => void
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -82,6 +114,10 @@ const DRAG_THRESHOLD_PX = 4
 const TRANSLATION_SNAP = 0.25
 const ROTATION_SNAP = Math.PI / 12
 const SCALE_SNAP = 0.1
+const SHAPE_SNAP = 0.25
+const AXIS_HANDLE_OFFSET_PX = 46
+const PULL_HANDLE_OFFSET_PX = 58
+const FALLBACK_HANDLE_PX_PER_UNIT = 110
 
 const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   props,
@@ -98,6 +134,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onTransformStartRef = useRef(props.onTransformStart)
   const onTransformPreviewRef = useRef(props.onTransformPreview)
   const onTransformEndRef = useRef(props.onTransformEnd)
+  const modeRef = useRef(props.mode)
+  const selectedFaceIdRef = useRef(props.selectedFaceId)
+  const selectedCornerIdsRef = useRef(props.selectedCornerIds)
+  const onPickShapeRef = useRef(props.onPickShape)
+  const onToggleCornerRef = useRef(props.onToggleCorner)
+  const onShapeDragStartRef = useRef(props.onShapeDragStart)
+  const onCornerDragPreviewRef = useRef(props.onCornerDragPreview)
+  const onPullPreviewRef = useRef(props.onPullPreview)
+  const onShapeDragEndRef = useRef(props.onShapeDragEnd)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -136,6 +181,42 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.onTransformEnd])
 
   useEffect(() => {
+    modeRef.current = props.mode
+  }, [props.mode])
+
+  useEffect(() => {
+    selectedFaceIdRef.current = props.selectedFaceId
+  }, [props.selectedFaceId])
+
+  useEffect(() => {
+    selectedCornerIdsRef.current = props.selectedCornerIds
+  }, [props.selectedCornerIds])
+
+  useEffect(() => {
+    onPickShapeRef.current = props.onPickShape
+  }, [props.onPickShape])
+
+  useEffect(() => {
+    onToggleCornerRef.current = props.onToggleCorner
+  }, [props.onToggleCorner])
+
+  useEffect(() => {
+    onShapeDragStartRef.current = props.onShapeDragStart
+  }, [props.onShapeDragStart])
+
+  useEffect(() => {
+    onCornerDragPreviewRef.current = props.onCornerDragPreview
+  }, [props.onCornerDragPreview])
+
+  useEffect(() => {
+    onPullPreviewRef.current = props.onPullPreview
+  }, [props.onPullPreview])
+
+  useEffect(() => {
+    onShapeDragEndRef.current = props.onShapeDragEnd
+  }, [props.onShapeDragEnd])
+
+  useEffect(() => {
     const host = hostRef.current
     if (host === null) {
       return
@@ -171,6 +252,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const documentScene = new DocumentScene()
     scene.add(documentScene.root)
+
+    const shapeGroup = new THREE.Group()
+    shapeGroup.name = 'ShapeOverlay'
+    scene.add(shapeGroup)
+
+    const shapeOverlay = document.createElement('div')
+    shapeOverlay.className = 'shape-overlay'
+    shapeOverlay.dataset.shapeOverlay = ''
+    host.appendChild(shapeOverlay)
 
     const cameraRig = new ViewportCamera()
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
@@ -232,6 +322,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const partId = selectedPartIdRef.current
       const tool = transformToolRef.current
       const useHandles =
+        modeRef.current === 'object' &&
         partId !== null &&
         tool !== null &&
         interactionModeRef.current === 'orbit'
@@ -348,10 +439,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     resize()
 
     let rafHandle = 0
+    let syncShapeOverlay: () => void = () => {}
     const animate = (): void => {
       if (dirty) {
         renderer.render(scene, cameraRig.camera)
         dirty = false
+      }
+      if (modeRef.current === 'shape') {
+        syncShapeOverlay()
       }
       rafHandle = window.requestAnimationFrame(animate)
     }
@@ -383,6 +478,569 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       return null
+    }
+
+    const pickShapeFaceAt = (
+      clientX: number,
+      clientY: number,
+    ): { partId: string; faceId: string } | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+
+      for (const hit of raycaster.intersectObjects(
+        documentScene.root.children,
+        false,
+      )) {
+        const partId = hit.object.userData.partId
+        if (typeof partId !== 'string') {
+          continue
+        }
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject === undefined) {
+          continue
+        }
+        const read = readPartHit(hit, partObject.derived)
+        if (read !== null) {
+          return { partId, faceId: read.faceId }
+        }
+      }
+
+      return null
+    }
+
+    const cornerElements = new Map<string, HTMLButtonElement>()
+    const faceElements = new Map<string, HTMLButtonElement>()
+    const handleElements = new Map<string, HTMLElement>()
+
+    const clearElementMap = (
+      elements: Map<string, HTMLElement>,
+      keep: ReadonlySet<string>,
+    ): void => {
+      for (const [key, element] of [...elements]) {
+        if (!keep.has(key)) {
+          element.remove()
+          elements.delete(key)
+        }
+      }
+    }
+
+    const ensureCornerElement = (vertexId: string): HTMLButtonElement => {
+      const existing = cornerElements.get(vertexId)
+      if (existing !== undefined) {
+        return existing
+      }
+
+      const element = document.createElement('button')
+      element.type = 'button'
+      element.className = 'shape-corner'
+      element.dataset.vertexId = vertexId
+      element.title = `Corner ${vertexId}`
+      element.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onToggleCornerRef.current?.(vertexId)
+      })
+      cornerElements.set(vertexId, element)
+      shapeOverlay.appendChild(element)
+      return element
+    }
+
+    const ensureFaceElement = (faceId: string): HTMLButtonElement => {
+      const existing = faceElements.get(faceId)
+      if (existing !== undefined) {
+        return existing
+      }
+
+      const element = document.createElement('button')
+      element.type = 'button'
+      element.className = 'shape-face'
+      element.dataset.faceId = faceId
+      element.title = `Face ${faceId}`
+      element.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onPickShapeRef.current?.(
+          selectedPartIdRef.current,
+          faceId,
+        )
+      })
+      faceElements.set(faceId, element)
+      shapeOverlay.appendChild(element)
+      return element
+    }
+
+    interface HandleDragData {
+      kind: 'axis' | 'pull'
+      axis: ShapeAxis | null
+      direction: { x: number; y: number }
+      pixelsPerUnit: number
+    }
+
+    type DragHandleElement = HTMLButtonElement & {
+      shapeDrag?: HandleDragData
+    }
+
+    const beginHandleDrag = (
+      event: PointerEvent,
+      element: HTMLElement,
+      data: HandleDragData,
+    ): void => {
+      event.preventDefault()
+      event.stopPropagation()
+
+      const pointerId = event.pointerId
+      const startX = event.clientX
+      const startY = event.clientY
+      let finished = false
+
+      onShapeDragStartRef.current?.()
+
+      if (element.setPointerCapture !== undefined) {
+        element.setPointerCapture(pointerId)
+      }
+
+      const cleanup = (): void => {
+        if (finished) {
+          return
+        }
+        finished = true
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        if (element.hasPointerCapture(pointerId)) {
+          element.releasePointerCapture(pointerId)
+        }
+      }
+
+      const onMove = (moveEvent: PointerEvent): void => {
+        if (moveEvent.pointerId !== pointerId) {
+          return
+        }
+        moveEvent.preventDefault()
+
+        const deltaX = moveEvent.clientX - startX
+        const deltaY = moveEvent.clientY - startY
+        const snap = snapEnabledRef.current ? SHAPE_SNAP : null
+
+        if (data.kind === 'axis' && data.axis !== null) {
+          const amount = axisDragAmount(
+            deltaX,
+            deltaY,
+            data.direction,
+            data.pixelsPerUnit,
+            snap,
+          )
+          onCornerDragPreviewRef.current?.(data.axis, amount)
+        } else {
+          const distance = pullDragDistance(
+            deltaX,
+            deltaY,
+            data.direction,
+            data.pixelsPerUnit,
+            snap,
+          )
+          onPullPreviewRef.current?.(distance)
+        }
+      }
+
+      const onUp = (upEvent: PointerEvent): void => {
+        if (upEvent.pointerId !== pointerId) {
+          return
+        }
+        cleanup()
+        onShapeDragEndRef.current?.()
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    }
+
+    const ensureHandleElement = (
+      key: string,
+      className: string,
+      label: string,
+    ): DragHandleElement => {
+      const existing = handleElements.get(key) as
+        | DragHandleElement
+        | undefined
+      if (existing !== undefined) {
+        return existing
+      }
+
+      const element = document.createElement('button') as DragHandleElement
+      element.type = 'button'
+      element.className = className
+      element.textContent = label
+      element.dataset.handle = key
+      element.addEventListener('pointerdown', (event) => {
+        const data = element.shapeDrag
+        if (data !== undefined) {
+          beginHandleDrag(event, element, data)
+        }
+      })
+      handleElements.set(key, element)
+      shapeOverlay.appendChild(element)
+      return element as DragHandleElement
+    }
+
+    const projectWorld = (
+      world: THREE.Vector3,
+    ): { x: number; y: number; visible: boolean } => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      const projected = world.clone().project(cameraRig.camera)
+      return {
+        x: (projected.x * 0.5 + 0.5) * rect.width,
+        y: (-projected.y * 0.5 + 0.5) * rect.height,
+        visible: projected.z <= 1,
+      }
+    }
+
+    const partCorners = (
+      part: PartRecord,
+      vertexIds: readonly string[],
+    ): { local: Vec3[]; world: THREE.Vector3[] } | null => {
+      const positions = new Map(
+        part.mesh.vertices.map((vertex) => [
+          vertex.id,
+          vertex.position,
+        ] as const),
+      )
+      const local: Vec3[] = []
+      for (const vertexId of vertexIds) {
+        const position = positions.get(vertexId)
+        if (position === undefined) {
+          return null
+        }
+        local.push(position)
+      }
+
+      const partObject = documentScene.getPartObject(part.id)
+      if (partObject === undefined) {
+        return null
+      }
+      partObject.object.updateMatrixWorld(true)
+      const world = local.map((position) =>
+        new THREE.Vector3(position.x, position.y, position.z).applyMatrix4(
+          partObject.object.matrixWorld,
+        ),
+      )
+      return { local, world }
+    }
+
+    let shapeSceneKey = ''
+    let shapeSceneDocument: ProjectDocument | null = null
+
+    const clearShapeScene = (): void => {
+      for (const child of [...shapeGroup.children]) {
+        shapeGroup.remove(child)
+        const withGeometry = child as THREE.Mesh | THREE.Line
+        withGeometry.geometry?.dispose()
+        const material = withGeometry.material
+        if (Array.isArray(material)) {
+          for (const entry of material) {
+            entry.dispose()
+          }
+        } else {
+          material?.dispose()
+        }
+      }
+    }
+
+    const syncShapeScene = (): void => {
+      const partId = selectedPartIdRef.current
+      const faceId = selectedFaceIdRef.current
+      const key = `${modeRef.current}|${partId ?? ''}|${faceId ?? ''}`
+      if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
+        return
+      }
+      shapeSceneKey = key
+      shapeSceneDocument = documentRef.current
+      clearShapeScene()
+
+      if (modeRef.current !== 'shape' || partId === null || faceId === null) {
+        requestRender()
+        return
+      }
+
+      const part = documentRef.current.parts.find(
+        (candidate) => candidate.id === partId,
+      )
+      if (part === undefined) {
+        requestRender()
+        return
+      }
+
+      const face = part.mesh.faces.find(
+        (candidate) => candidate.id === faceId,
+      )
+      if (face === undefined) {
+        requestRender()
+        return
+      }
+
+      const corners = partCorners(part, face.vertexIds)
+      if (corners === null) {
+        requestRender()
+        return
+      }
+
+      const outlineGeometry = new THREE.BufferGeometry().setFromPoints(
+        corners.world,
+      )
+      const outline = new THREE.LineLoop(
+        outlineGeometry,
+        new THREE.LineBasicMaterial({
+          color: 0xffc857,
+          depthTest: false,
+          transparent: true,
+          opacity: 0.95,
+        }),
+      )
+      outline.renderOrder = 20
+      shapeGroup.add(outline)
+
+      const fillPositions: number[] = []
+      for (let index = 1; index < corners.world.length - 1; index += 1) {
+        const a = corners.world[0]
+        const b = corners.world[index]
+        const c = corners.world[index + 1]
+        fillPositions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z)
+      }
+      if (fillPositions.length > 0) {
+        const fillGeometry = new THREE.BufferGeometry()
+        fillGeometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(fillPositions, 3),
+        )
+        const fill = new THREE.Mesh(
+          fillGeometry,
+          new THREE.MeshBasicMaterial({
+            color: 0xffc857,
+            transparent: true,
+            opacity: 0.18,
+            depthTest: false,
+            side: THREE.DoubleSide,
+          }),
+        )
+        fill.renderOrder = 19
+        shapeGroup.add(fill)
+      }
+
+      requestRender()
+    }
+
+    syncShapeOverlay = (): void => {
+      const active =
+        modeRef.current === 'shape' && selectedPartIdRef.current !== null
+      shapeOverlay.style.display = active ? 'block' : 'none'
+
+      if (!active) {
+        clearElementMap(cornerElements, new Set())
+        clearElementMap(faceElements, new Set())
+        clearElementMap(handleElements, new Set())
+        return
+      }
+
+      const partId = selectedPartIdRef.current!
+      const part = documentRef.current.parts.find(
+        (candidate) => candidate.id === partId,
+      )
+      if (part === undefined) {
+        return
+      }
+
+      const partObject = documentScene.getPartObject(partId)
+      if (partObject === undefined) {
+        return
+      }
+      partObject.object.updateMatrixWorld(true)
+      const worldMatrix = partObject.object.matrixWorld
+      const toWorld = (position: Vec3): THREE.Vector3 =>
+        new THREE.Vector3(position.x, position.y, position.z).applyMatrix4(
+          worldMatrix,
+        )
+
+      const cornerKeys = new Set<string>()
+      const positions = new Map(
+        part.mesh.vertices.map((vertex) => [
+          vertex.id,
+          vertex.position,
+        ] as const),
+      )
+      const selectedCorners = new Set(selectedCornerIdsRef.current)
+
+      for (const vertex of part.mesh.vertices) {
+        cornerKeys.add(vertex.id)
+        const element = ensureCornerElement(vertex.id)
+        const screen = projectWorld(toWorld(vertex.position))
+        element.style.display = screen.visible ? 'block' : 'none'
+        element.style.left = `${screen.x}px`
+        element.style.top = `${screen.y}px`
+        element.dataset.position = `${vertex.position.x},${vertex.position.y},${vertex.position.z}`
+        element.dataset.selected = selectedCorners.has(vertex.id)
+          ? 'true'
+          : 'false'
+      }
+      clearElementMap(cornerElements, cornerKeys)
+
+      const faceKeys = new Set<string>()
+      for (const face of part.mesh.faces) {
+        faceKeys.add(face.id)
+        const corners = partCorners(part, face.vertexIds)
+        if (corners === null) {
+          continue
+        }
+        const centroid = pointCentroid(corners.local)
+        const screen = projectWorld(toWorld(centroid))
+        const element = ensureFaceElement(face.id)
+        element.style.display = screen.visible ? 'block' : 'none'
+        element.style.left = `${screen.x}px`
+        element.style.top = `${screen.y}px`
+        element.dataset.cornerCount = String(face.vertexIds.length)
+        element.dataset.vertexIds = face.vertexIds.join(',')
+        element.dataset.textureId = face.textureId ?? ''
+        element.dataset.slot = face.slot === null ? '' : String(face.slot)
+        element.dataset.selected =
+          selectedFaceIdRef.current === face.id ? 'true' : 'false'
+      }
+      clearElementMap(faceElements, faceKeys)
+
+      const handleKeys = new Set<string>()
+
+      const cornerLocal: Vec3[] = []
+      for (const vertexId of selectedCornerIdsRef.current) {
+        const position = positions.get(vertexId)
+        if (position !== undefined) {
+          cornerLocal.push(position)
+        }
+      }
+
+      if (cornerLocal.length > 0) {
+        const centroid = pointCentroid(cornerLocal)
+        const centroidScreen = projectWorld(toWorld(centroid))
+
+        for (const axis of ['x', 'y', 'z'] as const) {
+          const offset: Vec3 =
+            axis === 'x'
+              ? { x: 1, y: 0, z: 0 }
+              : axis === 'y'
+                ? { x: 0, y: 1, z: 0 }
+                : { x: 0, y: 0, z: 1 }
+          const axisScreen = projectWorld(
+            toWorld({
+              x: centroid.x + offset.x,
+              y: centroid.y + offset.y,
+              z: centroid.z + offset.z,
+            }),
+          )
+          const raw = {
+            x: axisScreen.x - centroidScreen.x,
+            y: axisScreen.y - centroidScreen.y,
+          }
+          const pixelsPerUnit = Math.hypot(raw.x, raw.y)
+          if (pixelsPerUnit < 4) {
+            continue
+          }
+
+          const direction = normalizedScreenDirection(raw)
+          const key = `axis-${axis}`
+          handleKeys.add(key)
+          const element = ensureHandleElement(
+            key,
+            `shape-axis-handle shape-axis-handle--${axis}`,
+            axis.toUpperCase(),
+          )
+          element.style.display = 'block'
+          element.style.left = `${
+            centroidScreen.x + direction.x * AXIS_HANDLE_OFFSET_PX
+          }px`
+          element.style.top = `${
+            centroidScreen.y + direction.y * AXIS_HANDLE_OFFSET_PX
+          }px`
+          element.dataset.axis = axis
+          element.dataset.screenDx = direction.x.toFixed(4)
+          element.dataset.screenDy = direction.y.toFixed(4)
+          element.dataset.pxPerUnit = pixelsPerUnit.toFixed(4)
+          element.shapeDrag = {
+            kind: 'axis',
+            axis,
+            direction,
+            pixelsPerUnit,
+          }
+        }
+      }
+
+      const faceId = selectedFaceIdRef.current
+      if (faceId !== null && cornerLocal.length === 0) {
+        const face = part.mesh.faces.find(
+          (candidate) => candidate.id === faceId,
+        )
+        if (face !== undefined) {
+          const corners = partCorners(part, face.vertexIds)
+          const normal =
+            corners === null ? null : faceNormal(corners.local)
+          if (corners !== null && normal !== null) {
+            const centroid = pointCentroid(corners.local)
+            const centroidScreen = projectWorld(toWorld(centroid))
+            const normalScreen = projectWorld(
+              toWorld({
+                x: centroid.x + normal.x,
+                y: centroid.y + normal.y,
+                z: centroid.z + normal.z,
+              }),
+            )
+            const raw = {
+              x: normalScreen.x - centroidScreen.x,
+              y: normalScreen.y - centroidScreen.y,
+            }
+            const projected = Math.hypot(raw.x, raw.y)
+            const direction =
+              projected < 8
+                ? { x: 0, y: -1 }
+                : normalizedScreenDirection(raw)
+            const pixelsPerUnit =
+              projected < 8 ? FALLBACK_HANDLE_PX_PER_UNIT : projected
+
+            const key = 'pull'
+            handleKeys.add(key)
+            const element = ensureHandleElement(
+              key,
+              'shape-pull-handle',
+              'Pull',
+            )
+            element.style.display = 'block'
+            element.style.left = `${
+              centroidScreen.x + direction.x * PULL_HANDLE_OFFSET_PX
+            }px`
+            element.style.top = `${
+              centroidScreen.y + direction.y * PULL_HANDLE_OFFSET_PX
+            }px`
+            element.dataset.faceId = face.id
+            element.dataset.screenDx = direction.x.toFixed(4)
+            element.dataset.screenDy = direction.y.toFixed(4)
+            element.dataset.pxPerUnit = pixelsPerUnit.toFixed(4)
+            element.shapeDrag = {
+              kind: 'pull',
+              axis: null,
+              direction,
+              pixelsPerUnit,
+            }
+          }
+        }
+      }
+
+      clearElementMap(handleElements, handleKeys)
     }
 
     let drag: DragState | null = null
@@ -444,6 +1102,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       endDrag()
 
       if (finished.moved) {
+        return
+      }
+
+      if (modeRef.current === 'shape') {
+        if (finished.mode === 'select') {
+          const hit = pickShapeFaceAt(finished.startX, finished.startY)
+          if (hit !== null) {
+            onPickShapeRef.current?.(hit.partId, hit.faceId)
+          } else {
+            onPickShapeRef.current?.(null, null)
+          }
+        } else if (finished.mode === 'orbit') {
+          onPickShapeRef.current?.(null, null)
+        }
         return
       }
 
@@ -519,6 +1191,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       requestRender,
       setSelection,
       syncTransform,
+      syncShapeScene,
+      syncShapeOverlay,
     }
 
     return () => {
@@ -542,6 +1216,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.remove(transformProxy)
 
       clearSelection()
+      clearShapeScene()
+      scene.remove(shapeGroup)
+      if (shapeOverlay.parentNode === host) {
+        host.removeChild(shapeOverlay)
+      }
       documentScene.dispose()
       scene.remove(documentScene.root)
 
@@ -568,6 +1247,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.documentScene.sync(props.document)
     runtime.setSelection(props.selectedPartId)
     runtime.syncTransform()
+    runtime.syncShapeScene()
+    runtime.syncShapeOverlay()
     runtime.requestRender()
   }, [
     props.document,
@@ -575,6 +1256,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.transformTool,
     props.snapEnabled,
     props.interactionMode,
+    props.mode,
+    props.selectedFaceId,
+    props.selectedCornerIds,
   ])
 
   useImperativeHandle(
@@ -614,17 +1298,62 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     [],
   )
 
+  const shapeStatus =
+    props.selectedPartId === null
+      ? 'Select a part to reveal its corners and faces'
+      : props.selectedCornerIds.length > 0
+        ? `${props.selectedCornerIds.length} corner${
+            props.selectedCornerIds.length === 1 ? '' : 's'
+          } selected · drag X/Y/Z`
+        : props.selectedFaceId !== null
+          ? 'Face selected · drag the Pull handle'
+          : 'Click a face marker or corner to select'
+
   return (
     <div
       className="viewport-host"
       ref={hostRef}
       data-interaction-mode={props.interactionMode}
+      data-shape-mode={props.mode}
+      data-selected-face-id={props.selectedFaceId ?? ''}
+      data-selected-corner-count={props.selectedCornerIds.length}
     >
       <p className="viewport-hint">
-        {props.interactionMode === 'pan'
-          ? 'Drag to pan · Scroll to zoom'
-          : 'Drag empty space to orbit · Scroll to zoom'}
+        {props.mode === 'shape'
+          ? 'Drag empty space to orbit · Scroll to zoom'
+          : props.interactionMode === 'pan'
+            ? 'Drag to pan · Scroll to zoom'
+            : 'Drag empty space to orbit · Scroll to zoom'}
       </p>
+      {props.mode === 'shape' && (
+        <div className="shape-hud" data-shape-hud>
+          <div className="shape-hud-row">
+            <span className="shape-hud-status" data-shape-status>
+              {shapeStatus}
+            </span>
+            <button
+              type="button"
+              data-cap-scale="0.85"
+              disabled={props.selectedFaceId === null}
+              onClick={() => props.onCapScale?.(0.85)}
+            >
+              Cap −
+            </button>
+            <button
+              type="button"
+              data-cap-scale="1.18"
+              disabled={props.selectedFaceId === null}
+              onClick={() => props.onCapScale?.(1.18)}
+            >
+              Cap +
+            </button>
+          </div>
+          <span className="shape-hud-hint">
+            Click corners to add or remove · Shift-click also works · camera
+            drags stay on empty space
+          </span>
+        </div>
+      )}
     </div>
   )
 })

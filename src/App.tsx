@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
-import type { GroupRecord, PartRecord, Vec3 } from './editor/document'
+import type {
+  GroupRecord,
+  PartRecord,
+  ProjectDocument,
+  Vec3,
+} from './editor/document'
 import { createProject } from './editor/document'
 import {
   duplicatePart,
@@ -13,12 +18,22 @@ import {
   renameNodeEdit,
 } from './editor/partEdits'
 import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
+import {
+  resizeCapEdit,
+  translateVerticesEdit,
+} from './editor/editCorners'
+import {
+  pullFaceWithUvs,
+  type PullFaceWithUvResult,
+} from './editor/pullFaceUv'
 import { EditorSession } from './editor/session'
 import {
   setNodeLocalTransform,
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import Viewport, {
+  type EditorMode,
+  type ShapeAxis,
   type TransformTool,
   type ViewportHandle,
 } from './viewport/Viewport'
@@ -33,7 +48,7 @@ const transformTools: ReadonlyArray<{
   { id: 'resize', label: 'Resize' },
 ]
 
-const pendingTools = ['Shape', 'Paint'] as const
+const pendingTools = ['Paint'] as const
 
 const primitiveOptions: ReadonlyArray<{
   kind: PrimitiveKind
@@ -130,6 +145,9 @@ export default function App() {
     'orbit',
   )
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
+  const [editorMode, setEditorMode] = useState<EditorMode>('object')
+  const [selectedFaceId, setSelectedFaceId] = useState<string | null>(null)
+  const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
@@ -140,6 +158,8 @@ export default function App() {
   const addMenuRef = useRef<HTMLDivElement>(null)
   const renameSettledRef = useRef(false)
   const renameCancelledRef = useRef(false)
+  const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
+  const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
 
   useEffect(
     () =>
@@ -210,6 +230,21 @@ export default function App() {
       : null
   const primaryPart =
     document.parts.find((part) => part.id === primaryPartId) ?? null
+  const selectedFace =
+    primaryPart === null
+      ? null
+      : primaryPart.mesh.faces.find(
+          (face) => face.id === selectedFaceId,
+        ) ?? null
+  const effectiveFaceId = selectedFace?.id ?? null
+  const effectiveCornerIds =
+    primaryPart === null
+      ? []
+      : selectedCornerIds.filter((vertexId) =>
+          primaryPart.mesh.vertices.some(
+            (vertex) => vertex.id === vertexId,
+          ),
+        )
   const selectedParts = document.parts.filter((part) =>
     selectedPartIds.includes(part.id),
   )
@@ -220,7 +255,9 @@ export default function App() {
     selectedParts.length === selectedPartIds.length &&
     selectedParts.every((part) => part.parentGroupId === groupParentId)
   const toolLabel =
-    transformTools.find((tool) => tool.id === transformTool)?.label ?? 'Move'
+    editorMode === 'shape'
+      ? 'Shape'
+      : transformTools.find((tool) => tool.id === transformTool)?.label ?? 'Move'
 
   const applyAction = (action: () => void): void => {
     try {
@@ -263,6 +300,34 @@ export default function App() {
 
   const selectOnly = (partId: string | null): void => {
     setSelectedPartIds(partId === null ? [] : [partId])
+    if (partId !== primaryPartId) {
+      setSelectedFaceId(null)
+      setSelectedCornerIds([])
+    }
+  }
+
+  const handlePickShape = (
+    partId: string | null,
+    faceId: string | null,
+  ): void => {
+    if (partId === null) {
+      setSelectedPartIds([])
+      setSelectedFaceId(null)
+      setSelectedCornerIds([])
+      return
+    }
+
+    setSelectedPartIds([partId])
+    setSelectedFaceId(faceId)
+    setSelectedCornerIds([])
+  }
+
+  const handleToggleCorner = (vertexId: string): void => {
+    setSelectedCornerIds((current) =>
+      current.includes(vertexId)
+        ? current.filter((candidate) => candidate !== vertexId)
+        : [...current, vertexId],
+    )
   }
 
   const toggleSelected = (partId: string): void => {
@@ -314,6 +379,148 @@ export default function App() {
         ? 'Transform committed · Cmd/Ctrl+Z to undo'
         : 'Transform unchanged',
     )
+  }
+
+  const handleShapeDragStart = (): void => {
+    if (session.isEditing) {
+      return
+    }
+    session.begin()
+    shapeDragBaselineRef.current = session.document
+    shapePullResultRef.current = null
+    setStatus('Shape drag in progress')
+  }
+
+  const handleCornerDragPreview = (
+    axis: ShapeAxis,
+    delta: number,
+  ): void => {
+    if (
+      !session.isEditing ||
+      primaryPartId === null ||
+      effectiveCornerIds.length === 0
+    ) {
+      return
+    }
+
+    const vector: Vec3 = {
+      x: axis === 'x' ? delta : 0,
+      y: axis === 'y' ? delta : 0,
+      z: axis === 'z' ? delta : 0,
+    }
+
+    try {
+      session.preview(
+        translateVerticesEdit(primaryPartId, effectiveCornerIds, vector),
+      )
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Corner move failed')
+    }
+  }
+
+  const handlePullPreview = (distance: number): void => {
+    if (
+      !session.isEditing ||
+      primaryPartId === null ||
+      effectiveFaceId === null ||
+      shapeDragBaselineRef.current === null ||
+      distance <= 0
+    ) {
+      return
+    }
+
+    try {
+      const result = pullFaceWithUvs(
+        shapeDragBaselineRef.current,
+        primaryPartId,
+        effectiveFaceId,
+        distance,
+      )
+      shapePullResultRef.current = result
+      session.preview(() => result.document)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Face pull failed')
+    }
+  }
+
+  const handleShapeDragEnd = (): void => {
+    if (!session.isEditing) {
+      return
+    }
+
+    const pullResult = shapePullResultRef.current
+    let recorded = false
+    try {
+      recorded = session.commit()
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Shape drag failed')
+      return
+    } finally {
+      shapeDragBaselineRef.current = null
+      shapePullResultRef.current = null
+    }
+
+    if (pullResult !== null) {
+      setStatus(
+        recorded
+          ? pullResult.uvAllocated
+            ? 'Pulled face · side faces mapped to new paint regions · Cmd/Ctrl+Z to undo'
+            : 'Pulled face · side faces left unpainted (UV allocation unavailable) · Cmd/Ctrl+Z to undo'
+          : 'Face pull unchanged',
+      )
+      return
+    }
+
+    setStatus(
+      recorded
+        ? 'Corners moved · Cmd/Ctrl+Z to undo'
+        : 'Corner move unchanged',
+    )
+  }
+
+  const handleCapScale = (factor: number): void => {
+    applyAction(() => {
+      if (session.isEditing) {
+        return
+      }
+      if (primaryPartId === null || effectiveFaceId === null) {
+        setStatus('Select a face to resize its cap')
+        return
+      }
+
+      const applied = session.apply(
+        resizeCapEdit(primaryPartId, effectiveFaceId, factor),
+      )
+      setStatus(
+        applied
+          ? `Cap resized ×${factor} · Cmd/Ctrl+Z to undo`
+          : 'Cap unchanged',
+      )
+    })
+  }
+
+  const toggleShapeMode = (): void => {
+    if (editorMode === 'shape') {
+      setEditorMode('object')
+      setSelectedFaceId(null)
+      setSelectedCornerIds([])
+      setStatus('Object mode')
+      return
+    }
+
+    setEditorMode('shape')
+    setStatus(
+      primaryPart === null
+        ? 'Shape mode · select a part to reveal corners and faces'
+        : 'Shape mode · click a face marker or corner',
+    )
+  }
+
+  const chooseTransformTool = (tool: TransformTool): void => {
+    setTransformTool(tool)
+    setEditorMode('object')
+    setSelectedFaceId(null)
+    setSelectedCornerIds([])
   }
 
   const handleUndo = (): void => {
@@ -523,6 +730,12 @@ export default function App() {
               data-position={formatVec(part.position)}
               data-rotation={`${part.rotation.x},${part.rotation.y},${part.rotation.z},${part.rotation.w}`}
               data-scale={formatVec(part.scale)}
+              data-vertex-count={part.mesh.vertices.length}
+              data-face-count={part.mesh.faces.length}
+              data-mapped-face-count={
+                part.mesh.faces.filter((face) => face.textureId !== null)
+                  .length
+              }
               aria-pressed={selected}
               onClick={(event) => handleSelectRow(event, part.id)}
             >
@@ -538,7 +751,12 @@ export default function App() {
   }
 
   return (
-    <div className="app" data-app-id={APP_ID}>
+    <div
+      className="app"
+      data-app-id={APP_ID}
+      data-texture-count={document.textures.length}
+      data-part-count={document.parts.length}
+    >
       <header className="toolbar" aria-label="Toolbar">
         <span className="brand">{APP_NAME}</span>
 
@@ -547,8 +765,10 @@ export default function App() {
             <button
               key={tool.id}
               type="button"
-              aria-pressed={transformTool === tool.id}
-              onClick={() => setTransformTool(tool.id)}
+              aria-pressed={
+                editorMode === 'object' && transformTool === tool.id
+              }
+              onClick={() => chooseTransformTool(tool.id)}
             >
               {tool.label}
             </button>
@@ -559,6 +779,14 @@ export default function App() {
             onClick={() => setSnapEnabled((enabled) => !enabled)}
           >
             Snap
+          </button>
+          <button
+            type="button"
+            aria-pressed={editorMode === 'shape'}
+            data-tool="shape"
+            onClick={toggleShapeMode}
+          >
+            Shape
           </button>
           {pendingTools.map((tool) => (
             <button
@@ -630,7 +858,17 @@ export default function App() {
             interactionMode={interactionMode}
             transformTool={transformTool}
             snapEnabled={snapEnabled}
+            mode={editorMode}
+            selectedFaceId={effectiveFaceId}
+            selectedCornerIds={effectiveCornerIds}
             onSelectPart={selectOnly}
+            onPickShape={handlePickShape}
+            onToggleCorner={handleToggleCorner}
+            onShapeDragStart={handleShapeDragStart}
+            onCornerDragPreview={handleCornerDragPreview}
+            onPullPreview={handlePullPreview}
+            onShapeDragEnd={handleShapeDragEnd}
+            onCapScale={handleCapScale}
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
             onTransformEnd={handleTransformEnd}
