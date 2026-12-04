@@ -1,15 +1,39 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
+import type { GroupRecord, PartRecord, Vec3 } from './editor/document'
 import { createProject } from './editor/document'
 import {
-  createPrimitivePart,
-  type PrimitiveKind,
-} from './editor/primitives'
+  duplicatePart,
+  mirrorPart,
+  type MirrorAxis,
+} from './editor/copyPart'
+import {
+  deleteNode,
+  groupSiblingsEdit,
+  renameNodeEdit,
+} from './editor/partEdits'
+import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
 import { EditorSession } from './editor/session'
-import Viewport, { type ViewportHandle } from './viewport/Viewport'
+import {
+  setNodeLocalTransform,
+  type NodeLocalTransform,
+} from './viewport/partTransform'
+import Viewport, {
+  type TransformTool,
+  type ViewportHandle,
+} from './viewport/Viewport'
 import './App.css'
 
-const tools = ['Move', 'Rotate', 'Resize', 'Shape', 'Paint']
+const transformTools: ReadonlyArray<{
+  id: TransformTool
+  label: string
+}> = [
+  { id: 'move', label: 'Move' },
+  { id: 'rotate', label: 'Rotate' },
+  { id: 'resize', label: 'Resize' },
+]
+
+const pendingTools = ['Shape', 'Paint'] as const
 
 const primitiveOptions: ReadonlyArray<{
   kind: PrimitiveKind
@@ -21,15 +45,21 @@ const primitiveOptions: ReadonlyArray<{
   { kind: 'plane', label: 'Plane' },
 ]
 
+const mirrorAxes: ReadonlyArray<MirrorAxis> = ['x', 'y', 'z']
+
 let idSequence = 0
 
-function createPartId(kind: PrimitiveKind): string {
+function createNodeId(prefix: string): string {
   idSequence += 1
   const suffix =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${idSequence}`
-  return `part-${kind}-${suffix}`
+  return `${prefix}-${suffix}`
+}
+
+function createPartId(kind: PrimitiveKind): string {
+  return createNodeId(`part-${kind}`)
 }
 
 function nextPartName(
@@ -50,6 +80,20 @@ function nextPartName(
   return `${label} ${suffix}`
 }
 
+function nextGroupName(groups: ReadonlyArray<{ name: string }>): string {
+  const names = new Set(groups.map((group) => group.name))
+
+  if (!names.has('Group')) {
+    return 'Group'
+  }
+
+  let suffix = 2
+  while (names.has(`Group ${suffix}`)) {
+    suffix += 1
+  }
+  return `Group ${suffix}`
+}
+
 /** Spread new parts over the ground grid so each one stays pickable. */
 function nextPartSlot(partCount: number): { x: number; z: number } {
   return {
@@ -58,20 +102,53 @@ function nextPartSlot(partCount: number): { x: number; z: number } {
   }
 }
 
+function formatVec(value: Vec3): string {
+  const round = (component: number): number =>
+    Math.round(component * 1000) / 1000
+  return `${round(value.x)},${round(value.y)},${round(value.z)}`
+}
+
+function isTextTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+
+  return (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.isContentEditable
+  )
+}
+
 export default function App() {
   const [session] = useState(
     () => new EditorSession(createProject({ name: 'Untitled project' })),
   )
   const [document, setDocument] = useState(() => session.document)
-  const [selectedPartId, setSelectedPartId] = useState<string | null>(null)
+  const [selectedPartIds, setSelectedPartIds] = useState<string[]>([])
   const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
     'orbit',
   )
+  const [transformTool, setTransformTool] = useState<TransformTool>('move')
+  const [snapEnabled, setSnapEnabled] = useState(true)
+  const [canUndo, setCanUndo] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [status, setStatus] = useState<string | null>(null)
   const viewportRef = useRef<ViewportHandle>(null)
   const addMenuRef = useRef<HTMLDivElement>(null)
+  const renameSettledRef = useRef(false)
+  const renameCancelledRef = useRef(false)
 
-  useEffect(() => session.subscribe(setDocument), [session])
+  useEffect(
+    () =>
+      session.subscribe((next) => {
+        setDocument(next)
+        setCanUndo(session.canUndo)
+      }),
+    [session],
+  )
 
   useEffect(() => {
     if (!addOpen) {
@@ -102,32 +179,362 @@ export default function App() {
     }
   }, [addOpen])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.defaultPrevented ||
+        isTextTarget(event.target) ||
+        event.key.toLowerCase() !== 'z'
+      ) {
+        return
+      }
+
+      event.preventDefault()
+      if (session.undo()) {
+        setStatus('Undo')
+      } else {
+        setStatus('Nothing to undo')
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [session])
+
+  const primaryPartId =
+    selectedPartIds.length > 0
+      ? selectedPartIds[selectedPartIds.length - 1]
+      : null
+  const primaryPart =
+    document.parts.find((part) => part.id === primaryPartId) ?? null
+  const selectedParts = document.parts.filter((part) =>
+    selectedPartIds.includes(part.id),
+  )
+  const groupParentId =
+    selectedParts.length > 0 ? selectedParts[0].parentGroupId : null
+  const canGroup =
+    selectedParts.length >= 2 &&
+    selectedParts.length === selectedPartIds.length &&
+    selectedParts.every((part) => part.parentGroupId === groupParentId)
+  const toolLabel =
+    transformTools.find((tool) => tool.id === transformTool)?.label ?? 'Move'
+
+  const applyAction = (action: () => void): void => {
+    try {
+      action()
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Action failed')
+    }
+  }
+
   const handleAdd = (kind: PrimitiveKind): void => {
-    const partId = createPartId(kind)
-    const basePart = createPrimitivePart({
-      id: partId,
-      name: nextPartName(document.parts, kind),
-      kind,
+    applyAction(() => {
+      const partId = createPartId(kind)
+      const basePart = createPrimitivePart({
+        id: partId,
+        name: nextPartName(document.parts, kind),
+        kind,
+      })
+      const slot = nextPartSlot(document.parts.length)
+      const part = {
+        ...basePart,
+        position: {
+          x: basePart.position.x + slot.x,
+          y: basePart.position.y,
+          z: basePart.position.z + slot.z,
+        },
+      }
+
+      const applied = session.apply((current) => ({
+        ...current,
+        parts: [...current.parts, part],
+      }))
+
+      setAddOpen(false)
+      if (applied) {
+        setSelectedPartIds([partId])
+        setStatus(`Added ${part.name}`)
+      }
     })
-    const slot = nextPartSlot(document.parts.length)
-    const part = {
-      ...basePart,
-      position: {
-        x: basePart.position.x + slot.x,
-        y: basePart.position.y,
-        z: basePart.position.z + slot.z,
-      },
+  }
+
+  const selectOnly = (partId: string | null): void => {
+    setSelectedPartIds(partId === null ? [] : [partId])
+  }
+
+  const toggleSelected = (partId: string): void => {
+    setSelectedPartIds((current) =>
+      current.includes(partId)
+        ? current.filter((candidate) => candidate !== partId)
+        : [...current, partId],
+    )
+  }
+
+  const handleSelectRow = (
+    event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean },
+    partId: string,
+  ): void => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) {
+      toggleSelected(partId)
+    } else {
+      selectOnly(partId)
+    }
+  }
+
+  const handleTransformStart = (): void => {
+    if (session.isEditing) {
+      return
+    }
+    session.begin()
+    setStatus('Transform in progress')
+  }
+
+  const handleTransformPreview = (
+    partId: string,
+    transform: NodeLocalTransform,
+  ): void => {
+    if (!session.isEditing) {
+      return
+    }
+    session.preview((current) =>
+      setNodeLocalTransform(current, partId, transform),
+    )
+  }
+
+  const handleTransformEnd = (): void => {
+    if (!session.isEditing) {
+      return
+    }
+    const recorded = session.commit()
+    setStatus(
+      recorded
+        ? 'Transform committed · Cmd/Ctrl+Z to undo'
+        : 'Transform unchanged',
+    )
+  }
+
+  const handleUndo = (): void => {
+    if (session.undo()) {
+      setStatus('Undo')
+    } else {
+      setStatus('Nothing to undo')
+    }
+  }
+
+  const startRename = (part: PartRecord): void => {
+    renameSettledRef.current = false
+    renameCancelledRef.current = false
+    setRenamingId(part.id)
+    setRenameValue(part.name)
+  }
+
+  const cancelRename = (): void => {
+    renameSettledRef.current = true
+    renameCancelledRef.current = true
+    setRenamingId(null)
+    setRenameValue('')
+  }
+
+  const commitRename = (): void => {
+    if (renameSettledRef.current) {
+      return
+    }
+    renameSettledRef.current = true
+
+    const nodeId = renamingId
+    if (nodeId === null) {
+      setRenameValue('')
+      return
     }
 
-    const applied = session.apply((current) => ({
-      ...current,
-      parts: [...current.parts, part],
-    }))
+    const name = renameValue.trim()
+    setRenamingId(null)
+    setRenameValue('')
 
-    setAddOpen(false)
-    if (applied) {
-      setSelectedPartId(partId)
+    if (name.length === 0) {
+      setStatus('Part name cannot be empty')
+      return
     }
+
+    applyAction(() => {
+      const applied = session.apply(renameNodeEdit(nodeId, name))
+      setStatus(applied ? `Renamed part to ${name}` : 'Part name unchanged')
+    })
+  }
+
+  const handleGroup = (): void => {
+    applyAction(() => {
+      if (!canGroup) {
+        setStatus('Select two or more sibling parts to group')
+        return
+      }
+
+      const name = nextGroupName(document.groups)
+      const applied = session.apply(
+        groupSiblingsEdit(selectedPartIds, {
+          id: createNodeId('group'),
+          name,
+        }),
+      )
+      setStatus(applied ? `Grouped parts as ${name}` : 'Group unchanged')
+    })
+  }
+
+  const handleDuplicate = (): void => {
+    applyAction(() => {
+      if (primaryPartId === null) {
+        return
+      }
+
+      let newPartId: string | null = null
+      const applied = session.apply((current) => {
+        const result = duplicatePart(current, primaryPartId)
+        newPartId = result.partId
+        return result.document
+      })
+
+      if (applied && newPartId !== null) {
+        setSelectedPartIds([newPartId])
+        setStatus('Duplicated part')
+      }
+    })
+  }
+
+  const handleMirror = (axis: MirrorAxis): void => {
+    applyAction(() => {
+      if (primaryPartId === null) {
+        return
+      }
+
+      let newPartId: string | null = null
+      const applied = session.apply((current) => {
+        const result = mirrorPart(current, primaryPartId, axis)
+        newPartId = result.partId
+        return result.document
+      })
+
+      if (applied && newPartId !== null) {
+        setSelectedPartIds([newPartId])
+        setStatus(`Mirrored part across ${axis.toUpperCase()}`)
+      }
+    })
+  }
+
+  const handleDelete = (): void => {
+    applyAction(() => {
+      const partIds = selectedPartIds.filter((partId) =>
+        document.parts.some((part) => part.id === partId),
+      )
+      if (partIds.length === 0) {
+        return
+      }
+
+      const applied = session.apply((current) =>
+        partIds.reduce(
+          (next, partId) => deleteNode(next, partId),
+          current,
+        ),
+      )
+
+      if (applied) {
+        setSelectedPartIds([])
+        setStatus(
+          partIds.length === 1 ? 'Deleted part' : `Deleted ${partIds.length} parts`,
+        )
+      }
+    })
+  }
+
+  const groupsByParent = new Map<string | null, GroupRecord[]>()
+  for (const group of document.groups) {
+    const bucket = groupsByParent.get(group.parentGroupId) ?? []
+    bucket.push(group)
+    groupsByParent.set(group.parentGroupId, bucket)
+  }
+
+  const partsByParent = new Map<string | null, PartRecord[]>()
+  for (const part of document.parts) {
+    const bucket = partsByParent.get(part.parentGroupId) ?? []
+    bucket.push(part)
+    partsByParent.set(part.parentGroupId, bucket)
+  }
+
+  const renderLevel = (parentId: string | null, depth: number): ReactNode[] => {
+    const nodes: ReactNode[] = []
+
+    for (const group of groupsByParent.get(parentId) ?? []) {
+      nodes.push(
+        <li key={group.id} className="group-row" data-group-id={group.id}>
+          <span
+            className="group-row-label"
+            style={{ paddingLeft: 8 + depth * 12 }}
+          >
+            <span className="group-icon" aria-hidden="true">
+              ▾
+            </span>
+            <span className="group-name">{group.name}</span>
+          </span>
+        </li>,
+      )
+      nodes.push(...renderLevel(group.id, depth + 1))
+    }
+
+    for (const part of partsByParent.get(parentId) ?? []) {
+      const selected = selectedPartIds.includes(part.id)
+      const indent = 8 + depth * 12
+
+      nodes.push(
+        <li key={part.id}>
+          {renamingId === part.id ? (
+            <div className="part-row part-row--editing" style={{ paddingLeft: indent }}>
+              <span className="part-swatch" aria-hidden="true" />
+              <input
+                className="part-name-input"
+                aria-label="Part name"
+                value={renameValue}
+                autoFocus
+                onChange={(event) => setRenameValue(event.target.value)}
+                onBlur={() => {
+                  if (!renameCancelledRef.current) {
+                    commitRename()
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitRename()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    cancelRename()
+                  }
+                }}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="part-row"
+              style={{ paddingLeft: indent }}
+              data-part-id={part.id}
+              data-parent-group={part.parentGroupId ?? ''}
+              data-position={formatVec(part.position)}
+              data-rotation={`${part.rotation.x},${part.rotation.y},${part.rotation.z},${part.rotation.w}`}
+              data-scale={formatVec(part.scale)}
+              aria-pressed={selected}
+              onClick={(event) => handleSelectRow(event, part.id)}
+            >
+              <span className="part-swatch" aria-hidden="true" />
+              <span className="part-name">{part.name}</span>
+            </button>
+          )}
+        </li>,
+      )
+    }
+
+    return nodes
   }
 
   return (
@@ -136,8 +543,30 @@ export default function App() {
         <span className="brand">{APP_NAME}</span>
 
         <div className="toolbar-group" aria-label="Transform tools">
-          {tools.map((tool) => (
-            <button key={tool} type="button">
+          {transformTools.map((tool) => (
+            <button
+              key={tool.id}
+              type="button"
+              aria-pressed={transformTool === tool.id}
+              onClick={() => setTransformTool(tool.id)}
+            >
+              {tool.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-pressed={snapEnabled}
+            onClick={() => setSnapEnabled((enabled) => !enabled)}
+          >
+            Snap
+          </button>
+          {pendingTools.map((tool) => (
+            <button
+              key={tool}
+              type="button"
+              disabled
+              title="Available in a later modeling step"
+            >
               {tool}
             </button>
           ))}
@@ -147,6 +576,14 @@ export default function App() {
           className="toolbar-group toolbar-group--right"
           aria-label="Camera views"
         >
+          <button
+            type="button"
+            aria-keyshortcuts="Meta+Z Control+Z"
+            onClick={handleUndo}
+            disabled={!canUndo && !session.isEditing}
+          >
+            Undo
+          </button>
           <button
             type="button"
             onClick={() => viewportRef.current?.setNamedView('front')}
@@ -177,7 +614,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => viewportRef.current?.frameSelection()}
-            disabled={selectedPartId === null}
+            disabled={primaryPartId === null}
           >
             Frame Selection
           </button>
@@ -189,9 +626,14 @@ export default function App() {
           <Viewport
             ref={viewportRef}
             document={document}
-            selectedPartId={selectedPartId}
+            selectedPartId={primaryPartId}
             interactionMode={interactionMode}
-            onSelectPart={setSelectedPartId}
+            transformTool={transformTool}
+            snapEnabled={snapEnabled}
+            onSelectPart={selectOnly}
+            onTransformStart={handleTransformStart}
+            onTransformPreview={handleTransformPreview}
+            onTransformEnd={handleTransformEnd}
           />
         </section>
 
@@ -231,24 +673,76 @@ export default function App() {
                 No parts yet. Use Add to create one.
               </li>
             )}
-            {document.parts.map((part) => (
-              <li key={part.id}>
-                <button
-                  type="button"
-                  className="part-row"
-                  aria-pressed={part.id === selectedPartId}
-                  onClick={() => setSelectedPartId(part.id)}
-                >
-                  <span className="part-swatch" aria-hidden="true" />
-                  <span className="part-name">{part.name}</span>
-                </button>
-              </li>
-            ))}
+            {renderLevel(null, 0)}
           </ul>
 
           <div className="panel-section">
-            <h3>Snap</h3>
-            <p>Grid snap on</p>
+            <div className="panel-section-heading">
+              <h3>Tools</h3>
+              <span className="tool-readout">
+                {toolLabel} · Snap {snapEnabled ? 'on' : 'off'}
+              </span>
+            </div>
+            <div className="parts-actions" role="group" aria-label="Part actions">
+              <button
+                type="button"
+                disabled={primaryPart === null}
+                onClick={() => {
+                  if (primaryPart !== null) {
+                    startRename(primaryPart)
+                  }
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                disabled={!canGroup}
+                onClick={handleGroup}
+              >
+                Group
+              </button>
+              <button
+                type="button"
+                disabled={primaryPart === null}
+                onClick={handleDuplicate}
+              >
+                Duplicate
+              </button>
+              <button
+                type="button"
+                disabled={selectedPartIds.length === 0}
+                onClick={handleDelete}
+              >
+                Delete
+              </button>
+            </div>
+            <div className="mirror-actions" role="group" aria-label="Mirror axis">
+              <span className="mirror-label">Mirror</span>
+              {mirrorAxes.map((axis) => (
+                <button
+                  key={axis}
+                  type="button"
+                  disabled={primaryPart === null}
+                  onClick={() => handleMirror(axis)}
+                >
+                  {axis.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <p className="panel-hint">
+              Cmd/Ctrl-click rows to add to the selection.
+            </p>
+            <p className="panel-hint" data-selection-count={selectedPartIds.length}>
+              {selectedPartIds.length === 0
+                ? 'No part selected'
+                : `${selectedPartIds.length} selected`}
+            </p>
+            {status !== null && (
+              <p className="panel-status" role="status" aria-live="polite">
+                {status}
+              </p>
+            )}
           </div>
         </aside>
       </main>

@@ -15,13 +15,21 @@ import {
   useRef,
 } from 'react'
 import * as THREE from 'three'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { ProjectDocument } from '../editor/document'
 import {
   ViewportCamera,
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
+import {
+  worldMatrixToLocalTransform,
+  type NodeLocalTransform,
+} from './partTransform'
 import { DocumentScene } from './sceneObjects'
+
+/** Visible transform tools backed by a Three.js handle. */
+export type TransformTool = 'move' | 'rotate' | 'resize'
 
 export interface ViewportHandle {
   /** Look along the requested document axis with the orthographic camera. */
@@ -34,7 +42,18 @@ export interface ViewportProps {
   document: ProjectDocument
   selectedPartId: string | null
   interactionMode: CameraInteractionMode
+  transformTool: TransformTool | null
+  snapEnabled: boolean
   onSelectPart: (partId: string | null) => void
+  /** Begin one undoable transform gesture. */
+  onTransformStart?: () => void
+  /** Intermediate local transform while a handle is being dragged. */
+  onTransformPreview?: (
+    partId: string,
+    transform: NodeLocalTransform,
+  ) => void
+  /** Finish the gesture so the session can record one history step. */
+  onTransformEnd?: () => void
 }
 
 interface DragState {
@@ -55,9 +74,14 @@ interface ViewportRuntime {
   documentScene: DocumentScene
   requestRender: () => void
   setSelection: (partId: string | null) => void
+  syncTransform: () => void
 }
 
 const DRAG_THRESHOLD_PX = 4
+
+const TRANSLATION_SNAP = 0.25
+const ROTATION_SNAP = Math.PI / 12
+const SCALE_SNAP = 0.1
 
 const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   props,
@@ -68,6 +92,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onSelectRef = useRef(props.onSelectPart)
   const selectedPartIdRef = useRef(props.selectedPartId)
   const interactionModeRef = useRef(props.interactionMode)
+  const documentRef = useRef(props.document)
+  const transformToolRef = useRef(props.transformTool)
+  const snapEnabledRef = useRef(props.snapEnabled)
+  const onTransformStartRef = useRef(props.onTransformStart)
+  const onTransformPreviewRef = useRef(props.onTransformPreview)
+  const onTransformEndRef = useRef(props.onTransformEnd)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -80,6 +110,30 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     interactionModeRef.current = props.interactionMode
   }, [props.interactionMode])
+
+  useEffect(() => {
+    documentRef.current = props.document
+  }, [props.document])
+
+  useEffect(() => {
+    transformToolRef.current = props.transformTool
+  }, [props.transformTool])
+
+  useEffect(() => {
+    snapEnabledRef.current = props.snapEnabled
+  }, [props.snapEnabled])
+
+  useEffect(() => {
+    onTransformStartRef.current = props.onTransformStart
+  }, [props.onTransformStart])
+
+  useEffect(() => {
+    onTransformPreviewRef.current = props.onTransformPreview
+  }, [props.onTransformPreview])
+
+  useEffect(() => {
+    onTransformEndRef.current = props.onTransformEnd
+  }, [props.onTransformEnd])
 
   useEffect(() => {
     const host = hostRef.current
@@ -158,6 +212,123 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       selection = helper
       scene.add(helper)
     }
+
+    const transformProxy = new THREE.Object3D()
+    transformProxy.name = 'TransformProxy'
+    scene.add(transformProxy)
+
+    const transformControls = new TransformControls(
+      cameraRig.camera,
+      renderer.domElement,
+    )
+    transformControls.setSize(0.85)
+    const transformHelper = transformControls.getHelper()
+    scene.add(transformHelper)
+    transformControls.detach()
+
+    let attachedPartId: string | null = null
+
+    const syncTransform = (): void => {
+      const partId = selectedPartIdRef.current
+      const tool = transformToolRef.current
+      const useHandles =
+        partId !== null &&
+        tool !== null &&
+        interactionModeRef.current === 'orbit'
+
+      if (!useHandles) {
+        transformControls.detach()
+        attachedPartId = null
+        requestRender()
+        return
+      }
+
+      const partObject = documentScene.getPartObject(partId)
+      const part = documentRef.current.parts.find(
+        (candidate) => candidate.id === partId,
+      )
+
+      if (partObject === undefined || part === undefined) {
+        transformControls.detach()
+        attachedPartId = null
+        requestRender()
+        return
+      }
+
+      if (!transformControls.dragging) {
+        const position = new THREE.Vector3()
+        const rotation = new THREE.Quaternion()
+        const scale = new THREE.Vector3()
+        partObject.object.updateMatrixWorld(true)
+        partObject.object.matrixWorld
+          .clone()
+          .multiply(
+            new THREE.Matrix4().makeTranslation(
+              part.pivot.x,
+              part.pivot.y,
+              part.pivot.z,
+            ),
+          )
+          .decompose(position, rotation, scale)
+        transformProxy.position.copy(position)
+        transformProxy.quaternion.copy(rotation)
+        transformProxy.scale.copy(scale)
+        transformProxy.updateMatrixWorld(true)
+      }
+
+      attachedPartId = partId
+      transformControls.setMode(
+        tool === 'move' ? 'translate' : tool === 'rotate' ? 'rotate' : 'scale',
+      )
+      transformControls.setSpace(tool === 'rotate' ? 'local' : 'world')
+      const snap = snapEnabledRef.current
+      transformControls.setTranslationSnap(
+        snap ? TRANSLATION_SNAP : null,
+      )
+      transformControls.setRotationSnap(snap ? ROTATION_SNAP : null)
+      transformControls.setScaleSnap(snap ? SCALE_SNAP : null)
+      transformControls.attach(transformProxy)
+      requestRender()
+    }
+
+    const onTransformObjectChange = (): void => {
+      if (!transformControls.dragging || attachedPartId === null) {
+        return
+      }
+
+      const part = documentRef.current.parts.find(
+        (candidate) => candidate.id === attachedPartId,
+      )
+      if (part === undefined) {
+        return
+      }
+
+      transformProxy.updateMatrixWorld(true)
+      const transform = worldMatrixToLocalTransform(
+        part,
+        documentRef.current,
+        transformProxy.matrixWorld,
+      )
+      onTransformPreviewRef.current?.(part.id, transform)
+      requestRender()
+    }
+
+    const onTransformDraggingChanged = (event: {
+      value: unknown
+    }): void => {
+      if (Boolean(event.value)) {
+        onTransformStartRef.current?.()
+      } else {
+        onTransformEndRef.current?.()
+      }
+      requestRender()
+    }
+
+    transformControls.addEventListener('objectChange', onTransformObjectChange)
+    transformControls.addEventListener(
+      'dragging-changed',
+      onTransformDraggingChanged,
+    )
 
     const resize = (): void => {
       const width = host.clientWidth
@@ -293,7 +464,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (
         drag !== null ||
         event.button !== 0 ||
-        event.isPrimary === false
+        event.isPrimary === false ||
+        transformControls.dragging
       ) {
         return
       }
@@ -346,6 +518,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       documentScene,
       requestRender,
       setSelection,
+      syncTransform,
     }
 
     return () => {
@@ -355,6 +528,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       renderer.domElement.removeEventListener('wheel', onWheel)
+
+      transformControls.removeEventListener(
+        'objectChange',
+        onTransformObjectChange,
+      )
+      transformControls.removeEventListener(
+        'dragging-changed',
+        onTransformDraggingChanged,
+      )
+      transformControls.dispose()
+      scene.remove(transformHelper)
+      scene.remove(transformProxy)
 
       clearSelection()
       documentScene.dispose()
@@ -382,8 +567,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     runtime.documentScene.sync(props.document)
     runtime.setSelection(props.selectedPartId)
+    runtime.syncTransform()
     runtime.requestRender()
-  }, [props.document, props.selectedPartId])
+  }, [
+    props.document,
+    props.selectedPartId,
+    props.transformTool,
+    props.snapEnabled,
+    props.interactionMode,
+  ])
 
   useImperativeHandle(
     ref,
