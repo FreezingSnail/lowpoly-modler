@@ -1,0 +1,335 @@
+import { encode as encodePng } from 'fast-png'
+import { strToU8, unzipSync, zipSync } from 'fflate'
+import { describe, expect, it } from 'vitest'
+import {
+  createGroup,
+  createPart,
+  createProject,
+  type ProjectDocument,
+} from '../editor/document'
+import {
+  PROJECT_MANIFEST_ENTRY,
+  ProjectArchiveError,
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from './projectArchive'
+import {
+  serializeProjectManifest,
+  type ProjectManifest,
+} from './projectManifest'
+
+const TEXTURE_WIDTH = 256
+const TEXTURE_HEIGHT = 265
+const TEXTURE_ID = 'texture-storefront'
+
+/**
+ * Non-uniform pixels with asymmetric marks and several alpha values. Explicit
+ * marks sit off-centre so a flipped, transposed, or colour-swizzled image
+ * cannot pass the round-trip assertions.
+ */
+function fixturePixels(): Uint8Array {
+  const pixels = new Uint8Array(TEXTURE_WIDTH * TEXTURE_HEIGHT * 4)
+
+  for (let y = 0; y < TEXTURE_HEIGHT; y += 1) {
+    for (let x = 0; x < TEXTURE_WIDTH; x += 1) {
+      const offset = (y * TEXTURE_WIDTH + x) * 4
+      pixels[offset] = (x * 7 + y * 3) & 0xff
+      pixels[offset + 1] = (x * x + y * 11) & 0xff
+      pixels[offset + 2] = (x * 13 + y * y) & 0xff
+      pixels[offset + 3] =
+        x < 32 ? 0 : (x + y) % 3 === 0 ? 64 : (x * 5 + y) % 4 === 0 ? 128 : 255
+    }
+  }
+
+  const mark = (x: number, y: number, rgba: readonly number[]) => {
+    const offset = (y * TEXTURE_WIDTH + x) * 4
+    pixels.set(rgba, offset)
+  }
+  mark(3, 4, [12, 34, 56, 78])
+  mark(250, 7, [200, 10, 90, 0])
+  mark(17, 260, [1, 2, 3, 4])
+  mark(255, 264, [255, 0, 128, 200])
+
+  return pixels
+}
+
+function createFixtureDocument(): ProjectDocument {
+  const cutout = createGroup({ id: 'group-cutout', name: 'Cutout' })
+  cutout.position = { x: -4.5, y: 0.25, z: 12 }
+  cutout.rotation = { x: 0, y: 0.38268343, z: 0, w: 0.92387953 }
+  cutout.scale = { x: 1.5, y: 2, z: 1 }
+  cutout.pivot = { x: 0.125, y: -0.5, z: 3.75 }
+
+  const awning = createGroup({
+    id: 'group-awning',
+    name: 'Awning',
+    parentGroupId: cutout.id,
+  })
+  awning.pivot = { x: 2, y: 0.75, z: -1 }
+
+  const sign = createPart({
+    id: 'part-sign',
+    name: 'Sign',
+    parentGroupId: awning.id,
+    mesh: {
+      vertices: [
+        { id: 'vertex-sign-0', position: { x: 0, y: 0, z: 0 } },
+        { id: 'vertex-sign-1', position: { x: 8, y: 0, z: 0 } },
+        { id: 'vertex-sign-2', position: { x: 8, y: 4, z: 0 } },
+        { id: 'vertex-sign-3', position: { x: 0, y: 4, z: 0 } },
+      ],
+      faces: [
+        {
+          id: 'face-sign-front',
+          vertexIds: [
+            'vertex-sign-0',
+            'vertex-sign-1',
+            'vertex-sign-2',
+            'vertex-sign-3',
+          ],
+          baseColor: [180, 170, 150, 255],
+          textureId: TEXTURE_ID,
+          slot: 3,
+          uvs: [
+            { u: 0.125, v: 0.25 },
+            { u: 0.75, v: 0.125 },
+            { u: 0.875, v: 0.9 },
+            { u: 0.25, v: 0.625 },
+          ],
+        },
+        {
+          id: 'face-sign-back',
+          vertexIds: ['vertex-sign-3', 'vertex-sign-2', 'vertex-sign-1'],
+          baseColor: [40, 60, 90, 255],
+          textureId: null,
+          slot: null,
+          uvs: null,
+        },
+      ],
+    },
+  })
+  sign.position = { x: 0.5, y: 1, z: -0.25 }
+  sign.rotation = { x: 0.13052619, y: 0, z: 0, w: 0.99144486 }
+  sign.scale = { x: 2, y: 1, z: 1 }
+  sign.pivot = { x: 4, y: 2, z: 0 }
+
+  return createProject({
+    id: 'project-storefront',
+    name: 'Storefront archive fixture',
+    groups: [cutout, awning],
+    parts: [sign],
+    textures: [
+      {
+        id: TEXTURE_ID,
+        ownerPartId: sign.id,
+        width: TEXTURE_WIDTH,
+        height: TEXTURE_HEIGHT,
+        pixels: fixturePixels(),
+      },
+    ],
+  })
+}
+
+type ArchiveMutator = (
+  entries: Record<string, Uint8Array>,
+  manifest: ProjectManifest,
+) => void
+
+/** Build an archive payload with optional damage for rejection tests. */
+function createArchive(
+  document: ProjectDocument,
+  mutate?: ArchiveMutator,
+): Uint8Array {
+  const manifest = serializeProjectManifest(document)
+  const entries: Record<string, Uint8Array> = {
+    [PROJECT_MANIFEST_ENTRY]: strToU8(JSON.stringify(manifest)),
+  }
+
+  for (const texture of document.textures) {
+    entries[`textures/${texture.id}.png`] = encodePng({
+      width: texture.width,
+      height: texture.height,
+      data: texture.pixels,
+      channels: 4,
+      depth: 8,
+    })
+  }
+
+  mutate?.(entries, manifest)
+  return zipSync(entries)
+}
+
+function expectArchiveError(
+  bytes: Uint8Array,
+  code: ProjectArchiveError['code'],
+): ProjectArchiveError {
+  try {
+    decodeProjectArchive(bytes)
+  } catch (error) {
+    expect(error).toBeInstanceOf(ProjectArchiveError)
+    const archiveError = error as ProjectArchiveError
+    expect(archiveError.code).toBe(code)
+    expect(archiveError.message.length).toBeGreaterThan(0)
+    return archiveError
+  }
+  throw new Error('expected decodeProjectArchive to throw')
+}
+
+describe('encodeProjectArchive', () => {
+  it('writes a manifest and one canonical PNG per texture', () => {
+    const document = createFixtureDocument()
+    const entries = unzipSync(encodeProjectArchive(document))
+
+    expect(Object.keys(entries).sort()).toEqual([
+      PROJECT_MANIFEST_ENTRY,
+      `textures/${TEXTURE_ID}.png`,
+    ])
+
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+    expect(manifest.textures).toEqual([
+      {
+        id: TEXTURE_ID,
+        ownerPartId: 'part-sign',
+        width: TEXTURE_WIDTH,
+        height: TEXTURE_HEIGHT,
+        image: `textures/${TEXTURE_ID}.png`,
+      },
+    ])
+  })
+})
+
+describe('decodeProjectArchive', () => {
+  it('round-trips exact RGBA pixels, stable ids, hierarchy, pivots, and UVs', () => {
+    const document = createFixtureDocument()
+    const decoded = decodeProjectArchive(encodeProjectArchive(document))
+
+    expect(decoded.id).toBe('project-storefront')
+    expect(decoded.name).toBe('Storefront archive fixture')
+    expect(decoded.groups.map((group) => group.id)).toEqual([
+      'group-cutout',
+      'group-awning',
+    ])
+    expect(decoded.groups[1].parentGroupId).toBe('group-cutout')
+    expect(decoded.groups[0].pivot).toEqual({
+      x: 0.125,
+      y: -0.5,
+      z: 3.75,
+    })
+    expect(decoded.parts[0].pivot).toEqual({ x: 4, y: 2, z: 0 })
+
+    const decodedFace = decoded.parts[0].mesh.faces[0]
+    const sourceFace = document.parts[0].mesh.faces[0]
+    expect(decodedFace.id).toBe('face-sign-front')
+    expect(decodedFace.textureId).toBe(TEXTURE_ID)
+    expect(decodedFace.slot).toBe(3)
+    expect(decodedFace.uvs).toEqual(sourceFace.uvs)
+
+    expect(decoded.textures).toHaveLength(1)
+    const decodedTexture = decoded.textures[0]
+    expect(decodedTexture.id).toBe(TEXTURE_ID)
+    expect(decodedTexture.ownerPartId).toBe('part-sign')
+    expect(decodedTexture.width).toBe(TEXTURE_WIDTH)
+    expect(decodedTexture.height).toBe(TEXTURE_HEIGHT)
+    expect(decodedTexture.pixels.length).toBe(
+      TEXTURE_WIDTH * TEXTURE_HEIGHT * 4,
+    )
+
+    // Compare every byte, including partially transparent marks.
+    const source = document.textures[0].pixels
+    expect(decodedTexture.pixels).toEqual(source)
+    expect(decodedTexture.pixels).toEqual(fixturePixels())
+
+    expect(decoded).toEqual(document)
+  })
+
+  it('rejects an empty or damaged ZIP payload', () => {
+    expectArchiveError(new Uint8Array(), 'invalid-archive')
+    expectArchiveError(Uint8Array.of(0x50, 0x4b, 0x03, 0x04), 'invalid-archive')
+
+    const valid = encodeProjectArchive(createFixtureDocument())
+    expectArchiveError(valid.subarray(0, valid.length - 64), 'invalid-archive')
+  })
+
+  it('rejects an archive without a manifest entry', () => {
+    const document = createFixtureDocument()
+    const archive = createArchive(document, (entries) => {
+      delete entries[PROJECT_MANIFEST_ENTRY]
+    })
+
+    expectArchiveError(archive, 'missing-manifest')
+  })
+
+  it('rejects unreadable or unsupported manifests', () => {
+    const document = createFixtureDocument()
+
+    expectArchiveError(
+      createArchive(document, (entries) => {
+        entries[PROJECT_MANIFEST_ENTRY] = strToU8('{"format":')
+      }),
+      'invalid-manifest',
+    )
+
+    const unsupported = createArchive(document, (entries, manifest) => {
+      manifest.formatVersion = 2 as typeof manifest.formatVersion
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
+    })
+    const versionError = expectArchiveError(unsupported, 'invalid-manifest')
+    expect(versionError.message).toContain('unsupported formatVersion 2')
+  })
+
+  it('rejects a missing referenced PNG', () => {
+    const document = createFixtureDocument()
+    const archive = createArchive(document, (entries) => {
+      delete entries[`textures/${TEXTURE_ID}.png`]
+    })
+
+    const error = expectArchiveError(archive, 'missing-texture')
+    expect(error.message).toContain(`textures/${TEXTURE_ID}.png`)
+  })
+
+  it('rejects unexpected extra image entries', () => {
+    const document = createFixtureDocument()
+    const archive = createArchive(document, (entries) => {
+      entries['textures/texture-extra.png'] = encodePng({
+        width: 2,
+        height: 2,
+        data: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+        channels: 4,
+        depth: 8,
+      })
+    })
+
+    const error = expectArchiveError(archive, 'unexpected-entry')
+    expect(error.message).toContain('textures/texture-extra.png')
+  })
+
+  it('rejects unreadable PNG payloads', () => {
+    const document = createFixtureDocument()
+    const archive = createArchive(document, (entries) => {
+      entries[`textures/${TEXTURE_ID}.png`] = strToU8('not a png')
+    })
+
+    const error = expectArchiveError(archive, 'invalid-texture')
+    expect(error.message).toContain(`textures/${TEXTURE_ID}.png`)
+  })
+
+  it('rejects PNGs whose dimensions differ from the manifest', () => {
+    const document = createFixtureDocument()
+    const archive = createArchive(document, (entries) => {
+      entries[`textures/${TEXTURE_ID}.png`] = encodePng({
+        width: 2,
+        height: 2,
+        data: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+        channels: 4,
+        depth: 8,
+      })
+    })
+
+    const error = expectArchiveError(archive, 'dimension-mismatch')
+    expect(error.message).toContain(
+      `Texture "textures/${TEXTURE_ID}.png" is 2x2 but the manifest declares ${TEXTURE_WIDTH}x${TEXTURE_HEIGHT}`,
+    )
+  })
+})
