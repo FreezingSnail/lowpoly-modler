@@ -1,0 +1,276 @@
+/**
+ * Editor session and undo history for the plain project document.
+ *
+ * This module owns committed document snapshots and the short-lived previews
+ * produced by continuous gestures. It deliberately has no React, DOM or
+ * Three.js dependency: the UI observes the document through `subscribe`, and
+ * renderers derive their state from each published snapshot.
+ *
+ * Documents are treated as immutable. An edit receives a snapshot and returns
+ * either that same snapshot or a new one; committed snapshots are never
+ * mutated in place. Texture edits therefore replace the affected texture
+ * record and its `pixels` buffer, leaving earlier snapshots with their exact
+ * original bytes.
+ */
+
+import {
+  assertValidProjectDocument,
+  type ProjectDocument,
+} from './document'
+
+/** Apply an immutable edit to a document snapshot. */
+export type DocumentEdit = (document: ProjectDocument) => ProjectDocument
+
+/** Called with the current snapshot after every published change. */
+export type SessionListener = (document: ProjectDocument) => void
+
+interface ActiveTransaction {
+  /**
+   * Snapshot captured at `begin`. Every preview starts from this baseline so
+   * pointer jitter or repeated previews never accumulate transform drift.
+   */
+  readonly baseline: ProjectDocument
+}
+
+/**
+ * A single open editing session. Committed snapshots form the undo history;
+ * previews replace the current view without adding a history step.
+ */
+export class EditorSession {
+  private current: ProjectDocument
+  private readonly listeners = new Set<SessionListener>()
+  private readonly history: ProjectDocument[] = []
+  private active: ActiveTransaction | null = null
+
+  constructor(document: ProjectDocument) {
+    assertValidProjectDocument(document)
+    this.current = document
+  }
+
+  /** The snapshot the editor should currently render. */
+  get document(): ProjectDocument {
+    return this.current
+  }
+
+  /** Whether at least one committed edit can be undone. */
+  get canUndo(): boolean {
+    return this.history.length > 0
+  }
+
+  /** Whether a continuous gesture is in progress. */
+  get isEditing(): boolean {
+    return this.active !== null
+  }
+
+  /** Observe published snapshots. Returns an unsubscribe function. */
+  subscribe(listener: SessionListener): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /**
+   * Apply a discrete edit and add one undo step when the document changes.
+   * Returns whether a history step was recorded.
+   */
+  apply(edit: DocumentEdit): boolean {
+    if (this.active !== null) {
+      throw new Error('Cannot apply an edit while a transaction is active')
+    }
+
+    const next = this.runEdit(edit, this.current)
+    if (documentsEqual(next, this.current)) {
+      return false
+    }
+
+    this.history.push(this.current)
+    this.current = next
+    this.emit()
+    return true
+  }
+
+  /**
+   * Start a continuous edit such as a drag or brush stroke. The current
+   * snapshot becomes the gesture baseline.
+   */
+  begin(): void {
+    if (this.active !== null) {
+      throw new Error('An edit transaction is already active')
+    }
+
+    this.active = { baseline: this.current }
+  }
+
+  /**
+   * Publish an intermediate result of the active gesture. The edit always
+   * receives the gesture baseline, not the previous preview.
+   */
+  preview(edit: DocumentEdit): void {
+    const active = this.requireActive()
+    const next = this.runEdit(edit, active.baseline)
+
+    if (next !== this.current) {
+      this.current = next
+      this.emit()
+    }
+  }
+
+  /**
+   * Finish the active gesture. A change compared with the baseline records
+   * exactly one undo step; a no-op gesture records none. Returns whether a
+   * step was recorded.
+   */
+  commit(): boolean {
+    const active = this.requireActive()
+    const next = this.current
+    this.active = null
+
+    if (documentsEqual(next, active.baseline)) {
+      if (next !== active.baseline) {
+        this.current = active.baseline
+        this.emit()
+      }
+      return false
+    }
+
+    this.history.push(active.baseline)
+    this.current = next
+    this.emit()
+    return true
+  }
+
+  /**
+   * Abandon the active gesture and restore its exact starting snapshot.
+   * Returns whether the visible document changed as a result.
+   */
+  cancel(): boolean {
+    const active = this.requireActive()
+    this.active = null
+
+    if (this.current === active.baseline) {
+      return false
+    }
+
+    this.current = active.baseline
+    this.emit()
+    return true
+  }
+
+  /**
+   * Undo the last committed edit, or cancel an in-progress gesture. Returns
+   * false when there is nothing to undo.
+   */
+  undo(): boolean {
+    if (this.active !== null) {
+      return this.cancel()
+    }
+
+    const previous = this.history.pop()
+    if (previous === undefined) {
+      return false
+    }
+
+    this.current = previous
+    this.emit()
+    return true
+  }
+
+  /**
+   * Replace the open document with a validated snapshot and start a fresh
+   * history. Used when opening a project; invalid documents leave the current
+   * session untouched.
+   */
+  replaceDocument(document: unknown): void {
+    assertValidProjectDocument(document)
+
+    this.active = null
+    this.history.length = 0
+    this.current = document
+    this.emit()
+  }
+
+  private runEdit(edit: DocumentEdit, baseline: ProjectDocument): ProjectDocument {
+    const next = edit(baseline)
+    assertValidProjectDocument(next)
+    return next
+  }
+
+  private requireActive(): ActiveTransaction {
+    if (this.active === null) {
+      throw new Error('No edit transaction is active')
+    }
+    return this.active
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) {
+      listener(this.current)
+    }
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * Structural equality for the document types used by this milestone. This
+ * lets a gesture that produces a fresh but unchanged snapshot avoid adding a
+ * history step. Texture bytes are compared by value instead of by reference.
+ */
+function documentsEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+
+  if (left instanceof Uint8Array || right instanceof Uint8Array) {
+    if (!(left instanceof Uint8Array) || !(right instanceof Uint8Array)) {
+      return false
+    }
+    if (left.length !== right.length) {
+      return false
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] !== right[index]) {
+        return false
+      }
+    }
+    return true
+  }
+
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right)) {
+      return false
+    }
+    if (left.length !== right.length) {
+      return false
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!documentsEqual(left[index], right[index])) {
+        return false
+      }
+    }
+    return true
+  }
+
+  if (!isRecord(left) || !isRecord(right)) {
+    return false
+  }
+
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) {
+    return false
+  }
+
+  for (const key of leftKeys) {
+    if (
+      !Object.prototype.hasOwnProperty.call(right, key) ||
+      !documentsEqual(left[key], right[key])
+    ) {
+      return false
+    }
+  }
+
+  return true
+}

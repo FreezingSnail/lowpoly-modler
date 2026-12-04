@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest'
+import {
+  ProjectDocumentValidationError,
+  createProject,
+  type ProjectDocument,
+} from './document'
+import { createSampleDocument } from './document.fixtures'
+import { EditorSession } from './session'
+
+function translatePartX(
+  document: ProjectDocument,
+  partId: string,
+  delta: number,
+): ProjectDocument {
+  return {
+    ...document,
+    parts: document.parts.map((part) =>
+      part.id === partId
+        ? {
+            ...part,
+            position: { ...part.position, x: part.position.x + delta },
+          }
+        : part,
+    ),
+  }
+}
+
+/** Copy only the touched texture buffer, as a brush gesture would. */
+function paintPixel(
+  document: ProjectDocument,
+  textureId: string,
+  offset: number,
+  rgba: readonly [number, number, number, number],
+): ProjectDocument {
+  return {
+    ...document,
+    textures: document.textures.map((texture) => {
+      if (texture.id !== textureId) {
+        return texture
+      }
+
+      const pixels = texture.pixels.slice()
+      pixels.set(rgba, offset)
+      return { ...texture, pixels }
+    }),
+  }
+}
+
+describe('EditorSession', () => {
+  it('commits a three-preview drag as one undo step', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 0.1))
+    session.preview((document) => translatePartX(document, 'part-sign', 0.2))
+    session.preview((document) => translatePartX(document, 'part-sign', 0.3))
+
+    // Each preview starts from the gesture baseline instead of accumulating.
+    expect(session.document.parts[1].position.x).toBeCloseTo(0.3)
+    expect(session.commit()).toBe(true)
+    expect(session.canUndo).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.undo()).toBe(false)
+  })
+
+  it('cancels a gesture back to the exact starting document and pixels', () => {
+    const start = createSampleDocument()
+    const originalTexture = start.textures[0]
+    const originalBytes = Uint8Array.from(originalTexture.pixels)
+    const session = new EditorSession(start)
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 2))
+    session.preview((document) =>
+      paintPixel(document, 'texture-sign', 0, [1, 2, 3, 4]),
+    )
+
+    expect(session.document).not.toBe(start)
+    expect(originalTexture.pixels[0]).toBe(255)
+
+    expect(session.cancel()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.textures[0].pixels).toBe(originalTexture.pixels)
+    expect(Array.from(session.document.textures[0].pixels)).toEqual(
+      Array.from(originalBytes),
+    )
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('records no undo step for a no-op gesture', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 0))
+    session.preview((document) => ({ ...document, name: document.name }))
+
+    expect(session.commit()).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(session.undo()).toBe(false)
+  })
+
+  it('undoes a committed texture edit to the prior bytes', () => {
+    const start = createSampleDocument()
+    const originalTexture = start.textures[0]
+    const originalBytes = Uint8Array.from(originalTexture.pixels)
+    const session = new EditorSession(start)
+
+    session.begin()
+    session.preview((document) =>
+      paintPixel(document, 'texture-sign', 0, [1, 2, 3, 4]),
+    )
+    session.preview((document) =>
+      paintPixel(
+        paintPixel(document, 'texture-sign', 0, [1, 2, 3, 4]),
+        'texture-sign',
+        4,
+        [5, 6, 7, 8],
+      ),
+    )
+
+    const previewTexture = session.document.textures[0]
+    expect(previewTexture).not.toBe(originalTexture)
+    expect(previewTexture.pixels).not.toBe(originalTexture.pixels)
+    expect(Array.from(previewTexture.pixels.slice(0, 8))).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8,
+    ])
+    expect(Array.from(originalTexture.pixels)).toEqual(Array.from(originalBytes))
+
+    expect(session.commit()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.textures[0].pixels).toBe(originalTexture.pixels)
+    expect(Array.from(session.document.textures[0].pixels)).toEqual(
+      Array.from(originalBytes),
+    )
+  })
+
+  it('applies a discrete edit as one undo step and ignores a no-op edit', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    expect(
+      session.apply((document) => translatePartX(document, 'part-sign', 1)),
+    ).toBe(true)
+    expect(session.apply((document) => document)).toBe(false)
+    expect(session.apply((document) => ({ ...document }))).toBe(false)
+    expect(session.canUndo).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.undo()).toBe(false)
+  })
+
+  it('starts a fresh history when replacing the open document', () => {
+    const start = createSampleDocument()
+    const replacement = createProject({ id: 'opened', name: 'Opened project' })
+    const session = new EditorSession(start)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    session.replaceDocument(replacement)
+
+    expect(session.document).toBe(replacement)
+    expect(session.canUndo).toBe(false)
+    expect(session.undo()).toBe(false)
+  })
+
+  it('keeps the current document when a replacement is invalid', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const invalid = { ...createSampleDocument(), name: '' }
+
+    expect(() => session.replaceDocument(invalid)).toThrow(
+      ProjectDocumentValidationError,
+    )
+    expect(session.document).toBe(start)
+  })
+
+  it('publishes previews and committed changes to subscribers', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const seen: ProjectDocument[] = []
+    const unsubscribe = session.subscribe((document) => seen.push(document))
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 0.5))
+    session.commit()
+    session.undo()
+
+    expect(seen).toHaveLength(3)
+    expect(seen[0].parts[1].position.x).toBeCloseTo(0.5)
+    expect(seen[2]).toBe(start)
+
+    unsubscribe()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(seen).toHaveLength(3)
+  })
+})
