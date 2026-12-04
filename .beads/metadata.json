@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "lowpoly_modler",
+  "project_id": "6eda4f8c-64cd-4b77-80d8-60be2078885e"
+}

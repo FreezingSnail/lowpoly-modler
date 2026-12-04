@@ -1,0 +1,52 @@
+#!/bin/sh
+# Global commit guard.
+#
+# Rejects any commit whose message, staged filenames, branch name, or staged
+# file contents contain the maintainer's personal name/handle. Portable paths
+# and references must use the global $CODE variable (-> ~/code) instead of
+# absolute home paths such as /Users/<user>/code.
+#
+# Installed via: git config --global core.hooksPath ~/.config/git/hooks
+# Wired as both: pre-commit, commit-msg (same logic; message file is $1).
+# Bypass (discouraged): git commit --no-verify
+set -u
+
+# Case-insensitive "maintainer" / "maintainer" / "maintainer" /
+# "maintainer" / "maintainer".
+pattern='connor[[:space:]_.-]*franc'
+export LC_ALL=C
+
+reject() {
+	printf 'COMMIT REJECTED: %s contains the personal name/handle.\n\n' "$1" >&2
+	printf '  offending: %s\n' "$2" >&2
+	printf '  instead  : use the global $CODE var (~/code), e.g. "$CODE/project/file".\n' >&2
+	printf '  fix      : rewrite the staged content/message, re-stage, commit again.\n' >&2
+	exit 1
+}
+
+hits() { # newline-separated matches -> first 3, space separated
+	printf '%s\n' "$1" | grep -iE -- "$pattern" | head -n 3 | tr '\n' ' '
+}
+
+# 1. Commit message (commit-msg hook passes the message file as $1).
+if [ "$#" -ge 1 ] && [ -f "$1" ] && grep -qiE -- "$pattern" "$1"; then
+	reject 'commit message' "$(hits "$(cat "$1")")"
+fi
+
+# 2. Branch name.
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || :)
+if [ -n "$branch" ] && printf '%s' "$branch" | grep -qiE -- "$pattern"; then
+	reject 'branch name' "$branch"
+fi
+
+# 3. Staged filenames (added/copied/modified/renamed destinations).
+names=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || :)
+if printf '%s' "$names" | grep -qiE -- "$pattern"; then
+	reject 'staged filename' "$(hits "$names")"
+fi
+
+# 4. Staged file contents, straight from index blobs (binary skipped).
+found=$(git grep --cached -I -l -i -E -e "$pattern" 2>/dev/null || :)
+if [ -n "$found" ]; then
+	reject 'staged content' "$(hits "$found")"
+fi
