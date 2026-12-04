@@ -1,0 +1,289 @@
+/**
+ * Three.js scene objects for the plain project document.
+ *
+ * Each part becomes one non-indexed mesh with per-face material groups, so a
+ * raycast triangle index still resolves to the document face through
+ * `DerivedPartGeometry.triangles`. Textures are cached and replaced as a
+ * whole; geometry and materials are disposed when a part is rebuilt or
+ * removed.
+ */
+
+import * as THREE from 'three'
+import type { PartRecord, ProjectDocument, TextureRecord } from '../editor/document'
+import {
+  createNodeLocalMatrix,
+  createPartWorldMatrix,
+  derivePartGeometry,
+  type DerivedMaterialInfo,
+  type DerivedPartGeometry,
+} from './meshGeometry'
+
+/** One rendered part plus the resources that must be released together. */
+export interface PartObject {
+  partId: string
+  part: PartRecord
+  object: THREE.Mesh
+  derived: DerivedPartGeometry
+  materials: readonly THREE.Material[]
+  /** Cheap key for deciding whether the transform changed. */
+  transformKey: string
+  dispose(): void
+}
+
+export interface CreatePartObjectOptions {
+  /** Document used to compose group transforms. */
+  document?: ProjectDocument
+  /** Override the world matrix, normally from `createPartWorldMatrix`. */
+  worldMatrix?: THREE.Matrix4
+  /** Look up a texture by document id. Missing textures fall back to colour. */
+  textureFor?: (textureId: string) => THREE.Texture | null
+}
+
+/**
+ * GPU textures keyed by document texture id. Records are immutable, so a new
+ * record reference means the pixels or dimensions changed and the old texture
+ * is released.
+ */
+export class TextureCache {
+  private readonly entries = new Map<
+    string,
+    { record: TextureRecord; texture: THREE.DataTexture }
+  >()
+
+  /** Refresh the cache. Returns true when any texture object was replaced. */
+  sync(records: readonly TextureRecord[]): boolean {
+    let changed = false
+    const seen = new Set<string>()
+
+    for (const record of records) {
+      seen.add(record.id)
+      const existing = this.entries.get(record.id)
+      if (existing !== undefined && existing.record === record) {
+        continue
+      }
+
+      existing?.texture.dispose()
+      this.entries.set(record.id, {
+        record,
+        texture: createDocumentTexture(record),
+      })
+      changed = true
+    }
+
+    for (const [id, entry] of this.entries) {
+      if (!seen.has(id)) {
+        entry.texture.dispose()
+        this.entries.delete(id)
+        changed = true
+      }
+    }
+
+    return changed
+  }
+
+  get(textureId: string): THREE.DataTexture | null {
+    return this.entries.get(textureId)?.texture ?? null
+  }
+
+  dispose(): void {
+    for (const entry of this.entries.values()) {
+      entry.texture.dispose()
+    }
+    this.entries.clear()
+  }
+}
+
+/**
+ * Document pixels are top-row-first. Flip rows when uploading so Three.js
+ * lower-left UVs (`v = 1 - documentV`) sample the matching image row.
+ */
+function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
+  const rowBytes = record.width * 4
+  const flipped = new Uint8Array(record.pixels.length)
+
+  for (let row = 0; row < record.height; row += 1) {
+    const source = row * rowBytes
+    const target = (record.height - 1 - row) * rowBytes
+    flipped.set(record.pixels.subarray(source, source + rowBytes), target)
+  }
+
+  const texture = new THREE.DataTexture(
+    flipped,
+    record.width,
+    record.height,
+    THREE.RGBAFormat,
+  )
+  texture.name = record.id
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.magFilter = THREE.NearestFilter
+  texture.minFilter = THREE.NearestFilter
+  texture.generateMipmaps = false
+  texture.flipY = false
+  texture.needsUpdate = true
+  return texture
+}
+
+function createMaterial(
+  info: DerivedMaterialInfo,
+  textureFor: (textureId: string) => THREE.Texture | null,
+): THREE.MeshLambertMaterial {
+  const texture = info.textureId === null ? null : textureFor(info.textureId)
+  const alpha = info.baseColor[3] / 255
+  const color =
+    texture === null
+      ? new THREE.Color(
+          info.baseColor[0] / 255,
+          info.baseColor[1] / 255,
+          info.baseColor[2] / 255,
+        )
+      : new THREE.Color(1, 1, 1)
+
+  const material = new THREE.MeshLambertMaterial({
+    color,
+    map: texture,
+    flatShading: true,
+  })
+  material.name = info.key
+
+  if (alpha < 1) {
+    material.transparent = true
+    material.opacity = alpha
+  }
+
+  return material
+}
+
+/** Build a renderable, raycastable mesh from one document part. */
+export function createPartObject(
+  part: PartRecord,
+  options: CreatePartObjectOptions = {},
+): PartObject {
+  const derived = derivePartGeometry(part)
+  const textureFor = options.textureFor ?? (() => null)
+  const materials: THREE.MeshLambertMaterial[] = []
+  const materialIndexByKey = new Map<string, number>()
+
+  for (const info of derived.materials) {
+    materialIndexByKey.set(info.key, materials.length)
+    materials.push(createMaterial(info, textureFor))
+  }
+
+  if (materials.length === 0) {
+    materials.push(new THREE.MeshLambertMaterial({ flatShading: true }))
+  }
+
+  for (const span of derived.faceSpans) {
+    const materialIndex = materialIndexByKey.get(span.materialKey)
+    if (materialIndex !== undefined) {
+      // Non-indexed group units are vertices, three per triangle.
+      derived.geometry.addGroup(span.start * 3, span.count * 3, materialIndex)
+    }
+  }
+
+  const worldMatrix =
+    options.worldMatrix ??
+    (options.document !== undefined
+      ? createPartWorldMatrix(part, options.document)
+      : createNodeLocalMatrix(part))
+
+  const object = new THREE.Mesh(derived.geometry, materials)
+  object.name = part.name
+  object.userData = { ...object.userData, partId: part.id }
+  object.matrixAutoUpdate = false
+  object.matrix.copy(worldMatrix)
+  object.matrixWorldNeedsUpdate = true
+
+  let disposed = false
+
+  return {
+    partId: part.id,
+    part,
+    object,
+    derived,
+    materials,
+    transformKey: worldMatrix.elements.join(','),
+    dispose(): void {
+      if (disposed) {
+        return
+      }
+      disposed = true
+      derived.geometry.dispose()
+      for (const material of materials) {
+        material.dispose()
+      }
+    },
+  }
+}
+
+/**
+ * Keeps one Three.js mesh per document part in sync. Unchanged parts are
+ * reused; replaced parts, removed parts and changed textures release their
+ * previous GPU objects.
+ */
+export class DocumentScene {
+  readonly root = new THREE.Group()
+  private readonly parts = new Map<string, PartObject>()
+  private readonly textures = new TextureCache()
+
+  constructor() {
+    this.root.name = 'DocumentScene'
+  }
+
+  getPartObject(partId: string): PartObject | undefined {
+    return this.parts.get(partId)
+  }
+
+  sync(document: ProjectDocument): void {
+    const texturesChanged = this.textures.sync(document.textures)
+    const nextPartIds = new Set<string>()
+
+    for (const part of document.parts) {
+      nextPartIds.add(part.id)
+
+      const worldMatrix = createPartWorldMatrix(part, document)
+      const transformKey = worldMatrix.elements.join(',')
+      const existing = this.parts.get(part.id)
+
+      if (
+        !texturesChanged &&
+        existing !== undefined &&
+        existing.part === part &&
+        existing.transformKey === transformKey
+      ) {
+        continue
+      }
+
+      const next = createPartObject(part, {
+        worldMatrix,
+        textureFor: (textureId) => this.textures.get(textureId),
+      })
+
+      if (existing !== undefined) {
+        this.root.remove(existing.object)
+        existing.dispose()
+      }
+
+      this.parts.set(part.id, next)
+      this.root.add(next.object)
+    }
+
+    for (const [partId, partObject] of [...this.parts]) {
+      if (!nextPartIds.has(partId)) {
+        this.root.remove(partObject.object)
+        partObject.dispose()
+        this.parts.delete(partId)
+      }
+    }
+
+    this.root.updateMatrixWorld(true)
+  }
+
+  dispose(): void {
+    for (const partObject of this.parts.values()) {
+      this.root.remove(partObject.object)
+      partObject.dispose()
+    }
+    this.parts.clear()
+    this.textures.dispose()
+  }
+}
