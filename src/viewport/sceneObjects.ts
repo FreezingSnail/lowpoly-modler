@@ -50,9 +50,15 @@ export class TextureCache {
     { record: TextureRecord; texture: THREE.DataTexture }
   >()
 
-  /** Refresh the cache. Returns true when any texture object was replaced. */
+  /**
+   * Refresh the cache. Same-size pixel edits update the existing DataTexture
+   * in place, so a live brush stroke does not rebuild every part and material
+   * on each sample. Returns true only when a texture object was replaced
+   * (added, resized, or removed), which is when dependent materials must be
+   * rebuilt.
+   */
   sync(records: readonly TextureRecord[]): boolean {
-    let changed = false
+    let replaced = false
     const seen = new Set<string>()
 
     for (const record of records) {
@@ -62,23 +68,36 @@ export class TextureCache {
         continue
       }
 
+      if (
+        existing !== undefined &&
+        existing.record.width === record.width &&
+        existing.record.height === record.height
+      ) {
+        writeDocumentTexture(existing.texture, record)
+        this.entries.set(record.id, {
+          record,
+          texture: existing.texture,
+        })
+        continue
+      }
+
       existing?.texture.dispose()
       this.entries.set(record.id, {
         record,
         texture: createDocumentTexture(record),
       })
-      changed = true
+      replaced = true
     }
 
     for (const [id, entry] of this.entries) {
       if (!seen.has(id)) {
         entry.texture.dispose()
         this.entries.delete(id)
-        changed = true
+        replaced = true
       }
     }
 
-    return changed
+    return replaced
   }
 
   get(textureId: string): THREE.DataTexture | null {
@@ -97,7 +116,7 @@ export class TextureCache {
  * Document pixels are top-row-first. Flip rows when uploading so Three.js
  * lower-left UVs (`v = 1 - documentV`) sample the matching image row.
  */
-function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
+function flipDocumentRows(record: TextureRecord): Uint8Array {
   const rowBytes = record.width * 4
   const flipped = new Uint8Array(record.pixels.length)
 
@@ -107,8 +126,12 @@ function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
     flipped.set(record.pixels.subarray(source, source + rowBytes), target)
   }
 
+  return flipped
+}
+
+function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
   const texture = new THREE.DataTexture(
-    flipped,
+    flipDocumentRows(record),
     record.width,
     record.height,
     THREE.RGBAFormat,
@@ -121,6 +144,16 @@ function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
   texture.flipY = false
   texture.needsUpdate = true
   return texture
+}
+
+/** Refresh an existing same-size DataTexture after a pixel edit. */
+function writeDocumentTexture(
+  texture: THREE.DataTexture,
+  record: TextureRecord,
+): void {
+  const image = texture.image as { data: Uint8Array }
+  image.data = flipDocumentRows(record)
+  texture.needsUpdate = true
 }
 
 function createMaterial(

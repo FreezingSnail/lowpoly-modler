@@ -4,6 +4,7 @@ import type {
   GroupRecord,
   PartRecord,
   ProjectDocument,
+  Rgba,
   Vec3,
 } from './editor/document'
 import { createProject } from './editor/document'
@@ -27,12 +28,19 @@ import {
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
 import { EditorSession } from './editor/session'
+import { allocateUv } from './paint/allocateUv'
+import {
+  beginStroke,
+  type StrokeSample,
+  type StrokeTransaction,
+} from './paint/stroke'
 import {
   setNodeLocalTransform,
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import Viewport, {
   type EditorMode,
+  type PaintTool,
   type ShapeAxis,
   type TransformTool,
   type ViewportHandle,
@@ -48,7 +56,8 @@ const transformTools: ReadonlyArray<{
   { id: 'resize', label: 'Resize' },
 ]
 
-const pendingTools = ['Paint'] as const
+const DEFAULT_PAINT_COLOR = '#e0533d'
+const MAX_BRUSH_SIZE = 16
 
 const primitiveOptions: ReadonlyArray<{
   kind: PrimitiveKind
@@ -123,6 +132,26 @@ function formatVec(value: Vec3): string {
   return `${round(value.x)},${round(value.y)},${round(value.z)}`
 }
 
+/** Parse a `#rgb` or `#rrggbb` colour input value into document RGBA bytes. */
+function parseHexColor(value: string): Rgba {
+  let hex = value.replace('#', '')
+  if (hex.length === 3) {
+    hex = hex
+      .split('')
+      .map((character) => character + character)
+      .join('')
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
+    return [224, 83, 61, 255]
+  }
+  return [
+    Number.parseInt(hex.slice(0, 2), 16),
+    Number.parseInt(hex.slice(2, 4), 16),
+    Number.parseInt(hex.slice(4, 6), 16),
+    255,
+  ]
+}
+
 function isTextTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false
@@ -154,7 +183,11 @@ export default function App() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
+  const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
+  const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
+  const [paintBrushSize, setPaintBrushSize] = useState(1)
   const viewportRef = useRef<ViewportHandle>(null)
+  const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const addMenuRef = useRef<HTMLDivElement>(null)
   const renameSettledRef = useRef(false)
   const renameCancelledRef = useRef(false)
@@ -213,6 +246,13 @@ export default function App() {
       }
 
       event.preventDefault()
+      if (paintStrokeRef.current !== null) {
+        const stroke = paintStrokeRef.current
+        paintStrokeRef.current = null
+        stroke.cancel()
+        setStatus('Paint cancelled')
+        return
+      }
       if (session.undo()) {
         setStatus('Undo')
       } else {
@@ -257,7 +297,10 @@ export default function App() {
   const toolLabel =
     editorMode === 'shape'
       ? 'Shape'
-      : transformTools.find((tool) => tool.id === transformTool)?.label ?? 'Move'
+      : editorMode === 'paint'
+        ? 'Paint'
+        : transformTools.find((tool) => tool.id === transformTool)?.label ??
+          'Move'
 
   const applyAction = (action: () => void): void => {
     try {
@@ -285,15 +328,34 @@ export default function App() {
         },
       }
 
-      const applied = session.apply((current) => ({
-        ...current,
-        parts: [...current.parts, part],
-      }))
+      let paintReady = false
+      const applied = session.apply((current) => {
+        const withPart: ProjectDocument = {
+          ...current,
+          parts: [...current.parts, part],
+        }
+
+        try {
+          const allocated = allocateUv(
+            withPart,
+            partId,
+            part.mesh.faces.map((face) => face.id),
+          )
+          paintReady = true
+          return allocated.document
+        } catch {
+          return withPart
+        }
+      })
 
       setAddOpen(false)
       if (applied) {
         setSelectedPartIds([partId])
-        setStatus(`Added ${part.name}`)
+        setStatus(
+          paintReady
+            ? `Added ${part.name} · paint-ready texture`
+            : `Added ${part.name} · UV allocation unavailable`,
+        )
       }
     })
   }
@@ -499,6 +561,85 @@ export default function App() {
     })
   }
 
+  const handlePaintStart = (sample: StrokeSample): void => {
+    if (session.isEditing) {
+      return
+    }
+
+    let stroke: StrokeTransaction | null = null
+    try {
+      stroke = beginStroke(session, {
+        tool: paintTool,
+        color: parseHexColor(paintColor),
+        brushSize: paintBrushSize,
+      })
+      stroke.addSample(sample)
+      paintStrokeRef.current = stroke
+      setStatus('Painting…')
+    } catch (error) {
+      paintStrokeRef.current = null
+      if (stroke !== null) {
+        stroke.cancel()
+      }
+      setStatus(error instanceof Error ? error.message : 'Paint failed')
+    }
+  }
+
+  const handlePaintSample = (sample: StrokeSample): void => {
+    const stroke = paintStrokeRef.current
+    if (stroke === null || !stroke.isActive) {
+      return
+    }
+
+    try {
+      stroke.addSample(sample)
+    } catch (error) {
+      paintStrokeRef.current = null
+      stroke.cancel()
+      setStatus(error instanceof Error ? error.message : 'Paint failed')
+    }
+  }
+
+  const handlePaintEnd = (): void => {
+    const stroke = paintStrokeRef.current
+    paintStrokeRef.current = null
+    if (stroke === null) {
+      return
+    }
+
+    try {
+      const recorded = stroke.commit()
+      setStatus(
+        recorded
+          ? 'Painted · Cmd/Ctrl+Z to undo'
+          : 'Paint unchanged',
+      )
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Paint failed')
+    }
+  }
+
+  const handlePaintCancel = (): void => {
+    const stroke = paintStrokeRef.current
+    paintStrokeRef.current = null
+    if (stroke !== null) {
+      stroke.cancel()
+    }
+  }
+
+  const togglePaintMode = (): void => {
+    if (editorMode === 'paint') {
+      setEditorMode('object')
+      setStatus('Object mode')
+      return
+    }
+
+    setEditorMode('paint')
+    setSelectedFaceId(null)
+    setSelectedCornerIds([])
+    setStatus('Paint mode · drag on the model to paint')
+  }
+
   const toggleShapeMode = (): void => {
     if (editorMode === 'shape') {
       setEditorMode('object')
@@ -524,6 +665,13 @@ export default function App() {
   }
 
   const handleUndo = (): void => {
+    if (paintStrokeRef.current !== null) {
+      const stroke = paintStrokeRef.current
+      paintStrokeRef.current = null
+      stroke.cancel()
+      setStatus('Paint cancelled')
+      return
+    }
     if (session.undo()) {
       setStatus('Undo')
     } else {
@@ -756,6 +904,10 @@ export default function App() {
       data-app-id={APP_ID}
       data-texture-count={document.textures.length}
       data-part-count={document.parts.length}
+      data-editor-mode={editorMode}
+      data-paint-tool={paintTool}
+      data-paint-color={paintColor}
+      data-paint-brush-size={paintBrushSize}
     >
       <header className="toolbar" aria-label="Toolbar">
         <span className="brand">{APP_NAME}</span>
@@ -788,16 +940,63 @@ export default function App() {
           >
             Shape
           </button>
-          {pendingTools.map((tool) => (
-            <button
-              key={tool}
-              type="button"
-              disabled
-              title="Available in a later modeling step"
-            >
-              {tool}
-            </button>
-          ))}
+          <button
+            type="button"
+            aria-pressed={editorMode === 'paint'}
+            data-tool="paint"
+            onClick={togglePaintMode}
+          >
+            Paint
+          </button>
+          {editorMode === 'paint' && (
+            <div className="paint-controls" role="group" aria-label="Paint tools">
+              <input
+                type="color"
+                aria-label="Paint color"
+                value={paintColor}
+                onChange={(event) => setPaintColor(event.target.value)}
+              />
+              <button
+                type="button"
+                aria-pressed={paintTool === 'pencil'}
+                data-paint-tool="pencil"
+                onClick={() => setPaintTool('pencil')}
+              >
+                Pencil
+              </button>
+              <button
+                type="button"
+                aria-pressed={paintTool === 'eraser'}
+                data-paint-tool="eraser"
+                onClick={() => setPaintTool('eraser')}
+              >
+                Eraser
+              </button>
+              <label className="paint-brush-size">
+                <span>Brush</span>
+                <input
+                  type="number"
+                  aria-label="Brush size"
+                  min={1}
+                  max={MAX_BRUSH_SIZE}
+                  step={1}
+                  value={paintBrushSize}
+                  onChange={(event) => {
+                    const value = Number(event.target.value)
+                    if (!Number.isFinite(value)) {
+                      return
+                    }
+                    setPaintBrushSize(
+                      Math.min(
+                        MAX_BRUSH_SIZE,
+                        Math.max(1, Math.round(value)),
+                      ),
+                    )
+                  }}
+                />
+              </label>
+            </div>
+          )}
         </div>
 
         <div
@@ -872,6 +1071,10 @@ export default function App() {
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
             onTransformEnd={handleTransformEnd}
+            onPaintStart={handlePaintStart}
+            onPaintSample={handlePaintSample}
+            onPaintEnd={handlePaintEnd}
+            onPaintCancel={handlePaintCancel}
           />
         </section>
 

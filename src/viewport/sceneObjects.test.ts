@@ -93,7 +93,7 @@ describe('TextureCache', () => {
     cache.dispose()
   })
 
-  it('replaces and disposes a texture when its record changes', () => {
+  it('updates same-size pixels in place without replacing the GPU texture', () => {
     const cache = new TextureCache()
     const first = textureRecord()
     cache.sync([first])
@@ -102,7 +102,41 @@ describe('TextureCache', () => {
 
     const second: TextureRecord = {
       ...first,
-      pixels: new Uint8Array(first.pixels),
+      pixels: Uint8Array.of(
+        1,
+        2,
+        3,
+        255,
+        4,
+        5,
+        6,
+        255,
+      ),
+    }
+    expect(cache.sync([second])).toBe(false)
+    expect(dispose).not.toHaveBeenCalled()
+    expect(cache.get('texture-test')).toBe(firstTexture)
+
+    const data = firstTexture.image.data as Uint8Array
+    // GL row 0 is document bottom, row 1 is document top after the row flip.
+    expect([...data.slice(0, 4)]).toEqual([4, 5, 6, 255])
+    expect([...data.slice(4, 8)]).toEqual([1, 2, 3, 255])
+
+    cache.dispose()
+  })
+
+  it('replaces and disposes a texture when its dimensions change', () => {
+    const cache = new TextureCache()
+    const first = textureRecord()
+    cache.sync([first])
+    const firstTexture = cache.get('texture-test')!
+    const dispose = vi.spyOn(firstTexture, 'dispose')
+
+    const second: TextureRecord = {
+      ...first,
+      width: 2,
+      height: 1,
+      pixels: Uint8Array.of(9, 8, 7, 255, 6, 5, 4, 255),
     }
     expect(cache.sync([second])).toBe(true)
     expect(dispose).toHaveBeenCalled()

@@ -36,6 +36,44 @@
   margin-left: auto;
 }
 
+.paint-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 6px;
+  margin-left: 4px;
+  border-left: 1px solid #3b4250;
+}
+
+.paint-controls input[type='color'] {
+  width: 28px;
+  height: 26px;
+  padding: 1px;
+  border: 1px solid #3b4250;
+  border-radius: 4px;
+  background: #2c313b;
+  cursor: pointer;
+}
+
+.paint-brush-size {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #9aa3b2;
+  font-size: 0.72rem;
+}
+
+.paint-brush-size input {
+  width: 42px;
+  padding: 3px 4px;
+  border: 1px solid #3b4250;
+  border-radius: 4px;
+  background: #1b1f26;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
 .toolbar button,
 .parts-panel button {
   border: 1px solid #3b4250;
@@ -99,6 +137,10 @@
 
 .viewport-host[data-interaction-mode='pan'] canvas {
   cursor: move;
+}
+
+.viewport-host[data-shape-mode='paint'] canvas {
+  cursor: crosshair;
 }
 
 .viewport-hint {

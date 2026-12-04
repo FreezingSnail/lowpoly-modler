@@ -17,12 +17,14 @@ import {
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
+import type { StrokeSample } from '../paint/stroke'
 import {
   ViewportCamera,
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
 import { readPartHit } from './meshGeometry'
+import { paintSampleFromHit } from './paintInteraction'
 import {
   worldMatrixToLocalTransform,
   type NodeLocalTransform,
@@ -39,8 +41,11 @@ import {
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
 
-/** Object mode transforms whole parts; Shape mode edits corners and faces. */
-export type EditorMode = 'object' | 'shape'
+/** Object transforms parts; Shape edits corners and faces; Paint brushes pixels. */
+export type EditorMode = 'object' | 'shape' | 'paint'
+
+/** Shared painter mode used by the 3D brush. */
+export type PaintTool = 'pencil' | 'eraser'
 
 export type ShapeAxis = 'x' | 'y' | 'z'
 
@@ -84,6 +89,14 @@ export interface ViewportProps {
   ) => void
   /** Finish the gesture so the session can record one history step. */
   onTransformEnd?: () => void
+  /** Begin one 3D paint gesture at the first mapped ray hit. */
+  onPaintStart?: (sample: StrokeSample) => void
+  /** Continue the active 3D paint gesture at a new mapped ray hit. */
+  onPaintSample?: (sample: StrokeSample) => void
+  /** Finish the paint gesture as one undo step. */
+  onPaintEnd?: () => void
+  /** Abandon a paint gesture and restore its starting pixels. */
+  onPaintCancel?: () => void
 }
 
 interface DragState {
@@ -92,7 +105,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'select'
+  mode: 'orbit' | 'pan' | 'select' | 'paint'
   partId: string | null
   moved: boolean
 }
@@ -143,6 +156,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onCornerDragPreviewRef = useRef(props.onCornerDragPreview)
   const onPullPreviewRef = useRef(props.onPullPreview)
   const onShapeDragEndRef = useRef(props.onShapeDragEnd)
+  const onPaintStartRef = useRef(props.onPaintStart)
+  const onPaintSampleRef = useRef(props.onPaintSample)
+  const onPaintEndRef = useRef(props.onPaintEnd)
+  const onPaintCancelRef = useRef(props.onPaintCancel)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -215,6 +232,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onShapeDragEndRef.current = props.onShapeDragEnd
   }, [props.onShapeDragEnd])
+
+  useEffect(() => {
+    onPaintStartRef.current = props.onPaintStart
+  }, [props.onPaintStart])
+
+  useEffect(() => {
+    onPaintSampleRef.current = props.onPaintSample
+  }, [props.onPaintSample])
+
+  useEffect(() => {
+    onPaintEndRef.current = props.onPaintEnd
+  }, [props.onPaintEnd])
+
+  useEffect(() => {
+    onPaintCancelRef.current = props.onPaintCancel
+  }, [props.onPaintCancel])
 
   useEffect(() => {
     const host = hostRef.current
@@ -512,6 +545,48 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         const read = readPartHit(hit, partObject.derived)
         if (read !== null) {
           return { partId, faceId: read.faceId }
+        }
+      }
+
+      return null
+    }
+
+    const paintSampleAt = (
+      clientX: number,
+      clientY: number,
+    ): StrokeSample | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+
+      for (const hit of raycaster.intersectObjects(
+        documentScene.root.children,
+        false,
+      )) {
+        const partId = hit.object.userData.partId
+        if (typeof partId !== 'string') {
+          continue
+        }
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject === undefined) {
+          continue
+        }
+        const read = readPartHit(hit, partObject.derived)
+        if (read === null) {
+          continue
+        }
+        const sample = paintSampleFromHit(documentRef.current, read)
+        if (sample !== null) {
+          return sample
         }
       }
 
@@ -1070,6 +1145,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       drag.lastX = event.clientX
       drag.lastY = event.clientY
 
+      if (drag.mode === 'paint') {
+        event.preventDefault()
+        const sample = paintSampleAt(event.clientX, event.clientY)
+        if (sample !== null) {
+          onPaintSampleRef.current?.(sample)
+        }
+        return
+      }
+
       if (
         !drag.moved &&
         Math.hypot(
@@ -1101,6 +1185,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const finished = drag
       endDrag()
 
+      if (finished.mode === 'paint') {
+        onPaintEndRef.current?.()
+        return
+      }
+
       if (finished.moved) {
         return
       }
@@ -1127,8 +1216,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onPointerCancel = (event: PointerEvent): void => {
-      if (drag !== null && event.pointerId === drag.pointerId) {
-        endDrag()
+      if (drag === null || event.pointerId !== drag.pointerId) {
+        return
+      }
+      const finished = drag
+      endDrag()
+      if (finished.mode === 'paint') {
+        onPaintCancelRef.current?.()
       }
     }
 
@@ -1143,12 +1237,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       const partId = pickPartAt(event.clientX, event.clientY)
+      const paintSample =
+        modeRef.current === 'paint' && onPaintStartRef.current !== undefined
+          ? paintSampleAt(event.clientX, event.clientY)
+          : null
       const mode: DragState['mode'] =
-        interactionModeRef.current === 'pan'
-          ? 'pan'
-          : partId === null
-            ? 'orbit'
-            : 'select'
+        paintSample !== null
+          ? 'paint'
+          : interactionModeRef.current === 'pan'
+            ? 'pan'
+            : partId === null
+              ? 'orbit'
+              : 'select'
 
       drag = {
         pointerId: event.pointerId,
@@ -1161,7 +1261,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         moved: false,
       }
 
-      if (mode === 'orbit' || mode === 'pan') {
+      if (mode === 'paint' && paintSample !== null) {
+        event.preventDefault()
+        renderer.domElement.setPointerCapture(event.pointerId)
+        renderer.domElement.style.cursor = 'crosshair'
+        onPaintStartRef.current?.(paintSample)
+      } else if (mode === 'orbit' || mode === 'pan') {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'grabbing'
@@ -1321,9 +1426,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       <p className="viewport-hint">
         {props.mode === 'shape'
           ? 'Drag empty space to orbit · Scroll to zoom'
-          : props.interactionMode === 'pan'
-            ? 'Drag to pan · Scroll to zoom'
-            : 'Drag empty space to orbit · Scroll to zoom'}
+          : props.mode === 'paint'
+            ? props.interactionMode === 'pan'
+              ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
+              : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
+            : props.interactionMode === 'pan'
+              ? 'Drag to pan · Scroll to zoom'
+              : 'Drag empty space to orbit · Scroll to zoom'}
       </p>
       {props.mode === 'shape' && (
         <div className="shape-hud" data-shape-hud>
