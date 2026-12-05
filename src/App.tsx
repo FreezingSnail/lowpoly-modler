@@ -15,6 +15,7 @@ import type {
   Vec3,
 } from './editor/document'
 import { createProject } from './editor/document'
+import { collectGroupPartIds } from './editor/groupNodes'
 import {
   duplicatePart,
   mirrorPart,
@@ -194,6 +195,7 @@ export default function App() {
   )
   const [document, setDocument] = useState(() => session.document)
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([])
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
   const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
     'orbit',
   )
@@ -258,10 +260,10 @@ export default function App() {
   useEffect(() => {
     liveSelectionRef.current = {
       partIds: selectedPartIds,
-      groupIds: [],
+      groupIds: selectedGroupId === null ? [] : [selectedGroupId],
       faceIds: selectedFaceIds,
     }
-  }, [selectedPartIds, selectedFaceIds])
+  }, [selectedPartIds, selectedGroupId, selectedFaceIds])
 
   useEffect(() => installLiveEditorApi(liveApi), [liveApi])
 
@@ -355,6 +357,14 @@ export default function App() {
   useEffect(() => {
     setSelectedCornerIds((current) => (current.length === 0 ? current : []))
   }, [primaryPartId, editorMode, shapePointEditing])
+  useEffect(() => {
+    if (
+      selectedGroupId !== null &&
+      !document.groups.some((group) => group.id === selectedGroupId)
+    ) {
+      setSelectedGroupId(null)
+    }
+  }, [document.groups, selectedGroupId])
   const selectedParts = document.parts.filter((part) =>
     selectedPartIds.includes(part.id),
   )
@@ -365,12 +375,14 @@ export default function App() {
     selectedParts.length === selectedPartIds.length &&
     selectedParts.every((part) => part.parentGroupId === groupParentId)
   const toolLabel =
-    editorMode === 'shape'
-      ? 'Shape'
-      : editorMode === 'paint'
-        ? 'Paint'
-        : transformTools.find((tool) => tool.id === transformTool)?.label ??
-          'Move'
+    selectedGroupId !== null && editorMode === 'object'
+      ? 'Group Move'
+      : editorMode === 'shape'
+        ? 'Shape'
+        : editorMode === 'paint'
+          ? 'Paint'
+          : transformTools.find((tool) => tool.id === transformTool)?.label ??
+            'Move'
 
   const applyAction = (action: () => void): void => {
     try {
@@ -431,12 +443,27 @@ export default function App() {
   }
 
   const selectOnly = (partId: string | null): void => {
+    setSelectedGroupId(null)
     setSelectedPartIds(partId === null ? [] : [partId])
     if (partId !== primaryPartId) {
       setSelectedFaceIds([])
       setSelectedCornerIds([])
       setHoveredFace(null)
     }
+  }
+
+  const selectGroupOnly = (groupId: string): void => {
+    setSelectedGroupId(groupId)
+    setSelectedPartIds([])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    const group = document.groups.find((candidate) => candidate.id === groupId)
+    setStatus(
+      group === undefined
+        ? null
+        : `${group.name} selected · Move moves every part inside`,
+    )
   }
 
   const handlePickShape = (
@@ -454,6 +481,7 @@ export default function App() {
       return
     }
 
+    setSelectedGroupId(null)
     setSelectedPartIds(
       result.selection.partId === null ? [] : [result.selection.partId],
     )
@@ -486,6 +514,7 @@ export default function App() {
   }
 
   const handleInspectFace = (partId: string, faceId: string): void => {
+    setSelectedGroupId(null)
     setSelectedPartIds([partId])
     setSelectedFaceIds([faceId])
     setSelectedCornerIds([])
@@ -502,6 +531,7 @@ export default function App() {
   }
 
   const toggleSelected = (partId: string): void => {
+    setSelectedGroupId(null)
     setSelectedPartIds((current) =>
       current.includes(partId)
         ? current.filter((candidate) => candidate !== partId)
@@ -529,14 +559,14 @@ export default function App() {
   }
 
   const handleTransformPreview = (
-    partId: string,
+    nodeId: string,
     transform: NodeLocalTransform,
   ): void => {
     if (!session.isEditing) {
       return
     }
     session.preview((current) =>
-      setNodeLocalTransform(current, partId, transform),
+      setNodeLocalTransform(current, nodeId, transform),
     )
   }
 
@@ -1011,13 +1041,21 @@ export default function App() {
       }
 
       const name = nextGroupName(document.groups)
+      const groupId = createNodeId('group')
       const applied = session.apply(
         groupSiblingsEdit(selectedPartIds, {
-          id: createNodeId('group'),
+          id: groupId,
           name,
         }),
       )
-      setStatus(applied ? `Grouped parts as ${name}` : 'Group unchanged')
+      if (applied) {
+        setSelectedGroupId(groupId)
+        setSelectedPartIds([])
+        setSelectedFaceIds([])
+        setStatus(`Grouped parts as ${name} · group selected`)
+      } else {
+        setStatus('Group unchanged')
+      }
     })
   }
 
@@ -1107,17 +1145,35 @@ export default function App() {
     const nodes: ReactNode[] = []
 
     for (const group of groupsByParent.get(parentId) ?? []) {
+      const groupSelected = selectedGroupId === group.id
       nodes.push(
-        <li key={group.id} className="group-row" data-group-id={group.id}>
-          <span
+        <li key={group.id} className="group-row">
+          <button
+            type="button"
             className="group-row-label"
             style={{ paddingLeft: 8 + depth * 12 }}
+            data-group-id={group.id}
+            data-parent-group={group.parentGroupId ?? ''}
+            data-position={formatVec(group.position)}
+            data-rotation={`${group.rotation.x},${group.rotation.y},${group.rotation.z},${group.rotation.w}`}
+            data-scale={formatVec(group.scale)}
+            data-pivot={formatVec(group.pivot)}
+            data-descendant-part-count={
+              collectGroupPartIds(document, group.id).length
+            }
+            aria-pressed={groupSelected}
+            onClick={() => selectGroupOnly(group.id)}
           >
             <span className="group-icon" aria-hidden="true">
               ▾
             </span>
             <span className="group-name">{group.name}</span>
-          </span>
+            {groupSelected && (
+              <span className="group-row-action" data-group-action="move">
+                Move
+              </span>
+            )}
+          </button>
         </li>,
       )
       nodes.push(...renderLevel(group.id, depth + 1))
@@ -1190,6 +1246,7 @@ export default function App() {
       data-app-id={APP_ID}
       data-texture-count={document.textures.length}
       data-part-count={document.parts.length}
+      data-selected-group-id={selectedGroupId ?? ''}
       data-editor-mode={editorMode}
       data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
       data-paint-tool={paintTool}
@@ -1399,7 +1456,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => viewportRef.current?.frameSelection()}
-            disabled={primaryPartId === null}
+            disabled={primaryPartId === null && selectedGroupId === null}
           >
             Frame Selection
           </button>
@@ -1413,6 +1470,7 @@ export default function App() {
             ref={viewportRef}
             document={document}
             selectedPartId={primaryPartId}
+            selectedGroupId={selectedGroupId}
             interactionMode={interactionMode}
             transformTool={transformTool}
             snapEnabled={snapEnabled}
@@ -1558,9 +1616,11 @@ export default function App() {
               Cmd/Ctrl-click rows to add to the selection.
             </p>
             <p className="panel-hint" data-selection-count={selectedPartIds.length}>
-              {selectedPartIds.length === 0
-                ? 'No part selected'
-                : `${selectedPartIds.length} selected`}
+              {selectedGroupId !== null
+                ? 'Group selected · Shape and Paint still target individual parts'
+                : selectedPartIds.length === 0
+                  ? 'No part selected'
+                  : `${selectedPartIds.length} selected`}
             </p>
             {status !== null && (
               <p className="panel-status" role="status" aria-live="polite">
@@ -1600,7 +1660,9 @@ export default function App() {
             <span>
               {document.parts.length}{' '}
               {document.parts.length === 1 ? 'part' : 'parts'} ·{' '}
-              {selectedPartIds.length} selected
+              {selectedGroupId !== null
+                ? 'group selected'
+                : `${selectedPartIds.length} selected`}
             </span>
           </div>
         </aside>

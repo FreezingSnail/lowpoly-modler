@@ -8,7 +8,7 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
-import { createPartWorldMatrix } from './meshGeometry'
+import { createNodeWorldMatrix, createPartWorldMatrix } from './meshGeometry'
 import {
   setNodeLocalTransform,
   worldMatrixToLocalTransform,
@@ -131,6 +131,54 @@ describe('worldMatrixToLocalTransform', () => {
     expect(next.groups[0].position).toEqual({ x: -3, y: 0, z: 2 })
     expect(next.parts[0]).toEqual(document.parts[0])
   })
+
+  it('moves a nested group and all of its parts with one group edit', () => {
+    const root = createGroup({
+      id: 'group-root',
+      name: 'Root',
+      transform: transformWith({
+        position: { x: 2, y: 1, z: 0 },
+        pivot: { x: 2, y: 1, z: 0 },
+      }),
+    })
+    const nested = createGroup({
+      id: 'group-nested',
+      name: 'Nested',
+      parentGroupId: root.id,
+      transform: transformWith({ position: { x: 1, y: 0, z: 0 } }),
+    })
+    const part = createPart({
+      id: 'part-wheel',
+      name: 'Wheel',
+      parentGroupId: nested.id,
+    })
+    const document = createProject({
+      groups: [root, nested],
+      parts: [part],
+    })
+    const before = createPartWorldMatrix(part, document)
+    const beforeNested = document.groups[1]
+
+    const handleWorld = createNodeWorldMatrix(root, document)
+      .clone()
+      .multiply(
+        new THREE.Matrix4().makeTranslation(
+          root.pivot.x,
+          root.pivot.y,
+          root.pivot.z,
+        ),
+      )
+      .multiply(new THREE.Matrix4().makeTranslation(3, 0, -2))
+    const local = worldMatrixToLocalTransform(root, document, handleWorld)
+    const next = setNodeLocalTransform(document, root.id, local)
+
+    expect(next.groups[1]).toEqual(beforeNested)
+    expect(next.parts[0]).toEqual(part)
+    expectMatrixClose(
+      createPartWorldMatrix(next.parts[0], next),
+      new THREE.Matrix4().makeTranslation(3, 0, -2).multiply(before),
+    )
+  })
 })
 
 describe('one completed handle gesture', () => {
@@ -157,6 +205,30 @@ describe('one completed handle gesture', () => {
 
     expect(session.undo()).toBe(true)
     expect(session.document.parts[0].position.x).toBe(startX)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('records one undo step for a whole-group move', () => {
+    const document = documentWithGroupedPart()
+    const session = new EditorSession(document)
+    const group = session.document.groups[0]
+    const start = session.document
+
+    session.begin()
+    for (const x of [2.5, 3, 4]) {
+      session.preview((current) =>
+        setNodeLocalTransform(current, group.id, {
+          position: { x, y: group.position.y, z: group.position.z },
+          rotation: group.rotation,
+          scale: group.scale,
+        }),
+      )
+    }
+    expect(session.commit()).toBe(true)
+    expect(session.document.groups[0].position.x).toBe(4)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
   })
 

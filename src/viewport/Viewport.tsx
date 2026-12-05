@@ -17,6 +17,7 @@ import {
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
+import { collectGroupPartIds, findNode } from '../editor/groupNodes'
 import type { StrokeSample } from '../paint/stroke'
 import {
   ViewportCamera,
@@ -24,7 +25,7 @@ import {
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
-import { readPartHit } from './meshGeometry'
+import { createNodeWorldMatrix, readPartHit } from './meshGeometry'
 import { paintSampleFromHit } from './paintInteraction'
 import {
   worldMatrixToLocalTransform,
@@ -72,6 +73,8 @@ export interface ViewportHandle {
 export interface ViewportProps {
   document: ProjectDocument
   selectedPartId: string | null
+  /** Selected group row; kept separate from the mesh-part selection. */
+  selectedGroupId: string | null
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
   snapEnabled: boolean
@@ -115,7 +118,7 @@ export interface ViewportProps {
   onTransformStart?: () => void
   /** Intermediate local transform while a handle is being dragged. */
   onTransformPreview?: (
-    partId: string,
+    nodeId: string,
     transform: NodeLocalTransform,
   ) => void
   /** Finish the gesture so the session can record one history step. */
@@ -152,7 +155,7 @@ interface ViewportRuntime {
   cameraRig: ViewportCamera
   documentScene: DocumentScene
   requestRender: () => void
-  setSelection: (partId: string | null) => void
+  setSelection: (partId: string | null, groupId: string | null) => void
   syncTransform: () => void
   syncShapeScene: () => void
   syncShapeOverlay: () => void
@@ -177,6 +180,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const runtimeRef = useRef<ViewportRuntime | null>(null)
   const onSelectRef = useRef(props.onSelectPart)
   const selectedPartIdRef = useRef(props.selectedPartId)
+  const selectedGroupIdRef = useRef(props.selectedGroupId)
   const interactionModeRef = useRef(props.interactionMode)
   const documentRef = useRef(props.document)
   const transformToolRef = useRef(props.transformTool)
@@ -213,6 +217,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     selectedPartIdRef.current = props.selectedPartId
   }, [props.selectedPartId])
+
+  useEffect(() => {
+    selectedGroupIdRef.current = props.selectedGroupId
+  }, [props.selectedGroupId])
 
   useEffect(() => {
     interactionModeRef.current = props.interactionMode
@@ -391,7 +399,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       dirty = true
     }
 
-    let selection: THREE.BoxHelper | null = null
+    let selection: THREE.BoxHelper | THREE.Box3Helper | null = null
 
     const clearSelection = (): void => {
       if (selection === null) {
@@ -399,26 +407,56 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
       scene.remove(selection)
       selection.geometry.dispose()
-      selection.material.dispose()
+      const material = selection.material as THREE.Material
+      material.dispose()
       selection = null
     }
 
-    const setSelection = (partId: string | null): void => {
+    const selectionBoxForGroup = (groupId: string): THREE.Box3 | null => {
+      const box = new THREE.Box3()
+      let found = false
+
+      for (const partId of collectGroupPartIds(documentRef.current, groupId)) {
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject === undefined) {
+          continue
+        }
+        partObject.object.updateMatrixWorld(true)
+        box.expandByObject(partObject.object)
+        found = true
+      }
+
+      return found ? box : null
+    }
+
+    const setSelection = (
+      partId: string | null,
+      groupId: string | null,
+    ): void => {
       clearSelection()
 
-      if (partId === null) {
+      let helper: THREE.BoxHelper | THREE.Box3Helper | null = null
+
+      if (partId !== null) {
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject !== undefined) {
+          helper = new THREE.BoxHelper(partObject.object, 0xffc857)
+        }
+      } else if (groupId !== null) {
+        const box = selectionBoxForGroup(groupId)
+        if (box !== null) {
+          helper = new THREE.Box3Helper(box, 0xffc857)
+        }
+      }
+
+      if (helper === null) {
         return
       }
 
-      const partObject = documentScene.getPartObject(partId)
-      if (partObject === undefined) {
-        return
-      }
-
-      const helper = new THREE.BoxHelper(partObject.object, 0xffc857)
-      helper.material.depthTest = false
-      helper.material.transparent = true
-      helper.material.opacity = 0.95
+      const material = helper.material as THREE.LineBasicMaterial
+      material.depthTest = false
+      material.transparent = true
+      material.opacity = 0.95
       helper.renderOrder = 10
       selection = helper
       scene.add(helper)
@@ -437,32 +475,38 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     scene.add(transformHelper)
     transformControls.detach()
 
-    let attachedPartId: string | null = null
+    let attachedNodeId: string | null = null
 
     const syncTransform = (): void => {
-      const partId = selectedPartIdRef.current
+      const groupId = selectedGroupIdRef.current
+      const partId = groupId === null ? selectedPartIdRef.current : null
+      const nodeId = groupId ?? partId
       const tool = transformToolRef.current
       const useHandles =
         modeRef.current === 'object' &&
-        partId !== null &&
+        nodeId !== null &&
         tool !== null &&
         interactionModeRef.current === 'orbit'
 
       if (!useHandles) {
         transformControls.detach()
-        attachedPartId = null
+        attachedNodeId = null
         requestRender()
         return
       }
 
-      const partObject = documentScene.getPartObject(partId)
-      const part = documentRef.current.parts.find(
-        (candidate) => candidate.id === partId,
-      )
+      const node = findNode(documentRef.current, nodeId)
+      const partObject =
+        groupId === null && partId !== null
+          ? documentScene.getPartObject(partId)
+          : undefined
 
-      if (partObject === undefined || part === undefined) {
+      if (
+        node === undefined ||
+        (groupId === null && partObject === undefined)
+      ) {
         transformControls.detach()
-        attachedPartId = null
+        attachedNodeId = null
         requestRender()
         return
       }
@@ -471,14 +515,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         const position = new THREE.Vector3()
         const rotation = new THREE.Quaternion()
         const scale = new THREE.Vector3()
-        partObject.object.updateMatrixWorld(true)
-        partObject.object.matrixWorld
+        let handleWorld: THREE.Matrix4
+
+        if (partObject !== undefined) {
+          partObject.object.updateMatrixWorld(true)
+          handleWorld = partObject.object.matrixWorld
+        } else {
+          handleWorld = createNodeWorldMatrix(node, documentRef.current)
+        }
+
+        handleWorld
           .clone()
           .multiply(
             new THREE.Matrix4().makeTranslation(
-              part.pivot.x,
-              part.pivot.y,
-              part.pivot.z,
+              node.pivot.x,
+              node.pivot.y,
+              node.pivot.z,
             ),
           )
           .decompose(position, rotation, scale)
@@ -488,7 +540,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         transformProxy.updateMatrixWorld(true)
       }
 
-      attachedPartId = partId
+      attachedNodeId = node.id
       transformControls.setMode(
         tool === 'move' ? 'translate' : tool === 'rotate' ? 'rotate' : 'scale',
       )
@@ -504,24 +556,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onTransformObjectChange = (): void => {
-      if (!transformControls.dragging || attachedPartId === null) {
+      if (!transformControls.dragging || attachedNodeId === null) {
         return
       }
 
-      const part = documentRef.current.parts.find(
-        (candidate) => candidate.id === attachedPartId,
-      )
-      if (part === undefined) {
+      const node = findNode(documentRef.current, attachedNodeId)
+      if (node === undefined) {
         return
       }
 
       transformProxy.updateMatrixWorld(true)
       const transform = worldMatrixToLocalTransform(
-        part,
+        node,
         documentRef.current,
         transformProxy.matrixWorld,
       )
-      onTransformPreviewRef.current?.(part.id, transform)
+      onTransformPreviewRef.current?.(node.id, transform)
       requestRender()
     }
 
@@ -1625,7 +1675,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     runtime.documentScene.sync(props.document)
-    runtime.setSelection(props.selectedPartId)
+    runtime.setSelection(props.selectedPartId, props.selectedGroupId)
     runtime.syncTransform()
     if (
       props.mode === 'object' ||
@@ -1639,6 +1689,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [
     props.document,
     props.selectedPartId,
+    props.selectedGroupId,
     props.transformTool,
     props.snapEnabled,
     props.interactionMode,
@@ -1676,14 +1727,31 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
 
+        const groupId = selectedGroupIdRef.current
         const selectedId = selectedPartIdRef.current
         const selectedObject =
-          selectedId === null
+          groupId !== null || selectedId === null
             ? undefined
             : runtime.documentScene.getPartObject(selectedId)?.object
 
         let box: THREE.Box3 | null = null
-        if (selectedObject !== undefined) {
+        if (groupId !== null) {
+          const groupBox = new THREE.Box3()
+          let found = false
+          for (const partId of collectGroupPartIds(
+            documentRef.current,
+            groupId,
+          )) {
+            const partObject = runtime.documentScene.getPartObject(partId)
+            if (partObject === undefined) {
+              continue
+            }
+            partObject.object.updateMatrixWorld(true)
+            groupBox.expandByObject(partObject.object)
+            found = true
+          }
+          box = found ? groupBox : null
+        } else if (selectedObject !== undefined) {
           box = new THREE.Box3().setFromObject(selectedObject)
         } else if (runtime.documentScene.root.children.length > 0) {
           box = new THREE.Box3().setFromObject(runtime.documentScene.root)
@@ -1718,6 +1786,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
       data-shape-point-editing={props.pointEditing ? 'true' : 'false'}
+      data-selected-group-id={props.selectedGroupId ?? ''}
       data-selected-face-id={props.selectedFaceId ?? ''}
       data-selected-face-ids={props.selectedFaceIds.join(',')}
       data-selected-face-count={props.selectedFaceIds.length}

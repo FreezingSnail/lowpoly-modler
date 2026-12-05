@@ -5,9 +5,11 @@
  * never mutates the input. Callers route finished operations through
  * `EditorSession.apply` so each edit becomes exactly one undo step.
  *
- * Grouping inserts an identity group at the siblings' existing parent without
- * touching any child transform. Because the new group's local matrix is the
- * identity, every selected node keeps its world placement.
+ * Grouping inserts a group at the siblings' existing parent without touching
+ * any child transform. The group's saved pivot sits at the centre of the
+ * selected geometry; position matches it and rotation/scale are identity, so
+ * the new group's local matrix is the identity and every selected node keeps
+ * its world placement.
  *
  * Deleting a group removes its whole subtree. A texture owned by a deleted
  * part is removed only when no surviving face uses it; otherwise ownership
@@ -16,11 +18,13 @@
 
 import {
   createGroup,
+  createIdentityTransform,
   type GroupRecord,
   type PartRecord,
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import { computeNodesBounds } from './groupNodes'
 import type { DocumentEdit } from './session'
 
 export interface GroupSiblingsOptions {
@@ -215,10 +219,21 @@ export function groupSiblings(
     }
   }
 
+  // Put the saved pivot at the centre of the selected geometry. Position and
+  // pivot share the same point while rotation and scale stay identity, so the
+  // group's local matrix remains the identity and every child keeps its world
+  // placement.
+  const bounds = computeNodesBounds(document, nodeIds)
+  const pivot = bounds?.center ?? { x: 0, y: 0, z: 0 }
+  const transform = createIdentityTransform()
+  transform.position = { ...pivot }
+  transform.pivot = { ...pivot }
+
   const group = createGroup({
     id: options.id,
     name: options.name,
     parentGroupId,
+    transform,
   })
 
   return {

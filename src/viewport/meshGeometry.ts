@@ -120,16 +120,16 @@ export function createNodeLocalMatrix(node: NodeRecord): THREE.Matrix4 {
     )
 }
 
-/** World matrix for a part, composing its parent group chain. */
-export function createPartWorldMatrix(
-  part: PartRecord,
+/** World matrix for any part or group, composing its parent group chain. */
+export function createNodeWorldMatrix(
+  node: NodeRecord,
   document: ProjectDocument,
 ): THREE.Matrix4 {
   const groupsById = new Map(document.groups.map((group) => [group.id, group]))
-  const matrix = createNodeLocalMatrix(part)
-  const visited = new Set<string>([part.id])
+  const matrix = createNodeLocalMatrix(node)
+  const visited = new Set<string>([node.id])
 
-  let parentId = part.parentGroupId
+  let parentId = node.parentGroupId
   while (parentId !== null) {
     if (visited.has(parentId)) {
       break
@@ -147,6 +147,14 @@ export function createPartWorldMatrix(
   }
 
   return matrix
+}
+
+/** World matrix for a part, kept as the renderer-facing helper name. */
+export function createPartWorldMatrix(
+  part: PartRecord,
+  document: ProjectDocument,
+): THREE.Matrix4 {
+  return createNodeWorldMatrix(part, document)
 }
 
 function materialKeyForFace(face: Face): string {

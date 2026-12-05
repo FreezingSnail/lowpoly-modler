@@ -214,6 +214,14 @@ describe('decodeProjectArchive', () => {
       'group-awning',
     ])
     expect(decoded.groups[1].parentGroupId).toBe('group-cutout')
+    expect(decoded.groups[0].position).toEqual({ x: -4.5, y: 0.25, z: 12 })
+    expect(decoded.groups[0].rotation).toEqual({
+      x: 0,
+      y: 0.38268343,
+      z: 0,
+      w: 0.92387953,
+    })
+    expect(decoded.groups[0].scale).toEqual({ x: 1.5, y: 2, z: 1 })
     expect(decoded.groups[0].pivot).toEqual({
       x: 0.125,
       y: -0.5,

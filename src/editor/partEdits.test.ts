@@ -96,7 +96,7 @@ function expectWorldUnchanged(
 }
 
 describe('groupSiblings', () => {
-  it('groups translated siblings under an identity group without moving them', () => {
+  it('groups translated siblings around a centred pivot without moving them', () => {
     const parent = createGroup({
       id: 'group-parent',
       name: 'Parent',
@@ -131,10 +131,10 @@ describe('groupSiblings', () => {
     const pair = grouped.groups.find((group) => group.id === 'group-pair')
     expect(pair).toBeDefined()
     expect(pair!.parentGroupId).toBe(parent.id)
-    expect(pair!.position).toEqual({ x: 0, y: 0, z: 0 })
+    expect(pair!.position).toEqual({ x: 1, y: 0.75, z: 0 })
     expect(pair!.rotation).toEqual({ x: 0, y: 0, z: 0, w: 1 })
     expect(pair!.scale).toEqual({ x: 1, y: 1, z: 1 })
-    expect(pair!.pivot).toEqual({ x: 0, y: 0, z: 0 })
+    expect(pair!.pivot).toEqual({ x: 1, y: 0.75, z: 0 })
 
     for (const partId of [left.id, right.id]) {
       expect(
