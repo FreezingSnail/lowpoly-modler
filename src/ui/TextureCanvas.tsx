@@ -20,6 +20,10 @@ import type {
   ProjectDocument,
   TextureRecord,
 } from '../editor/document'
+import {
+  isPartEditable,
+  type PartViewState,
+} from '../editor/editability'
 import type { EyedropSample } from '../paint/eyedropper'
 import type { StrokeSample } from '../paint/stroke'
 import {
@@ -40,6 +44,10 @@ const CLICK_TOOL_SLOP_PX = 4
 export interface TextureCanvasProps {
   document: ProjectDocument
   partId: string | null
+  /** Session-only parts omitted from UV guides and paint targets. */
+  hiddenPartIds?: ReadonlySet<string>
+  /** Session-only parts that stay visible but reject paint. */
+  lockedPartIds?: ReadonlySet<string>
   selectedFaceId: string | null
   /** Face highlighted by the 3D viewport, so both surfaces stay linked. */
   hoveredFaceId?: string | null
@@ -54,6 +62,8 @@ export interface TextureCanvasProps {
   onEyedrop?: (sample: EyedropSample) => void
   /** Fill the clicked mapped face with the current paint colour. */
   onFillFace?: (sample: StrokeSample) => void
+  /** Report a locked or hidden paint target so the panel can explain the block. */
+  onBlockedEdit?: (partId: string) => void
   onPaintStart: (sample: StrokeSample) => void
   onPaintSample: (sample: StrokeSample) => void
   onPaintEnd: () => void
@@ -63,6 +73,8 @@ export interface TextureCanvasProps {
 export default function TextureCanvas({
   document,
   partId,
+  hiddenPartIds = new Set<string>(),
+  lockedPartIds = new Set<string>(),
   selectedFaceId,
   hoveredFaceId = null,
   onHoverFace,
@@ -70,6 +82,7 @@ export default function TextureCanvas({
   tool,
   onEyedrop,
   onFillFace,
+  onBlockedEdit,
   onPaintStart,
   onPaintSample,
   onPaintEnd,
@@ -78,12 +91,17 @@ export default function TextureCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const documentRef = useRef(document)
   const partIdRef = useRef(partId)
+  const viewStateRef = useRef<PartViewState>({
+    hiddenPartIds,
+    lockedPartIds,
+  })
   const textureRef = useRef<TextureRecord | null>(null)
   const onHoverFaceRef = useRef(onHoverFace)
   const onInspectFaceRef = useRef(onInspectFace)
   const toolRef = useRef(tool)
   const onEyedropRef = useRef(onEyedrop)
   const onFillFaceRef = useRef(onFillFace)
+  const onBlockedEditRef = useRef(onBlockedEdit)
   const onPaintStartRef = useRef(onPaintStart)
   const onPaintSampleRef = useRef(onPaintSample)
   const onPaintEndRef = useRef(onPaintEnd)
@@ -93,11 +111,13 @@ export default function TextureCanvas({
 
   documentRef.current = document
   partIdRef.current = partId
+  viewStateRef.current = { hiddenPartIds, lockedPartIds }
   onHoverFaceRef.current = onHoverFace
   onInspectFaceRef.current = onInspectFace
   toolRef.current = tool
   onEyedropRef.current = onEyedrop
   onFillFaceRef.current = onFillFace
+  onBlockedEditRef.current = onBlockedEdit
   onPaintStartRef.current = onPaintStart
   onPaintSampleRef.current = onPaintSample
   onPaintEndRef.current = onPaintEnd
@@ -174,11 +194,12 @@ export default function TextureCanvas({
   }
 
   // Guides show every face mapped into the active image, across all parts, so
-  // the shared atlas reads as one combined layout.
+  // the shared atlas reads as one combined layout. Hidden session parts leave
+  // their guides behind with the 3D viewport.
   const mappedFaces =
     activeTexture === null
       ? []
-      : mappedFacesOnTexture(document, activeTexture.id)
+      : mappedFacesOnTexture(document, activeTexture.id, hiddenPartIds)
   const guideFaces = [...mappedFaces].sort((left, right) => {
     const rank = (faceId: string): number => {
       const emphasis = faceGuideEmphasis(
@@ -201,6 +222,10 @@ export default function TextureCanvas({
           activeTexture.width,
           activeTexture.height,
         )
+
+  const activePartEditable =
+    partId !== null &&
+    isPartEditable(partId, { hiddenPartIds, lockedPartIds })
 
   const imagePointAt = (
     clientX: number,
@@ -231,6 +256,7 @@ export default function TextureCanvas({
       texture.id,
       point.x,
       point.y,
+      viewStateRef.current.hiddenPartIds,
     )
   }
 
@@ -239,6 +265,9 @@ export default function TextureCanvas({
     const texture = textureRef.current
     const activePartId = partIdRef.current
     if (canvas === null || texture === null || activePartId === null) {
+      return null
+    }
+    if (!isPartEditable(activePartId, viewStateRef.current)) {
       return null
     }
 
@@ -322,6 +351,15 @@ export default function TextureCanvas({
         event.preventDefault()
         onInspectFaceRef.current?.(target.partId, target.face.id)
       }
+      return
+    }
+
+    const activePartId = partIdRef.current
+    if (
+      activePartId !== null &&
+      !isPartEditable(activePartId, viewStateRef.current)
+    ) {
+      onBlockedEditRef.current?.(activePartId)
       return
     }
 
@@ -578,6 +616,9 @@ export default function TextureCanvas({
       data-texture-guides={guidesVisible ? 'true' : 'false'}
       data-texture-inspect={inspectMode ? 'true' : 'false'}
       data-paint-tool={tool}
+      data-part-editable={activePartEditable ? 'true' : 'false'}
+      data-part-locked={partId !== null && lockedPartIds.has(partId) ? 'true' : 'false'}
+      data-part-hidden={partId !== null && hiddenPartIds.has(partId) ? 'true' : 'false'}
       data-guide-count={mappedFaces.length}
       data-hovered-face-id={hoveredFaceId ?? ''}
       data-selected-face-id={selectedFace?.id ?? ''}
@@ -741,13 +782,17 @@ export default function TextureCanvas({
               Guides
             </button>
             <span className="texture-canvas-hint">
-              {tool === 'fill'
-                ? 'Fill Face · click a mapped face to paint its whole UV area'
-                : tool === 'eyedropper'
-                  ? 'Eyedropper · click a pixel to pick its colour'
-                  : inspectMode
-                    ? 'Inspect · click a face to select it without painting'
-                    : 'Nearest-neighbour · click a mapped slot to paint'}
+              {partId !== null && lockedPartIds.has(partId)
+                ? 'Locked part · unlock it to paint in 2D or 3D'
+                : partId !== null && hiddenPartIds.has(partId)
+                  ? 'Hidden part · show it to paint'
+                  : tool === 'fill'
+                    ? 'Fill Face · click a mapped face to paint its whole UV area'
+                    : tool === 'eyedropper'
+                      ? 'Eyedropper · click a pixel to pick its colour'
+                      : inspectMode
+                        ? 'Inspect · click a face to select it without painting'
+                        : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
         </>

@@ -267,6 +267,7 @@ export class DocumentScene {
   private readonly parts = new Map<string, PartObject>()
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
+  private hiddenPartIds: ReadonlySet<string> = new Set<string>()
 
   constructor(options: { ditheredLighting?: boolean } = {}) {
     this.root.name = 'DocumentScene'
@@ -284,6 +285,11 @@ export class DocumentScene {
     this.lighting.setEnabled(enabled)
   }
 
+  /** Session-only hidden parts leave the rendered scene and picking. */
+  setHiddenPartIds(ids: ReadonlySet<string>): void {
+    this.hiddenPartIds = ids
+  }
+
   /** Keep the ordered pattern one CSS pixel per cell on the current display. */
   setPixelRatio(pixelRatio: number): void {
     this.lighting.setPixelRatio(pixelRatio)
@@ -294,6 +300,10 @@ export class DocumentScene {
     const nextPartIds = new Set<string>()
 
     for (const part of document.parts) {
+      if (this.hiddenPartIds.has(part.id)) {
+        continue
+      }
+
       nextPartIds.add(part.id)
 
       const worldMatrix = createPartWorldMatrix(part, document)

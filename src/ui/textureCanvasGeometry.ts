@@ -151,15 +151,20 @@ export interface MappedFaceRef {
 /**
  * Every mapped face that references one image, across all parts. The shared
  * atlas uses this to show all boundaries on the active page, not just the
- * selected part's faces.
+ * selected part's faces. Hidden session parts are omitted so their UV guides
+ * leave the 2D canvas with the viewport.
  */
 export function mappedFacesOnTexture(
   document: ProjectDocument,
   textureId: string,
+  hiddenPartIds: ReadonlySet<string> = new Set<string>(),
 ): MappedFaceRef[] {
   const mapped: MappedFaceRef[] = []
 
   for (const part of document.parts) {
+    if (hiddenPartIds.has(part.id)) {
+      continue
+    }
     for (const face of part.mesh.faces) {
       if (
         face.textureId !== textureId ||
@@ -214,13 +219,15 @@ export function resolveFaceAtImagePixel(
 /**
  * Resolve an image pixel to any mapped face on the image, across parts. This
  * drives inspection, so the 2D canvas can link a shared-atlas region back to
- * the part that owns it without targeting paint.
+ * the part that owns it without targeting paint. Hidden session parts are
+ * skipped so they cannot be inspected or hovered through the shared page.
  */
 export function resolveMappedFaceAtImagePixel(
   document: ProjectDocument,
   textureId: string,
   x: number,
   y: number,
+  hiddenPartIds: ReadonlySet<string> = new Set<string>(),
 ): MappedFaceRef | null {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return null
@@ -228,6 +235,9 @@ export function resolveMappedFaceAtImagePixel(
 
   const point = toPixelPoint(x, y)
   for (const part of document.parts) {
+    if (hiddenPartIds.has(part.id)) {
+      continue
+    }
     for (const face of part.mesh.faces) {
       if (face.textureId !== textureId || face.slot === null) {
         continue

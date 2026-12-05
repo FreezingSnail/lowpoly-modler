@@ -1062,6 +1062,7 @@
   align-items: center;
   gap: 7px;
   width: 100%;
+  min-width: 0;
   padding: 5px 7px;
   border: 1px solid var(--putty-3) !important;
   background: var(--putty-0);
@@ -1069,6 +1070,68 @@
   text-align: left;
   font-size: 11px;
   box-shadow: inset 1px 1px 0 #fff;
+}
+
+.part-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+}
+
+.part-row-wrap .part-row {
+  flex: 1;
+}
+
+.part-row-toggles {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.part-toggle {
+  padding: 1px 4px !important;
+  min-width: 42px;
+  border-color: var(--putty-3) !important;
+  font-family: 'Lucida Console', 'Courier New', monospace !important;
+  font-size: 8px !important;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.25 !important;
+  text-transform: uppercase;
+}
+
+.part-toggle[aria-pressed='true'] {
+  background: var(--navy);
+  border-color: var(--navy-line) !important;
+  color: var(--cream);
+  box-shadow:
+    inset 2px 0 0 var(--amber),
+    inset 1px 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.part-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 3px;
+  border: 1px solid currentColor;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 8px;
+  letter-spacing: 0.05em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.part-badge--hidden {
+  color: var(--putty-dark);
+  border-color: var(--putty-3);
+}
+
+.part-badge--locked {
+  color: var(--amber-ink);
+  border-color: var(--amber-ink);
+  background: var(--amber);
 }
 
 .parts-panel .part-row:hover:not(:disabled) {

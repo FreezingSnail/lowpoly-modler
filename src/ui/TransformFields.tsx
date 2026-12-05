@@ -22,6 +22,7 @@ import {
 interface TransformFieldInputProps {
   part: PartRecord
   field: TransformField
+  disabled?: boolean
   onCommit: (field: TransformField, value: number) => boolean
   onInvalid: (field: TransformField) => void
 }
@@ -29,6 +30,7 @@ interface TransformFieldInputProps {
 function TransformFieldInput({
   part,
   field,
+  disabled = false,
   onCommit,
   onInvalid,
 }: TransformFieldInputProps) {
@@ -77,6 +79,7 @@ function TransformFieldInput({
       data-transform-field={field}
       aria-label={`${describeTransformField(field)} in ${unit}`}
       value={draft}
+      disabled={disabled}
       onFocus={() => {
         focusedRef.current = true
       }}
@@ -108,6 +111,8 @@ function TransformFieldInput({
 interface TransformFieldsProps {
   part: PartRecord
   parentGroup: GroupRecord | null
+  /** Locked and hidden parts show their values but reject edits. */
+  disabled?: boolean
   onCommit: (field: TransformField, value: number) => boolean
   onInvalid: (field: TransformField) => void
 }
@@ -115,6 +120,7 @@ interface TransformFieldsProps {
 export default function TransformFields({
   part,
   parentGroup,
+  disabled = false,
   onCommit,
   onInvalid,
 }: TransformFieldsProps) {
@@ -151,6 +157,7 @@ export default function TransformFields({
               key={`position-${axisName}`}
               part={part}
               field={`position-${axisName}`}
+              disabled={disabled}
               onCommit={onCommit}
               onInvalid={onInvalid}
             />
@@ -167,6 +174,7 @@ export default function TransformFields({
               key={`rotation-${axisName}`}
               part={part}
               field={`rotation-${axisName}`}
+              disabled={disabled}
               onCommit={onCommit}
               onInvalid={onInvalid}
             />

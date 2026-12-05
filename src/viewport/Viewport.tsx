@@ -18,6 +18,13 @@ import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
+import {
+  canTransformNode,
+  findPartContainingFace,
+  isFacePaintable,
+  isPartEditable,
+  type PartViewState,
+} from '../editor/editability'
 import type { EyedropSample } from '../paint/eyedropper'
 import type { StrokeSample } from '../paint/stroke'
 import {
@@ -73,6 +80,10 @@ export interface ViewportHandle {
 
 export interface ViewportProps {
   document: ProjectDocument
+  /** Session-only parts that leave the viewport, picking and UV guides. */
+  hiddenPartIds: ReadonlySet<string>
+  /** Session-only parts that stay visible but reject edits and paint. */
+  lockedPartIds: ReadonlySet<string>
   selectedPartId: string | null
   /** Selected group row; kept separate from the mesh-part selection. */
   selectedGroupId: string | null
@@ -138,6 +149,8 @@ export interface ViewportProps {
   onEyedrop?: (sample: EyedropSample) => void
   /** Fill the clicked mapped face with the current paint colour. */
   onFillFace?: (sample: StrokeSample) => void
+  /** Report a locked or hidden 3D paint target so the panel can explain it. */
+  onBlockedPaint?: (partId: string) => void
   /** Report which camera view control should appear active. */
   onCameraViewChange?: (view: ActiveCameraView) => void
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
@@ -190,6 +203,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const selectedGroupIdRef = useRef(props.selectedGroupId)
   const interactionModeRef = useRef(props.interactionMode)
   const documentRef = useRef(props.document)
+  const hiddenPartIdsRef = useRef(props.hiddenPartIds)
+  const lockedPartIdsRef = useRef(props.lockedPartIds)
   const transformToolRef = useRef(props.transformTool)
   const snapEnabledRef = useRef(props.snapEnabled)
   const onTransformStartRef = useRef(props.onTransformStart)
@@ -217,6 +232,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const paintToolRef = useRef(props.paintTool)
   const onEyedropRef = useRef(props.onEyedrop)
   const onFillFaceRef = useRef(props.onFillFace)
+  const onBlockedPaintRef = useRef(props.onBlockedPaint)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
   const ditheredLightingRef = useRef(props.ditheredLighting)
 
@@ -239,6 +255,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     documentRef.current = props.document
   }, [props.document])
+
+  useEffect(() => {
+    hiddenPartIdsRef.current = props.hiddenPartIds
+  }, [props.hiddenPartIds])
+
+  useEffect(() => {
+    lockedPartIdsRef.current = props.lockedPartIds
+  }, [props.lockedPartIds])
 
   useEffect(() => {
     transformToolRef.current = props.transformTool
@@ -348,6 +372,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onFillFaceRef.current = props.onFillFace
   }, [props.onFillFace])
+
+  useEffect(() => {
+    onBlockedPaintRef.current = props.onBlockedPaint
+  }, [props.onBlockedPaint])
 
   useEffect(() => {
     onCameraViewChangeRef.current = props.onCameraViewChange
@@ -499,16 +527,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     let attachedNodeId: string | null = null
 
+    const currentViewState = (): PartViewState => ({
+      hiddenPartIds: hiddenPartIdsRef.current,
+      lockedPartIds: lockedPartIdsRef.current,
+    })
+
     const syncTransform = (): void => {
       const groupId = selectedGroupIdRef.current
       const partId = groupId === null ? selectedPartIdRef.current : null
       const nodeId = groupId ?? partId
       const tool = transformToolRef.current
+      const viewState = currentViewState()
       const useHandles =
         modeRef.current === 'object' &&
         nodeId !== null &&
         tool !== null &&
-        interactionModeRef.current === 'orbit'
+        interactionModeRef.current === 'orbit' &&
+        canTransformNode(documentRef.current, nodeId, viewState)
 
       if (!useHandles) {
         transformControls.detach()
@@ -732,6 +767,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         const sample = paintSampleFromHit(documentRef.current, read)
         if (sample !== null) {
+          if (!isFacePaintable(documentRef.current, sample.faceId, currentViewState())) {
+            const part = findPartContainingFace(
+              documentRef.current,
+              sample.faceId,
+            )
+            if (part !== null) {
+              onBlockedPaintRef.current?.(part.id)
+            }
+            return null
+          }
           return sample
         }
       }
@@ -778,6 +823,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         const sample = paintSampleFromHit(documentRef.current, read)
         if (sample === null) {
+          return null
+        }
+        if (!isFacePaintable(documentRef.current, sample.faceId, currentViewState())) {
+          const part = findPartContainingFace(
+            documentRef.current,
+            sample.faceId,
+          )
+          if (part !== null) {
+            onBlockedPaintRef.current?.(part.id)
+          }
           return null
         }
         return {
@@ -1190,8 +1245,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     syncShapeOverlay = (): void => {
+      const selectedPartId = selectedPartIdRef.current
+      const selectedEditable =
+        selectedPartId !== null &&
+        isPartEditable(selectedPartId, currentViewState())
       const active =
-        modeRef.current === 'shape' && selectedPartIdRef.current !== null
+        modeRef.current === 'shape' && selectedPartId !== null && selectedEditable
       shapeOverlay.style.display = active ? 'block' : 'none'
 
       if (!active) {
@@ -1796,7 +1855,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
+    runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
     runtime.documentScene.sync(props.document)
+    if (hostRef.current !== null) {
+      hostRef.current.dataset.renderedPartCount = String(
+        runtime.documentScene.root.children.length,
+      )
+    }
     runtime.setSelection(props.selectedPartId, props.selectedGroupId)
     runtime.syncTransform()
     if (
@@ -1810,6 +1875,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.requestRender()
   }, [
     props.document,
+    props.hiddenPartIds,
+    props.lockedPartIds,
     props.selectedPartId,
     props.selectedGroupId,
     props.transformTool,
@@ -1886,10 +1953,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     [],
   )
 
+  const selectedPartLocked =
+    props.selectedPartId !== null &&
+    props.lockedPartIds.has(props.selectedPartId)
   const shapeStatus =
     props.selectedPartId === null
       ? 'Select a part, then click a face'
-      : props.pointEditing
+      : selectedPartLocked
+        ? 'Locked part · unlock it to reshape'
+        : props.pointEditing
         ? props.selectedCornerIds.length > 0
           ? `${props.selectedCornerIds.length} corner${
               props.selectedCornerIds.length === 1 ? '' : 's'
@@ -1908,6 +1980,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
       data-shape-point-editing={props.pointEditing ? 'true' : 'false'}
+      data-hidden-part-count={props.hiddenPartIds.size}
+      data-locked-part-count={props.lockedPartIds.size}
       data-selected-group-id={props.selectedGroupId ?? ''}
       data-selected-face-id={props.selectedFaceId ?? ''}
       data-selected-face-ids={props.selectedFaceIds.join(',')}
@@ -1943,6 +2017,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               aria-label="Edit Points"
               data-edit-points=""
               onClick={props.onTogglePointEditing}
+              disabled={selectedPartLocked}
             >
               Edit Points
             </button>
@@ -1950,7 +2025,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               type="button"
               data-join-faces=""
               aria-label="Join Faces"
-              disabled={props.selectedFaceIds.length < 2}
+              disabled={props.selectedFaceIds.length < 2 || selectedPartLocked}
               onClick={() => props.onJoinFaces?.()}
             >
               Join Faces
@@ -1963,7 +2038,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                   data-cap-scale={action.factor}
                   data-face-action={action.id}
                   aria-label={action.label}
-                  disabled={props.selectedFaceId === null}
+                  disabled={
+                    props.selectedFaceId === null || selectedPartLocked
+                  }
                   onClick={() => props.onCapScale?.(action.factor)}
                 >
                   {action.label}

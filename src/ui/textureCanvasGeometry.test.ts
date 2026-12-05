@@ -337,6 +337,49 @@ describe('texture face guides', () => {
     ).toBe(true)
   })
 
+  it('omits hidden part guides and inspection targets', () => {
+    const partA = createPrimitivePart({
+      id: 'part-hidden-guide',
+      name: 'Hidden box',
+      kind: 'box',
+    })
+    const partB = createPrimitivePart({
+      id: 'part-visible-guide',
+      name: 'Visible box',
+      kind: 'box',
+    })
+    const start = createProject({ parts: [partA, partB] })
+    const first = allocateUv(
+      start,
+      partA.id,
+      partA.mesh.faces.map((face) => face.id),
+    )
+    const second = allocateUv(
+      first.document,
+      partB.id,
+      partB.mesh.faces.map((face) => face.id),
+    )
+    const atlas = second.document.textures.find(
+      (texture) => texture.id === PROJECT_ATLAS_TEXTURE_ID,
+    )!
+    const hidden = new Set([partA.id])
+
+    const mapped = mappedFacesOnTexture(second.document, atlas.id, hidden)
+    expect(mapped.length).toBe(partB.mesh.faces.length)
+    expect(mapped.every((entry) => entry.partId === partB.id)).toBe(true)
+
+    const hiddenSlot = slotPixelRect(first.allocations[0].slot)
+    expect(
+      resolveMappedFaceAtImagePixel(
+        second.document,
+        atlas.id,
+        hiddenSlot.x + hiddenSlot.width / 2,
+        hiddenSlot.y + hiddenSlot.height / 2,
+        hidden,
+      ),
+    ).toBeNull()
+  })
+
   it('shows mapped boundaries on a blank image before any paint', () => {
     const face: MappedFace = {
       id: 'face-blank',

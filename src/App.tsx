@@ -17,6 +17,16 @@ import type {
 import { createProject } from './editor/document'
 import { collectGroupPartIds } from './editor/groupNodes'
 import {
+  canTransformNode,
+  editableBlockReason,
+  groupHasLockedPart,
+  isFacePaintable,
+  isPartEditable,
+  isPartHidden,
+  isPartLocked,
+  type PartViewState,
+} from './editor/editability'
+import {
   duplicatePart,
   mirrorPart,
   type MirrorAxis,
@@ -214,6 +224,13 @@ export default function App() {
   const [document, setDocument] = useState(() => session.document)
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
+  /** Session-only view flags; never written into the project or export. */
+  const [hiddenPartIds, setHiddenPartIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  )
+  const [lockedPartIds, setLockedPartIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  )
   const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
     'orbit',
   )
@@ -358,6 +375,20 @@ export default function App() {
       : document.groups.find(
           (group) => group.id === primaryPart.parentGroupId,
         ) ?? null
+  const partViewState = useMemo<PartViewState>(
+    () => ({ hiddenPartIds, lockedPartIds }),
+    [hiddenPartIds, lockedPartIds],
+  )
+  const primaryPartEditable =
+    primaryPartId !== null && isPartEditable(primaryPartId, partViewState)
+  const primaryPartBlockReason =
+    primaryPartId === null
+      ? null
+      : editableBlockReason(primaryPartId, partViewState)
+  const selectedNodeId = selectedGroupId ?? primaryPartId
+  const selectedNodeTransformable =
+    selectedNodeId !== null &&
+    canTransformNode(document, selectedNodeId, partViewState)
   const effectiveFaceIds =
     primaryPart === null
       ? []
@@ -497,6 +528,66 @@ export default function App() {
     )
   }
 
+  const handleToggleHidden = (partId: string): void => {
+    const part = document.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      return
+    }
+
+    const hide = !hiddenPartIds.has(partId)
+    setHiddenPartIds((current) => {
+      const next = new Set(current)
+      if (hide) {
+        next.add(partId)
+      } else {
+        next.delete(partId)
+      }
+      return next
+    })
+
+    if (hide) {
+      setSelectedPartIds((current) =>
+        current.filter((candidate) => candidate !== partId),
+      )
+      if (primaryPartId === partId) {
+        setSelectedFaceIds([])
+        setSelectedCornerIds([])
+        setHoveredFace(null)
+      }
+    }
+
+    setStatus(
+      hide
+        ? `${part.name} hidden · still saved and exported`
+        : `${part.name} visible · back in the same place`,
+    )
+  }
+
+  const handleToggleLocked = (partId: string): void => {
+    const part = document.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      return
+    }
+
+    const lock = !lockedPartIds.has(partId)
+    setLockedPartIds((current) => {
+      const next = new Set(current)
+      if (lock) {
+        next.add(partId)
+      } else {
+        next.delete(partId)
+      }
+      return next
+    })
+
+    if (lock) {
+      setSelectedCornerIds([])
+      setStatus(`${part.name} locked · visible but cannot be edited or painted`)
+    } else {
+      setStatus(`${part.name} unlocked · edits and paint available again`)
+    }
+  }
+
   const handlePickShape = (
     partId: string | null,
     faceId: string | null,
@@ -585,6 +676,14 @@ export default function App() {
     if (session.isEditing) {
       return
     }
+    if (!selectedNodeTransformable) {
+      setStatus(
+        selectedGroupId !== null
+          ? 'Group contains a locked part · unlock it before moving'
+          : primaryPartBlockReason ?? 'Select an editable part to transform',
+      )
+      return
+    }
     session.begin()
     setStatus('Transform in progress')
   }
@@ -594,6 +693,9 @@ export default function App() {
     transform: NodeLocalTransform,
   ): void => {
     if (!session.isEditing) {
+      return
+    }
+    if (!canTransformNode(session.document, nodeId, partViewState)) {
       return
     }
     session.preview((current) =>
@@ -626,6 +728,13 @@ export default function App() {
     if (nodeId === null) {
       return false
     }
+    if (!isPartEditable(nodeId, partViewState)) {
+      setStatus(
+        editableBlockReason(nodeId, partViewState) ??
+          'Selected part cannot be transformed',
+      )
+      return false
+    }
 
     const applied = session.apply((current) => ({
       ...current,
@@ -652,6 +761,10 @@ export default function App() {
     if (session.isEditing) {
       return
     }
+    if (!primaryPartEditable) {
+      setStatus(primaryPartBlockReason ?? 'Select an editable part to reshape')
+      return
+    }
     session.begin()
     shapeDragBaselineRef.current = session.document
     shapePullResultRef.current = null
@@ -670,6 +783,7 @@ export default function App() {
     if (
       !session.isEditing ||
       primaryPartId === null ||
+      !primaryPartEditable ||
       effectiveCornerIds.length === 0
     ) {
       return
@@ -694,6 +808,7 @@ export default function App() {
     if (
       !session.isEditing ||
       primaryPartId === null ||
+      !primaryPartEditable ||
       effectiveFaceId === null ||
       shapeDragBaselineRef.current === null
     ) {
@@ -780,6 +895,10 @@ export default function App() {
         setStatus('Select two or more faces on the same part to join')
         return
       }
+      if (!primaryPartEditable) {
+        setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to reshape')
+        return
+      }
 
       const faceIds = effectiveFaceIds
       const anchorId = faceIds[0]
@@ -812,6 +931,10 @@ export default function App() {
         setStatus('Select a face to shrink or grow')
         return
       }
+      if (!primaryPartEditable) {
+        setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to reshape')
+        return
+      }
 
       const action = factor < 1 ? 'Face shrunk' : 'Face grown'
       const applied = session.apply(
@@ -831,6 +954,18 @@ export default function App() {
       paintTool === 'eyedropper' ||
       paintTool === 'fill'
     ) {
+      return
+    }
+    if (!isFacePaintable(session.document, sample.faceId, partViewState)) {
+      const partId = session.document.parts.find((part) =>
+        part.mesh.faces.some((face) => face.id === sample.faceId),
+      )?.id
+      setStatus(
+        partId === undefined
+          ? 'Paint target unavailable'
+          : editableBlockReason(partId, partViewState) ??
+              'Paint target cannot be edited',
+      )
       return
     }
 
@@ -900,12 +1035,25 @@ export default function App() {
     if (session.isEditing || paintStrokeRef.current !== null) {
       return
     }
+    if (!isFacePaintable(session.document, sample.faceId, partViewState)) {
+      const partId = session.document.parts.find((part) =>
+        part.mesh.faces.some((face) => face.id === sample.faceId),
+      )?.id
+      setStatus(
+        partId === undefined
+          ? 'Fill target unavailable'
+          : editableBlockReason(partId, partViewState) ??
+              'Fill target cannot be edited',
+      )
+      return
+    }
 
     try {
       const recorded = fillFaceInSession(
         session,
         sample.faceId,
         parseHexColor(paintColor),
+        { viewState: partViewState },
       )
       if (recorded) {
         setSelectedFaceIds([sample.faceId])
@@ -918,6 +1066,13 @@ export default function App() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Fill failed')
     }
+  }
+
+  const handleBlockedPaint = (partId: string): void => {
+    setStatus(
+      editableBlockReason(partId, partViewState) ??
+        'Part cannot be painted',
+    )
   }
 
   const handleEyedropSample = (sample: EyedropSample): void => {
@@ -1083,6 +1238,8 @@ export default function App() {
       setSelectedFaceIds([])
       setSelectedCornerIds([])
       setHoveredFace(null)
+      setHiddenPartIds(new Set<string>())
+      setLockedPartIds(new Set<string>())
       setEditorMode('object')
       setAddOpen(false)
       setRenamingId(null)
@@ -1216,6 +1373,17 @@ export default function App() {
       if (partIds.length === 0) {
         return
       }
+      const locked = partIds.filter((partId) =>
+        isPartLocked(partId, partViewState),
+      )
+      if (locked.length > 0) {
+        setStatus(
+          locked.length === 1
+            ? 'Unlock the part before deleting it'
+            : `Unlock ${locked.length} locked parts before deleting`,
+        )
+        return
+      }
 
       const applied = session.apply((current) =>
         partIds.reduce(
@@ -1251,6 +1419,23 @@ export default function App() {
         setStatus('Select a part or group to drop to the ground')
         return
       }
+      if (selectedGroupId !== null) {
+        if (groupHasLockedPart(document, selectedGroupId, partViewState)) {
+          setStatus('Group contains a locked part · unlock it before moving')
+          return
+        }
+      } else {
+        const blocked = nodeIds.find(
+          (partId) => !isPartEditable(partId, partViewState),
+        )
+        if (blocked !== undefined) {
+          setStatus(
+            editableBlockReason(blocked, partViewState) ??
+              'Part cannot be dropped while protected',
+          )
+          return
+        }
+      }
 
       const applied = session.apply((current) =>
         dropNodesToGround(current, nodeIds),
@@ -1279,6 +1464,16 @@ export default function App() {
       )
       if (selectedGroupId !== null || nodeIds.length < 2) {
         setStatus('Select two or more parts to align')
+        return
+      }
+      const blocked = nodeIds.find(
+        (partId) => !isPartEditable(partId, partViewState),
+      )
+      if (blocked !== undefined) {
+        setStatus(
+          editableBlockReason(blocked, partViewState) ??
+            'Part cannot be aligned while protected',
+        )
         return
       }
 
@@ -1357,10 +1552,17 @@ export default function App() {
 
     for (const part of partsByParent.get(parentId) ?? []) {
       const selected = selectedPartIds.includes(part.id)
+      const hidden = isPartHidden(part.id, partViewState)
+      const locked = isPartLocked(part.id, partViewState)
       const indent = 8 + depth * 12
 
       nodes.push(
-        <li key={part.id}>
+        <li
+          key={part.id}
+          data-part-row={part.id}
+          data-part-hidden={hidden ? 'true' : 'false'}
+          data-part-locked={locked ? 'true' : 'false'}
+        >
           {renamingId === part.id ? (
             <div className="part-row part-row--editing" style={{ paddingLeft: indent }}>
               <span className="part-swatch" aria-hidden="true" />
@@ -1387,27 +1589,81 @@ export default function App() {
               />
             </div>
           ) : (
-            <button
-              type="button"
-              className="part-row"
-              style={{ paddingLeft: indent }}
-              data-part-id={part.id}
-              data-parent-group={part.parentGroupId ?? ''}
-              data-position={formatVec(part.position)}
-              data-rotation={`${part.rotation.x},${part.rotation.y},${part.rotation.z},${part.rotation.w}`}
-              data-scale={formatVec(part.scale)}
-              data-vertex-count={part.mesh.vertices.length}
-              data-face-count={part.mesh.faces.length}
-              data-mapped-face-count={
-                part.mesh.faces.filter((face) => face.textureId !== null)
-                  .length
-              }
-              aria-pressed={selected}
-              onClick={(event) => handleSelectRow(event, part.id)}
-            >
-              <span className="part-swatch" aria-hidden="true" />
-              <span className="part-name">{part.name}</span>
-            </button>
+            <div className="part-row-wrap">
+              <button
+                type="button"
+                className="part-row"
+                style={{ paddingLeft: indent }}
+                data-part-id={part.id}
+                data-parent-group={part.parentGroupId ?? ''}
+                data-position={formatVec(part.position)}
+                data-rotation={`${part.rotation.x},${part.rotation.y},${part.rotation.z},${part.rotation.w}`}
+                data-scale={formatVec(part.scale)}
+                data-vertex-count={part.mesh.vertices.length}
+                data-face-count={part.mesh.faces.length}
+                data-mapped-face-count={
+                  part.mesh.faces.filter((face) => face.textureId !== null)
+                    .length
+                }
+                data-part-hidden={hidden ? 'true' : 'false'}
+                data-part-locked={locked ? 'true' : 'false'}
+                aria-pressed={selected}
+                onClick={(event) => handleSelectRow(event, part.id)}
+              >
+                <span className="part-swatch" aria-hidden="true" />
+                <span className="part-name">{part.name}</span>
+                {hidden && (
+                  <span
+                    className="part-badge part-badge--hidden"
+                    data-part-status="hidden"
+                  >
+                    Hidden
+                  </span>
+                )}
+                {locked && (
+                  <span
+                    className="part-badge part-badge--locked"
+                    data-part-status="locked"
+                  >
+                    Locked
+                  </span>
+                )}
+              </button>
+              <div
+                className="part-row-toggles"
+                role="group"
+                aria-label={`${part.name} visibility and lock`}
+              >
+                <button
+                  type="button"
+                  className="part-toggle"
+                  data-part-toggle-hidden={part.id}
+                  aria-pressed={hidden}
+                  aria-label={`${hidden ? 'Show' : 'Hide'} ${part.name}`}
+                  title={`${hidden ? 'Show' : 'Hide'} ${part.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    handleToggleHidden(part.id)
+                  }}
+                >
+                  {hidden ? 'Show' : 'Hide'}
+                </button>
+                <button
+                  type="button"
+                  className="part-toggle"
+                  data-part-toggle-lock={part.id}
+                  aria-pressed={locked}
+                  aria-label={`${locked ? 'Unlock' : 'Lock'} ${part.name}`}
+                  title={`${locked ? 'Unlock' : 'Lock'} ${part.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    handleToggleLocked(part.id)
+                  }}
+                >
+                  {locked ? 'Unlock' : 'Lock'}
+                </button>
+              </div>
+            </div>
           )}
         </li>,
       )
@@ -1422,6 +1678,8 @@ export default function App() {
       data-app-id={APP_ID}
       data-texture-count={document.textures.length}
       data-part-count={document.parts.length}
+      data-hidden-part-count={hiddenPartIds.size}
+      data-locked-part-count={lockedPartIds.size}
       data-selected-group-id={selectedGroupId ?? ''}
       data-editor-mode={editorMode}
       data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
@@ -1661,6 +1919,8 @@ export default function App() {
           <Viewport
             ref={viewportRef}
             document={document}
+            hiddenPartIds={hiddenPartIds}
+            lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
             selectedGroupId={selectedGroupId}
             interactionMode={interactionMode}
@@ -1694,6 +1954,7 @@ export default function App() {
             paintTool={paintTool}
             onEyedrop={handleEyedropSample}
             onFillFace={handleFillFace}
+            onBlockedPaint={handleBlockedPaint}
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
           />
@@ -1701,6 +1962,8 @@ export default function App() {
             <TextureCanvas
               document={document}
               partId={primaryPartId}
+              hiddenPartIds={hiddenPartIds}
+              lockedPartIds={lockedPartIds}
               selectedFaceId={effectiveFaceId}
               hoveredFaceId={hoveredFace?.faceId ?? null}
               onHoverFace={handleHoverFace}
@@ -1708,6 +1971,7 @@ export default function App() {
               tool={paintTool}
               onEyedrop={handleEyedropSample}
               onFillFace={handleFillFace}
+              onBlockedEdit={handleBlockedPaint}
               onPaintStart={handlePaintStart}
               onPaintSample={handlePaintSample}
               onPaintEnd={handlePaintEnd}
@@ -1763,6 +2027,7 @@ export default function App() {
                 key={primaryPart.id}
                 part={primaryPart}
                 parentGroup={primaryPartParentGroup}
+                disabled={!primaryPartEditable}
                 onCommit={handleTransformFieldCommit}
                 onInvalid={handleTransformFieldInvalid}
               />

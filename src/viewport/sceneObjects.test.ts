@@ -199,4 +199,26 @@ describe('DocumentScene', () => {
 
     scene.dispose()
   })
+
+  it('removes hidden parts from the scene and restores them on show', () => {
+    const scene = new DocumentScene()
+    const box = boxPart()
+    const plane = planePart()
+    const document = createProject({ parts: [box, plane] })
+    scene.sync(document)
+    const boxObject = scene.getPartObject(box.id)!
+
+    scene.setHiddenPartIds(new Set([plane.id]))
+    scene.sync(document)
+    expect(scene.getPartObject(plane.id)).toBeUndefined()
+    expect(scene.getPartObject(box.id)).toBe(boxObject)
+    expect(scene.root.children).toHaveLength(1)
+
+    scene.setHiddenPartIds(new Set())
+    scene.sync(document)
+    expect(scene.getPartObject(plane.id)).toBeDefined()
+    expect(scene.root.children).toHaveLength(2)
+
+    scene.dispose()
+  })
 })

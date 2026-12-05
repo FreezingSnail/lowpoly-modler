@@ -21,6 +21,7 @@ import type {
   Rgba,
   TextureRecord,
 } from '../editor/document'
+import { isFacePaintable, type PartViewState } from '../editor/editability'
 import type { EditorSession } from '../editor/session'
 import { isProjectAtlasTexture } from './allocateUv'
 import {
@@ -227,14 +228,23 @@ export function fillFaceInDocument(
 
 /**
  * Fill one mapped face as a single editor-session undo step. Same-colour,
- * empty, unknown and unmapped fills record no history.
+ * empty, unknown and unmapped fills record no history. When a session view
+ * state is supplied, hidden and locked parts are rejected before any pixels
+ * are planned or committed.
  */
 export function fillFaceInSession(
   session: EditorSession,
   faceId: string,
   color: Rgba,
+  options: { viewState?: PartViewState } = {},
 ): boolean {
-  return session.apply((document) =>
-    fillFaceInDocument(document, faceId, color),
-  )
+  return session.apply((document) => {
+    if (
+      options.viewState !== undefined &&
+      !isFacePaintable(document, faceId, options.viewState)
+    ) {
+      return document
+    }
+    return fillFaceInDocument(document, faceId, color)
+  })
 }
