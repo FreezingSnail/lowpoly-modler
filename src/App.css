@@ -1296,6 +1296,28 @@
   min-width: 26px;
 }
 
+.align-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.align-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.align-actions button {
+  min-width: 26px;
+}
+
 .panel-hint,
 .panel-status {
   margin: 0;

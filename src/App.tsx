@@ -61,6 +61,11 @@ import {
 } from './viewport/partTransform'
 import { dropNodesToGround } from './viewport/dropToGround'
 import {
+  ALIGN_AXES,
+  alignPartsToAnchorEdit,
+  resolveAlignAnchorId,
+} from './viewport/alignParts'
+import {
   describeTransformField,
   setNodeTransformField,
   type TransformField,
@@ -393,6 +398,13 @@ export default function App() {
     selectedParts.length >= 2 &&
     selectedParts.length === selectedPartIds.length &&
     selectedParts.every((part) => part.parentGroupId === groupParentId)
+  const alignAnchorId = resolveAlignAnchorId(document, selectedPartIds)
+  const alignAnchor =
+    alignAnchorId === null
+      ? null
+      : document.parts.find((part) => part.id === alignAnchorId) ?? null
+  const canAlign =
+    editorMode === 'object' && selectedGroupId === null && alignAnchor !== null
   const toolLabel =
     selectedGroupId !== null && editorMode === 'object'
       ? 'Group Move'
@@ -1255,6 +1267,42 @@ export default function App() {
     })
   }
 
+  const handleAlign = (axis: 'x' | 'y' | 'z'): void => {
+    applyAction(() => {
+      if (editorMode !== 'object') {
+        setStatus('Align is available in Object mode')
+        return
+      }
+
+      const nodeIds = selectedPartIds.filter((partId) =>
+        document.parts.some((part) => part.id === partId),
+      )
+      if (selectedGroupId !== null || nodeIds.length < 2) {
+        setStatus('Select two or more parts to align')
+        return
+      }
+
+      const anchor = document.parts.find(
+        (part) => part.id === nodeIds[nodeIds.length - 1],
+      )
+      if (anchor === undefined) {
+        setStatus('Select two or more parts to align')
+        return
+      }
+
+      const applied = session.apply(alignPartsToAnchorEdit(nodeIds, axis))
+      if (applied) {
+        setStatus(
+          `Aligned ${nodeIds.length - 1} ${nodeIds.length === 2 ? 'part' : 'parts'} to ${anchor.name} on ${axis.toUpperCase()} · Cmd/Ctrl+Z to undo`,
+        )
+      } else {
+        setStatus(
+          `Already aligned to ${anchor.name} on ${axis.toUpperCase()}`,
+        )
+      }
+    })
+  }
+
   const groupsByParent = new Map<string | null, GroupRecord[]>()
   for (const group of document.groups) {
     const bucket = groupsByParent.get(group.parentGroupId) ?? []
@@ -1780,6 +1828,37 @@ export default function App() {
                   type="button"
                   disabled={primaryPart === null}
                   onClick={() => handleMirror(axis)}
+                >
+                  {axis.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <div className="align-actions" role="group" aria-label="Align parts">
+              <span
+                className="align-label"
+                data-align-anchor={alignAnchor?.name ?? ''}
+                title={
+                  alignAnchor === null
+                    ? 'Select two or more parts'
+                    : `Align other parts to ${alignAnchor.name}`
+                }
+              >
+                {alignAnchor === null
+                  ? 'Align'
+                  : `Align to ${alignAnchor.name}`}
+              </span>
+              {ALIGN_AXES.map((axis) => (
+                <button
+                  key={axis}
+                  type="button"
+                  data-align-axis={axis}
+                  disabled={!canAlign}
+                  aria-label={
+                    alignAnchor === null
+                      ? `Align ${axis.toUpperCase()}`
+                      : `Align to ${alignAnchor.name} on ${axis.toUpperCase()}`
+                  }
+                  onClick={() => handleAlign(axis)}
                 >
                   {axis.toUpperCase()}
                 </button>
