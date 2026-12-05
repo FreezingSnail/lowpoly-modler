@@ -54,6 +54,12 @@ import {
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import { dropNodesToGround } from './viewport/dropToGround'
+import {
+  describeTransformField,
+  setNodeTransformField,
+  type TransformField,
+} from './viewport/transformFields'
+import TransformFields from './ui/TransformFields'
 import TextureCanvas from './ui/TextureCanvas'
 import { exportProjectGlbFile } from './ui/exportFile'
 import {
@@ -335,6 +341,12 @@ export default function App() {
       : null
   const primaryPart =
     document.parts.find((part) => part.id === primaryPartId) ?? null
+  const primaryPartParentGroup =
+    primaryPart === null || primaryPart.parentGroupId === null
+      ? null
+      : document.groups.find(
+          (group) => group.id === primaryPart.parentGroupId,
+        ) ?? null
   const effectiveFaceIds =
     primaryPart === null
       ? []
@@ -580,6 +592,41 @@ export default function App() {
       recorded
         ? 'Transform committed · Cmd/Ctrl+Z to undo'
         : 'Transform unchanged',
+    )
+  }
+
+  const handleTransformFieldCommit = (
+    field: TransformField,
+    value: number,
+  ): boolean => {
+    if (session.isEditing) {
+      setStatus('Finish the current transform before typing values')
+      return false
+    }
+
+    const nodeId = primaryPartId
+    if (nodeId === null) {
+      return false
+    }
+
+    const applied = session.apply((current) => ({
+      ...current,
+      parts: current.parts.map((part) =>
+        part.id === nodeId ? setNodeTransformField(part, field, value) : part,
+      ),
+    }))
+
+    setStatus(
+      applied
+        ? `Set ${describeTransformField(field)} · Cmd/Ctrl+Z to undo`
+        : 'Transform unchanged',
+    )
+    return applied
+  }
+
+  const handleTransformFieldInvalid = (field: TransformField): void => {
+    setStatus(
+      `Invalid ${describeTransformField(field)} · enter a finite number, nothing changed`,
     )
   }
 
@@ -1590,6 +1637,19 @@ export default function App() {
             )}
             {renderLevel(null, 0)}
           </ul>
+
+          {editorMode === 'object' &&
+            selectedGroupId === null &&
+            primaryPart !== null &&
+            selectedPartIds.length === 1 && (
+              <TransformFields
+                key={primaryPart.id}
+                part={primaryPart}
+                parentGroup={primaryPartParentGroup}
+                onCommit={handleTransformFieldCommit}
+                onInvalid={handleTransformFieldInvalid}
+              />
+            )}
 
           <div className="panel-section">
             <div className="panel-section-heading">
