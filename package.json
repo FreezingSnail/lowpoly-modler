@@ -8,7 +8,9 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "bridge": "node scripts/bridge/server.mjs",
+    "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs"
   },
   "dependencies": {
     "fast-png": "^7.0.1",

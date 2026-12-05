@@ -43,6 +43,14 @@ the same API object but points inspection and execution at the new project.
 Because inspection clones transforms and arrays, callers may mutate the result
 without affecting the open project.
 
+## Optional local bridge
+
+A browser page cannot accept inbound CLI connections, so the app can opt into
+an outbound loopback WebSocket to the Node companion described in
+[local-bridge.md](./local-bridge.md). The bridge forwards the same `inspect`
+and `execute` semantics; without the companion, `window.lowpolyEditorApi`
+remains usable directly from the browser console.
+
 ## Revision semantics
 
 `EditorSession` owns a monotonically increasing revision:

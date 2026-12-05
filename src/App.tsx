@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -64,6 +65,7 @@ import Viewport, {
   type TransformTool,
   type ViewportHandle,
 } from './viewport/Viewport'
+import BridgePanel from './ui/BridgePanel'
 import './App.css'
 
 const transformTools: ReadonlyArray<{
@@ -223,6 +225,15 @@ export default function App() {
   const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
   const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
 
+  const liveApi = useMemo(
+    () =>
+      createLiveEditorApi({
+        session,
+        getSelection: () => liveSelectionRef.current,
+      }),
+    [session],
+  )
+
   useEffect(
     () =>
       session.subscribe((next) => {
@@ -240,13 +251,7 @@ export default function App() {
     }
   }, [selectedPartIds, selectedFaceIds])
 
-  useEffect(() => {
-    const api = createLiveEditorApi({
-      session,
-      getSelection: () => liveSelectionRef.current,
-    })
-    return installLiveEditorApi(api)
-  }, [session])
+  useEffect(() => installLiveEditorApi(liveApi), [liveApi])
 
   useEffect(() => {
     if (!addOpen) {
@@ -1412,6 +1417,7 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <BridgePanel api={liveApi} />
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
             </p>

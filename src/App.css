@@ -669,3 +669,56 @@
   color: #ffc2c9;
   white-space: pre-wrap;
 }
+
+.bridge-panel {
+  gap: 6px;
+}
+
+.bridge-endpoint {
+  display: grid;
+  gap: 3px;
+  color: var(--putty-dark, #9aa3b2);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.bridge-endpoint input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--putty-dark, #6f6858);
+  background: var(--putty-0, #1b1f27);
+  color: var(--ink, #e7eaf0);
+  font: inherit;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  box-shadow: inset 1px 1px 0 rgba(0, 0, 0, 0.22);
+}
+
+.bridge-pairing {
+  display: grid;
+  gap: 4px;
+}
+
+.bridge-code-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.bridge-code-row code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 4px 5px;
+  border: 1px solid var(--navy-line, #0b111b);
+  background: var(--navy, #222c3c);
+  color: var(--cream, #f3ead2);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.bridge-code-row button {
+  font-size: 10px;
+}
