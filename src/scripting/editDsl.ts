@@ -8,7 +8,8 @@
  *
  * V1 has two commands:
  * - `resize-part` scales one local axis of a part by a positive factor.
- * - `fill-face` replaces the base colour of one face.
+ * - `fill-face` paints the mapped texture pixels covered by one face's UV
+ *   polygon, leaving its `baseColor` and unrelated texels untouched.
  *
  * Unknown versions, command names and fields are rejected. Errors are
  * structured so callers can report both the command index and the field.
@@ -58,12 +59,17 @@ export interface ResizePartCommand {
   factor: number
 }
 
-/** Replace one face's solid base colour. */
+/**
+ * Paint the existing mapped texture pixels covered by one face.
+ *
+ * The write is clipped to the face's UV polygon in its texture slot. The
+ * face's `baseColor` and every texel outside that polygon are unchanged.
+ */
 export interface FillFaceCommand {
   type: 'fill-face'
   /** Stable id of an existing face, unique across the whole project. */
   faceId: string
-  /** Integer sRGB colour with alpha, each channel 0-255. */
+  /** Integer sRGB paint colour with alpha, each channel 0-255. */
   color: Rgba
 }
 

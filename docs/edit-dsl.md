@@ -47,7 +47,9 @@ Scale one local axis of a part by a positive factor.
 
 ### `fill-face`
 
-Replace one face's solid base colour.
+Paint the existing mapped texture pixels covered by one face. The write is
+clipped to the face's UV polygon within its texture slot; the face's
+`baseColor` and texels outside the polygon are left untouched.
 
 ```json
 {
@@ -60,7 +62,7 @@ Replace one face's solid base colour.
 | Field | Contract |
 | --- | --- |
 | `faceId` | Stable id string, 1-128 characters, unique across the project. |
-| `color` | `[r, g, b, a]`; each channel an integer in `0`-`255`. |
+| `color` | `[r, g, b, a]` paint colour; each channel an integer in `0`-`255`. |
 
 Stable ids start with an ASCII letter or digit and contain only letters,
 digits, `.`, `_` and `-`. IDs are not checked for existence by this schema
