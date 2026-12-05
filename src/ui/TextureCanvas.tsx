@@ -25,6 +25,7 @@ import {
   type PartViewState,
 } from '../editor/editability'
 import type { EyedropSample } from '../paint/eyedropper'
+import type { ShapeDrawRequest, ShapeKind } from '../paint/shapes'
 import type { StrokeSample } from '../paint/stroke'
 import {
   clampTextureZoom,
@@ -40,6 +41,14 @@ import {
 
 /** Pointer travel that turns a click-only paint tool into a non-action drag. */
 const CLICK_TOOL_SLOP_PX = 4
+
+interface ShapePreview {
+  kind: ShapeKind
+  partId: string
+  faceId: string
+  textureId: string
+  start: { x: number; y: number }
+}
 
 export interface TextureCanvasProps {
   document: ProjectDocument
@@ -57,11 +66,21 @@ export interface TextureCanvasProps {
   /** Select a face from the 2D canvas without changing any pixels. */
   onInspectFace?: (partId: string, faceId: string) => void
   /** Active paint tool; the eyedropper and fill use click-only gestures. */
-  tool: 'pencil' | 'eraser' | 'eyedropper' | 'fill'
+  tool:
+    | 'pencil'
+    | 'eraser'
+    | 'eyedropper'
+    | 'fill'
+    | 'line'
+    | 'rectangle'
   /** Report a click-only sample from the visible 2D texture page. */
   onEyedrop?: (sample: EyedropSample) => void
   /** Fill the clicked mapped face with the current paint colour. */
   onFillFace?: (sample: StrokeSample) => void
+  /** Commit the second click of a Line or Rectangle Outline gesture. */
+  onDrawShape?: (request: Omit<ShapeDrawRequest, 'color'>) => void
+  /** Report that the first shape click fixed a face and page. */
+  onShapeStart?: (kind: ShapeKind, partId: string) => void
   /** Report a locked or hidden paint target so the panel can explain the block. */
   onBlockedEdit?: (partId: string) => void
   onPaintStart: (sample: StrokeSample) => void
@@ -82,6 +101,8 @@ export default function TextureCanvas({
   tool,
   onEyedrop,
   onFillFace,
+  onDrawShape,
+  onShapeStart,
   onBlockedEdit,
   onPaintStart,
   onPaintSample,
@@ -101,6 +122,8 @@ export default function TextureCanvas({
   const toolRef = useRef(tool)
   const onEyedropRef = useRef(onEyedrop)
   const onFillFaceRef = useRef(onFillFace)
+  const onDrawShapeRef = useRef(onDrawShape)
+  const onShapeStartRef = useRef(onShapeStart)
   const onBlockedEditRef = useRef(onBlockedEdit)
   const onPaintStartRef = useRef(onPaintStart)
   const onPaintSampleRef = useRef(onPaintSample)
@@ -108,6 +131,13 @@ export default function TextureCanvas({
   const onPaintCancelRef = useRef(onPaintCancel)
   const cleanupRef = useRef<(() => void) | null>(null)
   const paintingRef = useRef<number | null>(null)
+  const [shapePreview, setShapePreview] = useState<ShapePreview | null>(null)
+  const [shapeCursor, setShapeCursor] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  const shapePreviewRef = useRef<ShapePreview | null>(shapePreview)
+  shapePreviewRef.current = shapePreview
 
   documentRef.current = document
   partIdRef.current = partId
@@ -117,6 +147,8 @@ export default function TextureCanvas({
   toolRef.current = tool
   onEyedropRef.current = onEyedrop
   onFillFaceRef.current = onFillFace
+  onDrawShapeRef.current = onDrawShape
+  onShapeStartRef.current = onShapeStart
   onBlockedEditRef.current = onBlockedEdit
   onPaintStartRef.current = onPaintStart
   onPaintSampleRef.current = onPaintSample
@@ -150,6 +182,46 @@ export default function TextureCanvas({
   useEffect(() => {
     setZoom(1)
   }, [activeTexture?.id])
+
+  useEffect(() => {
+    if (shapePreview === null) {
+      return
+    }
+    if (
+      tool !== shapePreview.kind ||
+      activeTexture?.id !== shapePreview.textureId ||
+      selectedFaceId !== shapePreview.faceId ||
+      !isPartEditable(shapePreview.partId, { hiddenPartIds, lockedPartIds })
+    ) {
+      setShapePreview(null)
+      setShapeCursor(null)
+    }
+  }, [
+    activeTexture?.id,
+    hiddenPartIds,
+    lockedPartIds,
+    selectedFaceId,
+    shapePreview,
+    tool,
+  ])
+
+  useEffect(() => {
+    if (shapePreview === null) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+      event.preventDefault()
+      setShapePreview(null)
+      setShapeCursor(null)
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [shapePreview])
 
   useEffect(() => {
     return () => {
@@ -308,6 +380,12 @@ export default function TextureCanvas({
     if (paintingRef.current !== null) {
       return
     }
+    if (shapePreviewRef.current !== null) {
+      const point = imagePointAt(event.clientX, event.clientY)
+      if (point !== null) {
+        setShapeCursor(point)
+      }
+    }
     const target = inspectTargetAt(event.clientX, event.clientY)
     onHoverFaceRef.current?.(
       target === null
@@ -351,6 +429,68 @@ export default function TextureCanvas({
         event.preventDefault()
         onInspectFaceRef.current?.(target.partId, target.face.id)
       }
+      return
+    }
+
+    if (toolRef.current === 'line' || toolRef.current === 'rectangle') {
+      const texture = textureRef.current
+      const point = imagePointAt(event.clientX, event.clientY)
+      if (
+        texture === null ||
+        point === null ||
+        onDrawShapeRef.current === undefined
+      ) {
+        return
+      }
+
+      const activePreview = shapePreviewRef.current
+      if (activePreview !== null) {
+        if (activePreview.textureId !== texture.id) {
+          return
+        }
+        if (!isPartEditable(activePreview.partId, viewStateRef.current)) {
+          onBlockedEditRef.current?.(activePreview.partId)
+          return
+        }
+
+        event.preventDefault()
+        onDrawShapeRef.current({
+          kind: activePreview.kind,
+          faceId: activePreview.faceId,
+          start: activePreview.start,
+          end: point,
+        })
+        setShapePreview(null)
+        setShapeCursor(null)
+        return
+      }
+
+      const target = resolveMappedFaceAtImagePixel(
+        documentRef.current,
+        texture.id,
+        point.x,
+        point.y,
+        viewStateRef.current.hiddenPartIds,
+      )
+      if (target === null) {
+        return
+      }
+      if (!isPartEditable(target.partId, viewStateRef.current)) {
+        onBlockedEditRef.current?.(target.partId)
+        return
+      }
+
+      event.preventDefault()
+      setShapePreview({
+        kind: toolRef.current,
+        partId: target.partId,
+        faceId: target.face.id,
+        textureId: texture.id,
+        start: point,
+      })
+      setShapeCursor(point)
+      onInspectFaceRef.current?.(target.partId, target.face.id)
+      onShapeStartRef.current?.(toolRef.current, target.partId)
       return
     }
 
@@ -603,6 +743,20 @@ export default function TextureCanvas({
   const polygon =
     polygonPoints.length === 0 ? '' : polygonString(polygonPoints)
   const guidesShown = guidesVisible && mappedFaces.length > 0
+  const shapePreviewVisible =
+    shapePreview !== null &&
+    shapeCursor !== null &&
+    activeTexture !== null &&
+    shapePreview.textureId === activeTexture.id
+  const shapePreviewRect =
+    shapePreviewVisible && shapePreview.kind === 'rectangle'
+      ? {
+          x: Math.min(shapePreview.start.x, shapeCursor.x),
+          y: Math.min(shapePreview.start.y, shapeCursor.y),
+          width: Math.abs(shapeCursor.x - shapePreview.start.x),
+          height: Math.abs(shapeCursor.y - shapePreview.start.y),
+        }
+      : null
 
   return (
     <section
@@ -616,6 +770,11 @@ export default function TextureCanvas({
       data-texture-guides={guidesVisible ? 'true' : 'false'}
       data-texture-inspect={inspectMode ? 'true' : 'false'}
       data-paint-tool={tool}
+      data-shape-active={shapePreview?.kind ?? ''}
+      data-shape-start-x={shapePreview?.start.x ?? ''}
+      data-shape-start-y={shapePreview?.start.y ?? ''}
+      data-shape-cursor-x={shapeCursor?.x ?? ''}
+      data-shape-cursor-y={shapeCursor?.y ?? ''}
       data-part-editable={activePartEditable ? 'true' : 'false'}
       data-part-locked={partId !== null && lockedPartIds.has(partId) ? 'true' : 'false'}
       data-part-hidden={partId !== null && hiddenPartIds.has(partId) ? 'true' : 'false'}
@@ -740,6 +899,41 @@ export default function TextureCanvas({
                   )}
                 </svg>
               )}
+              {shapePreviewVisible && (
+                <svg
+                  className="texture-canvas-outline texture-canvas-shape-preview"
+                  viewBox={`0 0 ${activeTexture.width} ${activeTexture.height}`}
+                  preserveAspectRatio="none"
+                  data-shape-preview={shapePreview.kind}
+                  data-shape-face-id={shapePreview.faceId}
+                  data-shape-part-id={shapePreview.partId}
+                  data-shape-texture-id={shapePreview.textureId}
+                  data-shape-start-image-x={shapePreview.start.x}
+                  data-shape-start-image-y={shapePreview.start.y}
+                  data-shape-cursor-image-x={shapeCursor.x}
+                  data-shape-cursor-image-y={shapeCursor.y}
+                >
+                  {shapePreview.kind === 'line' ? (
+                    <line
+                      x1={shapePreview.start.x}
+                      y1={shapePreview.start.y}
+                      x2={shapeCursor.x}
+                      y2={shapeCursor.y}
+                      className="texture-shape-preview"
+                    />
+                  ) : (
+                    shapePreviewRect !== null && (
+                      <rect
+                        x={shapePreviewRect.x}
+                        y={shapePreviewRect.y}
+                        width={shapePreviewRect.width}
+                        height={shapePreviewRect.height}
+                        className="texture-shape-preview"
+                      />
+                    )
+                  )}
+                </svg>
+              )}
             </div>
           </div>
 
@@ -786,13 +980,21 @@ export default function TextureCanvas({
                 ? 'Locked part · unlock it to paint in 2D or 3D'
                 : partId !== null && hiddenPartIds.has(partId)
                   ? 'Hidden part · show it to paint'
-                  : tool === 'fill'
-                    ? 'Fill Face · click a mapped face to paint its whole UV area'
-                    : tool === 'eyedropper'
-                      ? 'Eyedropper · click a pixel to pick its colour'
-                      : inspectMode
-                        ? 'Inspect · click a face to select it without painting'
-                        : 'Nearest-neighbour · click a mapped slot to paint'}
+                  : tool === 'line'
+                    ? shapePreview === null
+                      ? 'Line · click a mapped face, then click the endpoint'
+                      : 'Line · click the endpoint · Esc cancels'
+                    : tool === 'rectangle'
+                      ? shapePreview === null
+                        ? 'Rectangle · click a mapped face, then click the opposite corner'
+                        : 'Rectangle · click the opposite corner · Esc cancels'
+                      : tool === 'fill'
+                        ? 'Fill Face · click a mapped face to paint its whole UV area'
+                        : tool === 'eyedropper'
+                          ? 'Eyedropper · click a pixel to pick its colour'
+                          : inspectMode
+                            ? 'Inspect · click a face to select it without painting'
+                            : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
         </>

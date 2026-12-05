@@ -61,6 +61,11 @@ import {
 } from './paint/eyedropper'
 import { fillFaceInSession } from './paint/fillFace'
 import {
+  drawShapeInSession,
+  type ShapeDrawRequest,
+  type ShapeKind,
+} from './paint/shapes'
+import {
   beginStroke,
   type StrokeSample,
   type StrokeTransaction,
@@ -116,6 +121,7 @@ const primitiveOptions: ReadonlyArray<{
 }> = [
   { kind: 'box', label: 'Box' },
   { kind: 'cylinder', label: 'Cylinder' },
+  { kind: 'tube', label: 'Tube' },
   { kind: 'sphere', label: 'Sphere' },
   { kind: 'plane', label: 'Plane' },
   { kind: 'wedge', label: 'Wedge' },
@@ -952,7 +958,9 @@ export default function App() {
     if (
       session.isEditing ||
       paintTool === 'eyedropper' ||
-      paintTool === 'fill'
+      paintTool === 'fill' ||
+      paintTool === 'line' ||
+      paintTool === 'rectangle'
     ) {
       return
     }
@@ -1073,6 +1081,61 @@ export default function App() {
       editableBlockReason(partId, partViewState) ??
         'Part cannot be painted',
     )
+  }
+
+  const handleShapeStart = (kind: ShapeKind, partId: string): void => {
+    const part = session.document.parts.find(
+      (candidate) => candidate.id === partId,
+    )
+    setStatus(
+      `${kind === 'line' ? 'Line' : 'Rectangle'} started${part === undefined ? '' : ` on ${part.name}`} · click the ${
+        kind === 'line' ? 'endpoint' : 'opposite corner'
+      } · Esc cancels`,
+    )
+  }
+
+  const handleDrawShape = (
+    request: Omit<ShapeDrawRequest, 'color'>,
+  ): void => {
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      return
+    }
+
+    const part = session.document.parts.find((candidate) =>
+      candidate.mesh.faces.some((face) => face.id === request.faceId),
+    )
+    if (part === undefined) {
+      setStatus('Shape target unavailable')
+      return
+    }
+    if (!isFacePaintable(session.document, request.faceId, partViewState)) {
+      setStatus(
+        editableBlockReason(part.id, partViewState) ??
+          'Shape target cannot be edited',
+      )
+      return
+    }
+
+    try {
+      const recorded = drawShapeInSession(
+        session,
+        { ...request, color: parseHexColor(paintColor) },
+        { viewState: partViewState },
+      )
+      if (recorded) {
+        setSelectedGroupId(null)
+        setSelectedPartIds([part.id])
+        setSelectedFaceIds([request.faceId])
+        setSelectedCornerIds([])
+      }
+      setStatus(
+        recorded
+          ? `${request.kind === 'line' ? 'Line' : 'Rectangle'} drawn · Cmd/Ctrl+Z to undo`
+          : 'Shape unchanged · same color or outside the face outline',
+      )
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Shape failed')
+    }
   }
 
   const handleEyedropSample = (sample: EyedropSample): void => {
@@ -1805,6 +1868,22 @@ export default function App() {
               </button>
               <button
                 type="button"
+                aria-pressed={paintTool === 'line'}
+                data-paint-tool="line"
+                onClick={() => setPaintTool('line')}
+              >
+                Line
+              </button>
+              <button
+                type="button"
+                aria-pressed={paintTool === 'rectangle'}
+                data-paint-tool="rectangle"
+                onClick={() => setPaintTool('rectangle')}
+              >
+                Rectangle
+              </button>
+              <button
+                type="button"
                 aria-pressed={paintTool === 'eyedropper'}
                 data-paint-tool="eyedropper"
                 onClick={() => setPaintTool('eyedropper')}
@@ -1971,6 +2050,8 @@ export default function App() {
               tool={paintTool}
               onEyedrop={handleEyedropSample}
               onFillFace={handleFillFace}
+              onDrawShape={handleDrawShape}
+              onShapeStart={handleShapeStart}
               onBlockedEdit={handleBlockedPaint}
               onPaintStart={handlePaintStart}
               onPaintSample={handlePaintSample}

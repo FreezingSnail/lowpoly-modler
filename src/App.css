@@ -531,6 +531,19 @@
   overflow: visible;
 }
 
+.texture-canvas-shape-preview {
+  z-index: 2;
+}
+
+.texture-shape-preview {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: crispEdges;
+}
+
 .texture-face-outline {
   fill: rgba(255, 200, 87, 0.16);
   stroke: var(--gold);

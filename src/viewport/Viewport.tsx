@@ -65,7 +65,13 @@ export type TransformTool = 'move' | 'rotate' | 'resize'
 export type EditorMode = 'object' | 'shape' | 'paint'
 
 /** Shared painter mode used by the 3D brush and 2D canvas. */
-export type PaintTool = 'pencil' | 'eraser' | 'eyedropper' | 'fill'
+export type PaintTool =
+  | 'pencil'
+  | 'eraser'
+  | 'eyedropper'
+  | 'fill'
+  | 'line'
+  | 'rectangle'
 
 export type ShapeAxis = 'x' | 'y' | 'z'
 
@@ -1706,10 +1712,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         modeRef.current === 'paint' &&
         paintToolRef.current === 'fill' &&
         onFillFaceRef.current !== undefined
+      const lineOrRectangle =
+        modeRef.current === 'paint' &&
+        (paintToolRef.current === 'line' ||
+          paintToolRef.current === 'rectangle')
       const paintSample =
         modeRef.current === 'paint' &&
         !eyedropper &&
         !fill &&
+        !lineOrRectangle &&
         onPaintStartRef.current !== undefined
           ? paintSampleAt(event.clientX, event.clientY)
           : null
@@ -1998,9 +2009,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               ? 'Click a face to fill it · Drag empty space to orbit · Scroll to zoom'
               : props.paintTool === 'eyedropper'
                 ? 'Click a pixel to pick its colour · Drag empty space to orbit · Scroll to zoom'
-                : props.interactionMode === 'pan'
-                  ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
-                  : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
+                : props.paintTool === 'line' || props.paintTool === 'rectangle'
+                  ? 'Draw lines and rectangles in the 2D Texture panel · Drag empty space to orbit · Scroll to zoom'
+                  : props.interactionMode === 'pan'
+                    ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
+                    : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
             : props.interactionMode === 'pan'
               ? 'Drag to pan · Scroll to zoom'
               : 'Drag empty space to orbit · Scroll to zoom'}
