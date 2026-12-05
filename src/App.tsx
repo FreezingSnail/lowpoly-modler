@@ -53,6 +53,7 @@ import {
   setNodeLocalTransform,
   type NodeLocalTransform,
 } from './viewport/partTransform'
+import { dropNodesToGround } from './viewport/dropToGround'
 import TextureCanvas from './ui/TextureCanvas'
 import { exportProjectGlbFile } from './ui/exportFile'
 import {
@@ -1127,6 +1128,39 @@ export default function App() {
     })
   }
 
+  const handleDropToGround = (): void => {
+    applyAction(() => {
+      if (editorMode !== 'object') {
+        setStatus('Drop to Ground is available in Object mode')
+        return
+      }
+
+      const nodeIds =
+        selectedGroupId !== null
+          ? [selectedGroupId]
+          : selectedPartIds.filter((partId) =>
+              document.parts.some((part) => part.id === partId),
+            )
+      if (nodeIds.length === 0) {
+        setStatus('Select a part or group to drop to the ground')
+        return
+      }
+
+      const applied = session.apply((current) =>
+        dropNodesToGround(current, nodeIds),
+      )
+      if (applied) {
+        setStatus(
+          selectedGroupId !== null
+            ? 'Dropped group to the ground · Cmd/Ctrl+Z to undo'
+            : `Dropped ${nodeIds.length === 1 ? 'part' : `${nodeIds.length} parts`} to the ground · Cmd/Ctrl+Z to undo`,
+        )
+      } else {
+        setStatus('Selection already rests on the ground')
+      }
+    })
+  }
+
   const groupsByParent = new Map<string | null, GroupRecord[]>()
   for (const group of document.groups) {
     const bucket = groupsByParent.get(group.parentGroupId) ?? []
@@ -1582,6 +1616,17 @@ export default function App() {
                 onClick={handleGroup}
               >
                 Group
+              </button>
+              <button
+                type="button"
+                data-drop-to-ground=""
+                disabled={
+                  editorMode !== 'object' ||
+                  (selectedPartIds.length === 0 && selectedGroupId === null)
+                }
+                onClick={handleDropToGround}
+              >
+                Drop to Ground
               </button>
               <button
                 type="button"

@@ -120,13 +120,17 @@ export function createNodeLocalMatrix(node: NodeRecord): THREE.Matrix4 {
     )
 }
 
-/** World matrix for any part or group, composing its parent group chain. */
-export function createNodeWorldMatrix(
+/**
+ * World matrix of the node's parent group chain, excluding the node itself.
+ * The nearest group is applied first and ancestors premultiply it, so a
+ * world-space delta can be pulled back into the node's parent space.
+ */
+export function createParentWorldMatrix(
   node: NodeRecord,
   document: ProjectDocument,
 ): THREE.Matrix4 {
   const groupsById = new Map(document.groups.map((group) => [group.id, group]))
-  const matrix = createNodeLocalMatrix(node)
+  const matrix = new THREE.Matrix4()
   const visited = new Set<string>([node.id])
 
   let parentId = node.parentGroupId
@@ -147,6 +151,16 @@ export function createNodeWorldMatrix(
   }
 
   return matrix
+}
+
+/** World matrix for any part or group, composing its parent group chain. */
+export function createNodeWorldMatrix(
+  node: NodeRecord,
+  document: ProjectDocument,
+): THREE.Matrix4 {
+  return createParentWorldMatrix(node, document).multiply(
+    createNodeLocalMatrix(node),
+  )
 }
 
 /** World matrix for a part, kept as the renderer-facing helper name. */

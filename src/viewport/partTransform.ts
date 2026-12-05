@@ -19,7 +19,7 @@ import type {
   Vec3,
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
-import { createNodeLocalMatrix } from './meshGeometry'
+import { createParentWorldMatrix } from './meshGeometry'
 
 /** Local document transform produced by a completed render handle gesture. */
 export interface NodeLocalTransform {
@@ -37,37 +37,6 @@ function toQuaternion(value: THREE.Quaternion): Quaternion {
 }
 
 /**
- * World matrix of the node's parent group chain. The nearest group is applied
- * first and ancestors premultiply it, matching `createPartWorldMatrix`.
- */
-function parentWorldMatrix(
-  node: NodeRecord,
-  document: ProjectDocument,
-): THREE.Matrix4 {
-  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
-  const matrix = new THREE.Matrix4()
-  const visited = new Set<string>([node.id])
-
-  let parentId = node.parentGroupId
-  while (parentId !== null) {
-    if (visited.has(parentId)) {
-      break
-    }
-    visited.add(parentId)
-
-    const group = groupsById.get(parentId)
-    if (group === undefined) {
-      break
-    }
-
-    matrix.premultiply(createNodeLocalMatrix(group))
-    parentId = group.parentGroupId
-  }
-
-  return matrix
-}
-
-/**
  * Convert a pivot-centred world handle matrix into the local position,
  * rotation and scale of `node`, preserving the node's existing pivot.
  *
@@ -81,7 +50,7 @@ export function worldMatrixToLocalTransform(
   document: ProjectDocument,
   handleWorld: THREE.Matrix4,
 ): NodeLocalTransform {
-  const parent = parentWorldMatrix(node, document).invert()
+  const parent = createParentWorldMatrix(node, document).invert()
   const local = parent.multiply(handleWorld.clone())
 
   const position = new THREE.Vector3()
