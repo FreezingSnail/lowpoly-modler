@@ -1376,6 +1376,9 @@
   display: flex;
   align-items: center;
   gap: 3px;
+  /* Grid children default to min-width:auto; allow the nowrap label to
+     ellipsize instead of pushing the axis buttons outside the panel. */
+  min-width: 0;
 }
 
 .align-label {
