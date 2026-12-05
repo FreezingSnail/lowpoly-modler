@@ -3,7 +3,9 @@
 The editing DSL lets an external agent inspect an open project and submit one
 validated batch of document edits. This schema is pure TypeScript: it imports
 only plain document types, never React, Three.js objects, or browser globals.
-Applying a batch to the live session is a separate layer.
+Applying a batch to the live session is a separate layer; see
+[live-editor-api.md](./live-editor-api.md) for the browser-side inspection and
+execution API published as `window.lowpolyEditorApi`.
 
 Source: `src/scripting/editDsl.ts`.
 

@@ -34,6 +34,11 @@ import {
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
 import { EditorSession } from './editor/session'
+import {
+  createLiveEditorApi,
+  installLiveEditorApi,
+  type LiveEditorSelection,
+} from './scripting/liveEditorApi'
 import { allocateUv } from './paint/allocateUv'
 import {
   beginStroke,
@@ -202,6 +207,11 @@ export default function App() {
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
   const viewportRef = useRef<ViewportHandle>(null)
+  const liveSelectionRef = useRef<LiveEditorSelection>({
+    partIds: [],
+    groupIds: [],
+    faceIds: [],
+  })
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const openRequestRef = useRef(0)
@@ -219,6 +229,22 @@ export default function App() {
       }),
     [session],
   )
+
+  useEffect(() => {
+    liveSelectionRef.current = {
+      partIds: selectedPartIds,
+      groupIds: [],
+      faceIds: selectedFaceId === null ? [] : [selectedFaceId],
+    }
+  }, [selectedPartIds, selectedFaceId])
+
+  useEffect(() => {
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => liveSelectionRef.current,
+    })
+    return installLiveEditorApi(api)
+  }, [session])
 
   useEffect(() => {
     if (!addOpen) {

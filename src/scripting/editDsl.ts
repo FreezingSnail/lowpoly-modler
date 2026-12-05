@@ -181,6 +181,12 @@ export type EditDslIssueCode =
   | 'invalid-axis'
   | 'invalid-factor'
   | 'invalid-color'
+  | 'unknown-part'
+  | 'unknown-face'
+  | 'unmapped-face'
+  | 'missing-texture'
+  | 'editor-busy'
+  | 'invalid-paint-region'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {

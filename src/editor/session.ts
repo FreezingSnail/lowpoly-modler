@@ -38,6 +38,7 @@ interface ActiveTransaction {
  */
 export class EditorSession {
   private current: ProjectDocument
+  private revisionCounter = 0
   private readonly listeners = new Set<SessionListener>()
   private readonly history: ProjectDocument[] = []
   private active: ActiveTransaction | null = null
@@ -50,6 +51,15 @@ export class EditorSession {
   /** The snapshot the editor should currently render. */
   get document(): ProjectDocument {
     return this.current
+  }
+
+  /**
+   * Monotonically increasing identity of the open project revision. It starts
+   * at zero, advances once per committed change, and also advances when the
+   * project is replaced so a reopened project cannot reuse an old revision.
+   */
+  get revision(): number {
+    return this.revisionCounter
   }
 
   /** Whether at least one committed edit can be undone. */
@@ -86,6 +96,7 @@ export class EditorSession {
 
     this.history.push(this.current)
     this.current = next
+    this.revisionCounter += 1
     this.emit()
     return true
   }
@@ -136,6 +147,7 @@ export class EditorSession {
 
     this.history.push(active.baseline)
     this.current = next
+    this.revisionCounter += 1
     this.emit()
     return true
   }
@@ -172,6 +184,7 @@ export class EditorSession {
     }
 
     this.current = previous
+    this.revisionCounter += 1
     this.emit()
     return true
   }
@@ -187,6 +200,7 @@ export class EditorSession {
     this.active = null
     this.history.length = 0
     this.current = document
+    this.revisionCounter += 1
     this.emit()
   }
 
