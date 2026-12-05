@@ -52,6 +52,7 @@ import { pickShapeFaceFromIntersections } from './shapePicking'
 import type { ShapeFaceHit } from './shapePicking'
 import {
   canHoverShapeFace,
+  insetFaceControlState,
   selectedCornersMovable,
   SHAPE_FACE_ACTIONS,
   shapeOverlayVisibility,
@@ -132,6 +133,8 @@ export interface ViewportProps {
   onShapeDragCancel?: () => void
   /** Scale the selected cap by a relative factor. */
   onCapScale?: (factor: number) => void
+  /** Inset the selected face and keep its center selected for Pull Face. */
+  onInsetFace?: () => void
   /** Begin one undoable transform gesture. */
   onTransformStart?: () => void
   /** Intermediate local transform while a handle is being dragged. */
@@ -1967,6 +1970,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const selectedPartLocked =
     props.selectedPartId !== null &&
     props.lockedPartIds.has(props.selectedPartId)
+  const insetControl = insetFaceControlState({
+    selectedFaceCount: props.selectedFaceIds.length,
+    pointEditing: props.pointEditing,
+    partLocked: selectedPartLocked,
+  })
   const shapeStatus =
     props.selectedPartId === null
       ? 'Select a part, then click a face'
@@ -2043,6 +2051,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             >
               Join Faces
             </button>
+            {insetControl.visible && (
+              <button
+                type="button"
+                data-inset-face=""
+                aria-label="Inset Face"
+                title={insetControl.hint}
+                disabled={insetControl.disabled}
+                onClick={() => props.onInsetFace?.()}
+              >
+                Inset Face
+              </button>
+            )}
             {props.selectedFaceIds.length < 2 &&
               SHAPE_FACE_ACTIONS.map((action) => (
                 <button

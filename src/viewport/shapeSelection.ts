@@ -46,6 +46,33 @@ export const SHAPE_FACE_ACTIONS: ReadonlyArray<ShapeFaceAction> = [
   { id: 'grow', label: 'Grow Face', factor: 1.18 },
 ]
 
+/** Visibility and hint for the Shape HUD's Inset Face action. */
+export interface InsetFaceControlState {
+  /** The action is offered only for one selected face outside Edit Points. */
+  visible: boolean
+  disabled: boolean
+  hint: string
+}
+
+/**
+ * Inset Face sits beside the face sizing buttons. It appears for exactly one
+ * selected face and stays disabled on a locked part so the status line and
+ * tooltip can explain why nothing changes.
+ */
+export function insetFaceControlState(options: {
+  selectedFaceCount: number
+  pointEditing: boolean
+  partLocked: boolean
+}): InsetFaceControlState {
+  return {
+    visible: options.selectedFaceCount === 1 && !options.pointEditing,
+    disabled: options.partLocked,
+    hint: options.partLocked
+      ? 'Locked part · unlock it to inset'
+      : 'Inset a 25% border and keep the center selected for Pull Face',
+  }
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean

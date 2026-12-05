@@ -46,6 +46,7 @@ import {
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
 import { joinFaces } from './editor/joinFaces'
+import { runInsetFaceAction } from './editor/insetFaceAction'
 import { applyShapeFacePick } from './editor/faceSelection'
 import { EditorSession } from './editor/session'
 import {
@@ -953,6 +954,27 @@ export default function App() {
           : 'Face size unchanged',
       )
     })
+  }
+
+  const handleInsetFace = (): void => {
+    const result = runInsetFaceAction({
+      session,
+      partId: primaryPartId,
+      faceId: effectiveFaceId,
+      viewState: partViewState,
+    })
+
+    if (
+      result.applied &&
+      result.centerFaceId !== null &&
+      primaryPartId !== null
+    ) {
+      setSelectedPartIds([primaryPartId])
+      setSelectedFaceIds([result.centerFaceId])
+      setSelectedCornerIds([])
+    }
+
+    setStatus(result.status)
   }
 
   const handlePaintStart = (sample: StrokeSample): void => {
@@ -2024,6 +2046,7 @@ export default function App() {
             onShapeDragEnd={handleShapeDragEnd}
             onShapeDragCancel={handleShapeDragCancel}
             onCapScale={handleCapScale}
+            onInsetFace={handleInsetFace}
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
             onTransformEnd={handleTransformEnd}
