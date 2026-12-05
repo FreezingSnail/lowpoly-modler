@@ -25,6 +25,7 @@ import {
 
 export const PRIMITIVE_KINDS = [
   'box',
+  'chamfered-box',
   'plane',
   'cylinder',
   'tube',
@@ -35,6 +36,9 @@ export const PRIMITIVE_KINDS = [
 ] as const
 
 export type PrimitiveKind = (typeof PRIMITIVE_KINDS)[number]
+
+/** Fixed narrow chamfer for the Chamfered Box preset, in model units. */
+export const CHAMFER_BEVEL = 0.08
 
 /** Low-sided cylinder, matching the Add menu's eight-sided description. */
 export const CYLINDER_SEGMENTS = 8
@@ -131,6 +135,172 @@ export function createBoxMesh(options: PrimitiveMeshOptions): Mesh {
     makeFace(`${idPrefix}-face-right`, [2, 1, 5, 6].map(vertexId), baseColor),
     makeFace(`${idPrefix}-face-left`, [0, 3, 7, 4].map(vertexId), baseColor),
   ]
+
+  return { vertices, faces }
+}
+
+/**
+ * Unit cube with a fixed narrow chamfer along every edge.
+ *
+ * Each cube corner becomes three inset vertices, one on each adjoining major
+ * face. The six major faces stay convex quads, the twelve edges become bevel
+ * quads, and each of the eight corners becomes a triangle. Every vertex is
+ * shared between the major, bevel and corner faces.
+ */
+export function createChamferedBoxMesh(options: PrimitiveMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const half = 0.5
+  const inset = half - CHAMFER_BEVEL
+  const signs = [-1, 1] as const
+  const axes = ['x', 'y', 'z'] as const
+  type Axis = (typeof axes)[number]
+  type Signs = Record<Axis, number>
+
+  const signLabel = (sign: number): string => (sign > 0 ? 'p' : 'n')
+  const vertexId = (corner: Signs, axis: Axis): string =>
+    `${idPrefix}-vertex-${signLabel(corner.x)}${signLabel(corner.y)}${signLabel(corner.z)}-${axis}`
+
+  const cornerSigns = (
+    fixed: ReadonlyArray<readonly [Axis, number]>,
+  ): Signs => {
+    const corner: Signs = { x: 0, y: 0, z: 0 }
+    for (const [axis, value] of fixed) {
+      corner[axis] = value
+    }
+    return corner
+  }
+
+  const positionFor = (corner: Signs, axis: Axis): Vec3 => ({
+    x: corner.x * (axis === 'x' ? half : inset),
+    y: corner.y * (axis === 'y' ? half : inset),
+    z: corner.z * (axis === 'z' ? half : inset),
+  })
+
+  const vertices: MeshVertex[] = []
+  for (const x of signs) {
+    for (const y of signs) {
+      for (const z of signs) {
+        const corner: Signs = { x, y, z }
+        for (const axis of axes) {
+          const position = positionFor(corner, axis)
+          vertices.push(
+            makeVertex(vertexId(corner, axis), position.x, position.y, position.z),
+          )
+        }
+      }
+    }
+  }
+
+  const positions = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position]),
+  )
+
+  const faces: SolidFace[] = []
+  const addFace = (name: string, ids: string[]): void => {
+    const points = ids.map((id) => {
+      const position = positions.get(id)
+      if (position === undefined) {
+        throw new Error(`chamfered box face references unknown vertex ${id}`)
+      }
+      return position
+    })
+    const [first, second, third] = points
+    const edgeA = {
+      x: second.x - first.x,
+      y: second.y - first.y,
+      z: second.z - first.z,
+    }
+    const edgeB = {
+      x: third.x - first.x,
+      y: third.y - first.y,
+      z: third.z - first.z,
+    }
+    const normal = {
+      x: edgeA.y * edgeB.z - edgeA.z * edgeB.y,
+      y: edgeA.z * edgeB.x - edgeA.x * edgeB.z,
+      z: edgeA.x * edgeB.y - edgeA.y * edgeB.x,
+    }
+    const centroid = points.reduce(
+      (sum, point) => ({
+        x: sum.x + point.x / points.length,
+        y: sum.y + point.y / points.length,
+        z: sum.z + point.z / points.length,
+      }),
+      { x: 0, y: 0, z: 0 },
+    )
+    const outward =
+      normal.x * centroid.x + normal.y * centroid.y + normal.z * centroid.z
+    faces.push(
+      makeFace(
+        `${idPrefix}-face-${name}`,
+        outward < 0 ? [...ids].reverse() : ids,
+        baseColor,
+      ),
+    )
+  }
+
+  const majorName = (axis: Axis, sign: number): string => {
+    if (axis === 'x') {
+      return sign > 0 ? 'right' : 'left'
+    }
+    if (axis === 'y') {
+      return sign > 0 ? 'top' : 'bottom'
+    }
+    return sign > 0 ? 'front' : 'back'
+  }
+
+  for (const axis of axes) {
+    const [u, v] = axes.filter((candidate) => candidate !== axis) as [
+      Axis,
+      Axis,
+    ]
+    for (const sign of signs) {
+      const faceSigns = [
+        cornerSigns([[axis, sign], [u, -1], [v, -1]]),
+        cornerSigns([[axis, sign], [u, 1], [v, -1]]),
+        cornerSigns([[axis, sign], [u, 1], [v, 1]]),
+        cornerSigns([[axis, sign], [u, -1], [v, 1]]),
+      ]
+      addFace(
+        majorName(axis, sign),
+        faceSigns.map((corner) => vertexId(corner, axis)),
+      )
+    }
+  }
+
+  const edgePairs: ReadonlyArray<readonly [Axis, Axis]> = [
+    ['x', 'y'],
+    ['x', 'z'],
+    ['y', 'z'],
+  ]
+  for (const [a, b] of edgePairs) {
+    const along = axes.find((axis) => axis !== a && axis !== b) as Axis
+    for (const signA of signs) {
+      for (const signB of signs) {
+        const start = cornerSigns([[a, signA], [b, signB], [along, -1]])
+        const end = cornerSigns([[a, signA], [b, signB], [along, 1]])
+        addFace(`bevel-${a}${b}-${signLabel(signA)}${signLabel(signB)}`, [
+          vertexId(start, a),
+          vertexId(end, a),
+          vertexId(end, b),
+          vertexId(start, b),
+        ])
+      }
+    }
+  }
+
+  for (const x of signs) {
+    for (const y of signs) {
+      for (const z of signs) {
+        const corner: Signs = { x, y, z }
+        addFace(`corner-${signLabel(x)}${signLabel(y)}${signLabel(z)}`, [
+          vertexId(corner, 'x'),
+          vertexId(corner, 'y'),
+          vertexId(corner, 'z'),
+        ])
+      }
+    }
+  }
 
   return { vertices, faces }
 }
@@ -514,6 +684,8 @@ export function createPrimitiveMesh(
   switch (kind) {
     case 'box':
       return createBoxMesh(options)
+    case 'chamfered-box':
+      return createChamferedBoxMesh(options)
     case 'plane':
       return createPlaneMesh(options)
     case 'cylinder':

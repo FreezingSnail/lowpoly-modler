@@ -120,6 +120,7 @@ const primitiveOptions: ReadonlyArray<{
   label: string
 }> = [
   { kind: 'box', label: 'Box' },
+  { kind: 'chamfered-box', label: 'Chamfered Box' },
   { kind: 'cylinder', label: 'Cylinder' },
   { kind: 'tube', label: 'Tube' },
   { kind: 'sphere', label: 'Sphere' },

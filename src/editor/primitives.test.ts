@@ -9,6 +9,7 @@ import {
   type Vec3,
 } from './document'
 import {
+  CHAMFER_BEVEL,
   CYLINDER_SEGMENTS,
   DEFAULT_PRIMITIVE_BASE_COLOR,
   PRIMITIVE_KINDS,
@@ -18,6 +19,7 @@ import {
   TUBE_SEGMENTS,
   TUBE_WALL_THICKNESS,
   createBoxMesh,
+  createChamferedBoxMesh,
   createCylinderMesh,
   createPlaneMesh,
   createPrimitiveMesh,
@@ -123,6 +125,67 @@ describe('createBoxMesh', () => {
       expect(face.vertexIds).toHaveLength(4)
       expect(new Set(face.vertexIds).size).toBe(4)
       expect(face.baseColor).toEqual(DEFAULT_PRIMITIVE_BASE_COLOR)
+    }
+
+    expectOutwardFaces(mesh)
+  })
+})
+
+describe('createChamferedBoxMesh', () => {
+  it('creates shared vertices with six planar major faces, bevels and corners', () => {
+    const mesh = createChamferedBoxMesh({ idPrefix: 'part-chamfered' })
+
+    expect(CHAMFER_BEVEL).toBeCloseTo(0.08)
+    expect(mesh.vertices).toHaveLength(24)
+    expect(mesh.faces).toHaveLength(26)
+    expect(new Set(mesh.vertices.map((vertex) => vertex.id)).size).toBe(24)
+    expect(new Set(mesh.faces.map((face) => face.id)).size).toBe(26)
+
+    const major = mesh.faces.filter(
+      (face) => !face.id.includes('-face-bevel-') && !face.id.includes('-face-corner-'),
+    )
+    const bevels = mesh.faces.filter((face) => face.id.includes('-face-bevel-'))
+    const corners = mesh.faces.filter((face) => face.id.includes('-face-corner-'))
+
+    expect(major).toHaveLength(6)
+    expect(bevels).toHaveLength(12)
+    expect(corners).toHaveLength(8)
+    for (const face of [...major, ...bevels]) {
+      expect(face.vertexIds).toHaveLength(4)
+      expect(new Set(face.vertexIds).size).toBe(4)
+    }
+    for (const face of corners) {
+      expect(face.vertexIds).toHaveLength(3)
+      expect(new Set(face.vertexIds).size).toBe(3)
+    }
+
+    const positions = vertexPositions(mesh)
+    for (const face of mesh.faces) {
+      const [first, second, third] = face.vertexIds.map((id) => positions.get(id)!)
+      const normal = cross(subtract(second, first), subtract(third, first))
+      for (const vertexId of face.vertexIds) {
+        const offset = subtract(positions.get(vertexId)!, first)
+        const distance =
+          normal.x * offset.x + normal.y * offset.y + normal.z * offset.z
+        expect(distance).toBeCloseTo(0)
+      }
+    }
+
+    const usage = new Map<string, number>()
+    for (const face of mesh.faces) {
+      for (const vertexId of face.vertexIds) {
+        usage.set(vertexId, (usage.get(vertexId) ?? 0) + 1)
+      }
+    }
+    expect(Math.min(...usage.values())).toBeGreaterThan(1)
+
+    const inset = 0.5 - CHAMFER_BEVEL
+    const top = major.find((face) => face.id.endsWith('-face-top'))!
+    for (const vertexId of top.vertexIds) {
+      const position = positions.get(vertexId)!
+      expect(position.y).toBeCloseTo(0.5)
+      expect(Math.abs(position.x)).toBeCloseTo(inset)
+      expect(Math.abs(position.z)).toBeCloseTo(inset)
     }
 
     expectOutwardFaces(mesh)
@@ -338,7 +401,7 @@ describe('createPrimitivePart', () => {
       expect(part.pivot).toEqual({ x: 0, y: 0, z: 0 })
     }
 
-    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.32])
+    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.32])
   })
 
   it('keeps a supplied transform and base colour', () => {
