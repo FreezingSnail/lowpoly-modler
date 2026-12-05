@@ -7,6 +7,7 @@ import {
   type SolidFace,
 } from '../editor/document'
 import { createPlaneMesh } from '../editor/primitives'
+import { projectAtlasTextureId } from '../paint/allocateUv'
 import type { PartHit } from './meshGeometry'
 import { findDocumentFace, paintSampleFromHit } from './paintInteraction'
 
@@ -125,6 +126,53 @@ describe('paintSampleFromHit', () => {
     expect(
       paintSampleFromHit(missingTexture, hitFor(face.id, 0.25, 0.5)),
     ).toBeNull()
+  })
+
+  it('resolves the hit face page id on the shared overflow atlas', () => {
+    const mesh = createPlaneMesh({ idPrefix: 'overflow' })
+    const base = mesh.faces[0]
+    const overflowId = projectAtlasTextureId(1)
+    const face: MappedFace = {
+      id: 'overflow-face',
+      vertexIds: [...base.vertexIds],
+      baseColor: [12, 34, 56, 255],
+      textureId: overflowId,
+      slot: 64,
+      uvs: [
+        { u: 0.1, v: 0.2 },
+        { u: 0.3, v: 0.4 },
+        { u: 0.5, v: 0.6 },
+        { u: 0.7, v: 0.8 },
+      ],
+    }
+    const document = createProject({
+      id: 'project-overflow',
+      name: 'Overflow',
+      parts: [
+        createPart({
+          id: 'overflow-part',
+          name: 'Overflow plane',
+          mesh: { vertices: mesh.vertices, faces: [face] },
+        }),
+      ],
+      textures: [
+        {
+          id: overflowId,
+          ownerPartId: 'overflow-part',
+          width: 256,
+          height: 265,
+          pixels: new Uint8Array(256 * 265 * 4),
+        },
+      ],
+    })
+
+    expect(paintSampleFromHit(document, hitFor(face.id, 0.25, 0.5))).toEqual({
+      textureId: overflowId,
+      slot: 64,
+      faceId: face.id,
+      x: 64,
+      y: 132.5,
+    })
   })
 })
 

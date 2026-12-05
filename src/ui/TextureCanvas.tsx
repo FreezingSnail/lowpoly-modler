@@ -20,6 +20,7 @@ import type {
   ProjectDocument,
   TextureRecord,
 } from '../editor/document'
+import type { EyedropSample } from '../paint/eyedropper'
 import type { StrokeSample } from '../paint/stroke'
 import {
   clampTextureZoom,
@@ -33,6 +34,9 @@ import {
   texturePagesForPart,
 } from './textureCanvasGeometry'
 
+/** Pointer travel that turns an eyedropper click into a non-sampling drag. */
+const EYEDROPPER_CLICK_SLOP_PX = 4
+
 export interface TextureCanvasProps {
   document: ProjectDocument
   partId: string | null
@@ -44,6 +48,10 @@ export interface TextureCanvasProps {
   ) => void
   /** Select a face from the 2D canvas without changing any pixels. */
   onInspectFace?: (partId: string, faceId: string) => void
+  /** Active paint tool; the eyedropper uses a click-only gesture. */
+  tool: 'pencil' | 'eraser' | 'eyedropper'
+  /** Report a click-only sample from the visible 2D texture page. */
+  onEyedrop?: (sample: EyedropSample) => void
   onPaintStart: (sample: StrokeSample) => void
   onPaintSample: (sample: StrokeSample) => void
   onPaintEnd: () => void
@@ -57,6 +65,8 @@ export default function TextureCanvas({
   hoveredFaceId = null,
   onHoverFace,
   onInspectFace,
+  tool,
+  onEyedrop,
   onPaintStart,
   onPaintSample,
   onPaintEnd,
@@ -68,6 +78,8 @@ export default function TextureCanvas({
   const textureRef = useRef<TextureRecord | null>(null)
   const onHoverFaceRef = useRef(onHoverFace)
   const onInspectFaceRef = useRef(onInspectFace)
+  const toolRef = useRef(tool)
+  const onEyedropRef = useRef(onEyedrop)
   const onPaintStartRef = useRef(onPaintStart)
   const onPaintSampleRef = useRef(onPaintSample)
   const onPaintEndRef = useRef(onPaintEnd)
@@ -79,6 +91,8 @@ export default function TextureCanvas({
   partIdRef.current = partId
   onHoverFaceRef.current = onHoverFace
   onInspectFaceRef.current = onInspectFace
+  toolRef.current = tool
+  onEyedropRef.current = onEyedrop
   onPaintStartRef.current = onPaintStart
   onPaintSampleRef.current = onPaintSample
   onPaintEndRef.current = onPaintEnd
@@ -274,6 +288,18 @@ export default function TextureCanvas({
     }
   }
 
+  const sampleVisiblePageAt = (
+    clientX: number,
+    clientY: number,
+  ): EyedropSample | null => {
+    const texture = textureRef.current
+    const point = imagePointAt(clientX, clientY)
+    if (texture === null || point === null) {
+      return null
+    }
+    return { textureId: texture.id, x: point.x, y: point.y }
+  }
+
   const handlePointerDown = (
     event: ReactPointerEvent<HTMLCanvasElement>,
   ): void => {
@@ -291,6 +317,82 @@ export default function TextureCanvas({
         event.preventDefault()
         onInspectFaceRef.current?.(target.partId, target.face.id)
       }
+      return
+    }
+
+    if (toolRef.current === 'eyedropper') {
+      const start = sampleVisiblePageAt(event.clientX, event.clientY)
+      if (start === null) {
+        return
+      }
+
+      event.preventDefault()
+      const pointerId = event.pointerId
+      const canvas = event.currentTarget
+      const startX = event.clientX
+      const startY = event.clientY
+      let moved = false
+      let finished = false
+      paintingRef.current = pointerId
+      if (canvas.setPointerCapture !== undefined) {
+        canvas.setPointerCapture(pointerId)
+      }
+
+      const cleanup = (): void => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        if (canvas.hasPointerCapture(pointerId)) {
+          canvas.releasePointerCapture(pointerId)
+        }
+        if (paintingRef.current === pointerId) {
+          paintingRef.current = null
+        }
+        if (cleanupRef.current === cleanup) {
+          cleanupRef.current = null
+        }
+      }
+      const finish = (cancelled: boolean): void => {
+        if (finished) {
+          return
+        }
+        finished = true
+        cleanup()
+        if (!cancelled && !moved) {
+          onEyedropRef.current?.(start)
+        }
+      }
+      const onMove = (moveEvent: PointerEvent): void => {
+        if (moveEvent.pointerId !== pointerId) {
+          return
+        }
+        if (
+          !moved &&
+          Math.hypot(
+            moveEvent.clientX - startX,
+            moveEvent.clientY - startY,
+          ) >= EYEDROPPER_CLICK_SLOP_PX
+        ) {
+          moved = true
+        }
+      }
+      const onUp = (upEvent: PointerEvent): void => {
+        if (upEvent.pointerId !== pointerId) {
+          return
+        }
+        finish(false)
+      }
+      const onCancel = (cancelEvent: PointerEvent): void => {
+        if (cancelEvent.pointerId !== pointerId) {
+          return
+        }
+        finish(true)
+      }
+
+      cleanupRef.current = () => finish(true)
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
       return
     }
 
@@ -394,6 +496,7 @@ export default function TextureCanvas({
       data-zoom={zoom}
       data-texture-guides={guidesVisible ? 'true' : 'false'}
       data-texture-inspect={inspectMode ? 'true' : 'false'}
+      data-paint-tool={tool}
       data-guide-count={mappedFaces.length}
       data-hovered-face-id={hoveredFaceId ?? ''}
       data-selected-face-id={selectedFace?.id ?? ''}
@@ -557,9 +660,11 @@ export default function TextureCanvas({
               Guides
             </button>
             <span className="texture-canvas-hint">
-              {inspectMode
-                ? 'Inspect · click a face to select it without painting'
-                : 'Nearest-neighbour · click a mapped slot to paint'}
+              {tool === 'eyedropper'
+                ? 'Eyedropper · click a pixel to pick its colour'
+                : inspectMode
+                  ? 'Inspect · click a face to select it without painting'
+                  : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
         </>

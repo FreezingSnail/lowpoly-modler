@@ -18,6 +18,7 @@ import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
+import type { EyedropSample } from '../paint/eyedropper'
 import type { StrokeSample } from '../paint/stroke'
 import {
   ViewportCamera,
@@ -56,8 +57,8 @@ export type TransformTool = 'move' | 'rotate' | 'resize'
 /** Object transforms parts; Shape picks faces by default and edits points on demand; Paint brushes pixels. */
 export type EditorMode = 'object' | 'shape' | 'paint'
 
-/** Shared painter mode used by the 3D brush. */
-export type PaintTool = 'pencil' | 'eraser'
+/** Shared painter mode used by the 3D brush and 2D canvas. */
+export type PaintTool = 'pencil' | 'eraser' | 'eyedropper'
 
 export type ShapeAxis = 'x' | 'y' | 'z'
 
@@ -131,6 +132,10 @@ export interface ViewportProps {
   onPaintEnd?: () => void
   /** Abandon a paint gesture and restore its starting pixels. */
   onPaintCancel?: () => void
+  /** Active paint tool; the eyedropper uses a click-only gesture. */
+  paintTool: PaintTool
+  /** Report a click-only eyedropper sample from the hit face's own page. */
+  onEyedrop?: (sample: EyedropSample) => void
   /** Report which camera view control should appear active. */
   onCameraViewChange?: (view: ActiveCameraView) => void
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
@@ -143,7 +148,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'select' | 'paint'
+  mode: 'orbit' | 'pan' | 'select' | 'paint' | 'eyedropper'
   partId: string | null
   additive: boolean
   moved: boolean
@@ -207,6 +212,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onPaintSampleRef = useRef(props.onPaintSample)
   const onPaintEndRef = useRef(props.onPaintEnd)
   const onPaintCancelRef = useRef(props.onPaintCancel)
+  const paintToolRef = useRef(props.paintTool)
+  const onEyedropRef = useRef(props.onEyedrop)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
   const ditheredLightingRef = useRef(props.ditheredLighting)
 
@@ -326,6 +333,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onPaintCancelRef.current = props.onPaintCancel
   }, [props.onPaintCancel])
+
+  useEffect(() => {
+    paintToolRef.current = props.paintTool
+  }, [props.paintTool])
+
+  useEffect(() => {
+    onEyedropRef.current = props.onEyedrop
+  }, [props.onEyedrop])
 
   useEffect(() => {
     onCameraViewChangeRef.current = props.onCameraViewChange
@@ -711,6 +726,57 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         const sample = paintSampleFromHit(documentRef.current, read)
         if (sample !== null) {
           return sample
+        }
+      }
+
+      return null
+    }
+
+    /**
+     * The eyedropper inspects only the front-most part face. A solid/unmapped
+     * hit is a miss instead of reaching through to a mapped face behind it.
+     */
+    const eyedropSampleAt = (
+      clientX: number,
+      clientY: number,
+    ): EyedropSample | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+
+      for (const hit of raycaster.intersectObjects(
+        documentScene.root.children,
+        false,
+      )) {
+        const partId = hit.object.userData.partId
+        if (typeof partId !== 'string') {
+          continue
+        }
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject === undefined) {
+          continue
+        }
+        const read = readPartHit(hit, partObject.derived)
+        if (read === null) {
+          return null
+        }
+        const sample = paintSampleFromHit(documentRef.current, read)
+        if (sample === null) {
+          return null
+        }
+        return {
+          textureId: sample.textureId,
+          x: sample.x,
+          y: sample.y,
         }
       }
 
@@ -1494,6 +1560,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      if (finished.mode === 'eyedropper') {
+        if (!finished.moved) {
+          const sample = eyedropSampleAt(finished.startX, finished.startY)
+          if (sample !== null) {
+            onEyedropRef.current?.(sample)
+          }
+        }
+        return
+      }
+
       if (finished.moved) {
         return
       }
@@ -1546,18 +1622,29 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       clearShapeHover()
       const partId = pickPartAt(event.clientX, event.clientY)
+      const eyedropper =
+        modeRef.current === 'paint' &&
+        paintToolRef.current === 'eyedropper' &&
+        onEyedropRef.current !== undefined
       const paintSample =
-        modeRef.current === 'paint' && onPaintStartRef.current !== undefined
+        modeRef.current === 'paint' &&
+        !eyedropper &&
+        onPaintStartRef.current !== undefined
           ? paintSampleAt(event.clientX, event.clientY)
           : null
+      const eyedropSample = eyedropper
+        ? eyedropSampleAt(event.clientX, event.clientY)
+        : null
       const mode: DragState['mode'] =
-        paintSample !== null
-          ? 'paint'
-          : interactionModeRef.current === 'pan'
-            ? 'pan'
-            : partId === null
-              ? 'orbit'
-              : 'select'
+        eyedropSample !== null
+          ? 'eyedropper'
+          : paintSample !== null
+            ? 'paint'
+            : interactionModeRef.current === 'pan'
+              ? 'pan'
+              : partId === null
+                ? 'orbit'
+                : 'select'
 
       drag = {
         pointerId: event.pointerId,
@@ -1571,7 +1658,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         moved: false,
       }
 
-      if (mode === 'paint' && paintSample !== null) {
+      if (mode === 'eyedropper') {
+        event.preventDefault()
+        renderer.domElement.setPointerCapture(event.pointerId)
+        renderer.domElement.style.cursor = 'copy'
+      } else if (mode === 'paint' && paintSample !== null) {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'crosshair'

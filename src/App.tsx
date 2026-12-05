@@ -45,6 +45,11 @@ import {
 } from './scripting/liveEditorApi'
 import { allocateUv } from './paint/allocateUv'
 import {
+  sampleDocumentColor,
+  sampledColorToHex,
+  type EyedropSample,
+} from './paint/eyedropper'
+import {
   beginStroke,
   type StrokeSample,
   type StrokeTransaction,
@@ -808,7 +813,7 @@ export default function App() {
   }
 
   const handlePaintStart = (sample: StrokeSample): void => {
-    if (session.isEditing) {
+    if (session.isEditing || paintTool === 'eyedropper') {
       return
     }
 
@@ -872,6 +877,19 @@ export default function App() {
     if (stroke !== null) {
       stroke.cancel()
     }
+  }
+
+  const handleEyedropSample = (sample: EyedropSample): void => {
+    const color = sampleDocumentColor(session.document, sample)
+    if (color === null || color[3] === 0) {
+      setStatus('Eyedropper missed · color unchanged')
+      return
+    }
+
+    const hex = sampledColorToHex(color)
+    setPaintColor(hex)
+    setPaintTool('pencil')
+    setStatus(`Picked ${hex} · Pencil`)
   }
 
   const togglePaintMode = (): void => {
@@ -1442,6 +1460,14 @@ export default function App() {
               >
                 Eraser
               </button>
+              <button
+                type="button"
+                aria-pressed={paintTool === 'eyedropper'}
+                data-paint-tool="eyedropper"
+                onClick={() => setPaintTool('eyedropper')}
+              >
+                Eyedropper
+              </button>
               <label className="paint-brush-size">
                 <span>Brush</span>
                 <input
@@ -1580,6 +1606,8 @@ export default function App() {
             onPaintSample={handlePaintSample}
             onPaintEnd={handlePaintEnd}
             onPaintCancel={handlePaintCancel}
+            paintTool={paintTool}
+            onEyedrop={handleEyedropSample}
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
           />
@@ -1591,6 +1619,8 @@ export default function App() {
               hoveredFaceId={hoveredFace?.faceId ?? null}
               onHoverFace={handleHoverFace}
               onInspectFace={handleInspectFace}
+              tool={paintTool}
+              onEyedrop={handleEyedropSample}
               onPaintStart={handlePaintStart}
               onPaintSample={handlePaintSample}
               onPaintEnd={handlePaintEnd}
