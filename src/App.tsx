@@ -33,6 +33,8 @@ import {
   pullFaceWithUvs,
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
+import { joinFaces } from './editor/joinFaces'
+import { applyShapeFacePick } from './editor/faceSelection'
 import { EditorSession } from './editor/session'
 import {
   createLiveEditorApi,
@@ -192,7 +194,7 @@ export default function App() {
   )
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
-  const [selectedFaceId, setSelectedFaceId] = useState<string | null>(null)
+  const [selectedFaceIds, setSelectedFaceIds] = useState<string[]>([])
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
@@ -234,9 +236,9 @@ export default function App() {
     liveSelectionRef.current = {
       partIds: selectedPartIds,
       groupIds: [],
-      faceIds: selectedFaceId === null ? [] : [selectedFaceId],
+      faceIds: selectedFaceIds,
     }
-  }, [selectedPartIds, selectedFaceId])
+  }, [selectedPartIds, selectedFaceIds])
 
   useEffect(() => {
     const api = createLiveEditorApi({
@@ -313,13 +315,16 @@ export default function App() {
       : null
   const primaryPart =
     document.parts.find((part) => part.id === primaryPartId) ?? null
-  const selectedFace =
+  const effectiveFaceIds =
     primaryPart === null
+      ? []
+      : selectedFaceIds.filter((faceId) =>
+          primaryPart.mesh.faces.some((face) => face.id === faceId),
+        )
+  const effectiveFaceId =
+    effectiveFaceIds.length === 0
       ? null
-      : primaryPart.mesh.faces.find(
-          (face) => face.id === selectedFaceId,
-        ) ?? null
-  const effectiveFaceId = selectedFace?.id ?? null
+      : effectiveFaceIds[effectiveFaceIds.length - 1]
   const effectiveCornerIds =
     primaryPart === null
       ? []
@@ -406,7 +411,7 @@ export default function App() {
   const selectOnly = (partId: string | null): void => {
     setSelectedPartIds(partId === null ? [] : [partId])
     if (partId !== primaryPartId) {
-      setSelectedFaceId(null)
+      setSelectedFaceIds([])
       setSelectedCornerIds([])
     }
   }
@@ -414,17 +419,37 @@ export default function App() {
   const handlePickShape = (
     partId: string | null,
     faceId: string | null,
+    additive: boolean,
   ): void => {
-    if (partId === null) {
-      setSelectedPartIds([])
-      setSelectedFaceId(null)
-      setSelectedCornerIds([])
+    const result = applyShapeFacePick(
+      { partId: primaryPartId, faceIds: effectiveFaceIds },
+      { partId, faceId, additive },
+    )
+
+    if (result.kind === 'blocked') {
+      setStatus(result.reason)
       return
     }
 
-    setSelectedPartIds([partId])
-    setSelectedFaceId(faceId)
+    setSelectedPartIds(
+      result.selection.partId === null ? [] : [result.selection.partId],
+    )
+    setSelectedFaceIds(result.selection.faceIds)
     setSelectedCornerIds([])
+
+    if (result.kind === 'clear') {
+      setStatus(null)
+    } else if (result.kind === 'toggle' && result.selection.faceIds.length > 1) {
+      setStatus(
+        `${result.selection.faceIds.length} faces selected · click Join Faces to merge them`,
+      )
+    } else if (result.kind === 'toggle') {
+      setStatus(
+        result.selection.faceIds.length === 0
+          ? 'No face selected · click a face'
+          : 'Face selected · Shift-click to add another face',
+      )
+    }
   }
 
   const handleToggleCorner = (vertexId: string): void => {
@@ -583,9 +608,41 @@ export default function App() {
     )
   }
 
+  const handleJoinFaces = (): void => {
+    applyAction(() => {
+      if (session.isEditing) {
+        return
+      }
+      if (primaryPartId === null || effectiveFaceIds.length < 2) {
+        setStatus('Select two or more faces on the same part to join')
+        return
+      }
+
+      const faceIds = effectiveFaceIds
+      const anchorId = faceIds[0]
+      const applied = session.apply((current) =>
+        joinFaces(current, primaryPartId, faceIds),
+      )
+      if (applied) {
+        setSelectedPartIds([primaryPartId])
+        setSelectedFaceIds([anchorId])
+        setSelectedCornerIds([])
+        setStatus(
+          `Joined ${faceIds.length} faces · Cmd/Ctrl+Z to undo`,
+        )
+      } else {
+        setStatus('Faces already form one face')
+      }
+    })
+  }
+
   const handleCapScale = (factor: number): void => {
     applyAction(() => {
       if (session.isEditing) {
+        return
+      }
+      if (effectiveFaceIds.length > 1) {
+        setStatus('Shrink and Grow work on a single face · clear the multi-selection first')
         return
       }
       if (primaryPartId === null || effectiveFaceId === null) {
@@ -618,7 +675,7 @@ export default function App() {
       })
       stroke.addSample(sample)
       paintStrokeRef.current = stroke
-      setSelectedFaceId(sample.faceId)
+      setSelectedFaceIds([sample.faceId])
       setStatus('Painting…')
     } catch (error) {
       paintStrokeRef.current = null
@@ -686,7 +743,7 @@ export default function App() {
   const toggleShapeMode = (): void => {
     if (editorMode === 'shape') {
       setEditorMode('object')
-      setSelectedFaceId(null)
+      setSelectedFaceIds([])
       setSelectedCornerIds([])
       setStatus('Object mode')
       return
@@ -703,7 +760,7 @@ export default function App() {
   const chooseTransformTool = (tool: TransformTool): void => {
     setTransformTool(tool)
     setEditorMode('object')
-    setSelectedFaceId(null)
+    setSelectedFaceIds([])
     setSelectedCornerIds([])
   }
 
@@ -796,7 +853,7 @@ export default function App() {
       session.replaceDocument(opened.document)
 
       setSelectedPartIds([])
-      setSelectedFaceId(null)
+      setSelectedFaceIds([])
       setSelectedCornerIds([])
       setEditorMode('object')
       setAddOpen(false)
@@ -888,6 +945,7 @@ export default function App() {
 
       if (applied && newPartId !== null) {
         setSelectedPartIds([newPartId])
+        setSelectedFaceIds([])
         setStatus('Duplicated part')
       }
     })
@@ -908,6 +966,7 @@ export default function App() {
 
       if (applied && newPartId !== null) {
         setSelectedPartIds([newPartId])
+        setSelectedFaceIds([])
         setStatus(`Mirrored part across ${axis.toUpperCase()}`)
       }
     })
@@ -931,6 +990,7 @@ export default function App() {
 
       if (applied) {
         setSelectedPartIds([])
+        setSelectedFaceIds([])
         setStatus(
           partIds.length === 1 ? 'Deleted part' : `Deleted ${partIds.length} parts`,
         )
@@ -1227,9 +1287,11 @@ export default function App() {
             snapEnabled={snapEnabled}
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
+            selectedFaceIds={effectiveFaceIds}
             selectedCornerIds={effectiveCornerIds}
             onSelectPart={selectOnly}
             onPickShape={handlePickShape}
+            onJoinFaces={handleJoinFaces}
             onToggleCorner={handleToggleCorner}
             onShapeDragStart={handleShapeDragStart}
             onCornerDragPreview={handleCornerDragPreview}

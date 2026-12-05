@@ -63,11 +63,20 @@ export interface ViewportProps {
   transformTool: TransformTool | null
   snapEnabled: boolean
   mode: EditorMode
+  /** Primary face for single-face Pull, Cap and corner tools. */
   selectedFaceId: string | null
+  /** Every face in the Shape-mode selection; highlighted together. */
+  selectedFaceIds: readonly string[]
   selectedCornerIds: readonly string[]
   onSelectPart: (partId: string | null) => void
   /** Select a part and face together from a Shape-mode click. */
-  onPickShape: (partId: string | null, faceId: string | null) => void
+  onPickShape: (
+    partId: string | null,
+    faceId: string | null,
+    additive: boolean,
+  ) => void
+  /** Merge the selected same-part coplanar faces into one editable face. */
+  onJoinFaces?: () => void
   /** Add or remove one corner from the Shape-mode selection. */
   onToggleCorner: (vertexId: string) => void
   /** Begin one undoable Shape drag. */
@@ -107,6 +116,7 @@ interface DragState {
   lastY: number
   mode: 'orbit' | 'pan' | 'select' | 'paint'
   partId: string | null
+  additive: boolean
   moved: boolean
 }
 
@@ -149,8 +159,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onTransformEndRef = useRef(props.onTransformEnd)
   const modeRef = useRef(props.mode)
   const selectedFaceIdRef = useRef(props.selectedFaceId)
+  const selectedFaceIdsRef = useRef(props.selectedFaceIds)
   const selectedCornerIdsRef = useRef(props.selectedCornerIds)
   const onPickShapeRef = useRef(props.onPickShape)
+  const onJoinFacesRef = useRef(props.onJoinFaces)
   const onToggleCornerRef = useRef(props.onToggleCorner)
   const onShapeDragStartRef = useRef(props.onShapeDragStart)
   const onCornerDragPreviewRef = useRef(props.onCornerDragPreview)
@@ -206,12 +218,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.selectedFaceId])
 
   useEffect(() => {
+    selectedFaceIdsRef.current = props.selectedFaceIds
+  }, [props.selectedFaceIds])
+
+  useEffect(() => {
     selectedCornerIdsRef.current = props.selectedCornerIds
   }, [props.selectedCornerIds])
 
   useEffect(() => {
     onPickShapeRef.current = props.onPickShape
   }, [props.onPickShape])
+
+  useEffect(() => {
+    onJoinFacesRef.current = props.onJoinFaces
+  }, [props.onJoinFaces])
 
   useEffect(() => {
     onToggleCornerRef.current = props.onToggleCorner
@@ -647,6 +667,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onPickShapeRef.current?.(
           selectedPartIdRef.current,
           faceId,
+          event.shiftKey,
         )
       })
       faceElements.set(faceId, element)
@@ -832,27 +853,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
-    const syncShapeScene = (): void => {
-      const partId = selectedPartIdRef.current
-      const faceId = selectedFaceIdRef.current
-      const key = `${modeRef.current}|${partId ?? ''}|${faceId ?? ''}`
-      if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
-        return
-      }
-      shapeSceneKey = key
-      shapeSceneDocument = documentRef.current
-      clearShapeScene()
-
-      if (modeRef.current !== 'shape' || partId === null || faceId === null) {
-        requestRender()
-        return
-      }
-
+    const addShapeFaceHighlight = (
+      partId: string,
+      faceId: string,
+    ): void => {
       const part = documentRef.current.parts.find(
         (candidate) => candidate.id === partId,
       )
       if (part === undefined) {
-        requestRender()
         return
       }
 
@@ -860,21 +868,17 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         (candidate) => candidate.id === faceId,
       )
       if (face === undefined) {
-        requestRender()
         return
       }
 
       const corners = partCorners(part, face.vertexIds)
-      if (corners === null) {
-        requestRender()
+      const partObject = documentScene.getPartObject(partId)
+      if (corners === null || partObject === undefined) {
         return
       }
 
-      const outlineGeometry = new THREE.BufferGeometry().setFromPoints(
-        corners.world,
-      )
       const outline = new THREE.LineLoop(
-        outlineGeometry,
+        new THREE.BufferGeometry().setFromPoints(corners.world),
         new THREE.LineBasicMaterial({
           color: 0xffc857,
           depthTest: false,
@@ -885,12 +889,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       outline.renderOrder = 20
       shapeGroup.add(outline)
 
+      // Match the renderer and picker triangulation so concave joined faces
+      // highlight their actual surface instead of fanning across the hollow.
       const fillPositions: number[] = []
-      for (let index = 1; index < corners.world.length - 1; index += 1) {
-        const a = corners.world[0]
-        const b = corners.world[index]
-        const c = corners.world[index + 1]
-        fillPositions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z)
+      partObject.object.updateMatrixWorld(true)
+      const worldMatrix = partObject.object.matrixWorld
+      for (const triangle of partObject.derived.triangles) {
+        if (triangle.faceId !== faceId) {
+          continue
+        }
+        for (const position of triangle.positions) {
+          const world = new THREE.Vector3(
+            position.x,
+            position.y,
+            position.z,
+          ).applyMatrix4(worldMatrix)
+          fillPositions.push(world.x, world.y, world.z)
+        }
       }
       if (fillPositions.length > 0) {
         const fillGeometry = new THREE.BufferGeometry()
@@ -910,6 +925,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         )
         fill.renderOrder = 19
         shapeGroup.add(fill)
+      }
+    }
+
+    const syncShapeScene = (): void => {
+      const partId = selectedPartIdRef.current
+      const faceIds = selectedFaceIdsRef.current
+      const key = `${modeRef.current}|${partId ?? ''}|${faceIds.join(',')}`
+      if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
+        return
+      }
+      shapeSceneKey = key
+      shapeSceneDocument = documentRef.current
+      clearShapeScene()
+
+      if (modeRef.current !== 'shape' || partId === null) {
+        requestRender()
+        return
+      }
+
+      for (const faceId of faceIds) {
+        addShapeFaceHighlight(partId, faceId)
       }
 
       requestRender()
@@ -987,7 +1023,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         element.dataset.textureId = face.textureId ?? ''
         element.dataset.slot = face.slot === null ? '' : String(face.slot)
         element.dataset.selected =
-          selectedFaceIdRef.current === face.id ? 'true' : 'false'
+          selectedFaceIdsRef.current.includes(face.id) ? 'true' : 'false'
       }
       clearElementMap(faceElements, faceKeys)
 
@@ -1057,7 +1093,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       const faceId = selectedFaceIdRef.current
-      if (faceId !== null && cornerLocal.length === 0) {
+      if (
+        faceId !== null &&
+        selectedFaceIdsRef.current.length === 1 &&
+        cornerLocal.length === 0
+      ) {
         const face = part.mesh.faces.find(
           (candidate) => candidate.id === faceId,
         )
@@ -1198,12 +1238,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         if (finished.mode === 'select') {
           const hit = pickShapeFaceAt(finished.startX, finished.startY)
           if (hit !== null) {
-            onPickShapeRef.current?.(hit.partId, hit.faceId)
+            onPickShapeRef.current?.(
+              hit.partId,
+              hit.faceId,
+              finished.additive,
+            )
           } else {
-            onPickShapeRef.current?.(null, null)
+            onPickShapeRef.current?.(null, null, finished.additive)
           }
         } else if (finished.mode === 'orbit') {
-          onPickShapeRef.current?.(null, null)
+          onPickShapeRef.current?.(null, null, finished.additive)
         }
         return
       }
@@ -1258,6 +1302,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         lastY: event.clientY,
         mode,
         partId,
+        additive: event.shiftKey,
         moved: false,
       }
 
@@ -1363,6 +1408,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.interactionMode,
     props.mode,
     props.selectedFaceId,
+    props.selectedFaceIds,
     props.selectedCornerIds,
   ])
 
@@ -1410,9 +1456,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         ? `${props.selectedCornerIds.length} corner${
             props.selectedCornerIds.length === 1 ? '' : 's'
           } selected · drag X/Y/Z`
-        : props.selectedFaceId !== null
-          ? 'Face selected · drag the Pull handle'
-          : 'Click a face marker or corner to select'
+        : props.selectedFaceIds.length > 1
+          ? `${props.selectedFaceIds.length} faces selected · click Join Faces to merge them`
+          : props.selectedFaceId !== null
+            ? 'Face selected · Shift-click another face to join'
+            : 'Click a face marker or corner to select · Shift-click adds faces'
 
   return (
     <div
@@ -1421,6 +1469,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
       data-selected-face-id={props.selectedFaceId ?? ''}
+      data-selected-face-ids={props.selectedFaceIds.join(',')}
+      data-selected-face-count={props.selectedFaceIds.length}
       data-selected-corner-count={props.selectedCornerIds.length}
     >
       <p className="viewport-hint">
@@ -1442,24 +1492,38 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             </span>
             <button
               type="button"
-              data-cap-scale="0.85"
-              disabled={props.selectedFaceId === null}
-              onClick={() => props.onCapScale?.(0.85)}
+              data-join-faces=""
+              aria-label="Join Faces"
+              disabled={props.selectedFaceIds.length < 2}
+              onClick={() => props.onJoinFaces?.()}
             >
-              Cap −
+              Join Faces
             </button>
-            <button
-              type="button"
-              data-cap-scale="1.18"
-              disabled={props.selectedFaceId === null}
-              onClick={() => props.onCapScale?.(1.18)}
-            >
-              Cap +
-            </button>
+            {props.selectedFaceIds.length < 2 && (
+              <>
+                <button
+                  type="button"
+                  data-cap-scale="0.85"
+                  disabled={props.selectedFaceId === null}
+                  onClick={() => props.onCapScale?.(0.85)}
+                >
+                  Cap −
+                </button>
+                <button
+                  type="button"
+                  data-cap-scale="1.18"
+                  disabled={props.selectedFaceId === null}
+                  onClick={() => props.onCapScale?.(1.18)}
+                >
+                  Cap +
+                </button>
+              </>
+            )}
           </div>
           <span className="shape-hud-hint">
-            Click corners to add or remove · Shift-click also works · camera
-            drags stay on empty space
+            Click a face marker or corner to select · Shift-click adds faces on
+            the same part · Join Faces merges coplanar faces · camera drags stay
+            on empty space
           </span>
         </div>
       )}

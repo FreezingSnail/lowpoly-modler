@@ -1,8 +1,8 @@
 /**
  * Derive renderer geometry from the editable document.
  *
- * The document stores ordered face loops, not triangles. This module fans each
- * convex face from its first corner, produces one flat normal per face, and
+ * The document stores ordered face loops. This module triangulates each face,
+ * produces one flat normal per face, and
  * keeps a per-triangle record that maps a raycast hit back to the exact part
  * and editable face. Rendering and picking use the same triangle buffers.
  *
@@ -21,6 +21,7 @@ import type {
   Uv,
   Vec3,
 } from '../editor/document'
+import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 
 /** Geometry-space triangle identity retained for picking. */
 export interface DerivedTriangle {
@@ -28,7 +29,7 @@ export interface DerivedTriangle {
   faceId: string
   /** Triangle index across the whole part geometry. */
   triangleIndex: number
-  /** Fan triangle index inside this face, zero-based. */
+  /** Triangle index inside this face, zero-based. */
   faceTriangleIndex: number
   /** Corner indices inside the face loop. */
   cornerIndices: readonly [number, number, number]
@@ -43,7 +44,7 @@ export interface DerivedFaceSpan {
   faceId: string
   /** First triangle index. */
   start: number
-  /** Number of triangles, `corners - 2`. */
+  /** Number of emitted triangles. */
   count: number
   materialKey: string
   baseColor: Rgba
@@ -75,7 +76,7 @@ export interface PartHit {
   faceId: string
   /** Triangle index in the derived geometry. */
   triangleIndex: number
-  /** Fan triangle index inside the face. */
+  /** Triangle index inside the face. */
   faceTriangleIndex: number
   /** World-space hit point. */
   point: Vec3
@@ -148,29 +149,6 @@ export function createPartWorldMatrix(
   return matrix
 }
 
-/**
- * Newell's method gives a stable normal for planar and slightly non-planar
- * loops while following the loop's winding. The fan triangles inherit the
- * same winding, so the normal points outward for the document's primitives.
- */
-function faceNormal(corners: readonly Vec3[]): THREE.Vector3 {
-  let x = 0
-  let y = 0
-  let z = 0
-
-  for (let index = 0; index < corners.length; index += 1) {
-    const current = corners[index]
-    const next = corners[(index + 1) % corners.length]
-    x += (current.y - next.y) * (current.z + next.z)
-    y += (current.z - next.z) * (current.x + next.x)
-    z += (current.x - next.x) * (current.y + next.y)
-  }
-
-  const normal = new THREE.Vector3(x, y, z)
-  const length = normal.length()
-  return length > 1e-12 ? normal.divideScalar(length) : normal.set(0, 0, 0)
-}
-
 function materialKeyForFace(face: Face): string {
   if (face.textureId === null) {
     return `solid:${face.baseColor.join(',')}`
@@ -179,8 +157,8 @@ function materialKeyForFace(face: Face): string {
 }
 
 /**
- * Fan a convex face from its first corner. Each triangle emits three
- * non-indexed vertices so flat normals and per-corner UVs stay explicit.
+ * Each triangle emits three non-indexed vertices so flat normals and
+ * per-corner UVs stay explicit.
  */
 export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
   const positionsById = new Map(
@@ -211,8 +189,8 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
       continue
     }
 
-    const normal = faceNormal(corners)
-    if (normal.lengthSq() === 0) {
+    const normal = faceNormal(corners, 1e-12)
+    if (normal === null) {
       continue
     }
 
@@ -229,8 +207,7 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
     const faceUvs = face.uvs
     const start = triangles.length
 
-    for (let index = 1; index < corners.length - 1; index += 1) {
-      const cornerIndices = [0, index, index + 1] as const
+    for (const cornerIndices of triangulateFace(corners, normal)) {
       const triangleIndex = triangles.length
       const trianglePositions = cornerIndices.map(
         (corner) => corners[corner],
@@ -260,7 +237,7 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
         partId: part.id,
         faceId: face.id,
         triangleIndex,
-        faceTriangleIndex: index - 1,
+        faceTriangleIndex: triangleIndex - start,
         cornerIndices,
         positions: trianglePositions,
         imageUvs: triangleUvs,
