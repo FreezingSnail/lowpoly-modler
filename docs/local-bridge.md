@@ -12,8 +12,9 @@ Source:
 - `src/scripting/bridgeClient.ts` — browser-side outbound connection.
 - `src/ui/BridgePanel.tsx` — connection, pairing and revoke controls.
 - `scripts/bridge/server.mjs` — companion and minimal WebSocket server.
-- `scripts/bridge/protocol-selftest.mjs` — pair/forward self-test only; the real
-  CLI is `lowpoly-modler-y4p.4`.
+- `scripts/bridge/cli.mjs` — supported `inspect`/`apply` CLI with stable exit
+  codes, file/stdin input and JSON stdout.
+- `scripts/bridge/protocol-selftest.mjs` — retained minimal pair/forward check.
 
 ## Transport choice
 
@@ -153,15 +154,104 @@ session token. The panel visibly moves to `Disconnected` on close and offers an
 explicit **Connect** button. CLI reconnect behavior is the same: pair again,
 then read the revision with `inspect` before mutating.
 
+## CLI
+
+`scripts/bridge/cli.mjs` is the supported agent client. It needs only Node and
+the companion (no extra dependency, model key or network service). One command
+consumes one pairing code: pair, send one request, print the result, exit.
+
+### Install, start and pair
+
+```bash
+# one-time install
+npm install
+
+# terminal 1 — loopback companion on ws://127.0.0.1:8787
+npm run bridge
+
+# terminal 2 — Vite app on http://localhost:5173
+npm run dev
+```
+
+Open the app, expand **Agent bridge**, press **Connect**, and copy the 12-character
+one-time code. Each CLI invocation needs a fresh code because pairing is
+single-use. The panel exposes **Revoke client** and **Disconnect** at any time.
+
+### Inspect
+
+```bash
+# interactive hidden prompt (recommended)
+npm run cli -- inspect --pretty
+
+# or pass the code through the environment
+LOWPOLY_BRIDGE_PAIRING_CODE=<code> npm run cli -- inspect --pretty
+```
+
+stdout is the `SceneInspection` JSON: `revision`, `selection` (`partIds`,
+`groupIds`, `faceIds`), groups, parts and faces. Read `revision` before editing.
+
+### Apply
+
+`apply` requires an explicit `--revision`; it never infers a revision. The input
+is either a command array or an object with `commands` plus optional `label`.
+The CLI builds the exact DSL envelope
+(`dslVersion: 1`, `baseRevision: --revision`, commands unchanged).
+
+```bash
+# batch.json
+# {
+#   "label": "Warm the storefront sign",
+#   "commands": [
+#     { "type": "resize-part", "partId": "part-sign", "axis": "y", "factor": 1.25 },
+#     { "type": "fill-face", "faceId": "part-sign-face-front", "color": [235, 180, 60, 255] }
+#   ]
+# }
+
+LOWPOLY_BRIDGE_PAIRING_CODE=<code> npm run cli -- apply \
+  --revision 7 --file batch.json --pretty
+
+# stdin works the same way
+cat batch.json | LOWPOLY_BRIDGE_PAIRING_CODE=<code> npm run cli -- apply \
+  --revision 7 --stdin
+```
+
+If the input object also carries `baseRevision` or `dslVersion`, it must match
+`--revision` and `1`; a conflict is rejected before connecting.
+
+### Options, output and exit codes
+
+| Option | Meaning |
+| --- | --- |
+| `--url <ws://...>` | CLI endpoint; must be loopback `/cli` (default `ws://127.0.0.1:8787/cli`). |
+| `--timeout-ms <ms>` | Whole-operation timeout (default `15000`). |
+| `--pretty` | Indent JSON output instead of one line. |
+| `--revision <n>` | Required by `apply`: exact revision from `inspect`. |
+| `--file <path>`, `--stdin` | `apply` input source. `--file -` also means stdin. |
+| `--label <text>` | Override the input label. |
+
+stdout is always one machine-readable JSON value (except `help`); human errors
+go to stderr. Exit codes are stable:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success; inspection or applied result printed. |
+| `1` | Bad arguments, unreadable/malformed JSON, or an `invalid-batch` result. |
+| `2` | Bridge failure: pairing, disconnect, timeout or protocol error. |
+| `3` | `stale-revision`; inspect again and retry with the new revision. |
+
+The pairing code and session token are never printed. The interactive prompt
+does not echo. The environment form is convenient for scripts, but local
+processes may be able to read it, so prefer the prompt on a shared machine.
+
 ## Minimal self-test
 
-This is a protocol check, not the final CLI. Copy the code from the panel:
+`protocol-selftest.mjs` remains a low-level protocol check; prefer the CLI
+above for real work. It takes the code as a flag, so avoid it on a shared
+machine. Copy the code from the panel:
 
 ```bash
 node scripts/bridge/protocol-selftest.mjs --code <pairing-code>
 node scripts/bridge/protocol-selftest.mjs --code <pairing-code> --batch edit.json
 ```
 
-It pairs, prints one inspection and optionally forwards one DSL batch. The
-inspect/apply command with stable exit codes and stdin/file handling belongs to
-`lowpoly-modler-y4p.4`.
+It pairs, prints one inspection and optionally forwards one DSL batch.

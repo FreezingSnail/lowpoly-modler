@@ -1,0 +1,12 @@
+{
+  "dslVersion": 1,
+  "baseRevision": 9,
+  "label": "conflicting",
+  "commands": [
+    {
+      "type": "fill-face",
+      "faceId": "part-a-face-front",
+      "color": [12, 34, 56, 255]
+    }
+  ]
+}

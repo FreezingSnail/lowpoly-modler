@@ -49,7 +49,9 @@ A browser page cannot accept inbound CLI connections, so the app can opt into
 an outbound loopback WebSocket to the Node companion described in
 [local-bridge.md](./local-bridge.md). The bridge forwards the same `inspect`
 and `execute` semantics; without the companion, `window.lowpolyEditorApi`
-remains usable directly from the browser console.
+remains usable directly from the browser console. Use the supported
+`npm run cli -- inspect` / `apply` client for a paired live edit; see
+[local-bridge.md](./local-bridge.md#cli).
 
 ## Revision semantics
 

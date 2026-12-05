@@ -1,0 +1,11 @@
+{
+  "label": "CLI resize",
+  "commands": [
+    {
+      "type": "resize-part",
+      "partId": "part-a",
+      "axis": "y",
+      "factor": 2
+    }
+  ]
+}
