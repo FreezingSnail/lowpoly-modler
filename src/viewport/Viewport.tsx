@@ -33,6 +33,10 @@ import {
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
+import {
+  combinePartBounds,
+  frameSelectionPartIds,
+} from './frameSelection'
 import { createNodeWorldMatrix, readPartHit } from './meshGeometry'
 import { paintSampleFromHit } from './paintInteraction'
 import {
@@ -92,6 +96,8 @@ export interface ViewportProps {
   /** Session-only parts that stay visible but reject edits and paint. */
   lockedPartIds: ReadonlySet<string>
   selectedPartId: string | null
+  /** Every part selected in the Parts panel, including multi-selection. */
+  selectedPartIds: readonly string[]
   /** Selected group row; kept separate from the mesh-part selection. */
   selectedGroupId: string | null
   interactionMode: CameraInteractionMode
@@ -209,6 +215,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const runtimeRef = useRef<ViewportRuntime | null>(null)
   const onSelectRef = useRef(props.onSelectPart)
   const selectedPartIdRef = useRef(props.selectedPartId)
+  const selectedPartIdsRef = useRef(props.selectedPartIds)
   const selectedGroupIdRef = useRef(props.selectedGroupId)
   const interactionModeRef = useRef(props.interactionMode)
   const documentRef = useRef(props.document)
@@ -252,6 +259,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     selectedPartIdRef.current = props.selectedPartId
   }, [props.selectedPartId])
+
+  useEffect(() => {
+    selectedPartIdsRef.current = props.selectedPartIds
+  }, [props.selectedPartIds])
 
   useEffect(() => {
     selectedGroupIdRef.current = props.selectedGroupId
@@ -1931,32 +1942,31 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
 
         const groupId = selectedGroupIdRef.current
-        const selectedId = selectedPartIdRef.current
-        const selectedObject =
-          groupId !== null || selectedId === null
-            ? undefined
-            : runtime.documentScene.getPartObject(selectedId)?.object
+        const groupPartIds =
+          groupId === null
+            ? []
+            : collectGroupPartIds(documentRef.current, groupId)
+        const partIds = frameSelectionPartIds({
+          groupId,
+          groupPartIds,
+          selectedPartIds: selectedPartIdsRef.current,
+          primaryPartId: selectedPartIdRef.current,
+        })
 
-        let box: THREE.Box3 | null = null
-        if (groupId !== null) {
-          const groupBox = new THREE.Box3()
-          let found = false
-          for (const partId of collectGroupPartIds(
-            documentRef.current,
-            groupId,
-          )) {
-            const partObject = runtime.documentScene.getPartObject(partId)
-            if (partObject === undefined) {
-              continue
-            }
-            partObject.object.updateMatrixWorld(true)
-            groupBox.expandByObject(partObject.object)
-            found = true
+        let box = combinePartBounds(partIds, (partId) => {
+          const partObject = runtime.documentScene.getPartObject(partId)
+          if (partObject === undefined) {
+            return null
           }
-          box = found ? groupBox : null
-        } else if (selectedObject !== undefined) {
-          box = new THREE.Box3().setFromObject(selectedObject)
-        } else if (runtime.documentScene.root.children.length > 0) {
+          partObject.object.updateMatrixWorld(true)
+          return new THREE.Box3().setFromObject(partObject.object)
+        })
+
+        if (
+          box === null &&
+          groupId === null &&
+          runtime.documentScene.root.children.length > 0
+        ) {
           box = new THREE.Box3().setFromObject(runtime.documentScene.root)
         }
 

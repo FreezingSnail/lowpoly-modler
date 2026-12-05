@@ -2024,6 +2024,7 @@ export default function App() {
             hiddenPartIds={hiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
+            selectedPartIds={selectedPartIds}
             selectedGroupId={selectedGroupId}
             interactionMode={interactionMode}
             transformTool={transformTool}
