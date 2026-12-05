@@ -20,6 +20,7 @@ import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
 import type { StrokeSample } from '../paint/stroke'
 import {
   ViewportCamera,
+  type ActiveCameraView,
   type CameraInteractionMode,
   type NamedView,
 } from './cameraControls'
@@ -36,12 +37,22 @@ import {
   normalizedScreenDirection,
   pointCentroid,
   pullDragDistance,
+  pullHandlePlacement,
 } from './shapeMath'
+import { pickShapeFaceFromIntersections } from './shapePicking'
+import type { ShapeFaceHit } from './shapePicking'
+import {
+  canHoverShapeFace,
+  selectedCornersMovable,
+  SHAPE_FACE_ACTIONS,
+  shapeOverlayVisibility,
+} from './shapeSelection'
+import { isPointOccluded } from './shapeVisibility'
 
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
 
-/** Object transforms parts; Shape edits corners and faces; Paint brushes pixels. */
+/** Object transforms parts; Shape picks faces by default and edits points on demand; Paint brushes pixels. */
 export type EditorMode = 'object' | 'shape' | 'paint'
 
 /** Shared painter mode used by the 3D brush. */
@@ -52,6 +63,8 @@ export type ShapeAxis = 'x' | 'y' | 'z'
 export interface ViewportHandle {
   /** Look along the requested document axis with the orthographic camera. */
   setNamedView: (view: NamedView) => void
+  /** Restore the saved free-perspective 3D camera. */
+  setPerspectiveView: () => void
   /** Fit the selected part, or the whole scene when nothing is selected. */
   frameSelection: () => void
 }
@@ -63,11 +76,18 @@ export interface ViewportProps {
   transformTool: TransformTool | null
   snapEnabled: boolean
   mode: EditorMode
-  /** Primary face for single-face Pull, Cap and corner tools. */
+  /** Primary face for single-face Pull, Shrink and Grow. */
   selectedFaceId: string | null
   /** Every face in the Shape-mode selection; highlighted together. */
   selectedFaceIds: readonly string[]
   selectedCornerIds: readonly string[]
+  /** Face highlighted from the 2D texture canvas, linked back into 3D. */
+  highlightFace?: ShapeFaceHit | null
+  /** Report the face under the pointer so the 2D canvas can mirror it. */
+  onHoverFace?: (face: ShapeFaceHit | null) => void
+  /** Faces is the default; Edit Points reveals the existing corner targets. */
+  pointEditing: boolean
+  onTogglePointEditing: () => void
   onSelectPart: (partId: string | null) => void
   /** Select a part and face together from a Shape-mode click. */
   onPickShape: (
@@ -80,13 +100,15 @@ export interface ViewportProps {
   /** Add or remove one corner from the Shape-mode selection. */
   onToggleCorner: (vertexId: string) => void
   /** Begin one undoable Shape drag. */
-  onShapeDragStart?: () => void
+  onShapeDragStart?: (kind: 'corners' | 'pull') => void
   /** Move selected corners along one part-local axis. */
   onCornerDragPreview?: (axis: ShapeAxis, delta: number) => void
-  /** Pull the selected face along its normal. */
+  /** Pull the selected face along its normal; zero restores the preview. */
   onPullPreview?: (distance: number) => void
   /** Finish the Shape drag so the session records one history step. */
   onShapeDragEnd?: () => void
+  /** Abandon the Shape drag and restore its pre-drag snapshot. */
+  onShapeDragCancel?: () => void
   /** Scale the selected cap by a relative factor. */
   onCapScale?: (factor: number) => void
   /** Begin one undoable transform gesture. */
@@ -106,6 +128,10 @@ export interface ViewportProps {
   onPaintEnd?: () => void
   /** Abandon a paint gesture and restore its starting pixels. */
   onPaintCancel?: () => void
+  /** Report which camera view control should appear active. */
+  onCameraViewChange?: (view: ActiveCameraView) => void
+  /** Apply PS1 stepped shading to model materials; off shows authored colour. */
+  ditheredLighting: boolean
 }
 
 interface DragState {
@@ -130,6 +156,8 @@ interface ViewportRuntime {
   syncTransform: () => void
   syncShapeScene: () => void
   syncShapeOverlay: () => void
+  clearShapeHover: () => void
+  setDitheredLighting: (enabled: boolean) => void
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -139,8 +167,7 @@ const ROTATION_SNAP = Math.PI / 12
 const SCALE_SNAP = 0.1
 const SHAPE_SNAP = 0.25
 const AXIS_HANDLE_OFFSET_PX = 46
-const PULL_HANDLE_OFFSET_PX = 58
-const FALLBACK_HANDLE_PX_PER_UNIT = 110
+const PULL_HANDLE_OFFSET_PX = 72
 
 const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   props,
@@ -161,6 +188,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const selectedFaceIdRef = useRef(props.selectedFaceId)
   const selectedFaceIdsRef = useRef(props.selectedFaceIds)
   const selectedCornerIdsRef = useRef(props.selectedCornerIds)
+  const highlightFaceRef = useRef(props.highlightFace ?? null)
+  const onHoverFaceRef = useRef(props.onHoverFace)
+  const pointEditingRef = useRef(props.pointEditing)
   const onPickShapeRef = useRef(props.onPickShape)
   const onJoinFacesRef = useRef(props.onJoinFaces)
   const onToggleCornerRef = useRef(props.onToggleCorner)
@@ -168,10 +198,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onCornerDragPreviewRef = useRef(props.onCornerDragPreview)
   const onPullPreviewRef = useRef(props.onPullPreview)
   const onShapeDragEndRef = useRef(props.onShapeDragEnd)
+  const onShapeDragCancelRef = useRef(props.onShapeDragCancel)
   const onPaintStartRef = useRef(props.onPaintStart)
   const onPaintSampleRef = useRef(props.onPaintSample)
   const onPaintEndRef = useRef(props.onPaintEnd)
   const onPaintCancelRef = useRef(props.onPaintCancel)
+  const onCameraViewChangeRef = useRef(props.onCameraViewChange)
+  const ditheredLightingRef = useRef(props.ditheredLighting)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -226,6 +259,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.selectedCornerIds])
 
   useEffect(() => {
+    highlightFaceRef.current = props.highlightFace ?? null
+    runtimeRef.current?.syncShapeScene()
+  }, [props.highlightFace])
+
+  useEffect(() => {
+    onHoverFaceRef.current = props.onHoverFace
+  }, [props.onHoverFace])
+
+  useEffect(() => {
+    pointEditingRef.current = props.pointEditing
+  }, [props.pointEditing])
+
+  useEffect(() => {
     onPickShapeRef.current = props.onPickShape
   }, [props.onPickShape])
 
@@ -254,6 +300,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.onShapeDragEnd])
 
   useEffect(() => {
+    onShapeDragCancelRef.current = props.onShapeDragCancel
+  }, [props.onShapeDragCancel])
+
+  useEffect(() => {
     onPaintStartRef.current = props.onPaintStart
   }, [props.onPaintStart])
 
@@ -268,6 +318,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onPaintCancelRef.current = props.onPaintCancel
   }, [props.onPaintCancel])
+
+  useEffect(() => {
+    onCameraViewChangeRef.current = props.onCameraViewChange
+  }, [props.onCameraViewChange])
+
+  useEffect(() => {
+    ditheredLightingRef.current = props.ditheredLighting
+    runtimeRef.current?.setDitheredLighting(props.ditheredLighting)
+  }, [props.ditheredLighting])
 
   useEffect(() => {
     const host = hostRef.current
@@ -303,7 +362,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     grid.material.opacity = 0.85
     scene.add(grid)
 
-    const documentScene = new DocumentScene()
+    const documentScene = new DocumentScene({
+      ditheredLighting: ditheredLightingRef.current,
+    })
+    documentScene.setPixelRatio(renderer.getPixelRatio())
     scene.add(documentScene.root)
 
     const shapeGroup = new THREE.Group()
@@ -314,9 +376,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     shapeOverlay.className = 'shape-overlay'
     shapeOverlay.dataset.shapeOverlay = ''
     host.appendChild(shapeOverlay)
+    host.dataset.hoveredPartId = ''
+    host.dataset.hoveredFaceId = ''
 
     const cameraRig = new ViewportCamera()
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
+
+    const notifyCameraView = (): void => {
+      onCameraViewChangeRef.current?.(cameraRig.view)
+    }
 
     let dirty = true
     const requestRender = (): void => {
@@ -483,6 +551,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setSize(width, height, false)
+      documentScene.setPixelRatio(renderer.getPixelRatio())
       cameraRig.setViewportSize(width, height)
       requestRender()
     }
@@ -550,25 +619,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      for (const hit of raycaster.intersectObjects(
-        documentScene.root.children,
-        false,
-      )) {
-        const partId = hit.object.userData.partId
-        if (typeof partId !== 'string') {
-          continue
-        }
-        const partObject = documentScene.getPartObject(partId)
-        if (partObject === undefined) {
-          continue
-        }
-        const read = readPartHit(hit, partObject.derived)
-        if (read !== null) {
-          return { partId, faceId: read.faceId }
-        }
-      }
-
-      return null
+      return pickShapeFaceFromIntersections(
+        raycaster.intersectObjects(documentScene.root.children, false),
+        (partId) => documentScene.getPartObject(partId)?.derived,
+      )
     }
 
     const paintSampleAt = (
@@ -614,7 +668,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const cornerElements = new Map<string, HTMLButtonElement>()
-    const faceElements = new Map<string, HTMLButtonElement>()
     const handleElements = new Map<string, HTMLElement>()
 
     const clearElementMap = (
@@ -650,31 +703,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return element
     }
 
-    const ensureFaceElement = (faceId: string): HTMLButtonElement => {
-      const existing = faceElements.get(faceId)
-      if (existing !== undefined) {
-        return existing
-      }
-
-      const element = document.createElement('button')
-      element.type = 'button'
-      element.className = 'shape-face'
-      element.dataset.faceId = faceId
-      element.title = `Face ${faceId}`
-      element.addEventListener('click', (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        onPickShapeRef.current?.(
-          selectedPartIdRef.current,
-          faceId,
-          event.shiftKey,
-        )
-      })
-      faceElements.set(faceId, element)
-      shapeOverlay.appendChild(element)
-      return element
-    }
-
     interface HandleDragData {
       kind: 'axis' | 'pull'
       axis: ShapeAxis | null
@@ -699,7 +727,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const startY = event.clientY
       let finished = false
 
-      onShapeDragStartRef.current?.()
+      onShapeDragStartRef.current?.(
+        data.kind === 'pull' ? 'pull' : 'corners',
+      )
 
       if (element.setPointerCapture !== undefined) {
         element.setPointerCapture(pointerId)
@@ -712,7 +742,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         finished = true
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
-        window.removeEventListener('pointercancel', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('keydown', onKeyDown)
         if (element.hasPointerCapture(pointerId)) {
           element.releasePointerCapture(pointerId)
         }
@@ -757,9 +788,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onShapeDragEndRef.current?.()
       }
 
+      const onCancel = (cancelEvent: PointerEvent): void => {
+        if (cancelEvent.pointerId !== pointerId) {
+          return
+        }
+        cleanup()
+        onShapeDragCancelRef.current?.()
+      }
+
+      const onKeyDown = (keyEvent: KeyboardEvent): void => {
+        if (keyEvent.key !== 'Escape') {
+          return
+        }
+        keyEvent.preventDefault()
+        cleanup()
+        onShapeDragCancelRef.current?.()
+      }
+
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
-      window.addEventListener('pointercancel', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('keydown', onKeyDown)
     }
 
     const ensureHandleElement = (
@@ -788,6 +837,33 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       handleElements.set(key, element)
       shapeOverlay.appendChild(element)
       return element as DragHandleElement
+    }
+
+    const updatePullHandleContent = (
+      element: DragHandleElement,
+      label: string,
+      hint: string,
+    ): void => {
+      let labelElement = element.querySelector<HTMLSpanElement>(
+        '.shape-pull-label',
+      )
+      let hintElement = element.querySelector<HTMLSpanElement>(
+        '.shape-pull-hint',
+      )
+
+      if (labelElement === null || hintElement === null) {
+        element.textContent = ''
+        labelElement = document.createElement('span')
+        labelElement.className = 'shape-pull-label'
+        hintElement = document.createElement('span')
+        hintElement.className = 'shape-pull-hint'
+        element.append(labelElement, hintElement)
+      }
+
+      labelElement.textContent = label
+      hintElement.textContent = hint
+      element.title = `${label} · ${hint}`
+      element.setAttribute('aria-label', `${label}. ${hint}`)
     }
 
     const projectWorld = (
@@ -853,9 +929,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
-    const addShapeFaceHighlight = (
+    let hoveredShapeFace: { partId: string; faceId: string } | null = null
+
+    const addFaceHighlight = (
       partId: string,
       faceId: string,
+      color: number,
+      fillOpacity: number,
+      lineOpacity: number,
+      renderOrder: number,
     ): void => {
       const part = documentRef.current.parts.find(
         (candidate) => candidate.id === partId,
@@ -872,25 +954,32 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       const corners = partCorners(part, face.vertexIds)
-      const partObject = documentScene.getPartObject(partId)
-      if (corners === null || partObject === undefined) {
+      if (corners === null) {
         return
       }
 
+      const partObject = documentScene.getPartObject(partId)
+      if (partObject === undefined) {
+        return
+      }
+
+      const outlineGeometry = new THREE.BufferGeometry().setFromPoints(
+        corners.world,
+      )
       const outline = new THREE.LineLoop(
-        new THREE.BufferGeometry().setFromPoints(corners.world),
+        outlineGeometry,
         new THREE.LineBasicMaterial({
-          color: 0xffc857,
+          color,
           depthTest: false,
           transparent: true,
-          opacity: 0.95,
+          opacity: lineOpacity,
         }),
       )
-      outline.renderOrder = 20
+      outline.renderOrder = renderOrder + 1
       shapeGroup.add(outline)
 
-      // Match the renderer and picker triangulation so concave joined faces
-      // highlight their actual surface instead of fanning across the hollow.
+      // Fill exactly the triangles the renderer and picker use, so a concave
+      // joined face highlights its real surface instead of a fan across it.
       const fillPositions: number[] = []
       partObject.object.updateMatrixWorld(true)
       const worldMatrix = partObject.object.matrixWorld
@@ -916,14 +1005,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         const fill = new THREE.Mesh(
           fillGeometry,
           new THREE.MeshBasicMaterial({
-            color: 0xffc857,
+            color,
             transparent: true,
-            opacity: 0.18,
+            opacity: fillOpacity,
             depthTest: false,
             side: THREE.DoubleSide,
           }),
         )
-        fill.renderOrder = 19
+        fill.renderOrder = renderOrder
         shapeGroup.add(fill)
       }
     }
@@ -931,7 +1020,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const syncShapeScene = (): void => {
       const partId = selectedPartIdRef.current
       const faceIds = selectedFaceIdsRef.current
-      const key = `${modeRef.current}|${partId ?? ''}|${faceIds.join(',')}`
+      const mode = modeRef.current
+      const highlightedFace =
+        highlightFaceRef.current ??
+        (mode === 'shape' && !pointEditingRef.current
+          ? hoveredShapeFace
+          : null)
+      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}`
       if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
         return
       }
@@ -939,13 +1034,33 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       shapeSceneDocument = documentRef.current
       clearShapeScene()
 
-      if (modeRef.current !== 'shape' || partId === null) {
+      if (mode !== 'shape' && mode !== 'paint') {
         requestRender()
         return
       }
 
-      for (const faceId of faceIds) {
-        addShapeFaceHighlight(partId, faceId)
+      const selected = new Set(faceIds)
+      if (partId !== null) {
+        for (const faceId of faceIds) {
+          addFaceHighlight(partId, faceId, 0xffc857, 0.18, 0.95, 19)
+        }
+      }
+
+      if (
+        highlightedFace !== null &&
+        !(
+          highlightedFace.partId === partId &&
+          selected.has(highlightedFace.faceId)
+        )
+      ) {
+        addFaceHighlight(
+          highlightedFace.partId,
+          highlightedFace.faceId,
+          0x8fd3ff,
+          0.16,
+          0.9,
+          17,
+        )
       }
 
       requestRender()
@@ -958,7 +1073,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       if (!active) {
         clearElementMap(cornerElements, new Set())
-        clearElementMap(faceElements, new Set())
         clearElementMap(handleElements, new Set())
         return
       }
@@ -970,6 +1084,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (part === undefined) {
         return
       }
+
+      const visibility = shapeOverlayVisibility(pointEditingRef.current)
 
       const partObject = documentScene.getPartObject(partId)
       if (partObject === undefined) {
@@ -990,42 +1106,48 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         ] as const),
       )
       const selectedCorners = new Set(selectedCornerIdsRef.current)
+      const occludedCornerIds = new Set<string>()
 
-      for (const vertex of part.mesh.vertices) {
-        cornerKeys.add(vertex.id)
-        const element = ensureCornerElement(vertex.id)
-        const screen = projectWorld(toWorld(vertex.position))
-        element.style.display = screen.visible ? 'block' : 'none'
-        element.style.left = `${screen.x}px`
-        element.style.top = `${screen.y}px`
-        element.dataset.position = `${vertex.position.x},${vertex.position.y},${vertex.position.z}`
-        element.dataset.selected = selectedCorners.has(vertex.id)
-          ? 'true'
-          : 'false'
+      if (visibility.cornerTargets) {
+        const rect = renderer.domElement.getBoundingClientRect()
+        const occlusionViewport = {
+          viewportWidth: rect.width,
+          viewportHeight: rect.height,
+        }
+        // Keep every part's world matrix current before the occlusion rays run.
+        documentScene.root.updateMatrixWorld(true)
+
+        for (const vertex of part.mesh.vertices) {
+          cornerKeys.add(vertex.id)
+          const element = ensureCornerElement(vertex.id)
+          const world = toWorld(vertex.position)
+          const screen = projectWorld(world)
+          const occluded =
+            screen.visible &&
+            isPointOccluded(
+              world,
+              cameraRig.camera,
+              raycaster,
+              documentScene.root.children,
+              occlusionViewport,
+            )
+          if (occluded) {
+            occludedCornerIds.add(vertex.id)
+          }
+
+          const hidden = !screen.visible || occluded
+          element.style.display = hidden ? 'none' : 'block'
+          element.tabIndex = hidden ? -1 : 0
+          element.style.left = `${screen.x}px`
+          element.style.top = `${screen.y}px`
+          element.dataset.position = `${vertex.position.x},${vertex.position.y},${vertex.position.z}`
+          element.dataset.selected = selectedCorners.has(vertex.id)
+            ? 'true'
+            : 'false'
+          element.dataset.occluded = occluded ? 'true' : 'false'
+        }
       }
       clearElementMap(cornerElements, cornerKeys)
-
-      const faceKeys = new Set<string>()
-      for (const face of part.mesh.faces) {
-        faceKeys.add(face.id)
-        const corners = partCorners(part, face.vertexIds)
-        if (corners === null) {
-          continue
-        }
-        const centroid = pointCentroid(corners.local)
-        const screen = projectWorld(toWorld(centroid))
-        const element = ensureFaceElement(face.id)
-        element.style.display = screen.visible ? 'block' : 'none'
-        element.style.left = `${screen.x}px`
-        element.style.top = `${screen.y}px`
-        element.dataset.cornerCount = String(face.vertexIds.length)
-        element.dataset.vertexIds = face.vertexIds.join(',')
-        element.dataset.textureId = face.textureId ?? ''
-        element.dataset.slot = face.slot === null ? '' : String(face.slot)
-        element.dataset.selected =
-          selectedFaceIdsRef.current.includes(face.id) ? 'true' : 'false'
-      }
-      clearElementMap(faceElements, faceKeys)
 
       const handleKeys = new Set<string>()
 
@@ -1037,7 +1159,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
       }
 
-      if (cornerLocal.length > 0) {
+      // A camera switch keeps the selected ids, but an occluded selection
+      // removes the axis handles so a hidden point cannot be dragged.
+      const anySelectedOccluded = !selectedCornersMovable(
+        selectedCornerIdsRef.current,
+        occludedCornerIds,
+      )
+
+      if (
+        visibility.cornerHandles &&
+        cornerLocal.length > 0 &&
+        !anySelectedOccluded
+      ) {
         const centroid = pointCentroid(cornerLocal)
         const centroidScreen = projectWorld(toWorld(centroid))
 
@@ -1094,6 +1227,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       const faceId = selectedFaceIdRef.current
       if (
+        visibility.facePull &&
         faceId !== null &&
         selectedFaceIdsRef.current.length === 1 &&
         cornerLocal.length === 0
@@ -1119,37 +1253,52 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               x: normalScreen.x - centroidScreen.x,
               y: normalScreen.y - centroidScreen.y,
             }
-            const projected = Math.hypot(raw.x, raw.y)
-            const direction =
-              projected < 8
-                ? { x: 0, y: -1 }
-                : normalizedScreenDirection(raw)
-            const pixelsPerUnit =
-              projected < 8 ? FALLBACK_HANDLE_PX_PER_UNIT : projected
+            const placement = pullHandlePlacement(
+              raw,
+              Math.hypot(raw.x, raw.y),
+            )
 
             const key = 'pull'
             handleKeys.add(key)
             const element = ensureHandleElement(
               key,
               'shape-pull-handle',
-              'Pull',
+              placement.label,
             )
-            element.style.display = 'block'
+            updatePullHandleContent(
+              element,
+              placement.label,
+              placement.hint,
+            )
+            // The pull handle is a two-row CSS grid (label above hint); keep
+            // that layout instead of the generic block used by axis handles.
+            element.style.display = 'grid'
             element.style.left = `${
-              centroidScreen.x + direction.x * PULL_HANDLE_OFFSET_PX
+              centroidScreen.x +
+              placement.direction.x * PULL_HANDLE_OFFSET_PX
             }px`
             element.style.top = `${
-              centroidScreen.y + direction.y * PULL_HANDLE_OFFSET_PX
+              centroidScreen.y +
+              placement.direction.y * PULL_HANDLE_OFFSET_PX
             }px`
+            element.style.setProperty(
+              '--pull-angle',
+              `${placement.arrowAngleDeg.toFixed(1)}deg`,
+            )
             element.dataset.faceId = face.id
-            element.dataset.screenDx = direction.x.toFixed(4)
-            element.dataset.screenDy = direction.y.toFixed(4)
-            element.dataset.pxPerUnit = pixelsPerUnit.toFixed(4)
+            element.dataset.pullMode = placement.facingCamera
+              ? 'facing-camera'
+              : 'aligned'
+            element.dataset.pullHint = placement.hint
+            element.dataset.screenDx = placement.direction.x.toFixed(4)
+            element.dataset.screenDy = placement.direction.y.toFixed(4)
+            element.dataset.pxPerUnit =
+              placement.pixelsPerUnit.toFixed(4)
             element.shapeDrag = {
               kind: 'pull',
               axis: null,
-              direction,
-              pixelsPerUnit,
+              direction: placement.direction,
+              pixelsPerUnit: placement.pixelsPerUnit,
             }
           }
         }
@@ -1173,6 +1322,70 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerCancel)
       drag = null
+    }
+
+    const setHoveredShapeFace = (
+      next: { partId: string; faceId: string } | null,
+    ): void => {
+      if (
+        hoveredShapeFace?.partId === next?.partId &&
+        hoveredShapeFace?.faceId === next?.faceId
+      ) {
+        return
+      }
+      hoveredShapeFace = next
+      host.dataset.hoveredPartId = next?.partId ?? ''
+      host.dataset.hoveredFaceId = next?.faceId ?? ''
+      onHoverFaceRef.current?.(next)
+      syncShapeScene()
+    }
+
+    const clearShapeHover = (): void => {
+      setHoveredShapeFace(null)
+    }
+
+    const pickMappedFaceAt = (
+      clientX: number,
+      clientY: number,
+    ): ShapeFaceHit | null => {
+      const hit = pickShapeFaceAt(clientX, clientY)
+      if (hit === null) {
+        return null
+      }
+      const part = documentRef.current.parts.find(
+        (candidate) => candidate.id === hit.partId,
+      )
+      const face = part?.mesh.faces.find(
+        (candidate) => candidate.id === hit.faceId,
+      )
+      return face !== undefined && face.textureId !== null ? hit : null
+    }
+
+    const onHoverPointerMove = (event: PointerEvent): void => {
+      if (modeRef.current === 'paint') {
+        const blocked = drag !== null || transformControls.dragging
+        setHoveredShapeFace(
+          blocked ? null : pickMappedFaceAt(event.clientX, event.clientY),
+        )
+        return
+      }
+
+      if (
+        !canHoverShapeFace({
+          shapeMode: modeRef.current === 'shape',
+          pointEditing: pointEditingRef.current,
+          dragging: drag !== null || transformControls.dragging,
+        })
+      ) {
+        clearShapeHover()
+        return
+      }
+
+      setHoveredShapeFace(pickShapeFaceAt(event.clientX, event.clientY))
+    }
+
+    const onHoverPointerLeave = (): void => {
+      clearShapeHover()
     }
 
     const onPointerMove = (event: PointerEvent): void => {
@@ -1210,6 +1423,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       if (drag.mode === 'orbit') {
         cameraRig.orbit(deltaX, deltaY)
+        notifyCameraView()
         requestRender()
       } else if (drag.mode === 'pan') {
         cameraRig.pan(deltaX, deltaY)
@@ -1280,6 +1494,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      clearShapeHover()
       const partId = pickPartAt(event.clientX, event.clientY)
       const paintSample =
         modeRef.current === 'paint' && onPaintStartRef.current !== undefined
@@ -1302,7 +1517,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         lastY: event.clientY,
         mode,
         partId,
-        additive: event.shiftKey,
+        additive: event.shiftKey && !pointEditingRef.current,
         moved: false,
       }
 
@@ -1331,6 +1546,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
+    renderer.domElement.addEventListener('pointermove', onHoverPointerMove)
+    renderer.domElement.addEventListener('pointerleave', onHoverPointerLeave)
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false })
 
     runtimeRef.current = {
@@ -1343,6 +1560,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       syncTransform,
       syncShapeScene,
       syncShapeOverlay,
+      clearShapeHover,
+      setDitheredLighting(enabled: boolean): void {
+        documentScene.setDitheredLightingEnabled(enabled)
+        requestRender()
+      },
     }
 
     return () => {
@@ -1351,6 +1573,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       window.cancelAnimationFrame(rafHandle)
 
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
+      renderer.domElement.removeEventListener(
+        'pointermove',
+        onHoverPointerMove,
+      )
+      renderer.domElement.removeEventListener(
+        'pointerleave',
+        onHoverPointerLeave,
+      )
       renderer.domElement.removeEventListener('wheel', onWheel)
 
       transformControls.removeEventListener(
@@ -1397,6 +1627,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.documentScene.sync(props.document)
     runtime.setSelection(props.selectedPartId)
     runtime.syncTransform()
+    if (
+      props.mode === 'object' ||
+      (props.mode === 'shape' && props.pointEditing)
+    ) {
+      runtime.clearShapeHover()
+    }
     runtime.syncShapeScene()
     runtime.syncShapeOverlay()
     runtime.requestRender()
@@ -1410,6 +1646,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedFaceId,
     props.selectedFaceIds,
     props.selectedCornerIds,
+    props.pointEditing,
   ])
 
   useImperativeHandle(
@@ -1421,6 +1658,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         runtime.cameraRig.setNamedView(view)
+        onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        runtime.requestRender()
+      },
+      setPerspectiveView(): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        runtime.cameraRig.setPerspective()
+        onCameraViewChangeRef.current?.(runtime.cameraRig.view)
         runtime.requestRender()
       },
       frameSelection(): void {
@@ -1451,16 +1698,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
   const shapeStatus =
     props.selectedPartId === null
-      ? 'Select a part to reveal its corners and faces'
-      : props.selectedCornerIds.length > 0
-        ? `${props.selectedCornerIds.length} corner${
-            props.selectedCornerIds.length === 1 ? '' : 's'
-          } selected · drag X/Y/Z`
+      ? 'Select a part, then click a face'
+      : props.pointEditing
+        ? props.selectedCornerIds.length > 0
+          ? `${props.selectedCornerIds.length} corner${
+              props.selectedCornerIds.length === 1 ? '' : 's'
+            } selected · drag X/Y/Z`
+          : 'Edit Points · click corners to select'
         : props.selectedFaceIds.length > 1
           ? `${props.selectedFaceIds.length} faces selected · click Join Faces to merge them`
           : props.selectedFaceId !== null
-            ? 'Face selected · Shift-click another face to join'
-            : 'Click a face marker or corner to select · Shift-click adds faces'
+            ? 'Face selected · Shift-click another face to join, or drag Pull Face'
+            : 'Hover a face to preview · click to select · Shift-click adds faces'
 
   return (
     <div
@@ -1468,10 +1717,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       ref={hostRef}
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
+      data-shape-point-editing={props.pointEditing ? 'true' : 'false'}
       data-selected-face-id={props.selectedFaceId ?? ''}
       data-selected-face-ids={props.selectedFaceIds.join(',')}
       data-selected-face-count={props.selectedFaceIds.length}
       data-selected-corner-count={props.selectedCornerIds.length}
+      data-highlight-face-id={props.highlightFace?.faceId ?? ''}
+      data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
     >
       <p className="viewport-hint">
         {props.mode === 'shape'
@@ -1492,6 +1744,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             </span>
             <button
               type="button"
+              aria-pressed={props.pointEditing}
+              aria-label="Edit Points"
+              data-edit-points=""
+              onClick={props.onTogglePointEditing}
+            >
+              Edit Points
+            </button>
+            <button
+              type="button"
               data-join-faces=""
               aria-label="Join Faces"
               disabled={props.selectedFaceIds.length < 2}
@@ -1499,31 +1760,25 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             >
               Join Faces
             </button>
-            {props.selectedFaceIds.length < 2 && (
-              <>
+            {props.selectedFaceIds.length < 2 &&
+              SHAPE_FACE_ACTIONS.map((action) => (
                 <button
+                  key={action.id}
                   type="button"
-                  data-cap-scale="0.85"
+                  data-cap-scale={action.factor}
+                  data-face-action={action.id}
+                  aria-label={action.label}
                   disabled={props.selectedFaceId === null}
-                  onClick={() => props.onCapScale?.(0.85)}
+                  onClick={() => props.onCapScale?.(action.factor)}
                 >
-                  Cap −
+                  {action.label}
                 </button>
-                <button
-                  type="button"
-                  data-cap-scale="1.18"
-                  disabled={props.selectedFaceId === null}
-                  onClick={() => props.onCapScale?.(1.18)}
-                >
-                  Cap +
-                </button>
-              </>
-            )}
+              ))}
           </div>
           <span className="shape-hud-hint">
-            Click a face marker or corner to select · Shift-click adds faces on
-            the same part · Join Faces merges coplanar faces · camera drags stay
-            on empty space
+            {props.pointEditing
+              ? 'Click corners to add or remove · Shift-click also works · camera drags stay on empty space'
+              : 'Click a face to replace the selection · Shift-click to toggle faces on the same part · Join Faces merges coplanar faces · drag Pull Face to lengthen one face'}
           </span>
         </div>
       )}

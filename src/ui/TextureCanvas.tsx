@@ -24,9 +24,12 @@ import type { StrokeSample } from '../paint/stroke'
 import {
   clampTextureZoom,
   displayPointToImagePoint,
+  faceGuideEmphasis,
   faceSlotOutline,
   faceUvPolygonPixels,
+  mappedFacesOnTexture,
   resolveFaceAtImagePixel,
+  resolveMappedFaceAtImagePixel,
   texturePagesForPart,
 } from './textureCanvasGeometry'
 
@@ -34,6 +37,13 @@ export interface TextureCanvasProps {
   document: ProjectDocument
   partId: string | null
   selectedFaceId: string | null
+  /** Face highlighted by the 3D viewport, so both surfaces stay linked. */
+  hoveredFaceId?: string | null
+  onHoverFace?: (
+    face: { partId: string; faceId: string } | null,
+  ) => void
+  /** Select a face from the 2D canvas without changing any pixels. */
+  onInspectFace?: (partId: string, faceId: string) => void
   onPaintStart: (sample: StrokeSample) => void
   onPaintSample: (sample: StrokeSample) => void
   onPaintEnd: () => void
@@ -44,6 +54,9 @@ export default function TextureCanvas({
   document,
   partId,
   selectedFaceId,
+  hoveredFaceId = null,
+  onHoverFace,
+  onInspectFace,
   onPaintStart,
   onPaintSample,
   onPaintEnd,
@@ -53,6 +66,8 @@ export default function TextureCanvas({
   const documentRef = useRef(document)
   const partIdRef = useRef(partId)
   const textureRef = useRef<TextureRecord | null>(null)
+  const onHoverFaceRef = useRef(onHoverFace)
+  const onInspectFaceRef = useRef(onInspectFace)
   const onPaintStartRef = useRef(onPaintStart)
   const onPaintSampleRef = useRef(onPaintSample)
   const onPaintEndRef = useRef(onPaintEnd)
@@ -62,6 +77,8 @@ export default function TextureCanvas({
 
   documentRef.current = document
   partIdRef.current = partId
+  onHoverFaceRef.current = onHoverFace
+  onInspectFaceRef.current = onInspectFace
   onPaintStartRef.current = onPaintStart
   onPaintSampleRef.current = onPaintSample
   onPaintEndRef.current = onPaintEnd
@@ -71,6 +88,8 @@ export default function TextureCanvas({
   const pageKey = pages.map((page) => page.id).join('\u0000')
   const [activeTextureId, setActiveTextureId] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
+  const [guidesVisible, setGuidesVisible] = useState(true)
+  const [inspectMode, setInspectMode] = useState(false)
 
   const activeTexture =
     pages.find((page) => page.id === activeTextureId) ?? pages[0] ?? null
@@ -91,7 +110,7 @@ export default function TextureCanvas({
 
   useEffect(() => {
     setZoom(1)
-  }, [activeTexture?.id, partId])
+  }, [activeTexture?.id])
 
   useEffect(() => {
     return () => {
@@ -135,6 +154,24 @@ export default function TextureCanvas({
     }
   }
 
+  // Guides show every face mapped into the active image, across all parts, so
+  // the shared atlas reads as one combined layout.
+  const mappedFaces =
+    activeTexture === null
+      ? []
+      : mappedFacesOnTexture(document, activeTexture.id)
+  const guideFaces = [...mappedFaces].sort((left, right) => {
+    const rank = (faceId: string): number => {
+      const emphasis = faceGuideEmphasis(
+        faceId,
+        selectedFaceId,
+        hoveredFaceId,
+      )
+      return emphasis === 'selected' ? 2 : emphasis === 'hovered' ? 1 : 0
+    }
+    return rank(left.face.id) - rank(right.face.id)
+  })
+
   const slotRect =
     selectedFace === null ? null : faceSlotOutline(selectedFace)
   const polygonPoints =
@@ -145,6 +182,38 @@ export default function TextureCanvas({
           activeTexture.width,
           activeTexture.height,
         )
+
+  const imagePointAt = (
+    clientX: number,
+    clientY: number,
+  ): { x: number; y: number } | null => {
+    const canvas = canvasRef.current
+    const texture = textureRef.current
+    if (canvas === null || texture === null) {
+      return null
+    }
+    return displayPointToImagePoint(
+      clientX,
+      clientY,
+      canvas.getBoundingClientRect(),
+      texture.width,
+      texture.height,
+    )
+  }
+
+  const inspectTargetAt = (clientX: number, clientY: number) => {
+    const texture = textureRef.current
+    const point = imagePointAt(clientX, clientY)
+    if (texture === null || point === null) {
+      return null
+    }
+    return resolveMappedFaceAtImagePixel(
+      documentRef.current,
+      texture.id,
+      point.x,
+      point.y,
+    )
+  }
 
   const sampleAt = (clientX: number, clientY: number): StrokeSample | null => {
     const canvas = canvasRef.current
@@ -185,6 +254,26 @@ export default function TextureCanvas({
     }
   }
 
+  const handlePointerMove = (
+    event: ReactPointerEvent<HTMLCanvasElement>,
+  ): void => {
+    if (paintingRef.current !== null) {
+      return
+    }
+    const target = inspectTargetAt(event.clientX, event.clientY)
+    onHoverFaceRef.current?.(
+      target === null
+        ? null
+        : { partId: target.partId, faceId: target.face.id },
+    )
+  }
+
+  const handlePointerLeave = (): void => {
+    if (paintingRef.current === null) {
+      onHoverFaceRef.current?.(null)
+    }
+  }
+
   const handlePointerDown = (
     event: ReactPointerEvent<HTMLCanvasElement>,
   ): void => {
@@ -193,6 +282,15 @@ export default function TextureCanvas({
       event.isPrimary === false ||
       paintingRef.current !== null
     ) {
+      return
+    }
+
+    if (inspectMode) {
+      const target = inspectTargetAt(event.clientX, event.clientY)
+      if (target !== null) {
+        event.preventDefault()
+        onInspectFaceRef.current?.(target.partId, target.face.id)
+      }
       return
     }
 
@@ -277,12 +375,13 @@ export default function TextureCanvas({
     activeTexture === null ? 0 : activeTexture.width * zoom
   const displayHeight =
     activeTexture === null ? 0 : activeTexture.height * zoom
+  const polygonString = (points: { x: number; y: number }[]): string =>
+    points
+      .map((point) => `${point.x.toFixed(3)},${point.y.toFixed(3)}`)
+      .join(' ')
   const polygon =
-    polygonPoints.length === 0
-      ? ''
-      : polygonPoints
-          .map((point) => `${point.x.toFixed(3)},${point.y.toFixed(3)}`)
-          .join(' ')
+    polygonPoints.length === 0 ? '' : polygonString(polygonPoints)
+  const guidesShown = guidesVisible && mappedFaces.length > 0
 
   return (
     <section
@@ -293,6 +392,10 @@ export default function TextureCanvas({
       data-page-index={activePageIndex}
       data-page-count={pages.length}
       data-zoom={zoom}
+      data-texture-guides={guidesVisible ? 'true' : 'false'}
+      data-texture-inspect={inspectMode ? 'true' : 'false'}
+      data-guide-count={mappedFaces.length}
+      data-hovered-face-id={hoveredFaceId ?? ''}
       data-selected-face-id={selectedFace?.id ?? ''}
       data-selected-slot={selectedFace?.slot ?? ''}
       data-selected-slot-x={slotRect?.x ?? ''}
@@ -359,8 +462,10 @@ export default function TextureCanvas({
                 data-image-width={activeTexture.width}
                 data-image-height={activeTexture.height}
                 onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerLeave={handlePointerLeave}
               />
-              {(selectedFace !== null || polygon !== '') && (
+              {guidesShown && (
                 <svg
                   className="texture-canvas-outline"
                   viewBox={`0 0 ${activeTexture.width} ${activeTexture.height}`}
@@ -377,6 +482,30 @@ export default function TextureCanvas({
                       data-slot-outline=""
                     />
                   )}
+                  {guideFaces.map(({ partId: guidePartId, face }) => {
+                    const emphasis = faceGuideEmphasis(
+                      face.id,
+                      selectedFaceId,
+                      hoveredFaceId,
+                    )
+                    return (
+                      <polygon
+                        key={`${guidePartId}:${face.id}`}
+                        points={polygonString(
+                          faceUvPolygonPixels(
+                            face,
+                            activeTexture.width,
+                            activeTexture.height,
+                          ),
+                        )}
+                        className={`texture-face-guide texture-face-guide--${emphasis}`}
+                        data-face-guide=""
+                        data-face-id={face.id}
+                        data-part-id={guidePartId}
+                        data-guide-emphasis={emphasis}
+                      />
+                    )
+                  })}
                   {polygon !== '' && (
                     <polygon
                       points={polygon}
@@ -409,8 +538,28 @@ export default function TextureCanvas({
             >
               +
             </button>
+            <button
+              type="button"
+              aria-pressed={inspectMode}
+              aria-label="Inspect faces without painting"
+              data-texture-inspect-toggle=""
+              onClick={() => setInspectMode((current) => !current)}
+            >
+              Inspect
+            </button>
+            <button
+              type="button"
+              aria-pressed={guidesVisible}
+              aria-label="Show UV guides"
+              data-texture-guides-toggle=""
+              onClick={() => setGuidesVisible((current) => !current)}
+            >
+              Guides
+            </button>
             <span className="texture-canvas-hint">
-              Nearest-neighbour · click a mapped slot to paint
+              {inspectMode
+                ? 'Inspect · click a face to select it without painting'
+                : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
         </>

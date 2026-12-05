@@ -11,6 +11,11 @@
 import * as THREE from 'three'
 import type { PartRecord, ProjectDocument, TextureRecord } from '../editor/document'
 import {
+  createDitheredLightingMaterial,
+  createDitheredLightingState,
+  type DitheredLightingState,
+} from './ditheredLighting'
+import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
@@ -37,6 +42,8 @@ export interface CreatePartObjectOptions {
   worldMatrix?: THREE.Matrix4
   /** Look up a texture by document id. Missing textures fall back to colour. */
   textureFor?: (textureId: string) => THREE.Texture | null
+  /** Shared viewport lighting toggle and screen-density uniforms. */
+  lighting?: DitheredLightingState
 }
 
 /**
@@ -159,31 +166,28 @@ function writeDocumentTexture(
 function createMaterial(
   info: DerivedMaterialInfo,
   textureFor: (textureId: string) => THREE.Texture | null,
-): THREE.MeshLambertMaterial {
+  lighting: DitheredLightingState,
+): THREE.ShaderMaterial {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
   const color =
     texture === null
-      ? new THREE.Color(
+      ? new THREE.Color().setRGB(
           info.baseColor[0] / 255,
           info.baseColor[1] / 255,
           info.baseColor[2] / 255,
+          THREE.SRGBColorSpace,
         )
       : new THREE.Color(1, 1, 1)
 
-  const material = new THREE.MeshLambertMaterial({
+  return createDitheredLightingMaterial({
+    name: info.key,
     color,
-    map: texture,
-    flatShading: true,
+    opacity: alpha,
+    transparent: alpha < 1,
+    texture,
+    lighting,
   })
-  material.name = info.key
-
-  if (alpha < 1) {
-    material.transparent = true
-    material.opacity = alpha
-  }
-
-  return material
 }
 
 /** Build a renderable, raycastable mesh from one document part. */
@@ -193,12 +197,17 @@ export function createPartObject(
 ): PartObject {
   const derived = derivePartGeometry(part)
   const textureFor = options.textureFor ?? (() => null)
-  const materials: THREE.MeshLambertMaterial[] = []
+  const lighting = options.lighting ?? createDitheredLightingState()
+  const materials: THREE.Material[] = []
   const materialIndexByKey = new Map<string, number>()
 
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
-    materials.push(createMaterial(info, textureFor))
+    const material = createMaterial(info, textureFor, lighting)
+    if (part.mesh.faces.length === 1) {
+      material.side = THREE.DoubleSide
+    }
+    materials.push(material)
   }
 
   if (materials.length === 0) {
@@ -257,13 +266,27 @@ export class DocumentScene {
   readonly root = new THREE.Group()
   private readonly parts = new Map<string, PartObject>()
   private readonly textures = new TextureCache()
+  private readonly lighting: DitheredLightingState
 
-  constructor() {
+  constructor(options: { ditheredLighting?: boolean } = {}) {
     this.root.name = 'DocumentScene'
+    this.lighting = createDitheredLightingState(
+      options.ditheredLighting ?? true,
+    )
   }
 
   getPartObject(partId: string): PartObject | undefined {
     return this.parts.get(partId)
+  }
+
+  /** Toggle shading without rebuilding geometry, textures or materials. */
+  setDitheredLightingEnabled(enabled: boolean): void {
+    this.lighting.setEnabled(enabled)
+  }
+
+  /** Keep the ordered pattern one CSS pixel per cell on the current display. */
+  setPixelRatio(pixelRatio: number): void {
+    this.lighting.setPixelRatio(pixelRatio)
   }
 
   sync(document: ProjectDocument): void {
@@ -289,6 +312,7 @@ export class DocumentScene {
       const next = createPartObject(part, {
         worldMatrix,
         textureFor: (textureId) => this.textures.get(textureId),
+        lighting: this.lighting,
       })
 
       if (existing !== undefined) {

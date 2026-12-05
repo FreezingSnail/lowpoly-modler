@@ -26,6 +26,7 @@ import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
 } from '../viewport/meshGeometry'
+import { allocateUv, paintSlotLocation } from '../paint/allocateUv'
 
 const SOURCE_ID = 'part-fin'
 const SOURCE_NAME = 'Fin'
@@ -570,5 +571,57 @@ describe('copyPart session edits', () => {
     ])
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
+  })
+})
+
+describe('copyPart with a shared atlas', () => {
+  it('duplicates atlas-mapped faces into fresh slots without copying the atlas', () => {
+    const box = createPart({
+      id: 'atlas-box',
+      name: 'Atlas box',
+      mesh: createBoxMesh({ idPrefix: 'atlas-box' }),
+    })
+    const start = createProject({ parts: [box] })
+    const allocated = allocateUv(
+      start,
+      box.id,
+      box.mesh.faces.map((face) => face.id),
+    )
+    const atlas = allocated.document.textures[0]
+    const location = paintSlotLocation(0)
+    const pixels = atlas.pixels.slice()
+    for (let row = 0; row < 32; row += 1) {
+      const offset = ((location.y + row) * atlas.width + location.x) * 4
+      pixels.set([1, 2, 3, 255], offset)
+    }
+    const painted: ProjectDocument = {
+      ...allocated.document,
+      textures: [{ ...atlas, pixels }],
+    }
+    const beforeSource = findPart(painted, box.id).mesh.faces
+
+    const result = duplicatePart(painted, box.id, { id: 'atlas-copy' })
+
+    assertValidProjectDocument(result.document)
+    expect(result.textureIdBySourceId.size).toBe(0)
+    expect(result.document.textures).toHaveLength(1)
+    expect(result.document.textures[0].id).toBe(atlas.id)
+    // Allocation copies the page to add new slots but preserves the pixels of
+    // the source's existing region.
+    expect(
+      Array.from(result.document.textures[0].pixels.slice(0, 32 * 4)),
+    ).toEqual(Array.from(pixels.slice(0, 32 * 4)))
+
+    const source = findPart(result.document, box.id)
+    expect(source.mesh.faces).toEqual(beforeSource)
+
+    const copyMapped = findPart(result.document, 'atlas-copy').mesh.faces.filter(
+      (face) => face.textureId !== null,
+    )
+    expect(copyMapped).toHaveLength(6)
+    expect(copyMapped.every((face) => face.textureId === atlas.id)).toBe(true)
+    expect(
+      copyMapped.map((face) => face.slot).sort((left, right) => left - right),
+    ).toEqual([6, 7, 8, 9, 10, 11])
   })
 })

@@ -1,11 +1,10 @@
 /**
  * Canonical editable meshes for the Add menu.
  *
- * Every primitive is modelled at unit size in local space with +Y up. Box,
- * cylinder and sphere are centred on the origin; the plane lies on the local
- * ground plane. A part's document transform supplies sizing, rotation and
- * placement, while the generator only produces vertices and ordered face
- * loops. Loops wind counter-clockwise as seen from outside the solid.
+ * Primitives are modelled in local space with +Y up. Basic solids fit within
+ * a unit cube; presets can use different proportions. The plane lies on the
+ * local ground plane. A part's transform supplies scaling, rotation and
+ * placement. Face loops wind counter-clockwise as seen from outside the solid.
  *
  * Face and vertex ids derive from the caller's prefix. Callers must use a
  * prefix that is unique per part so generated ids remain unique across a
@@ -29,6 +28,9 @@ export const PRIMITIVE_KINDS = [
   'plane',
   'cylinder',
   'sphere',
+  'wedge',
+  'pyramid',
+  'car-body',
 ] as const
 
 export type PrimitiveKind = (typeof PRIMITIVE_KINDS)[number]
@@ -45,7 +47,7 @@ export const DEFAULT_PRIMITIVE_BASE_COLOR: Rgba = [200, 200, 200, 255]
 export interface PrimitiveMeshOptions {
   /** Unique id prefix; use the owning part id to keep ids document-wide unique. */
   idPrefix: string
-  /** Solid colour for every generated face. */
+  /** Overrides the primitive's default face colours. */
   baseColor?: Rgba
 }
 
@@ -257,6 +259,133 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
   return { vertices, faces }
 }
 
+const unitBase = [
+  [-0.5, -0.5, -0.5],
+  [0.5, -0.5, -0.5],
+  [0.5, -0.5, 0.5],
+  [-0.5, -0.5, 0.5],
+] as const
+
+function createIndexedMesh(
+  options: PrimitiveMeshOptions,
+  corners: ReadonlyArray<readonly [number, number, number]>,
+  loops: ReadonlyArray<readonly [string, readonly number[]]>,
+): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const vertexId = (index: number): string => `${idPrefix}-vertex-${index}`
+
+  return {
+    vertices: corners.map(([x, y, z], index) =>
+      makeVertex(vertexId(index), x, y, z),
+    ),
+    faces: loops.map(([name, indices]) =>
+      makeFace(`${idPrefix}-face-${name}`, indices.map(vertexId), baseColor),
+    ),
+  }
+}
+
+/** A triangular prism with its slope facing +Z. */
+export function createWedgeMesh(options: PrimitiveMeshOptions): Mesh {
+  const corners = [...unitBase, [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]] as const
+  return createIndexedMesh(options, corners, [
+    ['bottom', [0, 1, 2, 3]],
+    ['slope', [3, 2, 5, 4]],
+    ['back', [1, 0, 4, 5]],
+    ['left', [0, 3, 4]],
+    ['right', [2, 1, 5]],
+  ])
+}
+
+/** A square-based pyramid with a single editable tip. */
+export function createPyramidMesh(options: PrimitiveMeshOptions): Mesh {
+  return createIndexedMesh(options, [...unitBase, [0, 0.5, 0]], [
+    ['bottom', [0, 1, 2, 3]],
+    ['front', [3, 2, 4]],
+    ['back', [1, 0, 4]],
+    ['left', [0, 3, 4]],
+    ['right', [2, 1, 4]],
+  ])
+}
+
+/** A closed car shell with a hood, trunk and sloped cabin. +Z is forward. */
+export function createCarBodyMesh(options: PrimitiveMeshOptions): Mesh {
+  const { idPrefix, baseColor } = options
+  const bodyColor: Rgba = baseColor ?? [199, 79, 54, 255]
+  const windowColor: Rgba = baseColor ?? [73, 107, 132, 255]
+  const vertices: MeshVertex[] = []
+  const addVertex = (name: string, x: number, y: number, z: number): string => {
+    const id = `${idPrefix}-vertex-${name}`
+    vertices.push(makeVertex(id, x, y, z))
+    return id
+  }
+
+  const crossSection = (name: string, z: number) => ({
+    floorLeft: addVertex(`${name}-floor-left`, -0.34, -0.32, z),
+    floorRight: addVertex(`${name}-floor-right`, 0.34, -0.32, z),
+    beltLeft: addVertex(`${name}-belt-left`, -0.4, 0.06, z),
+    beltRight: addVertex(`${name}-belt-right`, 0.4, 0.06, z),
+  })
+
+  const rear = crossSection('rear', -0.73)
+  const rearWindow = crossSection('rear-window', -0.5)
+  const windshield = crossSection('windshield', 0.16)
+  const front = crossSection('front', 0.73)
+  const roofRearLeft = addVertex('roof-rear-left', -0.27, 0.35, -0.36)
+  const roofRearRight = addVertex('roof-rear-right', 0.27, 0.35, -0.36)
+  const roofFrontLeft = addVertex('roof-front-left', -0.27, 0.35, -0.055)
+  const roofFrontRight = addVertex('roof-front-right', 0.27, 0.35, -0.055)
+
+  const face = (name: string, ids: string[], color = bodyColor): SolidFace =>
+    makeFace(`${idPrefix}-face-${name}`, ids, color)
+
+  const faces = [
+    face('front', [
+      front.floorLeft, front.floorRight, front.beltRight, front.beltLeft,
+    ]),
+    face('rear', [rear.floorRight, rear.floorLeft, rear.beltLeft, rear.beltRight]),
+    face('hood', [
+      windshield.beltLeft, front.beltLeft, front.beltRight, windshield.beltRight,
+    ]),
+    face('trunk', [
+      rear.beltLeft, rearWindow.beltLeft, rearWindow.beltRight, rear.beltRight,
+    ]),
+    face('roof', [roofRearLeft, roofFrontLeft, roofFrontRight, roofRearRight]),
+    face('windshield', [
+      windshield.beltLeft, windshield.beltRight, roofFrontRight, roofFrontLeft,
+    ], windowColor),
+    face('rear-window', [
+      rearWindow.beltRight, rearWindow.beltLeft, roofRearLeft, roofRearRight,
+    ], windowColor),
+    face('left-window', [
+      rearWindow.beltLeft, windshield.beltLeft, roofFrontLeft, roofRearLeft,
+    ], windowColor),
+    face('right-window', [
+      windshield.beltRight, rearWindow.beltRight, roofRearRight, roofFrontRight,
+    ], windowColor),
+  ]
+
+  const bodySections = [
+    { name: 'rear', back: rear, ahead: rearWindow },
+    { name: 'middle', back: rearWindow, ahead: windshield },
+    { name: 'front', back: windshield, ahead: front },
+  ]
+  for (const { name, back, ahead } of bodySections) {
+    faces.push(
+      face(`${name}-bottom`, [
+        back.floorLeft, back.floorRight, ahead.floorRight, ahead.floorLeft,
+      ]),
+      face(`${name}-left`, [
+        back.floorLeft, ahead.floorLeft, ahead.beltLeft, back.beltLeft,
+      ]),
+      face(`${name}-right`, [
+        ahead.floorRight, back.floorRight, back.beltRight, ahead.beltRight,
+      ]),
+    )
+  }
+
+  return { vertices, faces }
+}
+
 export function createPrimitiveMesh(
   kind: PrimitiveKind,
   options: PrimitiveMeshOptions,
@@ -270,6 +399,12 @@ export function createPrimitiveMesh(
       return createCylinderMesh(options)
     case 'sphere':
       return createSphereMesh(options)
+    case 'wedge':
+      return createWedgeMesh(options)
+    case 'pyramid':
+      return createPyramidMesh(options)
+    case 'car-body':
+      return createCarBodyMesh(options)
   }
 }
 

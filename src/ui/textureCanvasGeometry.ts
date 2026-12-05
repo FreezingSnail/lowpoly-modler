@@ -21,6 +21,7 @@ import {
   type PixelPoint,
   type PixelRect,
 } from '../paint/pixelCoordinates'
+import { projectAtlasPages } from '../paint/allocateUv'
 
 /** Rectangle of a rendered element in CSS pixels. */
 export interface DisplayRect {
@@ -94,8 +95,10 @@ export function imagePointToDisplayPoint(
 }
 
 /**
- * Texture pages referenced by a part's mapped faces, in first-reference order.
- * Falls back to pages owned by the part when it has no mapped faces yet.
+ * Texture pages to show for a part. The shared atlas pages come first so the
+ * canvas keeps the same image when the selection moves between parts; legacy
+ * per-part pages follow in first-reference order. Falls back to pages owned by
+ * the part when it has no legacy mapped faces yet.
  */
 export function texturePagesForPart(
   document: ProjectDocument,
@@ -106,39 +109,70 @@ export function texturePagesForPart(
     return []
   }
 
-  const ids: string[] = []
-  const seen = new Set<string>()
+  const atlasPages = projectAtlasPages(document)
+  const seen = new Set(atlasPages.map((page) => page.id))
+  const records: TextureRecord[] = [...atlasPages]
+
+  const append = (texture: TextureRecord | undefined): void => {
+    if (texture === undefined || seen.has(texture.id)) {
+      return
+    }
+    seen.add(texture.id)
+    records.push(texture)
+  }
+
   for (const face of part.mesh.faces) {
-    if (face.textureId === null || seen.has(face.textureId)) {
+    if (face.textureId === null) {
       continue
     }
-    seen.add(face.textureId)
-    ids.push(face.textureId)
-  }
-
-  const records: TextureRecord[] = []
-  const append = (textureId: string): void => {
-    const texture = document.textures.find(
-      (candidate) => candidate.id === textureId,
+    append(
+      document.textures.find((texture) => texture.id === face.textureId),
     )
-    if (texture !== undefined) {
-      records.push(texture)
-    }
   }
 
-  for (const textureId of ids) {
-    append(textureId)
-  }
-
-  if (records.length === 0) {
+  const legacyPageCount = records.length - atlasPages.length
+  if (legacyPageCount === 0) {
     for (const texture of document.textures) {
       if (texture.ownerPartId === partId) {
-        records.push(texture)
+        append(texture)
       }
     }
   }
 
   return records
+}
+
+/** A mapped face together with the part that owns it. */
+export interface MappedFaceRef {
+  partId: string
+  face: MappedFace
+}
+
+/**
+ * Every mapped face that references one image, across all parts. The shared
+ * atlas uses this to show all boundaries on the active page, not just the
+ * selected part's faces.
+ */
+export function mappedFacesOnTexture(
+  document: ProjectDocument,
+  textureId: string,
+): MappedFaceRef[] {
+  const mapped: MappedFaceRef[] = []
+
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (
+        face.textureId !== textureId ||
+        face.slot === null ||
+        face.uvs === null
+      ) {
+        continue
+      }
+      mapped.push({ partId: part.id, face })
+    }
+  }
+
+  return mapped
 }
 
 /**
@@ -175,6 +209,54 @@ export function resolveFaceAtImagePixel(
   }
 
   return null
+}
+
+/**
+ * Resolve an image pixel to any mapped face on the image, across parts. This
+ * drives inspection, so the 2D canvas can link a shared-atlas region back to
+ * the part that owns it without targeting paint.
+ */
+export function resolveMappedFaceAtImagePixel(
+  document: ProjectDocument,
+  textureId: string,
+  x: number,
+  y: number,
+): MappedFaceRef | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return null
+  }
+
+  const point = toPixelPoint(x, y)
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== textureId || face.slot === null) {
+        continue
+      }
+      if (containsPixel(slotPixelRect(face.slot), point)) {
+        return { partId: part.id, face }
+      }
+    }
+  }
+
+  return null
+}
+
+/** Visual weight of one mapped-face guide. */
+export type FaceGuideEmphasis = 'mapped' | 'hovered' | 'selected'
+
+/** Selected outweighs hovered, which outweighs the default mapped outline. */
+export function faceGuideEmphasis(
+  faceId: string,
+  selectedFaceId: string | null,
+  hoveredFaceId: string | null,
+): FaceGuideEmphasis {
+  if (faceId === selectedFaceId) {
+    return 'selected'
+  }
+  if (faceId === hoveredFaceId) {
+    return 'hovered'
+  }
+  return 'mapped'
 }
 
 /** Pixel rectangle of the face's allocated slot. */

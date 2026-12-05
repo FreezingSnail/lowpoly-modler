@@ -11,6 +11,8 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import { createPrimitivePart } from '../editor/primitives'
+import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
 import { mirrorPart } from '../editor/copyPart'
 import { createExportScene, exportProjectGlb } from './exportGlb'
 
@@ -699,5 +701,64 @@ describe('exportProjectGlb', () => {
       expect(png.height).toBe(TEXTURE_HEIGHT)
       expect([...png.data]).toEqual([...testTexturePixels()])
     }
+  })
+
+  it('embeds one colour image for a multi-part shared atlas', async () => {
+    const box = createPrimitivePart({
+      id: 'atlas-box',
+      name: 'Atlas box',
+      kind: 'box',
+    })
+    const cylinder = createPrimitivePart({
+      id: 'atlas-cylinder',
+      name: 'Atlas cylinder',
+      kind: 'cylinder',
+    })
+    const start = createProject({
+      id: 'project-atlas-export',
+      name: 'Atlas export',
+      parts: [box, cylinder],
+    })
+    const first = allocateUv(
+      start,
+      box.id,
+      box.mesh.faces.map((face) => face.id),
+    )
+    const second = allocateUv(
+      first.document,
+      cylinder.id,
+      cylinder.mesh.faces.map((face) => face.id),
+    )
+    const atlas = second.document.textures[0]
+    expect(atlas.id).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(second.document.textures).toHaveLength(1)
+
+    const buffer = await exportProjectGlb(second.document)
+    const { json, bin } = parseGlb(buffer)
+
+    expect(json.images).toHaveLength(1)
+    expect(json.textures).toHaveLength(1)
+    const texturedMaterials = (json.materials as Record<string, any>[]).filter(
+      (material) =>
+        material.pbrMetallicRoughness?.baseColorTexture !== undefined,
+    )
+    expect(texturedMaterials.length).toBeGreaterThan(0)
+    for (const material of texturedMaterials) {
+      expect(
+        material.pbrMetallicRoughness.baseColorTexture.index,
+      ).toBe(0)
+    }
+
+    const image = json.images[0]
+    const view = json.bufferViews[image.bufferView]
+    const bytes = new Uint8Array(
+      bin.buffer,
+      bin.byteOffset + (view.byteOffset ?? 0),
+      view.byteLength,
+    )
+    const png = decodePng(bytes)
+    expect(png.width).toBe(256)
+    expect(png.height).toBe(265)
+    expect([...png.data]).toEqual([...atlas.pixels])
   })
 })

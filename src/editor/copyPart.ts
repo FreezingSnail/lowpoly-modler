@@ -34,6 +34,10 @@ import type {
   Vec3,
 } from './document'
 import type { DocumentEdit } from './session'
+import {
+  allocateUv,
+  isProjectAtlasTexture,
+} from '../paint/allocateUv'
 
 /** Axis plane used by a mirror; the plane always passes through parent zero. */
 export type MirrorAxis = 'x' | 'y' | 'z'
@@ -396,9 +400,12 @@ function copyOwnedTextures(
   source: PartRecord,
   newPartId: string,
   takenIds: Set<string>,
+  atlasTextureIds: ReadonlySet<string>,
 ): CopiedTextures {
   const owned = document.textures.filter(
-    (texture) => texture.ownerPartId === source.id,
+    (texture) =>
+      texture.ownerPartId === source.id &&
+      !atlasTextureIds.has(texture.id),
   )
   const records: TextureRecord[] = []
   const idBySourceId = new Map<string, string>()
@@ -429,12 +436,15 @@ interface CopyMeshOptions {
   takenVertexIds: Set<string>
   takenFaceIds: Set<string>
   textureIdBySourceId: ReadonlyMap<string, string>
+  atlasTextureIds: ReadonlySet<string>
 }
 
 interface CopyMeshResult {
   mesh: Mesh
   vertexIdBySourceId: Map<string, string>
   faceIdBySourceId: Map<string, string>
+  /** New faces that must receive fresh slots in the shared atlas. */
+  atlasFacesToAllocate: string[]
 }
 
 function copyMesh(options: CopyMeshOptions): CopyMeshResult {
@@ -445,6 +455,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
     takenVertexIds,
     takenFaceIds,
     textureIdBySourceId,
+    atlasTextureIds,
   } = options
 
   const vertexIdBySourceId = new Map<string, string>()
@@ -467,6 +478,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
   )
 
   const faceIdBySourceId = new Map<string, string>()
+  const atlasFacesToAllocate: string[] = []
   const faces: Face[] = source.mesh.faces.map((face, index) => {
     const id = claimId(`${newPart.id}-face-${index}`, takenFaceIds)
     faceIdBySourceId.set(face.id, id)
@@ -480,6 +492,28 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
       }
       return mapped
     })
+
+    // Shared atlas pages stay project-wide. The duplicate gets fresh regions so
+    // painting either part remains independent, and the source mapping is never
+    // reused or moved.
+    if (
+      face.textureId !== null &&
+      atlasTextureIds.has(face.textureId)
+    ) {
+      atlasFacesToAllocate.push(id)
+      return {
+        id,
+        vertexIds:
+          mirrorAxis === null
+            ? mappedVertexIds
+            : mappedVertexIds.reverse(),
+        baseColor: copyRgba(face.baseColor),
+        textureId: null,
+        slot: null,
+        uvs: null,
+      }
+    }
+
     const textureId =
       face.textureId === null
         ? null
@@ -497,6 +531,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
     mesh: { vertices, faces },
     vertexIdBySourceId,
     faceIdBySourceId,
+    atlasFacesToAllocate,
   }
 }
 
@@ -510,6 +545,11 @@ function copyPartStructure(
   const nodeIds = collectNodeIds(document)
   const partId = resolvePartId(source, kind, options, nodeIds)
   const name = resolvePartName(source, kind, options)
+  const atlasTextureIds = new Set(
+    document.textures
+      .filter((texture) => isProjectAtlasTexture(texture))
+      .map((texture) => texture.id),
+  )
 
   const initialPivot = mirrorAxis === null
     ? source.pivot
@@ -534,6 +574,7 @@ function copyPartStructure(
     source,
     partId,
     collectTextureIds(document),
+    atlasTextureIds,
   )
 
   const copy = copyMesh({
@@ -543,6 +584,7 @@ function copyPartStructure(
     takenVertexIds: collectVertexIds(document),
     takenFaceIds: collectFaceIds(document),
     textureIdBySourceId: textures.idBySourceId,
+    atlasTextureIds,
   })
   newPart.mesh = copy.mesh
 
@@ -550,12 +592,28 @@ function copyPartStructure(
     part.id === source.id ? [part, newPart] : [part],
   )
 
+  let nextDocument: ProjectDocument = {
+    ...document,
+    parts,
+    textures: [...document.textures, ...textures.records],
+  }
+
+  if (copy.atlasFacesToAllocate.length > 0) {
+    try {
+      nextDocument = allocateUv(
+        nextDocument,
+        partId,
+        copy.atlasFacesToAllocate,
+      ).document
+    } catch {
+      // Keep the duplicate usable even if a source face can no longer project
+      // (for example after a degenerate corner edit). The copy falls back to
+      // its solid base colour rather than failing the whole duplicate.
+    }
+  }
+
   return {
-    document: {
-      ...document,
-      parts,
-      textures: [...document.textures, ...textures.records],
-    },
+    document: nextDocument,
     partId,
     vertexIdBySourceId: copy.vertexIdBySourceId,
     faceIdBySourceId: copy.faceIdBySourceId,

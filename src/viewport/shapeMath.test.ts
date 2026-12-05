@@ -4,7 +4,12 @@ import {
   faceNormal,
   normalizedScreenDirection,
   pointCentroid,
+  PULL_FACE_FACING_HINT,
+  PULL_FACE_HINT,
+  PULL_FACE_LABEL,
   pullDragDistance,
+  pullHandlePlacement,
+  screenDirectionAngle,
 } from './shapeMath'
 
 describe('faceNormal', () => {
@@ -68,6 +73,35 @@ describe('axis drag mapping', () => {
       x: 0,
       y: -1,
     })
+  })
+})
+
+describe('pull handle placement', () => {
+  it('aligns the large labelled arrow with the outward face direction', () => {
+    const placement = pullHandlePlacement({ x: 0, y: -120 }, 120)
+
+    expect(placement.facingCamera).toBe(false)
+    expect(placement.direction).toEqual({ x: 0, y: -1 })
+    expect(placement.arrowAngleDeg).toBeCloseTo(-90, 12)
+    expect(placement.pixelsPerUnit).toBe(120)
+    expect(placement.label).toBe(PULL_FACE_LABEL)
+    expect(placement.hint).toBe(PULL_FACE_HINT)
+  })
+
+  it('uses an upward handle and explicit hint when the normal faces the camera', () => {
+    const placement = pullHandlePlacement({ x: 2, y: -3 }, 3.6)
+
+    expect(placement.facingCamera).toBe(true)
+    expect(placement.direction).toEqual({ x: 0, y: -1 })
+    expect(placement.arrowAngleDeg).toBeCloseTo(-90, 12)
+    expect(placement.pixelsPerUnit).toBeGreaterThan(3.6)
+    expect(placement.hint).toBe(PULL_FACE_FACING_HINT)
+  })
+
+  it('computes CSS-space angles with +Y pointing down', () => {
+    expect(screenDirectionAngle({ x: 1, y: 0 })).toBeCloseTo(0, 12)
+    expect(screenDirectionAngle({ x: 0, y: 1 })).toBeCloseTo(90, 12)
+    expect(screenDirectionAngle({ x: -1, y: 0 })).toBeCloseTo(180, 12)
   })
 })
 

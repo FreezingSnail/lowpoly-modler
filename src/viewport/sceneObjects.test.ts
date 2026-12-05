@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import {
   createPart,
   createProject,
@@ -63,6 +64,14 @@ describe('createPartObject', () => {
       object.derived.faceSpans.length,
     )
     expect(object.object.userData.partId).toBe('part-box')
+  })
+
+  it('renders a single-face plane from both sides while solids remain front-sided', () => {
+    const plane = createPartObject(planePart())
+    const box = createPartObject(boxPart())
+
+    expect(plane.materials[0].side).toBe(THREE.DoubleSide)
+    expect(box.materials[0].side).toBe(THREE.FrontSide)
   })
 
   it('disposes geometry and materials once when released', () => {

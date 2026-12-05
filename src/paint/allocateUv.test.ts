@@ -19,9 +19,10 @@ import {
   PAINT_PAGE_HEIGHT,
   PAINT_PAGE_WIDTH,
   PAINT_SLOT_SIZE,
+  PROJECT_ATLAS_TEXTURE_ID,
   allocateUv,
   allocateUvEdit,
-  paintPageTextureId,
+  projectAtlasTextureId,
   paintSlotLocation,
   type PaintRegionAllocation,
 } from './allocateUv'
@@ -188,7 +189,7 @@ function expectSlotFilled(
 }
 
 describe('allocateUv', () => {
-  it('gives a box six nonoverlapping paint regions on one 256 x 265 page', () => {
+  it('gives a box six nonoverlapping paint regions on the shared 256 x 265 atlas', () => {
     const start = boxDocument()
     const box = findPart(start, 'box')
 
@@ -206,7 +207,8 @@ describe('allocateUv', () => {
     ])
 
     const texture = result.document.textures[0]
-    expect(texture.id).toBe(paintPageTextureId('box', 0))
+    expect(texture.id).toBe(projectAtlasTextureId(0))
+    expect(texture.id).toBe(PROJECT_ATLAS_TEXTURE_ID)
     expect(texture.ownerPartId).toBe('box')
     expect(texture.width).toBe(256)
     expect(texture.height).toBe(265)
@@ -366,7 +368,7 @@ describe('allocateUv', () => {
     }
   })
 
-  it('starts page two when the 65th face needs a slot', () => {
+  it('appends a shared overflow page when the atlas fills', () => {
     const vertices = [
       { id: 'many-a', position: { x: 0, y: 0, z: 0 } },
       { id: 'many-b', position: { x: 1, y: 0, z: 0 } },
@@ -409,8 +411,8 @@ describe('allocateUv', () => {
       expect(page.pixels).toHaveLength(256 * 265 * 4)
       expect(page.ownerPartId).toBe('many')
     }
-    expect(firstPage.id).toBe(paintPageTextureId('many', 0))
-    expect(secondPage.id).toBe(paintPageTextureId('many', 1))
+    expect(firstPage.id).toBe(projectAtlasTextureId(0))
+    expect(secondPage.id).toBe(projectAtlasTextureId(1))
 
     const firstPageAllocations = result.allocations.slice(0, 64)
     const secondPageAllocations = result.allocations.slice(64)
@@ -450,6 +452,158 @@ describe('allocateUv', () => {
     expect(mapped).toHaveLength(65)
     expect(mapped[64].slot).toBe(64)
     expect(mapped[64].textureId).toBe(secondPage.id)
+  })
+
+  it('shares one atlas across parts without moving earlier mappings or pixels', () => {
+    const partA = createPart({
+      id: 'box-a',
+      name: 'Box A',
+      mesh: createBoxMesh({ idPrefix: 'box-a', baseColor: NEUTRAL }),
+    })
+    const partB = createPart({
+      id: 'box-b',
+      name: 'Box B',
+      mesh: createBoxMesh({ idPrefix: 'box-b', baseColor: NEUTRAL }),
+    })
+    const start = createProject({
+      id: 'project-shared',
+      name: 'Shared atlas',
+      parts: [partA, partB],
+    })
+
+    const first = allocateUv(
+      start,
+      'box-a',
+      partA.mesh.faces.map((face) => face.id),
+    )
+    const atlasId = first.document.textures[0].id
+    expect(atlasId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+
+    const firstFace = mappedFaces(findPart(first.document, 'box-a'))[0]
+    const paintedColor: Rgba = [9, 8, 7, 255]
+    const painted = fillSlot(
+      first.document,
+      atlasId,
+      firstFace.slot,
+      paintedColor,
+    )
+    const paintedPixels = slotPixels(findTexture(painted, atlasId), firstFace.slot)
+    const beforeFaces = new Map(
+      mappedFaces(findPart(painted, 'box-a')).map((face) => [face.id, face]),
+    )
+
+    const second = allocateUv(
+      painted,
+      'box-b',
+      partB.mesh.faces.map((face) => face.id),
+    )
+
+    assertValidProjectDocument(second.document)
+    expect(second.document.textures).toHaveLength(1)
+    expect(second.document.textures[0].id).toBe(atlasId)
+    expect(second.allocations.map((allocation) => allocation.slot)).toEqual([
+      6, 7, 8, 9, 10, 11,
+    ])
+    for (const allocation of second.allocations) {
+      expect(allocation.textureId).toBe(atlasId)
+    }
+
+    // The first part's slots, UVs and painted pixels are byte-for-byte intact.
+    const afterA = mappedFaces(findPart(second.document, 'box-a'))
+    expect(afterA).toHaveLength(6)
+    for (const face of afterA) {
+      expect(face).toEqual(beforeFaces.get(face.id))
+    }
+    const afterAtlas = findTexture(second.document, atlasId)
+    expect(Array.from(slotPixels(afterAtlas, firstFace.slot))).toEqual(
+      Array.from(paintedPixels),
+    )
+
+    // Both parts now render from the one shared atlas.
+    for (const partId of ['box-a', 'box-b']) {
+      for (const face of mappedFaces(findPart(second.document, partId))) {
+        expect(face.textureId).toBe(atlasId)
+      }
+    }
+  })
+
+  it('adds a shared atlas to a legacy multi-image document without reusing legacy pages', () => {
+    const legacyPixels = new Uint8Array(
+      PAINT_PAGE_WIDTH * PAINT_PAGE_HEIGHT * 4,
+    )
+    legacyPixels.set([11, 22, 33, 255], 0)
+    legacyPixels.set([44, 55, 66, 128], 4)
+    const legacyTexture: TextureRecord = {
+      id: 'legacy-wall-texture',
+      ownerPartId: 'legacy-wall',
+      width: PAINT_PAGE_WIDTH,
+      height: PAINT_PAGE_HEIGHT,
+      pixels: legacyPixels,
+    }
+    const mappedFace: MappedFace = {
+      id: 'legacy-face-mapped',
+      vertexIds: ['legacy-v0', 'legacy-v1', 'legacy-v2', 'legacy-v3'],
+      baseColor: [180, 170, 150, 255],
+      textureId: legacyTexture.id,
+      slot: 5,
+      uvs: [
+        { u: 0.1, v: 0.1 },
+        { u: 0.6, v: 0.1 },
+        { u: 0.6, v: 0.6 },
+        { u: 0.1, v: 0.6 },
+      ],
+    }
+    const solidFace: SolidFace = {
+      id: 'legacy-face-solid',
+      vertexIds: ['legacy-v0', 'legacy-v1', 'legacy-v4'],
+      baseColor: [20, 40, 60, 255],
+      textureId: null,
+      slot: null,
+      uvs: null,
+    }
+    const part = createPart({
+      id: 'legacy-wall',
+      name: 'Legacy wall',
+      mesh: {
+        vertices: [
+          { id: 'legacy-v0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'legacy-v1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'legacy-v2', position: { x: 1, y: 1, z: 0 } },
+          { id: 'legacy-v3', position: { x: 0, y: 1, z: 0 } },
+          { id: 'legacy-v4', position: { x: 2, y: 0.5, z: 0 } },
+        ],
+        faces: [mappedFace, solidFace],
+      },
+    })
+    const start = createProject({
+      id: 'project-legacy',
+      name: 'Legacy multi-image',
+      parts: [part],
+      textures: [legacyTexture],
+    })
+
+    const result = allocateUv(start, 'legacy-wall', [solidFace.id])
+
+    assertValidProjectDocument(result.document)
+    expect(result.document.textures).toHaveLength(2)
+    // Existing legacy data is the same object, not a re-encoded page.
+    expect(result.document.textures[0]).toBe(legacyTexture)
+    expect(result.document.textures[1].id).toBe(PROJECT_ATLAS_TEXTURE_ID)
+
+    const afterPart = findPart(result.document, 'legacy-wall')
+    expect(findFace(afterPart, mappedFace.id)).toBe(mappedFace)
+    const afterSolid = findFace(afterPart, solidFace.id) as MappedFace
+    expect(afterSolid.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(afterSolid.slot).toBe(0)
+    expect(result.allocations.map((allocation) => allocation.slot)).toEqual([0])
+
+    // The legacy page's free slot 6 was not reused.
+    const atlas = findTexture(result.document, PROJECT_ATLAS_TEXTURE_ID)
+    expectSlotFilled(atlas, 0, solidFace.baseColor)
+    expect(result.document.textures[0].pixels).toBe(legacyPixels)
+    expect(Array.from(legacyPixels.slice(0, 8))).toEqual([
+      11, 22, 33, 255, 44, 55, 66, 128,
+    ])
   })
 
   it('fills free slots without moving existing allocations', () => {

@@ -65,6 +65,7 @@ import Viewport, {
   type TransformTool,
   type ViewportHandle,
 } from './viewport/Viewport'
+import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import './App.css'
 
@@ -88,6 +89,9 @@ const primitiveOptions: ReadonlyArray<{
   { kind: 'cylinder', label: 'Cylinder' },
   { kind: 'sphere', label: 'Sphere' },
   { kind: 'plane', label: 'Plane' },
+  { kind: 'wedge', label: 'Wedge' },
+  { kind: 'pyramid', label: 'Pyramid' },
+  { kind: 'car-body', label: 'Car Body' },
 ]
 
 const mirrorAxes: ReadonlyArray<MirrorAxis> = ['x', 'y', 'z']
@@ -109,9 +113,8 @@ function createPartId(kind: PrimitiveKind): string {
 
 function nextPartName(
   parts: ReadonlyArray<{ name: string }>,
-  kind: PrimitiveKind,
+  label: string,
 ): string {
-  const label = kind.charAt(0).toUpperCase() + kind.slice(1)
   const names = new Set(parts.map((part) => part.name))
 
   if (!names.has(label)) {
@@ -194,11 +197,19 @@ export default function App() {
   const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
     'orbit',
   )
+  const [cameraView, setCameraView] =
+    useState<ActiveCameraView>('perspective')
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
   const [selectedFaceIds, setSelectedFaceIds] = useState<string[]>([])
+  const [hoveredFace, setHoveredFace] = useState<{
+    partId: string
+    faceId: string
+  } | null>(null)
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
+  const [shapePointEditing, setShapePointEditing] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
+  const [ditheredLighting, setDitheredLighting] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -224,6 +235,7 @@ export default function App() {
   const renameCancelledRef = useRef(false)
   const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
   const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
+  const shapeDragKindRef = useRef<'corners' | 'pull' | null>(null)
 
   const liveApi = useMemo(
     () =>
@@ -338,6 +350,11 @@ export default function App() {
             (vertex) => vertex.id === vertexId,
           ),
         )
+  // Stale point ids must not survive a part change or leaving Edit Points.
+  // A normal corner toggle does not change these keys, so it keeps its state.
+  useEffect(() => {
+    setSelectedCornerIds((current) => (current.length === 0 ? current : []))
+  }, [primaryPartId, editorMode, shapePointEditing])
   const selectedParts = document.parts.filter((part) =>
     selectedPartIds.includes(part.id),
   )
@@ -363,12 +380,12 @@ export default function App() {
     }
   }
 
-  const handleAdd = (kind: PrimitiveKind): void => {
+  const handleAdd = (kind: PrimitiveKind, label: string): void => {
     applyAction(() => {
       const partId = createPartId(kind)
       const basePart = createPrimitivePart({
         id: partId,
-        name: nextPartName(document.parts, kind),
+        name: nextPartName(document.parts, label),
         kind,
       })
       const slot = nextPartSlot(document.parts.length)
@@ -418,6 +435,7 @@ export default function App() {
     if (partId !== primaryPartId) {
       setSelectedFaceIds([])
       setSelectedCornerIds([])
+      setHoveredFace(null)
     }
   }
 
@@ -455,6 +473,24 @@ export default function App() {
           : 'Face selected · Shift-click to add another face',
       )
     }
+  }
+
+  const handleHoverFace = (
+    face: { partId: string; faceId: string } | null,
+  ): void => {
+    setHoveredFace((current) =>
+      current?.partId === face?.partId && current?.faceId === face?.faceId
+        ? current
+        : face,
+    )
+  }
+
+  const handleInspectFace = (partId: string, faceId: string): void => {
+    setSelectedPartIds([partId])
+    setSelectedFaceIds([faceId])
+    setSelectedCornerIds([])
+    setHoveredFace({ partId, faceId })
+    setStatus('Inspecting face · click the canvas to paint when ready')
   }
 
   const handleToggleCorner = (vertexId: string): void => {
@@ -516,14 +552,19 @@ export default function App() {
     )
   }
 
-  const handleShapeDragStart = (): void => {
+  const handleShapeDragStart = (kind: 'corners' | 'pull'): void => {
     if (session.isEditing) {
       return
     }
     session.begin()
     shapeDragBaselineRef.current = session.document
     shapePullResultRef.current = null
-    setStatus('Shape drag in progress')
+    shapeDragKindRef.current = kind
+    setStatus(
+      kind === 'pull'
+        ? 'Pulling the whole face · release to keep it'
+        : 'Moving selected corners',
+    )
   }
 
   const handleCornerDragPreview = (
@@ -558,9 +599,15 @@ export default function App() {
       !session.isEditing ||
       primaryPartId === null ||
       effectiveFaceId === null ||
-      shapeDragBaselineRef.current === null ||
-      distance <= 0
+      shapeDragBaselineRef.current === null
     ) {
+      return
+    }
+
+    if (distance <= 0) {
+      shapePullResultRef.current = null
+      session.preview(() => shapeDragBaselineRef.current!)
+      setStatus('Pull back at zero · original face restored')
       return
     }
 
@@ -573,6 +620,7 @@ export default function App() {
       )
       shapePullResultRef.current = result
       session.preview(() => result.document)
+      setStatus(`Pulling whole face · ${distance.toFixed(2)} m`)
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Face pull failed')
     }
@@ -584,6 +632,7 @@ export default function App() {
     }
 
     const pullResult = shapePullResultRef.current
+    const kind = shapeDragKindRef.current
     let recorded = false
     try {
       recorded = session.commit()
@@ -593,14 +642,15 @@ export default function App() {
     } finally {
       shapeDragBaselineRef.current = null
       shapePullResultRef.current = null
+      shapeDragKindRef.current = null
     }
 
-    if (pullResult !== null) {
+    if (kind === 'pull') {
       setStatus(
-        recorded
+        recorded && pullResult !== null
           ? pullResult.uvAllocated
-            ? 'Pulled face · side faces mapped to new paint regions · Cmd/Ctrl+Z to undo'
-            : 'Pulled face · side faces left unpainted (UV allocation unavailable) · Cmd/Ctrl+Z to undo'
+            ? 'Pulled whole face · side faces mapped to new paint regions · Cmd/Ctrl+Z to undo'
+            : 'Pulled whole face · side faces left unpainted (UV allocation unavailable) · Cmd/Ctrl+Z to undo'
           : 'Face pull unchanged',
       )
       return
@@ -611,6 +661,18 @@ export default function App() {
         ? 'Corners moved · Cmd/Ctrl+Z to undo'
         : 'Corner move unchanged',
     )
+  }
+
+  const handleShapeDragCancel = (): void => {
+    if (!session.isEditing) {
+      return
+    }
+
+    session.cancel()
+    shapeDragBaselineRef.current = null
+    shapePullResultRef.current = null
+    shapeDragKindRef.current = null
+    setStatus('Shape drag cancelled · original face restored')
   }
 
   const handleJoinFaces = (): void => {
@@ -651,17 +713,18 @@ export default function App() {
         return
       }
       if (primaryPartId === null || effectiveFaceId === null) {
-        setStatus('Select a face to resize its cap')
+        setStatus('Select a face to shrink or grow')
         return
       }
 
+      const action = factor < 1 ? 'Face shrunk' : 'Face grown'
       const applied = session.apply(
         resizeCapEdit(primaryPartId, effectiveFaceId, factor),
       )
       setStatus(
         applied
-          ? `Cap resized ×${factor} · Cmd/Ctrl+Z to undo`
-          : 'Cap unchanged',
+          ? `${action} ×${factor} · Cmd/Ctrl+Z to undo`
+          : 'Face size unchanged',
       )
     })
   }
@@ -742,6 +805,7 @@ export default function App() {
 
     setEditorMode('paint')
     setSelectedCornerIds([])
+    setShapePointEditing(false)
     setStatus('Paint mode · drag on the model or 2D canvas to paint')
   }
 
@@ -750,15 +814,35 @@ export default function App() {
       setEditorMode('object')
       setSelectedFaceIds([])
       setSelectedCornerIds([])
+      setShapePointEditing(false)
       setStatus('Object mode')
       return
     }
 
     setEditorMode('shape')
+    setSelectedCornerIds([])
+    setShapePointEditing(false)
     setStatus(
       primaryPart === null
-        ? 'Shape mode · select a part to reveal corners and faces'
-        : 'Shape mode · click a face marker or corner',
+        ? 'Shape mode · select a part, then click a face'
+        : 'Shape mode · hover a face to preview, click to select',
+    )
+  }
+
+  const toggleShapePointEditing = (): void => {
+    if (editorMode !== 'shape') {
+      return
+    }
+
+    const next = !shapePointEditing
+    setShapePointEditing(next)
+    if (!next) {
+      setSelectedCornerIds([])
+    }
+    setStatus(
+      next
+        ? 'Edit Points · click corners to select'
+        : 'Faces · hover a face to preview, click to select',
     )
   }
 
@@ -767,6 +851,7 @@ export default function App() {
     setEditorMode('object')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
+    setShapePointEditing(false)
   }
 
   const handleUndo = (): void => {
@@ -860,6 +945,7 @@ export default function App() {
       setSelectedPartIds([])
       setSelectedFaceIds([])
       setSelectedCornerIds([])
+      setHoveredFace(null)
       setEditorMode('object')
       setAddOpen(false)
       setRenamingId(null)
@@ -1105,13 +1191,26 @@ export default function App() {
       data-texture-count={document.textures.length}
       data-part-count={document.parts.length}
       data-editor-mode={editorMode}
+      data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
       data-paint-tool={paintTool}
       data-paint-color={paintColor}
       data-paint-brush-size={paintBrushSize}
+      data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
     >
       <header className="toolbar" aria-label="Toolbar">
-        <span className="brand">{APP_NAME}</span>
+        <div className="titlebar">
+          <span className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            {APP_NAME}
+          </span>
+          <span className="titlebar-note">Low-poly workstation</span>
+          <span className="titlebar-status">
+            <span className="status-led" aria-hidden="true" />
+            WebGL
+          </span>
+        </div>
 
+        <div className="toolbar-controls">
         <div className="toolbar-group" aria-label="Project files">
           <button
             type="button"
@@ -1232,10 +1331,7 @@ export default function App() {
           )}
         </div>
 
-        <div
-          className="toolbar-group toolbar-group--right"
-          aria-label="Camera views"
-        >
+        <div className="toolbar-group toolbar-group--right">
           <button
             type="button"
             aria-keyshortcuts="Meta+Z Control+Z"
@@ -1246,22 +1342,51 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => viewportRef.current?.setNamedView('front')}
+            aria-pressed={ditheredLighting}
+            data-dithered-lighting-toggle=""
+            onClick={() => setDitheredLighting((enabled) => !enabled)}
           >
-            Front
+            Dithered lighting
           </button>
-          <button
-            type="button"
-            onClick={() => viewportRef.current?.setNamedView('side')}
+          <div
+            className="toolbar-group camera-group"
+            role="group"
+            aria-label="Camera views"
           >
-            Side
-          </button>
-          <button
-            type="button"
-            onClick={() => viewportRef.current?.setNamedView('top')}
-          >
-            Top
-          </button>
+            <span className="camera-group-label">View</span>
+            <button
+              type="button"
+              aria-pressed={cameraView === 'perspective'}
+              data-camera-view="3d"
+              onClick={() => viewportRef.current?.setPerspectiveView()}
+            >
+              3D
+            </button>
+            <button
+              type="button"
+              aria-pressed={cameraView === 'front'}
+              data-camera-view="front"
+              onClick={() => viewportRef.current?.setNamedView('front')}
+            >
+              Front
+            </button>
+            <button
+              type="button"
+              aria-pressed={cameraView === 'side'}
+              data-camera-view="side"
+              onClick={() => viewportRef.current?.setNamedView('side')}
+            >
+              Side
+            </button>
+            <button
+              type="button"
+              aria-pressed={cameraView === 'top'}
+              data-camera-view="top"
+              onClick={() => viewportRef.current?.setNamedView('top')}
+            >
+              Top
+            </button>
+          </div>
           <button
             type="button"
             aria-pressed={interactionMode === 'pan'}
@@ -1279,6 +1404,7 @@ export default function App() {
             Frame Selection
           </button>
         </div>
+        </div>
       </header>
 
       <main className="workspace">
@@ -1294,6 +1420,10 @@ export default function App() {
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
             selectedCornerIds={effectiveCornerIds}
+            highlightFace={hoveredFace}
+            onHoverFace={handleHoverFace}
+            pointEditing={shapePointEditing}
+            onTogglePointEditing={toggleShapePointEditing}
             onSelectPart={selectOnly}
             onPickShape={handlePickShape}
             onJoinFaces={handleJoinFaces}
@@ -1302,6 +1432,7 @@ export default function App() {
             onCornerDragPreview={handleCornerDragPreview}
             onPullPreview={handlePullPreview}
             onShapeDragEnd={handleShapeDragEnd}
+            onShapeDragCancel={handleShapeDragCancel}
             onCapScale={handleCapScale}
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
@@ -1310,12 +1441,17 @@ export default function App() {
             onPaintSample={handlePaintSample}
             onPaintEnd={handlePaintEnd}
             onPaintCancel={handlePaintCancel}
+            onCameraViewChange={setCameraView}
+            ditheredLighting={ditheredLighting}
           />
           {editorMode === 'paint' && (
             <TextureCanvas
               document={document}
               partId={primaryPartId}
               selectedFaceId={effectiveFaceId}
+              hoveredFaceId={hoveredFace?.faceId ?? null}
+              onHoverFace={handleHoverFace}
+              onInspectFace={handleInspectFace}
               onPaintStart={handlePaintStart}
               onPaintSample={handlePaintSample}
               onPaintEnd={handlePaintEnd}
@@ -1344,7 +1480,7 @@ export default function App() {
                       key={option.kind}
                       type="button"
                       role="menuitem"
-                      onClick={() => handleAdd(option.kind)}
+                      onClick={() => handleAdd(option.kind, option.label)}
                     >
                       {option.label}
                     </button>
@@ -1449,6 +1585,23 @@ export default function App() {
                 {exportError}
               </p>
             )}
+          </div>
+
+          <div
+            className="panel-footer"
+            role="status"
+            aria-live="polite"
+            data-panel-footer=""
+          >
+            <span className="panel-footer-state">
+              <span className="status-led" aria-hidden="true" />
+              Ready
+            </span>{' '}
+            <span>
+              {document.parts.length}{' '}
+              {document.parts.length === 1 ? 'part' : 'parts'} ·{' '}
+              {selectedPartIds.length} selected
+            </span>
           </div>
         </aside>
       </main>

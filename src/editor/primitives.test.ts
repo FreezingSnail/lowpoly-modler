@@ -16,6 +16,7 @@ import {
   createBoxMesh,
   createCylinderMesh,
   createPlaneMesh,
+  createPrimitiveMesh,
   createPrimitivePart,
   createSphereMesh,
 } from './primitives'
@@ -240,7 +241,7 @@ describe('createPrimitivePart', () => {
       expect(part.pivot).toEqual({ x: 0, y: 0, z: 0 })
     }
 
-    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0, 0.5, 0.5])
+    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.32])
   })
 
   it('keeps a supplied transform and base colour', () => {
@@ -263,15 +264,7 @@ describe('createPrimitivePart', () => {
 
   it('produces stable ids across repeated creation', () => {
     for (const kind of PRIMITIVE_KINDS) {
-      const create =
-        kind === 'box'
-          ? () => createBoxMesh({ idPrefix: 'stable' })
-          : kind === 'plane'
-            ? () => createPlaneMesh({ idPrefix: 'stable' })
-            : kind === 'cylinder'
-              ? () => createCylinderMesh({ idPrefix: 'stable' })
-              : () => createSphereMesh({ idPrefix: 'stable' })
-
+      const create = () => createPrimitiveMesh(kind, { idPrefix: 'stable' })
       expect(create()).toEqual(create())
     }
   })

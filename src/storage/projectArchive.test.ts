@@ -7,6 +7,8 @@ import {
   createProject,
   type ProjectDocument,
 } from '../editor/document'
+import { createPrimitivePart } from '../editor/primitives'
+import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
 import {
   PROJECT_MANIFEST_ENTRY,
   ProjectArchiveError,
@@ -242,6 +244,71 @@ describe('decodeProjectArchive', () => {
     expect(decodedTexture.pixels).toEqual(fixturePixels())
 
     expect(decoded).toEqual(document)
+  })
+
+  it('round-trips one shared atlas across several parts', () => {
+    const box = createPrimitivePart({
+      id: 'atlas-box',
+      name: 'Atlas box',
+      kind: 'box',
+    })
+    const cylinder = createPrimitivePart({
+      id: 'atlas-cylinder',
+      name: 'Atlas cylinder',
+      kind: 'cylinder',
+    })
+    const start = createProject({
+      id: 'project-shared-atlas',
+      name: 'Shared atlas project',
+      parts: [box, cylinder],
+    })
+    const first = allocateUv(
+      start,
+      box.id,
+      box.mesh.faces.map((face) => face.id),
+    )
+    const second = allocateUv(
+      first.document,
+      cylinder.id,
+      cylinder.mesh.faces.map((face) => face.id),
+    )
+
+    expect(second.document.textures).toHaveLength(1)
+    const atlas = second.document.textures[0]
+    expect(atlas.id).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    const pixels = atlas.pixels.slice()
+    pixels[0] = 123
+    pixels[1] = 45
+    pixels[2] = 67
+    pixels[3] = 200
+    const painted: ProjectDocument = {
+      ...second.document,
+      textures: [{ ...atlas, pixels }, ...second.document.textures.slice(1)],
+    }
+
+    const decoded = decodeProjectArchive(encodeProjectArchive(painted))
+
+    expect(decoded.textures).toHaveLength(1)
+    expect(decoded.textures[0].id).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(decoded.textures[0].width).toBe(TEXTURE_WIDTH)
+    expect(decoded.textures[0].height).toBe(TEXTURE_HEIGHT)
+    expect(decoded.textures[0].pixels).toEqual(pixels)
+
+    for (const part of painted.parts) {
+      const decodedPart = decoded.parts.find(
+        (candidate) => candidate.id === part.id,
+      )!
+      const sourceMapped = part.mesh.faces.filter(
+        (face) => face.textureId !== null,
+      )
+      const decodedMapped = decodedPart.mesh.faces.filter(
+        (face) => face.textureId !== null,
+      )
+      expect(decodedMapped).toEqual(sourceMapped)
+      for (const face of decodedMapped) {
+        expect(face.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+      }
+    }
   })
 
   it('rejects an empty or damaged ZIP payload', () => {

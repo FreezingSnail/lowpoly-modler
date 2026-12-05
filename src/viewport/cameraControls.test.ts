@@ -65,6 +65,75 @@ describe('ViewportCamera', () => {
     expect(worldUp.z).toBeCloseTo(-1)
   })
 
+  it('restores the saved perspective pose after named views', () => {
+    const rig = createRig()
+    rig.orbit(35, -18)
+    rig.pan(24, -10)
+    rig.zoom(-80)
+
+    const savedPosition = rig.perspective.position.clone()
+    const savedTarget = rig.target.clone()
+    expect(rig.view).toBe('perspective')
+
+    rig.setNamedView('front')
+    rig.setNamedView('side')
+    rig.setNamedView('top')
+    rig.setPerspective()
+
+    expect(rig.isOrthographic).toBe(false)
+    expect(rig.view).toBe('perspective')
+    expect(rig.camera).toBe(rig.perspective)
+    expect(rig.perspective.position.distanceTo(savedPosition)).toBeCloseTo(0)
+    expect(rig.target.distanceTo(savedTarget)).toBeCloseTo(0)
+  })
+
+  it('does not overwrite the saved perspective pose while switching named views', () => {
+    const rig = createRig()
+    rig.orbit(28, 12)
+    const savedPosition = rig.perspective.position.clone()
+
+    rig.setNamedView('front')
+    rig.setNamedView('top')
+    rig.setNamedView('side')
+    rig.setPerspective()
+
+    expect(rig.perspective.position.distanceTo(savedPosition)).toBeCloseTo(0)
+  })
+
+  it('indicates the active named view and clears it when orbiting away', () => {
+    const rig = createRig()
+
+    rig.setNamedView('front')
+    expect(rig.view).toBe('front')
+    rig.pan(20, 8)
+    rig.zoom(-40)
+    expect(rig.view).toBe('front')
+
+    rig.orbit(24, 0)
+    expect(rig.view).toBeNull()
+    expect(rig.isOrthographic).toBe(true)
+  })
+
+  it('starts in the perspective 3D view', () => {
+    const rig = createRig()
+    rig.orbit(12, 4)
+
+    expect(rig.view).toBe('perspective')
+    expect(rig.isOrthographic).toBe(false)
+  })
+
+  it('keeps the current 3D orbit when 3D is already active', () => {
+    const rig = createRig()
+    rig.setNamedView('front')
+    rig.setPerspective()
+    rig.orbit(40, 16)
+    const currentPosition = rig.perspective.position.clone()
+
+    rig.setPerspective()
+
+    expect(rig.perspective.position.distanceTo(currentPosition)).toBeCloseTo(0)
+  })
+
   it('pans the target in the camera screen plane', () => {
     const rig = createRig()
     const before = rig.target.clone()

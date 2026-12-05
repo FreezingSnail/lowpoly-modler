@@ -10,37 +10,34 @@
 
 import type { Vec3 } from '../editor/document'
 
-const NORMAL_EPSILON = 1e-9
+export { faceNormal } from '../editor/faceGeometry'
+
+/** Faces that project to less than this many pixels use the upward fallback. */
+export const PULL_ARROW_MIN_PIXELS = 8
+/** Screen-space distance from the face centroid to the pull affordance. */
+export const PULL_HANDLE_FALLBACK_PX_PER_UNIT = 110
+
+export const PULL_FACE_LABEL = 'Pull Face'
+export const PULL_FACE_HINT = 'Drag outward to lengthen the whole face'
+export const PULL_FACE_FACING_HINT =
+  'Face points at camera · drag upward to pull'
 
 export interface ScreenVector {
   x: number
   y: number
 }
 
-/** Unit outward normal for an ordered loop using Newell's method. */
-export function faceNormal(corners: readonly Vec3[]): Vec3 | null {
-  if (corners.length < 3) {
-    return null
-  }
-
-  let x = 0
-  let y = 0
-  let z = 0
-
-  for (let index = 0; index < corners.length; index += 1) {
-    const current = corners[index]
-    const next = corners[(index + 1) % corners.length]
-    x += (current.y - next.y) * (current.z + next.z)
-    y += (current.z - next.z) * (current.x + next.x)
-    z += (current.x - next.x) * (current.y + next.y)
-  }
-
-  const length = Math.hypot(x, y, z)
-  if (length < NORMAL_EPSILON) {
-    return null
-  }
-
-  return { x: x / length, y: y / length, z: z / length }
+export interface PullHandlePlacement {
+  /** Unit screen direction from the face centroid toward the handle. */
+  direction: ScreenVector
+  /** On-screen length of one part-local unit along the direction. */
+  pixelsPerUnit: number
+  /** True when the projected normal collapsed and the upward fallback is used. */
+  facingCamera: boolean
+  /** Rotation for an arrow glyph aligned with the outward direction. */
+  arrowAngleDeg: number
+  label: string
+  hint: string
 }
 
 /** Arithmetic mean of the supplied corner positions. */
@@ -71,6 +68,38 @@ export function normalizedScreenDirection(
     return fallback
   }
   return { x: direction.x / length, y: direction.y / length }
+}
+
+/** Screen-space angle of a unit direction; +Y points down, matching CSS. */
+export function screenDirectionAngle(direction: ScreenVector): number {
+  return (Math.atan2(direction.y, direction.x) * 180) / Math.PI
+}
+
+/**
+ * Place the Pull Face affordance from a projected outward normal.
+ *
+ * A normal pointing at the camera collapses to almost no screen movement. In
+ * that case the handle stays visible, points upward and explains the gesture
+ * instead of disappearing or leaving an ambiguous tiny arrow.
+ */
+export function pullHandlePlacement(
+  projectedNormal: ScreenVector,
+  projectedPixels: number,
+  fallbackPixelsPerUnit = PULL_HANDLE_FALLBACK_PX_PER_UNIT,
+): PullHandlePlacement {
+  const facingCamera = projectedPixels < PULL_ARROW_MIN_PIXELS
+  const direction = facingCamera
+    ? { x: 0, y: -1 }
+    : normalizedScreenDirection(projectedNormal)
+
+  return {
+    direction,
+    pixelsPerUnit: facingCamera ? fallbackPixelsPerUnit : projectedPixels,
+    facingCamera,
+    arrowAngleDeg: screenDirectionAngle(direction),
+    label: PULL_FACE_LABEL,
+    hint: facingCamera ? PULL_FACE_FACING_HINT : PULL_FACE_HINT,
+  }
 }
 
 /**

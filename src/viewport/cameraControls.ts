@@ -16,7 +16,17 @@ import * as THREE from 'three'
 
 export type NamedView = 'front' | 'side' | 'top'
 
+/** Perspective is the free 3D view; null means an orbited-away named view. */
+export type ActiveCameraView = 'perspective' | NamedView | null
+
 export type CameraInteractionMode = 'orbit' | 'pan'
+
+interface PerspectivePose {
+  target: THREE.Vector3
+  yaw: number
+  pitch: number
+  distance: number
+}
 
 const ORBIT_SPEED = 0.008
 const ZOOM_SPEED = 0.0015
@@ -38,6 +48,8 @@ export class ViewportCamera {
   readonly target = new THREE.Vector3(0, 0, 0)
 
   private active: 'perspective' | 'orthographic' = 'perspective'
+  private activeView: ActiveCameraView = 'perspective'
+  private savedPerspective: PerspectivePose | null = null
   private yaw = Math.PI / 4
   private pitch = -0.45
   private distance = 7
@@ -68,6 +80,11 @@ export class ViewportCamera {
     return this.active === 'orthographic'
   }
 
+  /** Which view control is active; null after orbiting a named view away. */
+  get view(): ActiveCameraView {
+    return this.activeView
+  }
+
   /** Update both cameras for a new host size. */
   setViewportSize(width: number, height: number): void {
     this.width = Math.max(1, width)
@@ -86,6 +103,9 @@ export class ViewportCamera {
       -PITCH_LIMIT,
       PITCH_LIMIT,
     )
+    if (this.active === 'orthographic') {
+      this.activeView = null
+    }
     this.update()
   }
 
@@ -129,7 +149,17 @@ export class ViewportCamera {
 
   /** Look along a document axis with the orthographic camera. */
   setNamedView(view: NamedView): void {
+    if (this.active === 'perspective') {
+      this.savedPerspective = {
+        target: this.target.clone(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        distance: this.distance,
+      }
+    }
+
     this.active = 'orthographic'
+    this.activeView = view
 
     switch (view) {
       case 'front':
@@ -144,6 +174,26 @@ export class ViewportCamera {
         this.yaw = 0
         this.pitch = -Math.PI / 2
         break
+    }
+
+    this.update()
+  }
+
+  /** Restore the perspective camera pose saved when a named view was chosen. */
+  setPerspective(): void {
+    if (this.active === 'perspective') {
+      this.activeView = 'perspective'
+      return
+    }
+
+    this.active = 'perspective'
+    this.activeView = 'perspective'
+
+    if (this.savedPerspective !== null) {
+      this.target.copy(this.savedPerspective.target)
+      this.yaw = this.savedPerspective.yaw
+      this.pitch = this.savedPerspective.pitch
+      this.distance = this.savedPerspective.distance
     }
 
     this.update()
