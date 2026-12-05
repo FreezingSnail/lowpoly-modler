@@ -13,12 +13,17 @@ import {
   DEFAULT_PRIMITIVE_BASE_COLOR,
   PRIMITIVE_KINDS,
   SPHERE_SEGMENTS,
+  TUBE_INNER_RADIUS,
+  TUBE_OUTER_RADIUS,
+  TUBE_SEGMENTS,
+  TUBE_WALL_THICKNESS,
   createBoxMesh,
   createCylinderMesh,
   createPlaneMesh,
   createPrimitiveMesh,
   createPrimitivePart,
   createSphereMesh,
+  createTubeMesh,
 } from './primitives'
 
 function vertexPositions(mesh: Mesh): Map<string, Vec3> {
@@ -187,6 +192,98 @@ describe('createCylinderMesh', () => {
   })
 })
 
+describe('createTubeMesh', () => {
+  it('builds an upright eight-sided hollow tube with annular caps', () => {
+    const mesh = createTubeMesh({ idPrefix: 'part-tube' })
+
+    expect(TUBE_SEGMENTS).toBe(8)
+    expect(TUBE_WALL_THICKNESS).toBeGreaterThan(0)
+    expect(TUBE_INNER_RADIUS).toBeCloseTo(
+      TUBE_OUTER_RADIUS - TUBE_WALL_THICKNESS,
+    )
+    expect(mesh.vertices).toHaveLength(TUBE_SEGMENTS * 4)
+    expect(mesh.faces).toHaveLength(TUBE_SEGMENTS * 4)
+
+    const positions = vertexPositions(mesh)
+    const radii = mesh.vertices.map((vertex) => {
+      const { x, z } = vertex.position
+      return Math.hypot(x, z)
+    })
+    expect(Math.min(...radii)).toBeCloseTo(TUBE_INNER_RADIUS)
+    expect(Math.max(...radii)).toBeCloseTo(TUBE_OUTER_RADIUS)
+    expect(
+      mesh.vertices.every((vertex) =>
+        [TUBE_INNER_RADIUS, TUBE_OUTER_RADIUS].some((radius) =>
+          Math.abs(Math.hypot(vertex.position.x, vertex.position.z) - radius) <
+          1e-9,
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      mesh.vertices.every((vertex) => Math.abs(Math.abs(vertex.position.y) - 0.5) < 1e-9),
+    ).toBe(true)
+
+    // Both ends stay open: no face reaches the axis and every cap is an
+    // annular quad between the inner and outer rings.
+    for (const face of mesh.faces) {
+      expect(face.vertexIds).toHaveLength(4)
+      expect(new Set(face.vertexIds).size).toBe(4)
+      for (const vertexId of face.vertexIds) {
+        const position = positions.get(vertexId)!
+        expect(Math.hypot(position.x, position.z)).toBeGreaterThanOrEqual(
+          TUBE_INNER_RADIUS - 1e-9,
+        )
+      }
+      expect(face.baseColor).toEqual(DEFAULT_PRIMITIVE_BASE_COLOR)
+    }
+
+    const caps = {
+      bottom: mesh.faces.filter((face) => face.id.includes('-face-bottom-cap-')),
+      top: mesh.faces.filter((face) => face.id.includes('-face-top-cap-')),
+    }
+    expect(caps.bottom).toHaveLength(TUBE_SEGMENTS)
+    expect(caps.top).toHaveLength(TUBE_SEGMENTS)
+    for (const cap of [...caps.bottom, ...caps.top]) {
+      const centroid = faceCentroid(mesh, cap)
+      expect(Math.hypot(centroid.x, centroid.z)).toBeGreaterThan(
+        TUBE_INNER_RADIUS,
+      )
+    }
+
+    // Outer sides face away from the axis, inner sides face toward it.
+    for (const face of mesh.faces) {
+      const normal = faceNormal(mesh, face)
+      const centroid = faceCentroid(mesh, face)
+      const radialLength = Math.hypot(centroid.x, centroid.z)
+      const radial = {
+        x: centroid.x / radialLength,
+        y: 0,
+        z: centroid.z / radialLength,
+      }
+
+      if (face.id.includes('-face-outer-side-')) {
+        const dot =
+          (normal.x * radial.x + normal.z * radial.z) /
+          Math.hypot(normal.x, normal.y, normal.z)
+        expect(dot).toBeGreaterThan(0.999)
+      } else if (face.id.includes('-face-inner-side-')) {
+        const dot =
+          (normal.x * radial.x + normal.z * radial.z) /
+          Math.hypot(normal.x, normal.y, normal.z)
+        expect(dot).toBeLessThan(-0.999)
+      } else if (face.id.includes('-face-top-cap-')) {
+        expect(normal.y).toBeGreaterThan(0)
+        expect(normal.x).toBeCloseTo(0)
+        expect(normal.z).toBeCloseTo(0)
+      } else {
+        expect(normal.y).toBeLessThan(0)
+        expect(normal.x).toBeCloseTo(0)
+        expect(normal.z).toBeCloseTo(0)
+      }
+    }
+  })
+})
+
 describe('createSphereMesh', () => {
   it('creates single poles with nondegenerate outward faces', () => {
     const mesh = createSphereMesh({ idPrefix: 'part-sphere' })
@@ -241,7 +338,7 @@ describe('createPrimitivePart', () => {
       expect(part.pivot).toEqual({ x: 0, y: 0, z: 0 })
     }
 
-    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.32])
+    expect(parts.map((part) => part.position.y)).toEqual([0.5, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.32])
   })
 
   it('keeps a supplied transform and base colour', () => {

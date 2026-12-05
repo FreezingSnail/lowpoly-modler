@@ -27,6 +27,7 @@ export const PRIMITIVE_KINDS = [
   'box',
   'plane',
   'cylinder',
+  'tube',
   'sphere',
   'wedge',
   'pyramid',
@@ -37,6 +38,18 @@ export type PrimitiveKind = (typeof PRIMITIVE_KINDS)[number]
 
 /** Low-sided cylinder, matching the Add menu's eight-sided description. */
 export const CYLINDER_SEGMENTS = 8
+
+/** Low-sided tube, matching the cylinder's eight-sided outer silhouette. */
+export const TUBE_SEGMENTS = 8
+
+/** Practical fixed wall thickness for the editable tube, in model units. */
+export const TUBE_WALL_THICKNESS = 0.12
+
+/** Outer radius of the unit-sized tube primitive. */
+export const TUBE_OUTER_RADIUS = 0.5
+
+/** Inner bore radius derived from the outer radius and wall thickness. */
+export const TUBE_INNER_RADIUS = TUBE_OUTER_RADIUS - TUBE_WALL_THICKNESS
 
 /** Longitudinal divisions of the low-resolution sphere. */
 export const SPHERE_SEGMENTS = 8
@@ -177,6 +190,114 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
       makeFace(
         `${idPrefix}-face-side-${index}`,
         [bottomIds[index], bottomIds[next], topIds[next], topIds[index]],
+        baseColor,
+      ),
+    )
+  }
+
+  return { vertices, faces }
+}
+
+/**
+ * Upright eight-sided open tube with a practical fixed wall thickness.
+ *
+ * Outer and inner side quads share top and bottom rings, and each end gets a
+ * ring of annular cap quads. The bore stays open at both ends: no face covers
+ * the centre, so the inner wall is visible through either opening. Outer
+ * faces wind outward; inner faces and caps wind according to the solid, which
+ * points the inner wall normals toward the bore axis.
+ */
+export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+
+  const outerBottomIds: string[] = []
+  const outerTopIds: string[] = []
+  const innerBottomIds: string[] = []
+  const innerTopIds: string[] = []
+  const vertices: MeshVertex[] = []
+
+  for (let index = 0; index < TUBE_SEGMENTS; index += 1) {
+    const ids = {
+      outerBottom: `${idPrefix}-vertex-outer-bottom-${index}`,
+      outerTop: `${idPrefix}-vertex-outer-top-${index}`,
+      innerBottom: `${idPrefix}-vertex-inner-bottom-${index}`,
+      innerTop: `${idPrefix}-vertex-inner-top-${index}`,
+    }
+    const outerBottom = ringPosition(
+      index,
+      TUBE_SEGMENTS,
+      TUBE_OUTER_RADIUS,
+      -0.5,
+    )
+    const outerTop = ringPosition(
+      index,
+      TUBE_SEGMENTS,
+      TUBE_OUTER_RADIUS,
+      0.5,
+    )
+    const innerBottom = ringPosition(
+      index,
+      TUBE_SEGMENTS,
+      TUBE_INNER_RADIUS,
+      -0.5,
+    )
+    const innerTop = ringPosition(index, TUBE_SEGMENTS, TUBE_INNER_RADIUS, 0.5)
+
+    outerBottomIds.push(ids.outerBottom)
+    outerTopIds.push(ids.outerTop)
+    innerBottomIds.push(ids.innerBottom)
+    innerTopIds.push(ids.innerTop)
+    vertices.push(
+      makeVertex(ids.outerBottom, outerBottom.x, outerBottom.y, outerBottom.z),
+      makeVertex(ids.outerTop, outerTop.x, outerTop.y, outerTop.z),
+      makeVertex(ids.innerBottom, innerBottom.x, innerBottom.y, innerBottom.z),
+      makeVertex(ids.innerTop, innerTop.x, innerTop.y, innerTop.z),
+    )
+  }
+
+  const faces: SolidFace[] = []
+
+  for (let index = 0; index < TUBE_SEGMENTS; index += 1) {
+    const next = (index + 1) % TUBE_SEGMENTS
+    faces.push(
+      makeFace(
+        `${idPrefix}-face-outer-side-${index}`,
+        [
+          outerBottomIds[index],
+          outerBottomIds[next],
+          outerTopIds[next],
+          outerTopIds[index],
+        ],
+        baseColor,
+      ),
+      makeFace(
+        `${idPrefix}-face-inner-side-${index}`,
+        [
+          innerBottomIds[index],
+          innerTopIds[index],
+          innerTopIds[next],
+          innerBottomIds[next],
+        ],
+        baseColor,
+      ),
+      makeFace(
+        `${idPrefix}-face-bottom-cap-${index}`,
+        [
+          outerBottomIds[index],
+          innerBottomIds[index],
+          innerBottomIds[next],
+          outerBottomIds[next],
+        ],
+        baseColor,
+      ),
+      makeFace(
+        `${idPrefix}-face-top-cap-${index}`,
+        [
+          outerTopIds[index],
+          outerTopIds[next],
+          innerTopIds[next],
+          innerTopIds[index],
+        ],
         baseColor,
       ),
     )
@@ -397,6 +518,8 @@ export function createPrimitiveMesh(
       return createPlaneMesh(options)
     case 'cylinder':
       return createCylinderMesh(options)
+    case 'tube':
+      return createTubeMesh(options)
     case 'sphere':
       return createSphereMesh(options)
     case 'wedge':

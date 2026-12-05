@@ -703,6 +703,82 @@ describe('exportProjectGlb', () => {
     }
   })
 
+  it('round trips an open tube with both wall radii, flat normals and UVs', async () => {
+    const tube = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+    })
+    const start = createProject({
+      id: 'project-tube-export',
+      name: 'Tube export',
+      parts: [tube],
+    })
+    const mapped = allocateUv(
+      start,
+      tube.id,
+      tube.mesh.faces.map((face) => face.id),
+    ).document
+    const buffer = await exportProjectGlb(mapped)
+    const { json, bin } = parseGlb(buffer)
+
+    expect(json.images).toHaveLength(1)
+    expect(json.textures).toHaveLength(1)
+    const node = json.nodes.find(
+      (candidate: Record<string, any>) => candidate.name === 'Tube',
+    )
+    expect(node).toBeDefined()
+    const primitives = json.meshes[node!.mesh].primitives as Record<
+      string,
+      any
+    >[]
+
+    const radii: number[] = []
+    let triangleCount = 0
+    for (const primitive of primitives) {
+      const material = json.materials[primitive.material]
+      expect(
+        material.pbrMetallicRoughness.baseColorTexture.index,
+      ).toBe(0)
+      expect(primitive.attributes.TEXCOORD_0).toBeTypeOf('number')
+
+      const arrays = primitiveTriangles(json, bin, primitive)
+      triangleCount += arrays.positions.length / 3
+      expect(arrays.uvs.every((uv) => uv.every(Number.isFinite))).toBe(true)
+
+      for (let index = 0; index < arrays.positions.length; index += 3) {
+        const [a, b, c] = arrays.positions.slice(index, index + 3)
+        for (const point of [a, b, c]) {
+          radii.push(Math.hypot(point[0], point[2]))
+        }
+
+        const edge1 = b.map((value, axis) => value - a[axis])
+        const edge2 = c.map((value, axis) => value - a[axis])
+        const cross = [
+          edge1[1] * edge2[2] - edge1[2] * edge2[1],
+          edge1[2] * edge2[0] - edge1[0] * edge2[2],
+          edge1[0] * edge2[1] - edge1[1] * edge2[0],
+        ]
+        const length = Math.hypot(...cross)
+        expect(length).toBeGreaterThan(0)
+        for (const normal of arrays.normals.slice(index, index + 3)) {
+          const dot =
+            (cross[0] * normal[0] +
+              cross[1] * normal[1] +
+              cross[2] * normal[2]) /
+            length
+          expect(dot).toBeGreaterThan(0.999)
+        }
+      }
+    }
+
+    // 32 quads export as 64 triangles. The bore stays open at both ends: no
+    // exported corner reaches the axis, while both wall radii are present.
+    expect(triangleCount).toBe(64)
+    expect(Math.min(...radii)).toBeCloseTo(0.38)
+    expect(Math.max(...radii)).toBeCloseTo(0.5)
+  })
+
   it('embeds one colour image for a multi-part shared atlas', async () => {
     const box = createPrimitivePart({
       id: 'atlas-box',
