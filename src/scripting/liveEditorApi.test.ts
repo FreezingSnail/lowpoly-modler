@@ -15,6 +15,7 @@ import {
   PAINT_PAGE_WIDTH,
   PAINT_SLOT_SIZE,
   paintSlotLocation,
+  projectAtlasTextureId,
 } from '../paint/allocateUv'
 import {
   LIVE_EDITOR_API_PROPERTY,
@@ -96,7 +97,7 @@ function clippingDocument(): ClippingDocument {
   }
 
   const atlas: TextureRecord = {
-    id: 'atlas',
+    id: projectAtlasTextureId(0),
     ownerPartId: 'part-a',
     width: PAINT_PAGE_WIDTH,
     height: PAINT_PAGE_HEIGHT,

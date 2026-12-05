@@ -49,6 +49,7 @@ import {
   sampledColorToHex,
   type EyedropSample,
 } from './paint/eyedropper'
+import { fillFaceInSession } from './paint/fillFace'
 import {
   beginStroke,
   type StrokeSample,
@@ -813,7 +814,11 @@ export default function App() {
   }
 
   const handlePaintStart = (sample: StrokeSample): void => {
-    if (session.isEditing || paintTool === 'eyedropper') {
+    if (
+      session.isEditing ||
+      paintTool === 'eyedropper' ||
+      paintTool === 'fill'
+    ) {
       return
     }
 
@@ -876,6 +881,30 @@ export default function App() {
     paintStrokeRef.current = null
     if (stroke !== null) {
       stroke.cancel()
+    }
+  }
+
+  const handleFillFace = (sample: StrokeSample): void => {
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      return
+    }
+
+    try {
+      const recorded = fillFaceInSession(
+        session,
+        sample.faceId,
+        parseHexColor(paintColor),
+      )
+      if (recorded) {
+        setSelectedFaceIds([sample.faceId])
+      }
+      setStatus(
+        recorded
+          ? 'Filled face · Cmd/Ctrl+Z to undo'
+          : 'Face unchanged · same color or empty region',
+      )
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Fill failed')
     }
   }
 
@@ -1462,6 +1491,14 @@ export default function App() {
               </button>
               <button
                 type="button"
+                aria-pressed={paintTool === 'fill'}
+                data-paint-tool="fill"
+                onClick={() => setPaintTool('fill')}
+              >
+                Fill Face
+              </button>
+              <button
+                type="button"
                 aria-pressed={paintTool === 'eyedropper'}
                 data-paint-tool="eyedropper"
                 onClick={() => setPaintTool('eyedropper')}
@@ -1608,6 +1645,7 @@ export default function App() {
             onPaintCancel={handlePaintCancel}
             paintTool={paintTool}
             onEyedrop={handleEyedropSample}
+            onFillFace={handleFillFace}
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
           />
@@ -1621,6 +1659,7 @@ export default function App() {
               onInspectFace={handleInspectFace}
               tool={paintTool}
               onEyedrop={handleEyedropSample}
+              onFillFace={handleFillFace}
               onPaintStart={handlePaintStart}
               onPaintSample={handlePaintSample}
               onPaintEnd={handlePaintEnd}

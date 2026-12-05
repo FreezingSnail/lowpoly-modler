@@ -33,16 +33,10 @@ import type {
   PartRecord,
   ProjectDocument,
   Rgba,
-  TextureRecord,
   Vec3,
 } from '../editor/document'
 import type { EditorSession } from '../editor/session'
-import {
-  imagePixelRect,
-  intersectPixelRects,
-  slotPixelRect,
-  type PixelPoint,
-} from '../paint/pixelCoordinates'
+import { paintFacePixels } from '../paint/fillFace'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
@@ -184,111 +178,6 @@ function inspectionFace(
     baseColor: cloneRgba(face.baseColor),
     textureId: face.textureId,
   }
-}
-
-/** Whether `point` lies on the closed segment `a`-`b`. */
-function pointOnSegment(
-  point: PixelPoint,
-  a: PixelPoint,
-  b: PixelPoint,
-): boolean {
-  const cross =
-    (point.y - a.y) * (b.x - a.x) - (point.x - a.x) * (b.y - a.y)
-  if (Math.abs(cross) > 1e-6) {
-    return false
-  }
-
-  const dot =
-    (point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)
-  if (dot < -1e-6) {
-    return false
-  }
-
-  const lengthSquared = (b.x - a.x) ** 2 + (b.y - a.y) ** 2
-  return dot <= lengthSquared + 1e-6
-}
-
-/** Even-odd point-in-polygon test that includes polygon boundaries. */
-function pointInPolygon(
-  point: PixelPoint,
-  polygon: readonly PixelPoint[],
-): boolean {
-  if (polygon.length < 3) {
-    return false
-  }
-
-  let inside = false
-  for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
-    const a = polygon[index]
-    const b = polygon[previous]
-
-    if (pointOnSegment(point, a, b)) {
-      return true
-    }
-
-    const straddles = (a.y > point.y) !== (b.y > point.y)
-    if (
-      straddles &&
-      point.x <
-        ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
-    ) {
-      inside = !inside
-    }
-  }
-
-  return inside
-}
-
-/**
- * Paint every texel whose centre lies inside both the face UV polygon and its
- * slot, clipped to the image. Returns the original buffer when nothing changed.
- */
-function paintFacePixels(
-  texture: TextureRecord,
-  face: MappedFace,
-  color: Rgba,
-): { pixels: Uint8Array; changed: boolean } {
-  const bounds = intersectPixelRects(
-    slotPixelRect(face.slot),
-    imagePixelRect(texture.width, texture.height),
-  )
-  if (bounds === null) {
-    return { pixels: texture.pixels, changed: false }
-  }
-
-  const polygon: PixelPoint[] = face.uvs.map((uv) => ({
-    x: uv.u * texture.width,
-    y: uv.v * texture.height,
-  }))
-
-  const pixels = texture.pixels.slice()
-  let changed = false
-
-  for (let y = bounds.y; y < bounds.y + bounds.height; y += 1) {
-    for (let x = bounds.x; x < bounds.x + bounds.width; x += 1) {
-      if (!pointInPolygon({ x: x + 0.5, y: y + 0.5 }, polygon)) {
-        continue
-      }
-
-      const offset = (y * texture.width + x) * 4
-      if (
-        pixels[offset] === color[0] &&
-        pixels[offset + 1] === color[1] &&
-        pixels[offset + 2] === color[2] &&
-        pixels[offset + 3] === color[3]
-      ) {
-        continue
-      }
-
-      pixels[offset] = color[0]
-      pixels[offset + 1] = color[1]
-      pixels[offset + 2] = color[2]
-      pixels[offset + 3] = color[3]
-      changed = true
-    }
-  }
-
-  return { pixels, changed }
 }
 
 function recordAffected(affected: MutableAffected, kind: 'part' | 'face', id: string): void {

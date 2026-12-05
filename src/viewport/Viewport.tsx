@@ -58,7 +58,7 @@ export type TransformTool = 'move' | 'rotate' | 'resize'
 export type EditorMode = 'object' | 'shape' | 'paint'
 
 /** Shared painter mode used by the 3D brush and 2D canvas. */
-export type PaintTool = 'pencil' | 'eraser' | 'eyedropper'
+export type PaintTool = 'pencil' | 'eraser' | 'eyedropper' | 'fill'
 
 export type ShapeAxis = 'x' | 'y' | 'z'
 
@@ -136,6 +136,8 @@ export interface ViewportProps {
   paintTool: PaintTool
   /** Report a click-only eyedropper sample from the hit face's own page. */
   onEyedrop?: (sample: EyedropSample) => void
+  /** Fill the clicked mapped face with the current paint colour. */
+  onFillFace?: (sample: StrokeSample) => void
   /** Report which camera view control should appear active. */
   onCameraViewChange?: (view: ActiveCameraView) => void
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
@@ -148,7 +150,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'select' | 'paint' | 'eyedropper'
+  mode: 'orbit' | 'pan' | 'select' | 'paint' | 'eyedropper' | 'fill'
   partId: string | null
   additive: boolean
   moved: boolean
@@ -214,6 +216,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onPaintCancelRef = useRef(props.onPaintCancel)
   const paintToolRef = useRef(props.paintTool)
   const onEyedropRef = useRef(props.onEyedrop)
+  const onFillFaceRef = useRef(props.onFillFace)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
   const ditheredLightingRef = useRef(props.ditheredLighting)
 
@@ -341,6 +344,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onEyedropRef.current = props.onEyedrop
   }, [props.onEyedrop])
+
+  useEffect(() => {
+    onFillFaceRef.current = props.onFillFace
+  }, [props.onFillFace])
 
   useEffect(() => {
     onCameraViewChangeRef.current = props.onCameraViewChange
@@ -1570,6 +1577,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      if (finished.mode === 'fill') {
+        if (!finished.moved) {
+          const sample = paintSampleAt(finished.startX, finished.startY)
+          if (sample !== null) {
+            onFillFaceRef.current?.(sample)
+          }
+        }
+        return
+      }
+
       if (finished.moved) {
         return
       }
@@ -1626,25 +1643,35 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         modeRef.current === 'paint' &&
         paintToolRef.current === 'eyedropper' &&
         onEyedropRef.current !== undefined
+      const fill =
+        modeRef.current === 'paint' &&
+        paintToolRef.current === 'fill' &&
+        onFillFaceRef.current !== undefined
       const paintSample =
         modeRef.current === 'paint' &&
         !eyedropper &&
+        !fill &&
         onPaintStartRef.current !== undefined
           ? paintSampleAt(event.clientX, event.clientY)
           : null
       const eyedropSample = eyedropper
         ? eyedropSampleAt(event.clientX, event.clientY)
         : null
+      const fillSample = fill
+        ? paintSampleAt(event.clientX, event.clientY)
+        : null
       const mode: DragState['mode'] =
         eyedropSample !== null
           ? 'eyedropper'
-          : paintSample !== null
-            ? 'paint'
-            : interactionModeRef.current === 'pan'
-              ? 'pan'
-              : partId === null
-                ? 'orbit'
-                : 'select'
+          : fillSample !== null
+            ? 'fill'
+            : paintSample !== null
+              ? 'paint'
+              : interactionModeRef.current === 'pan'
+                ? 'pan'
+                : partId === null
+                  ? 'orbit'
+                  : 'select'
 
       drag = {
         pointerId: event.pointerId,
@@ -1662,6 +1689,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'copy'
+      } else if (mode === 'fill') {
+        event.preventDefault()
+        renderer.domElement.setPointerCapture(event.pointerId)
+        renderer.domElement.style.cursor = 'cell'
       } else if (mode === 'paint' && paintSample !== null) {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
@@ -1889,9 +1920,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         {props.mode === 'shape'
           ? 'Drag empty space to orbit · Scroll to zoom'
           : props.mode === 'paint'
-            ? props.interactionMode === 'pan'
-              ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
-              : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
+            ? props.paintTool === 'fill'
+              ? 'Click a face to fill it · Drag empty space to orbit · Scroll to zoom'
+              : props.paintTool === 'eyedropper'
+                ? 'Click a pixel to pick its colour · Drag empty space to orbit · Scroll to zoom'
+                : props.interactionMode === 'pan'
+                  ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
+                  : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
             : props.interactionMode === 'pan'
               ? 'Drag to pan · Scroll to zoom'
               : 'Drag empty space to orbit · Scroll to zoom'}
