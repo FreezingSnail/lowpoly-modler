@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type ReactNode,
 } from 'react'
@@ -54,6 +55,15 @@ import {
   detachNodeEdit,
   setNodePivotEdit,
 } from './editor/rigEdits'
+import {
+  createClipEdit,
+  deleteKeyEdit,
+  moveKeyEdit,
+  setClipLengthEdit,
+  setClipLoopEdit,
+  setKeyEdit,
+} from './editor/animationEdits'
+import { AnimationWorkspaceController } from './ui/animationWorkspace'
 import {
   createLiveEditorApi,
   installLiveEditorApi,
@@ -117,6 +127,7 @@ import Viewport, {
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AnimationRigPanel from './ui/AnimationRigPanel'
+import AnimationTimeline from './ui/AnimationTimeline'
 import './App.css'
 
 const transformTools: ReadonlyArray<{
@@ -272,6 +283,13 @@ export default function App() {
   const [session] = useState(
     () => new EditorSession(createProject({ name: 'Untitled project' })),
   )
+  const [animationWorkspace] = useState(
+    () => new AnimationWorkspaceController(),
+  )
+  const animation = useSyncExternalStore(
+    animationWorkspace.subscribe,
+    animationWorkspace.getSnapshot,
+  )
   const [document, setDocument] = useState(() => session.document)
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
@@ -288,6 +306,7 @@ export default function App() {
   const [cameraView, setCameraView] =
     useState<ActiveCameraView>('perspective')
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
+  const [animateTool, setAnimateTool] = useState<'move' | 'rotate'>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
   const [setPivotEnabled, setSetPivotEnabled] = useState(false)
   const [attachPending, setAttachPending] = useState(false)
@@ -351,6 +370,34 @@ export default function App() {
       }),
     [session],
   )
+
+  useEffect(() => {
+    animationWorkspace.syncDocument(document, session.revision)
+  }, [animationWorkspace, document, session])
+
+  useEffect(() => {
+    animationWorkspace.setActive(editorMode === 'animate')
+  }, [animationWorkspace, editorMode])
+
+  useEffect(() => {
+    if (!animation.playing) {
+      return
+    }
+
+    let handle = 0
+    let last = performance.now()
+    const tick = (now: number): void => {
+      const elapsed = Math.min((now - last) / 1000, 0.25)
+      last = now
+      animationWorkspace.advance(elapsed)
+      if (animationWorkspace.getSnapshot().playing) {
+        handle = requestAnimationFrame(tick)
+      }
+    }
+
+    handle = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(handle)
+  }, [animationWorkspace, animation.playing])
 
   useEffect(() => {
     liveSelectionRef.current = {
@@ -473,6 +520,12 @@ export default function App() {
   const selectedNodeTransformable =
     selectedNodeId !== null &&
     canTransformNode(document, selectedNodeId, partViewState)
+  const activeClip =
+    animation.activeClipId === null
+      ? null
+      : document.clips.find((clip) => clip.id === animation.activeClipId) ??
+        null
+  const animationStaged = animation.stagedNodeIds.length > 0
   const effectiveFaceIds =
     primaryPart === null
       ? []
@@ -535,7 +588,11 @@ export default function App() {
     editorMode === 'animate'
       ? setPivotEnabled
         ? 'Pivot'
-        : 'Rig'
+        : activeClip === null
+          ? 'Rig'
+          : animateTool === 'rotate'
+            ? 'Animate Rotate'
+            : 'Animate Move'
       : selectedGroupId !== null && editorMode === 'object'
         ? 'Group Move'
         : editorMode === 'shape'
@@ -800,7 +857,25 @@ export default function App() {
     }
   }
 
+  const timelinePoseMode =
+    editorMode === 'animate' && activeClip !== null && !setPivotEnabled
+
   const handleTransformStart = (): void => {
+    if (timelinePoseMode) {
+      if (!selectedNodeTransformable) {
+        setStatus(
+          selectedGroupId !== null
+            ? 'Group contains a locked part · unlock it before moving'
+            : primaryPartBlockReason ?? 'Select an editable part to transform',
+        )
+        return
+      }
+      animationWorkspace.pause()
+      animationWorkspace.clearStaging()
+      setStatus('Staging pose in memory · release, then Set Key to save')
+      return
+    }
+
     if (session.isEditing) {
       return
     }
@@ -820,6 +895,13 @@ export default function App() {
     nodeId: string,
     transform: NodeLocalTransform,
   ): void => {
+    if (timelinePoseMode) {
+      if (!canTransformNode(document, nodeId, partViewState)) {
+        return
+      }
+      animationWorkspace.stageTransform(nodeId, transform)
+      return
+    }
     if (!session.isEditing) {
       return
     }
@@ -832,6 +914,10 @@ export default function App() {
   }
 
   const handleTransformEnd = (): void => {
+    if (timelinePoseMode) {
+      setStatus('Pose staged · Set Key saves one edit · scrubbing discards it')
+      return
+    }
     if (!session.isEditing) {
       return
     }
@@ -936,6 +1022,8 @@ export default function App() {
       )
       return
     }
+    animationWorkspace.pause()
+    animationWorkspace.clearStaging()
     setAttachPending(false)
     setSetPivotEnabled(true)
     setStatus('Set Pivot on · drag the amber handle to place the hinge')
@@ -984,12 +1072,15 @@ export default function App() {
         session.cancel()
       }
       clearAnimateState()
+      animationWorkspace.setActive(false)
       setEditorMode('object')
-      setStatus('Object mode · usual tools restored')
+      setStatus('Object mode · rest pose restored')
       return
     }
 
     clearAnimateState()
+    animationWorkspace.setActive(true)
+    setAnimateTool(transformTool === 'rotate' ? 'rotate' : 'move')
     setEditorMode('animate')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
@@ -997,7 +1088,7 @@ export default function App() {
     setStatus(
       selectedNodeId === null
         ? 'Animate · select a part or pivot group in Parts'
-        : 'Animate · rig the selected part or shared pivot',
+        : 'Animate · rig, then key the selected part or shared pivot',
     )
   }
 
@@ -1534,6 +1625,20 @@ export default function App() {
   }
 
   const chooseTransformTool = (tool: TransformTool): void => {
+    if (editorMode === 'animate') {
+      if (tool === 'resize') {
+        setStatus('Animate uses Move or Rotate · Resize stays in Object mode')
+        return
+      }
+      setAnimateTool(tool)
+      setStatus(
+        tool === 'rotate'
+          ? 'Animate Rotate · drag the handle, then Set Key'
+          : 'Animate Move · drag the handle, then Set Key',
+      )
+      return
+    }
+
     setTransformTool(tool)
     clearAnimateState()
     setEditorMode('object')
@@ -2049,6 +2154,126 @@ export default function App() {
     })
   }
 
+  const handleCreateAnimationClip = (name: string): void => {
+    applyAction(() => {
+      const clipId = createNodeId('clip')
+      const applied = session.apply(
+        createClipEdit({ id: clipId, name, endFrame: 24 }),
+      )
+      if (applied) {
+        animationWorkspace.setActiveClip(clipId)
+        setStatus(`Added clip ${name} · 24 frames · loop off`)
+      } else {
+        setStatus('Clip unchanged')
+      }
+    })
+  }
+
+  const handleAnimationSetKey = (): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Add or choose a clip before setting a key')
+        return
+      }
+      if (selectedNodeId === null) {
+        setStatus('Select a part or pivot group to key')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before setting a key')
+        return
+      }
+
+      const pose = animationWorkspace.poseForNode(selectedNodeId)
+      if (pose === null) {
+        setStatus('Selected target is no longer available')
+        return
+      }
+      const frame = Math.min(
+        Math.max(Math.round(animationWorkspace.getSnapshot().frame), 0),
+        activeClip.endFrame,
+      )
+      const applied = session.apply(
+        setKeyEdit(activeClip.id, selectedNodeId, {
+          frame,
+          position: { ...pose.position },
+          rotation: { ...pose.rotation },
+        }),
+      )
+      setStatus(
+        applied
+          ? `Key set for ${selectedNode?.name ?? 'target'} at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Key unchanged',
+      )
+    })
+  }
+
+  const handleAnimationMoveKey = (fromFrame: number, toFrame: number): void => {
+    applyAction(() => {
+      if (activeClip === null || selectedNodeId === null) {
+        setStatus('Select a keyed target first')
+        return
+      }
+      const applied = session.apply(
+        moveKeyEdit(activeClip.id, selectedNodeId, fromFrame, toFrame),
+      )
+      setStatus(
+        applied
+          ? `Moved key ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
+          : 'Key already at that frame',
+      )
+    })
+  }
+
+  const handleAnimationDeleteKey = (frame: number): void => {
+    applyAction(() => {
+      if (activeClip === null || selectedNodeId === null) {
+        setStatus('Select a keyed target first')
+        return
+      }
+      const applied = session.apply(
+        deleteKeyEdit(activeClip.id, selectedNodeId, frame),
+      )
+      setStatus(
+        applied
+          ? `Deleted key at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Key unchanged',
+      )
+    })
+  }
+
+  const handleAnimationSetLength = (endFrame: number): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        return
+      }
+      const applied = session.apply(
+        setClipLengthEdit(activeClip.id, endFrame),
+      )
+      setStatus(
+        applied
+          ? `Clip ${activeClip.name} ends at frame ${endFrame}`
+          : 'Clip length unchanged',
+      )
+    })
+  }
+
+  const handleAnimationToggleLoop = (): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        return
+      }
+      const applied = session.apply(
+        setClipLoopEdit(activeClip.id, !activeClip.loop),
+      )
+      setStatus(
+        applied
+          ? `Clip ${activeClip.name} ${activeClip.loop ? 'plays once' : 'loops'}`
+          : 'Loop preference unchanged',
+      )
+    })
+  }
+
   const groupsByParent = new Map<string | null, GroupRecord[]>()
   for (const group of document.groups) {
     const bucket = groupsByParent.get(group.parentGroupId) ?? []
@@ -2255,6 +2480,10 @@ export default function App() {
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
       data-importing={importing ? 'true' : 'false'}
       data-import-phase={importPhase ?? ''}
+      data-animation-active-clip-id={animation.activeClipId ?? ''}
+      data-animation-frame={Math.round(animation.frame)}
+      data-animation-playing={animation.playing ? 'true' : 'false'}
+      data-animation-staged={animationStaged ? 'true' : 'false'}
     >
       <header className="toolbar" aria-label="Toolbar">
         <div className="titlebar">
@@ -2341,8 +2570,11 @@ export default function App() {
               key={tool.id}
               type="button"
               aria-pressed={
-                editorMode === 'object' && transformTool === tool.id
+                editorMode === 'animate'
+                  ? animateTool === tool.id
+                  : editorMode === 'object' && transformTool === tool.id
               }
+              disabled={editorMode === 'animate' && tool.id === 'resize'}
               onClick={() => chooseTransformTool(tool.id)}
             >
               {tool.label}
@@ -2560,6 +2792,14 @@ export default function App() {
             selectedGroupId={selectedGroupId}
             interactionMode={interactionMode}
             transformTool={transformTool}
+            animateTool={
+              editorMode === 'animate' &&
+              animation.activeClipId !== null &&
+              !setPivotEnabled
+                ? animateTool
+                : null
+            }
+            poseOverrides={animation.poseOverrides}
             snapEnabled={snapEnabled}
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
@@ -2662,17 +2902,41 @@ export default function App() {
           </ul>
 
           {editorMode === 'animate' && (
-            <AnimationRigPanel
-              document={document}
-              selectedNodeId={selectedNodeId}
-              setPivotEnabled={setPivotEnabled}
-              attachPending={attachPending}
-              onToggleSetPivot={toggleSetPivot}
-              onAddPivot={handleAddPivot}
-              onBeginAttach={handleBeginAttach}
-              onCancelAttach={handleCancelAttach}
-              onDetach={handleDetach}
-            />
+            <>
+              <AnimationRigPanel
+                document={document}
+                selectedNodeId={selectedNodeId}
+                setPivotEnabled={setPivotEnabled}
+                attachPending={attachPending}
+                onToggleSetPivot={toggleSetPivot}
+                onAddPivot={handleAddPivot}
+                onBeginAttach={handleBeginAttach}
+                onCancelAttach={handleCancelAttach}
+                onDetach={handleDetach}
+              />
+              <AnimationTimeline
+                document={document}
+                activeClip={activeClip}
+                selectedNodeId={selectedNodeId}
+                selectedNodeName={selectedNode?.name ?? null}
+                frame={animation.frame}
+                playing={animation.playing}
+                staged={animationStaged}
+                onCreateClip={handleCreateAnimationClip}
+                onSelectClip={(clipId) =>
+                  animationWorkspace.setActiveClip(clipId)
+                }
+                onScrub={(nextFrame) =>
+                  animationWorkspace.setFrame(nextFrame)
+                }
+                onTogglePlay={() => animationWorkspace.togglePlay()}
+                onToggleLoop={handleAnimationToggleLoop}
+                onSetLength={handleAnimationSetLength}
+                onSetKey={handleAnimationSetKey}
+                onMoveKey={handleAnimationMoveKey}
+                onDeleteKey={handleAnimationDeleteKey}
+              />
+            </>
           )}
 
           {editorMode === 'object' &&

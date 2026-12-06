@@ -17,11 +17,21 @@ import type {
   NodeRecord,
   PartRecord,
   ProjectDocument,
+  Quaternion,
   Rgba,
   Uv,
   Vec3,
 } from '../editor/document'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
+
+/** Local position and rotation staged or sampled for one node. */
+export interface NodePoseOverride {
+  readonly position: Vec3
+  readonly rotation: Quaternion
+}
+
+/** Sampled local pose overrides keyed by part or group id. */
+export type PoseOverrideMap = ReadonlyMap<string, NodePoseOverride>
 
 /** Geometry-space triangle identity retained for picking. */
 export interface DerivedTriangle {
@@ -99,13 +109,17 @@ function toVec3(value: THREE.Vector3): Vec3 {
  * Composed node transform around its saved pivot:
  * `translate(position) * rotate(rotation) * scale(scale) * translate(-pivot)`.
  */
-export function createNodeLocalMatrix(node: NodeRecord): THREE.Matrix4 {
-  const position = toVector3(node.position)
+export function createNodeLocalMatrix(
+  node: NodeRecord,
+  pose?: NodePoseOverride | null,
+): THREE.Matrix4 {
+  const position = toVector3(pose?.position ?? node.position)
+  const rotation = pose?.rotation ?? node.rotation
   const quaternion = new THREE.Quaternion(
-    node.rotation.x,
-    node.rotation.y,
-    node.rotation.z,
-    node.rotation.w,
+    rotation.x,
+    rotation.y,
+    rotation.z,
+    rotation.w,
   )
   const scale = new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z)
 
@@ -128,6 +142,7 @@ export function createNodeLocalMatrix(node: NodeRecord): THREE.Matrix4 {
 export function createParentWorldMatrix(
   node: NodeRecord,
   document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
 ): THREE.Matrix4 {
   const groupsById = new Map(document.groups.map((group) => [group.id, group]))
   const matrix = new THREE.Matrix4()
@@ -145,8 +160,11 @@ export function createParentWorldMatrix(
       break
     }
 
-    // Parent-space transform applied to the child's local matrix.
-    matrix.premultiply(createNodeLocalMatrix(group))
+    // Parent-space transform applied to the child's local matrix. The same
+    // sampled override map drives rendering and pointer-drag conversion.
+    matrix.premultiply(
+      createNodeLocalMatrix(group, poseOverrides?.get(group.id)),
+    )
     parentId = group.parentGroupId
   }
 
@@ -157,9 +175,10 @@ export function createParentWorldMatrix(
 export function createNodeWorldMatrix(
   node: NodeRecord,
   document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
 ): THREE.Matrix4 {
-  return createParentWorldMatrix(node, document).multiply(
-    createNodeLocalMatrix(node),
+  return createParentWorldMatrix(node, document, poseOverrides).multiply(
+    createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
   )
 }
 
@@ -167,8 +186,9 @@ export function createNodeWorldMatrix(
 export function createPartWorldMatrix(
   part: PartRecord,
   document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
 ): THREE.Matrix4 {
-  return createNodeWorldMatrix(part, document)
+  return createNodeWorldMatrix(part, document, poseOverrides)
 }
 
 function materialKeyForFace(face: Face): string {

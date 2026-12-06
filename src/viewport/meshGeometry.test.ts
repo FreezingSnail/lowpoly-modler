@@ -172,6 +172,46 @@ describe('derivePartGeometry', () => {
     expect(worldOrigin.x).toBeCloseTo(11)
   })
 
+  it('applies the same sampled parent override to a child world matrix', () => {
+    const group = createGroup({
+      id: 'group-parent',
+      name: 'Parent',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 10, y: 0, z: 0 },
+      },
+    })
+    const part = createPart({
+      id: 'part-child',
+      name: 'Child',
+      parentGroupId: group.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+    })
+    const document = createProject({
+      groups: [group],
+      parts: [part],
+    })
+    const overrides = new Map([
+      [
+        group.id,
+        {
+          position: { x: 0, y: 5, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+
+    const posed = createPartWorldMatrix(part, document, overrides)
+    const origin = new THREE.Vector3(0, 0, 0).applyMatrix4(posed)
+
+    expect(origin.x).toBeCloseTo(1)
+    expect(origin.y).toBeCloseTo(5)
+    expect(createPartWorldMatrix(part, document).elements[13]).toBeCloseTo(0)
+  })
+
   it('raycasts a transformed and pivoted part back to its local face', () => {
     const transform: Transform = {
       position: { x: 1.5, y: 2, z: -0.75 },

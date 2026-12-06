@@ -37,7 +37,11 @@ import {
   combinePartBounds,
   frameSelectionPartIds,
 } from './frameSelection'
-import { createNodeWorldMatrix, readPartHit } from './meshGeometry'
+import {
+  createNodeWorldMatrix,
+  readPartHit,
+  type PoseOverrideMap,
+} from './meshGeometry'
 import {
   pivotFromWorldPosition,
   pivotHandleMatrix,
@@ -109,6 +113,10 @@ export interface ViewportProps {
   selectedGroupId: string | null
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
+  /** Move or rotate while previewing a timeline clip; null hides handles. */
+  animateTool?: 'move' | 'rotate' | null
+  /** Sampled clip poses merged with staging; never written to the document. */
+  poseOverrides?: PoseOverrideMap
   snapEnabled: boolean
   mode: EditorMode
   /** Primary face for single-face Pull, Shrink and Grow. */
@@ -214,6 +222,7 @@ interface ViewportRuntime {
 }
 
 const DRAG_THRESHOLD_PX = 4
+const EMPTY_POSE_OVERRIDES: PoseOverrideMap = new Map()
 
 const TRANSLATION_SNAP = 0.25
 const ROTATION_SNAP = Math.PI / 12
@@ -237,6 +246,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const hiddenPartIdsRef = useRef(props.hiddenPartIds)
   const lockedPartIdsRef = useRef(props.lockedPartIds)
   const transformToolRef = useRef(props.transformTool)
+  const animateToolRef = useRef(props.animateTool ?? null)
+  const poseOverridesRef = useRef(
+    props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
+  )
   const snapEnabledRef = useRef(props.snapEnabled)
   const onTransformStartRef = useRef(props.onTransformStart)
   const onTransformPreviewRef = useRef(props.onTransformPreview)
@@ -306,6 +319,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     transformToolRef.current = props.transformTool
   }, [props.transformTool])
+
+  useEffect(() => {
+    animateToolRef.current = props.animateTool ?? null
+  }, [props.animateTool])
+
+  useEffect(() => {
+    poseOverridesRef.current =
+      props.poseOverrides ?? EMPTY_POSE_OVERRIDES
+  }, [props.poseOverrides])
 
   useEffect(() => {
     snapEnabledRef.current = props.snapEnabled
@@ -633,7 +655,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       pivotMarker.position.copy(
-        pivotWorldPosition(node, documentRef.current),
+        pivotWorldPosition(
+          node,
+          documentRef.current,
+          poseOverridesRef.current,
+        ),
       )
       pivotMarker.visible = true
     }
@@ -645,14 +671,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const partId = groupId === null ? selectedPartIdRef.current : null
       const nodeId = groupId ?? partId
       const tool = transformToolRef.current
+      const animateTool = animateToolRef.current
       const viewState = currentViewState()
       const pivotMode =
         modeRef.current === 'animate' && setPivotEnabledRef.current
+      const animateTransform =
+        modeRef.current === 'animate' && !pivotMode && animateTool !== null
       const useHandles =
         nodeId !== null &&
         interactionModeRef.current === 'orbit' &&
         canTransformNode(documentRef.current, nodeId, viewState) &&
-        (pivotMode || (modeRef.current === 'object' && tool !== null))
+        (pivotMode ||
+          (modeRef.current === 'object' && tool !== null) ||
+          animateTransform)
 
       if (!useHandles) {
         pivotEditActive = false
@@ -686,7 +717,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         let handleWorld: THREE.Matrix4
 
         if (pivotMode) {
-          handleWorld = pivotHandleMatrix(node, documentRef.current)
+          handleWorld = pivotHandleMatrix(
+            node,
+            documentRef.current,
+            poseOverridesRef.current,
+          )
         } else if (partObject !== undefined) {
           partObject.object.updateMatrixWorld(true)
           handleWorld = partObject.object.matrixWorld
@@ -699,14 +734,17 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               ),
             )
         } else {
-          handleWorld = createNodeWorldMatrix(node, documentRef.current)
-            .multiply(
-              new THREE.Matrix4().makeTranslation(
-                node.pivot.x,
-                node.pivot.y,
-                node.pivot.z,
-              ),
-            )
+          handleWorld = createNodeWorldMatrix(
+            node,
+            documentRef.current,
+            poseOverridesRef.current,
+          ).multiply(
+            new THREE.Matrix4().makeTranslation(
+              node.pivot.x,
+              node.pivot.y,
+              node.pivot.z,
+            ),
+          )
         }
 
         handleWorld.decompose(position, rotation, scale)
@@ -721,14 +759,26 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       transformControls.setMode(
         pivotMode
           ? 'translate'
-          : tool === 'move'
-            ? 'translate'
-            : tool === 'rotate'
+          : animateTransform
+            ? animateTool === 'rotate'
               ? 'rotate'
-              : 'scale',
+              : 'translate'
+            : tool === 'move'
+              ? 'translate'
+              : tool === 'rotate'
+                ? 'rotate'
+                : 'scale',
       )
       transformControls.setSpace(
-        pivotMode || tool !== 'rotate' ? 'world' : 'local',
+        pivotMode
+          ? 'world'
+          : animateTransform
+            ? animateTool === 'rotate'
+              ? 'local'
+              : 'world'
+            : tool !== 'rotate'
+              ? 'world'
+              : 'local',
       )
       const snap = snapEnabledRef.current
       transformControls.setTranslationSnap(
@@ -770,6 +820,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         node,
         documentRef.current,
         transformProxy.matrixWorld,
+        poseOverridesRef.current,
       )
       onTransformPreviewRef.current?.(node.id, transform)
       requestRender()
@@ -2022,7 +2073,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
-    runtime.documentScene.sync(props.document)
+    runtime.documentScene.sync(props.document, props.poseOverrides)
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
         runtime.documentScene.root.children.length,
@@ -2055,6 +2106,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedCornerIds,
     props.pointEditing,
   ])
+
+  // Scrubs and playback only move existing objects. Geometry, materials and
+  // textures keep their identity; the selection helper follows the new poses.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
+    runtime.documentScene.applyPose(
+      props.document,
+      props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
+    )
+    runtime.setSelection(props.selectedPartId, props.selectedGroupId)
+    runtime.syncTransform()
+    runtime.requestRender()
+  }, [props.poseOverrides])
 
   useImperativeHandle(
     ref,

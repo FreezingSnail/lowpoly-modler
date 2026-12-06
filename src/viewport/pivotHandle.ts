@@ -9,7 +9,11 @@
 
 import * as THREE from 'three'
 import type { NodeRecord, ProjectDocument, Vec3 } from '../editor/document'
-import { createNodeWorldMatrix, createParentWorldMatrix } from './meshGeometry'
+import {
+  createNodeWorldMatrix,
+  createParentWorldMatrix,
+  type PoseOverrideMap,
+} from './meshGeometry'
 
 function rotationScaleMatrix(node: NodeRecord): THREE.Matrix4 {
   return new THREE.Matrix4().compose(
@@ -24,20 +28,31 @@ function rotationScaleMatrix(node: NodeRecord): THREE.Matrix4 {
   )
 }
 
+function poseRotation(node: NodeRecord, poseOverrides?: PoseOverrideMap) {
+  const rotation = poseOverrides?.get(node.id)?.rotation ?? node.rotation
+  return new THREE.Quaternion(
+    rotation.x,
+    rotation.y,
+    rotation.z,
+    rotation.w,
+  )
+}
+
 /** World matrix whose translation is the saved pivot's world position. */
 export function pivotHandleMatrix(
   node: NodeRecord,
   document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
 ): THREE.Matrix4 {
-  return createParentWorldMatrix(node, document).multiply(
+  const pose = poseOverrides?.get(node.id)
+  return createParentWorldMatrix(node, document, poseOverrides).multiply(
     new THREE.Matrix4().compose(
-      new THREE.Vector3(node.position.x, node.position.y, node.position.z),
-      new THREE.Quaternion(
-        node.rotation.x,
-        node.rotation.y,
-        node.rotation.z,
-        node.rotation.w,
+      new THREE.Vector3(
+        pose?.position.x ?? node.position.x,
+        pose?.position.y ?? node.position.y,
+        pose?.position.z ?? node.position.z,
       ),
+      poseRotation(node, poseOverrides),
       new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z),
     ),
   )
@@ -47,9 +62,10 @@ export function pivotHandleMatrix(
 export function pivotWorldPosition(
   node: NodeRecord,
   document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
 ): THREE.Vector3 {
   return new THREE.Vector3(node.pivot.x, node.pivot.y, node.pivot.z).applyMatrix4(
-    createNodeWorldMatrix(node, document),
+    createNodeWorldMatrix(node, document, poseOverrides),
   )
 }
 

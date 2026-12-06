@@ -99,6 +99,18 @@ function restPose(node: PartRecord | GroupRecord): LocalPose {
   }
 }
 
+/**
+ * The node's committed rest pose, or null when the id is not in the document.
+ * Timeline key insertion uses this for a target that has no track yet.
+ */
+export function restPoseForNode(
+  document: ProjectDocument,
+  nodeId: string,
+): LocalPose | null {
+  const node = findNode(document, nodeId)
+  return node === undefined ? null : restPose(node)
+}
+
 function asPoseKey(frame: number, pose: LocalPose): PoseKey {
   return {
     frame,

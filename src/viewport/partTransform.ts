@@ -19,7 +19,10 @@ import type {
   Vec3,
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
-import { createParentWorldMatrix } from './meshGeometry'
+import {
+  createParentWorldMatrix,
+  type PoseOverrideMap,
+} from './meshGeometry'
 
 /** Local document transform produced by a completed render handle gesture. */
 export interface NodeLocalTransform {
@@ -49,8 +52,13 @@ export function worldMatrixToLocalTransform(
   node: NodeRecord,
   document: ProjectDocument,
   handleWorld: THREE.Matrix4,
+  poseOverrides?: PoseOverrideMap,
 ): NodeLocalTransform {
-  const parent = createParentWorldMatrix(node, document).invert()
+  const parent = createParentWorldMatrix(
+    node,
+    document,
+    poseOverrides,
+  ).invert()
   const local = parent.multiply(handleWorld.clone())
 
   const position = new THREE.Vector3()

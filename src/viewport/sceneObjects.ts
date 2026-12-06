@@ -21,6 +21,7 @@ import {
   derivePartGeometry,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
+  type PoseOverrideMap,
 } from './meshGeometry'
 
 /** One rendered part plus the resources that must be released together. */
@@ -40,6 +41,8 @@ export interface CreatePartObjectOptions {
   document?: ProjectDocument
   /** Override the world matrix, normally from `createPartWorldMatrix`. */
   worldMatrix?: THREE.Matrix4
+  /** Sampled animation poses composed into this part's world matrix. */
+  poseOverrides?: PoseOverrideMap
   /** Look up a texture by document id. Missing textures fall back to colour. */
   textureFor?: (textureId: string) => THREE.Texture | null
   /** Shared viewport lighting toggle and screen-density uniforms. */
@@ -225,8 +228,8 @@ export function createPartObject(
   const worldMatrix =
     options.worldMatrix ??
     (options.document !== undefined
-      ? createPartWorldMatrix(part, options.document)
-      : createNodeLocalMatrix(part))
+      ? createPartWorldMatrix(part, options.document, options.poseOverrides)
+      : createNodeLocalMatrix(part, options.poseOverrides?.get(part.id)))
 
   const object = new THREE.Mesh(derived.geometry, materials)
   object.name = part.name
@@ -295,7 +298,10 @@ export class DocumentScene {
     this.lighting.setPixelRatio(pixelRatio)
   }
 
-  sync(document: ProjectDocument): void {
+  sync(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): void {
     const texturesChanged = this.textures.sync(document.textures)
     const nextPartIds = new Set<string>()
 
@@ -306,7 +312,11 @@ export class DocumentScene {
 
       nextPartIds.add(part.id)
 
-      const worldMatrix = createPartWorldMatrix(part, document)
+      const worldMatrix = createPartWorldMatrix(
+        part,
+        document,
+        poseOverrides,
+      )
       const transformKey = worldMatrix.elements.join(',')
       const existing = this.parts.get(part.id)
 
@@ -343,6 +353,44 @@ export class DocumentScene {
     }
 
     this.root.updateMatrixWorld(true)
+  }
+
+  /**
+   * Refresh only the world matrices of existing part objects from sampled pose
+   * overrides. Geometry, materials and textures keep their identity, so a
+   * scrub or playback frame never rebuilds the model.
+   */
+  applyPose(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): void {
+    let changed = false
+
+    for (const part of document.parts) {
+      const partObject = this.parts.get(part.id)
+      if (partObject === undefined) {
+        continue
+      }
+
+      const worldMatrix = createPartWorldMatrix(
+        part,
+        document,
+        poseOverrides,
+      )
+      const transformKey = worldMatrix.elements.join(',')
+      if (transformKey === partObject.transformKey) {
+        continue
+      }
+
+      partObject.object.matrix.copy(worldMatrix)
+      partObject.object.matrixWorldNeedsUpdate = true
+      partObject.transformKey = transformKey
+      changed = true
+    }
+
+    if (changed) {
+      this.root.updateMatrixWorld(true)
+    }
   }
 
   dispose(): void {

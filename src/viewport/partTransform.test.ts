@@ -62,6 +62,39 @@ describe('worldMatrixToLocalTransform', () => {
     expect(local.scale).toEqual({ x: 1, y: 1, z: 1 })
   })
 
+  it('removes a sampled parent override when converting a dragged handle', () => {
+    const document = documentWithGroupedPart()
+    const part = document.parts[0]
+    const overrides = new Map([
+      [
+        'group-rig',
+        {
+          position: { x: 0, y: 4, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    const posedHandle = createPartWorldMatrix(part, document, overrides)
+      .multiply(
+        new THREE.Matrix4().makeTranslation(
+          part.pivot.x,
+          part.pivot.y,
+          part.pivot.z,
+        ),
+      )
+
+    const local = worldMatrixToLocalTransform(
+      part,
+      document,
+      posedHandle,
+      overrides,
+    )
+
+    expect(local.position.x).toBeCloseTo(part.position.x, 10)
+    expect(local.position.y).toBeCloseTo(part.position.y, 10)
+    expect(local.position.z).toBeCloseTo(part.position.z, 10)
+  })
+
   it('keeps the saved pivot while converting rotation and scale', () => {
     const document = documentWithGroupedPart()
     const part = document.parts[0]

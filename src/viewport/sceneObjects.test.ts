@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import {
+  createGroup,
+  createIdentityTransform,
   createPart,
   createProject,
   type PartRecord,
@@ -196,6 +198,49 @@ describe('DocumentScene', () => {
     expect(scene.getPartObject(box.id)).not.toBe(first)
     expect(scene.getPartObject(box.id)!.object.matrix.elements[12]).toBe(3)
     expect(geometryDispose).toHaveBeenCalledTimes(1)
+
+    scene.dispose()
+  })
+
+  it('reuses geometry and material identity across repeated pose scrubs', () => {
+    const scene = new DocumentScene()
+    const group = createGroup({
+      id: 'group-rig',
+      name: 'Rig',
+      transform: { ...createIdentityTransform() },
+    })
+    const box = {
+      ...boxPart(),
+      parentGroupId: group.id,
+    }
+    const document = createProject({ groups: [group], parts: [box] })
+    scene.sync(document)
+
+    const boxObject = scene.getPartObject(box.id)!
+    const geometry = boxObject.derived.geometry
+    const materials = boxObject.materials
+    const materialDispose = vi.spyOn(materials[0], 'dispose')
+    const geometryDispose = vi.spyOn(geometry, 'dispose')
+
+    for (let frame = 0; frame <= 24; frame += 1) {
+      const overrides = new Map([
+        [
+          group.id,
+          {
+            position: { x: frame / 4, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        ],
+      ])
+      scene.applyPose(document, overrides)
+      expect(scene.getPartObject(box.id)).toBe(boxObject)
+      expect(boxObject.derived.geometry).toBe(geometry)
+      expect(boxObject.materials).toBe(materials)
+      expect(boxObject.object.matrix.elements[12]).toBeCloseTo(frame / 4)
+    }
+
+    expect(geometryDispose).not.toHaveBeenCalled()
+    expect(materialDispose).not.toHaveBeenCalled()
 
     scene.dispose()
   })
