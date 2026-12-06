@@ -29,6 +29,44 @@ try {
 `prepareGltfImport` is useful when the UI wants to validate a selection before
 the user confirms.
 
+## Document conversion
+
+`src/import/gltfScene.ts` turns a loaded scene into editable document data.
+It is still independent of React and the editor session; a failed conversion
+returns issues and leaves the open project untouched.
+
+```ts
+const loaded = await importGltfFiles(files)
+if (!loaded.ok) return
+
+const converted = convertGltfScene(loaded, { idPrefix: freshImportId() })
+if (!converted.ok) {
+  // Show converted.errors; the project and undo history are unchanged.
+  return
+}
+
+// Apply converted.scene.groups, parts, and appearances in one session edit.
+loaded.dispose()
+```
+
+- `idPrefix` must be fresh for each import. Every group, part, vertex, face,
+  and material descriptor id derives from it, so a reused glTF mesh still
+  becomes an independently editable part.
+- `scene.rootGroupId` names the single import root. Nested node transforms
+  keep their position, quaternion, and signed scale, so rest placement,
+  orientation, metre scale, and bounds match the loaded scene.
+- Each triangle becomes one document face. Indexed primitives keep their index
+  topology. Non-indexed triangle soup is welded only along an edge used by
+  exactly two triangles in that primitive; ambiguous or boundary edges stay
+  separate. UVs are carried per corner in upper-left image coordinates.
+- A mesh with several material primitives becomes one part. Its faces retain
+  the source primitive boundary, source material index, source image metadata,
+  and loaded material/texture references in `appearances` for the material
+  importer.
+- Degenerate triangles are discarded and reported. Unsupported geometry such
+  as skins, morph targets, lines, points, or sprites produces an error result.
+  Omitted animation clips and extra scenes are reported as warnings.
+
 ## Selection contract
 
 - Select exactly one `.glb` or `.gltf` model.

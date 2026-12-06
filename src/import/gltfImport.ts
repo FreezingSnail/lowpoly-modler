@@ -71,6 +71,7 @@ export type GltfImportErrorCode =
   | 'unsupported-extension'
   | 'unsupported-compression'
   | 'unsupported-feature'
+  | 'unsupported-geometry'
   | 'limit-exceeded'
   | 'load-failed'
 
@@ -92,6 +93,8 @@ export type GltfImportWarningCode =
   | 'cameras-ignored'
   | 'extension-ignored'
   | 'unused-companion'
+  | 'degenerate-triangles-discarded'
+  | 'ambiguous-adjacency'
 
 export interface GltfImportWarning {
   code: GltfImportWarningCode
@@ -171,6 +174,28 @@ export interface GltfSourceBufferMetadata {
   source: 'file' | 'data-uri' | 'glb-bin'
 }
 
+/**
+ * Source glTF indices attached to a loaded Three.js object by GLTFLoader.
+ * Material associations survive multi-scene loading and are the reliable way
+ * to recover the source material index during conversion.
+ */
+export interface GltfSceneAssociation {
+  nodes?: number
+  meshes?: number
+  primitives?: number
+  materials?: number
+  textures?: number
+}
+
+interface GltfParserAssociations {
+  associations?: ReadonlyMap<object, GltfSceneAssociation>
+  json?: {
+    nodes?: Array<{ mesh?: number; children?: number[] }>
+    meshes?: Array<{ primitives?: unknown[] }>
+  }
+  nodeCache?: Record<string, Promise<Object3D>>
+}
+
 export interface GltfSourceMetadata {
   fileName: string
   format: GltfImportFormat
@@ -211,7 +236,11 @@ export interface GltfLoaderLike {
   parseAsync(
     data: ArrayBuffer | string,
     path: string,
-  ): Promise<Pick<GLTF, 'scene' | 'scenes' | 'animations'>>
+  ): Promise<
+    Pick<GLTF, 'scene' | 'scenes' | 'animations'> & {
+      parser?: GltfParserAssociations
+    }
+  >
 }
 
 export type GltfLoaderFactory = (
@@ -252,6 +281,8 @@ export interface LoadedGltfImport {
   animations: readonly AnimationClip[]
   metadata: GltfSourceMetadata
   warnings: readonly GltfImportWarning[]
+  /** Source glTF indices for loaded objects and materials, when available. */
+  associations: ReadonlyMap<object, GltfSceneAssociation>
   /** Dispose the decoded scene and any local resource URLs. */
   dispose(): void
 }
@@ -2543,6 +2574,88 @@ function ensureLoaderEnvironment(): void {
 }
 
 /**
+ * GLTFLoader keeps node associations only for whichever scene finished last
+ * when several scenes load in parallel. Rebuild every node, mesh, and primitive
+ * association from the parser's node cache so conversion can rely on source
+ * material, mesh, and hierarchy boundaries even when extra scenes are dropped.
+ */
+async function restoreSceneAssociations(
+  parser: GltfParserAssociations | undefined,
+): Promise<Map<object, GltfSceneAssociation>> {
+  const associations = new Map<object, GltfSceneAssociation>()
+  for (const [object, association] of parser?.associations ?? []) {
+    associations.set(object, association)
+  }
+
+  const nodeCache = parser?.nodeCache
+  const nodesJson = parser?.json?.nodes
+  if (nodeCache === undefined || nodesJson === undefined) {
+    return associations
+  }
+
+  const objects = new Map<number, Object3D>()
+  for (const [key, promise] of Object.entries(nodeCache)) {
+    const index = Number(key)
+    if (!Number.isInteger(index) || index < 0) {
+      continue
+    }
+    try {
+      objects.set(index, await promise)
+    } catch {
+      // A failed node is reported by the loader itself; leave it out.
+    }
+  }
+
+  for (const [index, object] of objects) {
+    const nodeDef = nodesJson[index]
+    const existing = associations.get(object) ?? {}
+    const association: GltfSceneAssociation = {
+      ...existing,
+      nodes: index,
+    }
+    if (nodeDef?.mesh === undefined) {
+      associations.set(object, association)
+      continue
+    }
+
+    association.meshes = nodeDef.mesh
+    const primitiveCount =
+      parser?.json?.meshes?.[nodeDef.mesh]?.primitives?.length ?? 1
+    if (primitiveCount === 1) {
+      association.primitives = 0
+      associations.set(object, association)
+      continue
+    }
+
+    const childObjects = new Set<Object3D>()
+    for (const childIndex of nodeDef.children ?? []) {
+      const child = objects.get(childIndex)
+      if (child !== undefined) {
+        childObjects.add(child)
+      }
+    }
+    let primitiveIndex = 0
+    for (const child of object.children) {
+      if (
+        (child as Mesh).isMesh !== true ||
+        childObjects.has(child)
+      ) {
+        continue
+      }
+      associations.set(child, {
+        ...(associations.get(child) ?? {}),
+        meshes: nodeDef.mesh,
+        primitives: primitiveIndex,
+      })
+      primitiveIndex += 1
+    }
+    associations.set(object, association)
+  }
+
+  return associations
+}
+
+/**
  * Load a prepared local selection. Validation failures never reach GLTFLoader.
  * Every external URI is mapped to a Blob URL; unknown URLs resolve to an empty
  * local data URL, so a loader reference cannot trigger a network request.
@@ -2564,7 +2677,9 @@ export async function loadPreparedGltfImport(
     return BLOCKED_RESOURCE_URL
   })
 
-  let gltf: Pick<GLTF, 'scene' | 'scenes' | 'animations'>
+  let gltf: Pick<GLTF, 'scene' | 'scenes' | 'animations'> & {
+    parser?: GltfParserAssociations
+  }
   try {
     const loader =
       options.loaderFactory === undefined
@@ -2600,6 +2715,7 @@ export async function loadPreparedGltfImport(
   }
 
   let disposed = false
+  const associations = await restoreSceneAssociations(gltf.parser)
   return {
     ok: true,
     scene: gltf.scene,
@@ -2607,6 +2723,7 @@ export async function loadPreparedGltfImport(
     animations: gltf.animations ?? [],
     metadata: preparation.metadata,
     warnings: preparation.warnings,
+    associations,
     dispose: () => {
       if (disposed) {
         return
