@@ -94,6 +94,14 @@ import {
   openProjectFile,
   saveProjectFile,
 } from './ui/projectFile'
+import {
+  appendImportedModel,
+  canApplyImportedModel,
+  importedSelection,
+  importModelFiles,
+  mergeCompanionSelection,
+  type ImportModelPhase,
+} from './import/modelImport'
 import Viewport, {
   type EditorMode,
   type PaintTool,
@@ -194,6 +202,25 @@ function formatVec(value: Vec3): string {
   return `${round(value.x)},${round(value.y)},${round(value.z)}`
 }
 
+function importFailureMessage(
+  errors: readonly { message: string }[],
+  missing: readonly string[],
+): string {
+  if (missing.length > 0) {
+    return `Missing ${missing.length === 1 ? 'companion file' : 'companion files'}: ${missing.join(', ')}. Choose Import Model again and add the named files.`
+  }
+  return errors.length === 0
+    ? 'Import failed · current project preserved'
+    : `${errors.map((error) => error.message).join(' ')} The current project and history are unchanged.`
+}
+
+const importPhaseLabels: Record<ImportModelPhase, string> = {
+  validating: 'Checking files',
+  loading: 'Reading model',
+  converting: 'Building editable parts',
+  materials: 'Preparing materials',
+}
+
 /** Parse a `#rgb` or `#rrggbb` colour input value into document RGBA bytes. */
 function parseHexColor(value: string): Rgba {
   let hex = value.replace('#', '')
@@ -264,6 +291,10 @@ export default function App() {
   const [fileError, setFileError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [importPhase, setImportPhase] = useState<ImportModelPhase | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const [missingImportFiles, setMissingImportFiles] = useState<string[]>([])
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
@@ -275,7 +306,10 @@ export default function App() {
   })
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
-  const openRequestRef = useRef(0)
+  const importFileInputRef = useRef<HTMLInputElement>(null)
+  const fileRequestRef = useRef(0)
+  const retainedImportFilesRef = useRef<File[]>([])
+  const importFrameRef = useRef<string[] | null>(null)
   const addMenuRef = useRef<HTMLDivElement>(null)
   const renameSettledRef = useRef(false)
   const renameCancelledRef = useRef(false)
@@ -308,6 +342,24 @@ export default function App() {
       faceIds: selectedFaceIds,
     }
   }, [selectedPartIds, selectedGroupId, selectedFaceIds])
+
+  // Frame an import only after its documents reach the viewport scene.
+  useEffect(() => {
+    const pending = importFrameRef.current
+    if (pending === null) {
+      return
+    }
+    importFrameRef.current = null
+    const frame = (): void => {
+      if (pending.length > 0) {
+        viewportRef.current?.framePartIds(pending)
+      } else {
+        viewportRef.current?.frameSelection()
+      }
+    }
+    const handle = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(handle)
+  }, [document])
 
   useEffect(() => installLiveEditorApi(liveApi), [liveApi])
 
@@ -1337,13 +1389,19 @@ export default function App() {
       return
     }
 
-    const requestId = openRequestRef.current + 1
-    openRequestRef.current = requestId
+    const requestId = fileRequestRef.current + 1
+    fileRequestRef.current = requestId
+    // Opening replaces the project, so any in-flight import is now stale.
+    setImporting(false)
+    setImportPhase(null)
+    setImportError(null)
+    setMissingImportFiles([])
+    retainedImportFilesRef.current = []
     setFileError(null)
 
     try {
       const opened = await openProjectFile(file)
-      if (requestId !== openRequestRef.current) {
+      if (requestId !== fileRequestRef.current) {
         return
       }
 
@@ -1373,7 +1431,7 @@ export default function App() {
       setRenameValue('')
       setStatus(`Opened ${opened.filename} · fresh edit history`)
     } catch (error) {
-      if (requestId !== openRequestRef.current) {
+      if (requestId !== fileRequestRef.current) {
         return
       }
       setFileError(
@@ -1381,6 +1439,155 @@ export default function App() {
       )
       setStatus('Open failed · current project preserved')
     }
+  }
+
+  const handleImportModelClick = (): void => {
+    importFileInputRef.current?.click()
+  }
+
+  const handleImportFileChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> => {
+    const input = event.currentTarget
+    const selected = Array.from(input.files ?? [])
+    input.value = ''
+    if (selected.length === 0) {
+      return
+    }
+
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before importing')
+      return
+    }
+
+    const files =
+      missingImportFiles.length > 0
+        ? mergeCompanionSelection(retainedImportFilesRef.current, selected)
+        : selected
+    const requestId = fileRequestRef.current + 1
+    fileRequestRef.current = requestId
+    const startDocument = session.document
+    const startRevision = session.revision
+
+    setImportError(null)
+    setMissingImportFiles([])
+    setImporting(true)
+    setImportPhase('validating')
+    setStatus('Importing model · checking files')
+
+    let result: Awaited<ReturnType<typeof importModelFiles>>
+    try {
+      result = await importModelFiles(files, {
+        idPrefix: createNodeId('import'),
+        onProgress: (phase) => {
+          if (requestId !== fileRequestRef.current) {
+            return
+          }
+          setImportPhase(phase)
+          setStatus(`Importing model · ${importPhaseLabels[phase].toLowerCase()}`)
+        },
+      })
+    } catch (error) {
+      if (requestId !== fileRequestRef.current) {
+        return
+      }
+      setImporting(false)
+      setImportPhase(null)
+      retainedImportFilesRef.current = []
+      setImportError(
+        error instanceof Error ? error.message : 'Could not import the model',
+      )
+      setStatus('Import failed · current project preserved')
+      return
+    }
+
+    // A newer Open or Import owns the UI and the scene now.
+    if (requestId !== fileRequestRef.current) {
+      return
+    }
+
+    if (!result.ok) {
+      const missing = result.missingResources
+      retainedImportFilesRef.current = missing.length > 0 ? files : []
+      setImporting(false)
+      setImportPhase(null)
+      setMissingImportFiles(missing)
+      setImportError(importFailureMessage(result.errors, missing))
+      setStatus(
+        missing.length > 0
+          ? 'Import paused · add the named companion files'
+          : 'Import failed · current project preserved',
+      )
+      return
+    }
+
+    if (
+      !canApplyImportedModel({
+        requestId,
+        latestRequestId: fileRequestRef.current,
+        startRevision,
+        currentRevision: session.revision,
+        startDocument,
+        currentDocument: session.document,
+        isEditing: session.isEditing,
+      })
+    ) {
+      setImporting(false)
+      setImportPhase(null)
+      retainedImportFilesRef.current = []
+      setStatus('Import superseded · current project preserved')
+      return
+    }
+
+    let applied = false
+    try {
+      applied = session.apply((current) =>
+        appendImportedModel(current, result.model),
+      )
+    } catch (error) {
+      setImporting(false)
+      setImportPhase(null)
+      setImportError(
+        error instanceof Error ? error.message : 'Could not import the model',
+      )
+      setStatus('Import failed · current project preserved')
+      return
+    }
+    setImporting(false)
+    setImportPhase(null)
+    setImportError(null)
+    setMissingImportFiles([])
+    retainedImportFilesRef.current = []
+
+    if (!applied) {
+      setStatus('Import produced no changes · project preserved')
+      return
+    }
+
+    const rootGroup = result.model.groups.find(
+      (group) => group.id === result.model.rootGroupId,
+    )
+    const selection = importedSelection(result.model)
+    const faceCount = result.model.sceneStats.faceCount
+    const warningCount = result.model.warnings.length
+
+    setSelectedGroupId(selection.groupId)
+    setSelectedPartIds(selection.partId === null ? [] : [selection.partId])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    setEditorMode('object')
+    setAddOpen(false)
+    setRenamingId(null)
+    setRenameValue('')
+    importFrameRef.current = result.model.parts.map((part) => part.id)
+    setStatus(
+      `Imported ${rootGroup?.name ?? 'model'} · ${result.model.parts.length} part${
+        result.model.parts.length === 1 ? '' : 's'
+      } · ${faceCount} face${faceCount === 1 ? '' : 's'}${
+        warningCount > 0 ? ` · ${warningCount} warning${warningCount === 1 ? '' : 's'}` : ''
+      } · Cmd/Ctrl+Z to undo`,
+    )
   }
 
   const startRename = (part: PartRecord): void => {
@@ -1814,6 +2021,8 @@ export default function App() {
       data-paint-color={paintColor}
       data-paint-brush-size={paintBrushSize}
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
+      data-importing={importing ? 'true' : 'false'}
+      data-import-phase={importPhase ?? ''}
     >
       <header className="toolbar" aria-label="Toolbar">
         <div className="titlebar">
@@ -1839,6 +2048,15 @@ export default function App() {
           </button>
           <button
             type="button"
+            data-import-model=""
+            aria-busy={importing}
+            title="Import an editable .glb, or a .gltf with its .bin and image files"
+            onClick={handleImportModelClick}
+          >
+            Import Model
+          </button>
+          <button
+            type="button"
             data-project-save=""
             onClick={handleSaveProject}
           >
@@ -1860,6 +2078,29 @@ export default function App() {
             data-project-file-input=""
             onChange={handleProjectFileChange}
           />
+          <input
+            ref={importFileInputRef}
+            type="file"
+            accept=".glb,.gltf,.bin,.png,.jpg,.jpeg"
+            multiple
+            hidden
+            aria-label="Import model files"
+            data-import-file-input=""
+            onChange={handleImportFileChange}
+          />
+          {importing && (
+            <span
+              className="import-progress"
+              role="status"
+              aria-live="polite"
+              data-import-progress=""
+              data-import-phase={importPhase ?? ''}
+            >
+              {importPhase === null
+                ? 'Importing…'
+                : `${importPhaseLabels[importPhase]}…`}
+            </span>
+          )}
         </div>
 
         <div className="toolbar-group" aria-label="Transform tools">
@@ -2318,6 +2559,16 @@ export default function App() {
                 data-export-error=""
               >
                 {exportError}
+              </p>
+            )}
+            {importError !== null && (
+              <p
+                className="panel-status panel-status--error"
+                role="alert"
+                data-import-error=""
+                data-import-missing={missingImportFiles.join(',')}
+              >
+                {importError}
               </p>
             )}
           </div>

@@ -176,6 +176,17 @@
   gap: 4px;
 }
 
+.import-progress {
+  padding-left: 8px;
+  margin-left: 2px;
+  border-left: 2px solid var(--putty-3);
+  box-shadow: inset 1px 0 0 var(--putty-0);
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .toolbar-group--right {
   margin-left: auto;
 }

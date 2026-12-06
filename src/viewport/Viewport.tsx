@@ -87,6 +87,8 @@ export interface ViewportHandle {
   setPerspectiveView: () => void
   /** Fit the selected part, or the whole scene when nothing is selected. */
   frameSelection: () => void
+  /** Fit specific document parts, such as a freshly imported group. */
+  framePartIds: (partIds: readonly string[]) => void
 }
 
 export interface ViewportProps {
@@ -1968,6 +1970,28 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           runtime.documentScene.root.children.length > 0
         ) {
           box = new THREE.Box3().setFromObject(runtime.documentScene.root)
+        }
+
+        runtime.cameraRig.frame(box)
+        runtime.requestRender()
+      },
+      framePartIds(partIds: readonly string[]): void {
+        const runtime = runtimeRef.current
+        if (runtime === null || partIds.length === 0) {
+          return
+        }
+
+        const box = combinePartBounds(partIds, (partId) => {
+          const partObject = runtime.documentScene.getPartObject(partId)
+          if (partObject === undefined) {
+            return null
+          }
+          partObject.object.updateMatrixWorld(true)
+          return new THREE.Box3().setFromObject(partObject.object)
+        })
+
+        if (box === null) {
+          return
         }
 
         runtime.cameraRig.frame(box)
