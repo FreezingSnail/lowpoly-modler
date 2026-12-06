@@ -1,14 +1,16 @@
 /**
  * Stable paint-region allocation on the project-wide shared texture atlas.
  *
- * A paint page is a 256 x 265 RGBA image divided into 32 x 32 pixel slots in
- * eight columns and eight rows. The bottom nine pixel rows are spare; the
- * 8 x 8 grid holds 64 slots per page. New faces receive globally increasing
- * slot numbers, so the 65th face starts the next overflow page at slot 64.
+ * A paint page is divided into 32 x 32 pixel slots. The project-level texture
+ * size decides the grid for new pages: the default 256 x 265 page holds eight
+ * columns and eight rows (64 slots, with nine spare pixel rows), while the
+ * compact 128 x 128 page holds four columns and four rows (16 slots). Every
+ * read uses the actual page dimensions recorded on its texture, so legacy
+ * pages and imported images keep their original grids.
  *
  * The normal project has exactly one shared atlas, the `project-atlas`
  * texture. Every part allocates its faces there, which is what lets the 2D
- * canvas show one image and a GLB embeds one colour texture. When that page is
+ * canvas show one image and a GLB embed one colour texture. When that page is
  * full, allocation appends `project-atlas-page-2`, `project-atlas-page-3`, and
  * so on instead of overwriting a region or failing.
  *
@@ -29,28 +31,34 @@ import type {
   PartRecord,
   ProjectDocument,
   SolidFace,
+  TexturePageSize,
   TextureRecord,
   Uv,
   Vec3,
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
+import {
+  PAINT_SLOT_SIZE,
+  paintPageCapacity,
+  paintPageGrid,
+  projectTextureSize,
+} from './textureSize'
 
-/** Width of one per-part paint page in pixels. */
+export { PAINT_SLOT_SIZE } from './textureSize'
+
+/** Width of the original per-part paint page in pixels. */
 export const PAINT_PAGE_WIDTH = 256
 
-/** Height of one per-part paint page in pixels. */
+/** Height of the original per-part paint page in pixels. */
 export const PAINT_PAGE_HEIGHT = 265
 
-/** Side length of one square paint slot in pixels. */
-export const PAINT_SLOT_SIZE = 32
-
-/** Slots across one page. */
+/** Slots across the original page. */
 export const PAINT_SLOT_COLUMNS = 8
 
-/** Slots down one page. */
+/** Slots down the original page. */
 export const PAINT_SLOT_ROWS = 8
 
-/** Total face slots on one page. */
+/** Total face slots on the original page. */
 export const PAINT_SLOTS_PER_PAGE = PAINT_SLOT_COLUMNS * PAINT_SLOT_ROWS
 
 /** Stable id of the first shared project atlas page. */
@@ -103,17 +111,29 @@ export interface AllocateUvResult {
 
 /**
  * Resolve a document slot number to its page, slot and pixel rectangle.
- * Throws for negative or non-integer values.
+ * Throws for negative or non-integer values. Pass the actual page dimensions
+ * for a shared atlas page; the defaults describe the original 256 x 265 page.
  */
-export function paintSlotLocation(slot: number): PaintSlotLocation {
+export function paintSlotLocation(
+  slot: number,
+  pageWidth: number = PAINT_PAGE_WIDTH,
+  pageHeight: number = PAINT_PAGE_HEIGHT,
+): PaintSlotLocation {
   if (!Number.isSafeInteger(slot) || slot < 0) {
     throw new Error('paint slot must be a non-negative integer')
   }
 
-  const pageIndex = Math.floor(slot / PAINT_SLOTS_PER_PAGE)
-  const localSlot = slot % PAINT_SLOTS_PER_PAGE
-  const column = localSlot % PAINT_SLOT_COLUMNS
-  const row = Math.floor(localSlot / PAINT_SLOT_COLUMNS)
+  const grid = paintPageGrid(pageWidth, pageHeight)
+  if (grid.capacity <= 0) {
+    throw new Error(
+      `Cannot locate slot ${slot} on a ${pageWidth} x ${pageHeight} paint page`,
+    )
+  }
+
+  const pageIndex = Math.floor(slot / grid.capacity)
+  const localSlot = slot % grid.capacity
+  const column = localSlot % grid.columns
+  const row = Math.floor(localSlot / grid.columns)
 
   return {
     pageIndex,
@@ -148,18 +168,16 @@ export function projectAtlasTextureId(pageIndex: number): string {
 
 /**
  * Resolve a record to its shared atlas page index, or `null` when it is not a
- * paint-page-sized atlas record. Unknown ids and legacy per-part pages return
- * `null`, which keeps old multi-image projects untouched.
+ * grid-backed atlas record. Unknown ids and legacy per-part pages return
+ * `null`, which keeps old multi-image projects untouched. Dimensions are read
+ * per record, so 256 x 265 and 128 x 128 atlas pages can coexist.
  */
 export function projectAtlasPageIndex(texture: {
   id: string
   width: number
   height: number
 }): number | null {
-  if (
-    texture.width !== PAINT_PAGE_WIDTH ||
-    texture.height !== PAINT_PAGE_HEIGHT
-  ) {
+  if (paintPageCapacity(texture.width, texture.height) <= 0) {
     return null
   }
 
@@ -224,24 +242,29 @@ function requirePart(
   return part
 }
 
-function createEmptyPage(id: string, ownerPartId: string): TextureRecord {
+function createEmptyPage(
+  id: string,
+  ownerPartId: string,
+  size: TexturePageSize,
+): TextureRecord {
   return {
     id,
     ownerPartId,
-    width: PAINT_PAGE_WIDTH,
-    height: PAINT_PAGE_HEIGHT,
-    pixels: new Uint8Array(PAINT_PAGE_WIDTH * PAINT_PAGE_HEIGHT * 4),
+    width: size.width,
+    height: size.height,
+    pixels: new Uint8Array(size.width * size.height * 4),
   }
 }
 
 function fillSlot(
   pixels: Uint8Array,
+  pageWidth: number,
   slot: PaintSlotLocation,
   baseColor: SolidFace['baseColor'],
 ): void {
   for (let offsetY = 0; offsetY < PAINT_SLOT_SIZE; offsetY += 1) {
     for (let offsetX = 0; offsetX < PAINT_SLOT_SIZE; offsetX += 1) {
-      const pixel = (slot.y + offsetY) * PAINT_PAGE_WIDTH + slot.x + offsetX
+      const pixel = (slot.y + offsetY) * pageWidth + slot.x + offsetX
       const byte = pixel * 4
       pixels[byte] = baseColor[0]
       pixels[byte + 1] = baseColor[1]
@@ -404,13 +427,15 @@ function projectFace(
 function slotUvs(
   localUvs: readonly { x: number; y: number }[],
   location: PaintSlotLocation,
+  pageWidth: number,
+  pageHeight: number,
 ): Uv[] {
   return localUvs.map((local) => {
     const pixelX = location.x + 0.5 + local.x * SLOT_CENTRE_SPAN
     const pixelY = location.y + 0.5 + local.y * SLOT_CENTRE_SPAN
     return {
-      u: pixelX / PAINT_PAGE_WIDTH,
-      v: pixelY / PAINT_PAGE_HEIGHT,
+      u: pixelX / pageWidth,
+      v: pixelY / pageHeight,
     }
   })
 }
@@ -438,6 +463,7 @@ function requireUnmappedFace(
 function collectOccupiedSlots(
   document: ProjectDocument,
   textureId: string,
+  capacity: number,
 ): Set<number> {
   const occupied = new Set<number>()
 
@@ -446,7 +472,7 @@ function collectOccupiedSlots(
       if (face.textureId !== textureId) {
         continue
       }
-      occupied.add(face.slot % PAINT_SLOTS_PER_PAGE)
+      occupied.add(face.slot % capacity)
     }
   }
 
@@ -461,8 +487,11 @@ interface PageState {
   pixels: Uint8Array | null
 }
 
-function findFreeSlot(occupied: ReadonlySet<number>): number {
-  for (let slot = 0; slot < PAINT_SLOTS_PER_PAGE; slot += 1) {
+function findFreeSlot(
+  occupied: ReadonlySet<number>,
+  capacity: number,
+): number {
+  for (let slot = 0; slot < capacity; slot += 1) {
     if (!occupied.has(slot)) {
       return slot
     }
@@ -500,12 +529,23 @@ export function allocateUv(
     projectFace(part, requireUnmappedFace(part, faceId)),
   )
 
-  const pageStates: PageState[] = projectAtlasPages(document).map((record) => ({
-    record,
-    pageIndex: projectAtlasPageIndex(record)!,
-    occupied: collectOccupiedSlots(document, record.id),
-    pixels: null,
-  }))
+  const pageSize = projectTextureSize(document)
+  const newPageCapacity = paintPageCapacity(pageSize.width, pageSize.height)
+  if (newPageCapacity <= 0) {
+    throw new Error(
+      `Cannot allocate paint regions on a ${pageSize.width} x ${pageSize.height} project texture`,
+    )
+  }
+
+  const pageStates: PageState[] = projectAtlasPages(document).map((record) => {
+    const capacity = paintPageCapacity(record.width, record.height)
+    return {
+      record,
+      pageIndex: projectAtlasPageIndex(record)!,
+      occupied: collectOccupiedSlots(document, record.id, capacity),
+      pixels: null,
+    }
+  })
   const newPages: PageState[] = []
   const takenTextureIds = new Set(document.textures.map((texture) => texture.id))
 
@@ -522,7 +562,7 @@ export function allocateUv(
       id = projectAtlasTextureId(pageIndex)
     }
 
-    const record = createEmptyPage(id, part.id)
+    const record = createEmptyPage(id, part.id, pageSize)
     takenTextureIds.add(id)
     nextAtlasPageIndex = pageIndex + 1
 
@@ -545,7 +585,11 @@ export function allocateUv(
     let localSlot = -1
 
     for (const candidate of pageStates) {
-      const free = findFreeSlot(candidate.occupied)
+      const capacity = paintPageCapacity(
+        candidate.record.width,
+        candidate.record.height,
+      )
+      const free = findFreeSlot(candidate.occupied, capacity)
       if (free !== -1) {
         state = candidate
         localSlot = free
@@ -560,25 +604,38 @@ export function allocateUv(
 
     state.occupied.add(localSlot)
 
+    const capacity = paintPageCapacity(
+      state.record.width,
+      state.record.height,
+    )
     const location = {
-      ...paintSlotLocation(state.pageIndex * PAINT_SLOTS_PER_PAGE + localSlot),
+      ...paintSlotLocation(
+        state.pageIndex * capacity + localSlot,
+        state.record.width,
+        state.record.height,
+      ),
       pageIndex: state.pageIndex,
       localSlot,
     }
 
-    const uvs = slotUvs(projection.localUvs, location)
+    const uvs = slotUvs(
+      projection.localUvs,
+      location,
+      state.record.width,
+      state.record.height,
+    )
 
     if (state.pixels === null) {
       state.pixels = state.record.pixels.slice()
     }
-    fillSlot(state.pixels, location, projection.face.baseColor)
+    fillSlot(state.pixels, state.record.width, location, projection.face.baseColor)
 
     const mapped: MappedFace = {
       id: projection.face.id,
       vertexIds: [...projection.face.vertexIds],
       baseColor: projection.face.baseColor,
       textureId: state.record.id,
-      slot: state.pageIndex * PAINT_SLOTS_PER_PAGE + localSlot,
+      slot: state.pageIndex * capacity + localSlot,
       uvs,
     }
     replacements.set(mapped.id, mapped)

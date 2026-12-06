@@ -157,6 +157,18 @@ export function isImportedTexture(texture: {
   return texture.kind === 'imported'
 }
 
+/** Dimensions of one project-wide shared paint page. */
+export interface TexturePageSize {
+  width: number
+  height: number
+}
+
+/** Default shared paint page size, matching the original design spec. */
+export const DEFAULT_TEXTURE_PAGE_SIZE: TexturePageSize = {
+  width: 256,
+  height: 265,
+}
+
 export interface ProjectDocument {
   id: string
   name: string
@@ -164,6 +176,11 @@ export interface ProjectDocument {
   groups: GroupRecord[]
   parts: PartRecord[]
   textures: TextureRecord[]
+  /**
+   * Project-level size for new shared atlas pages. Omitted in older projects
+   * and when the default 256 x 265 size is selected.
+   */
+  textureSize?: TexturePageSize
   /** Committed animation clips; always present, possibly empty. */
   clips: AnimationClip[]
 }
@@ -175,6 +192,7 @@ export interface CreateProjectOptions {
   groups?: GroupRecord[]
   parts?: PartRecord[]
   textures?: TextureRecord[]
+  textureSize?: TexturePageSize
   clips?: AnimationClip[]
 }
 
@@ -202,6 +220,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     groups: options.groups ? [...options.groups] : [],
     parts: options.parts ? [...options.parts] : [],
     textures: options.textures ? [...options.textures] : [],
+    textureSize: {
+      ...(options.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
+    },
     clips: options.clips ? [...options.clips] : [],
   }
 }
@@ -675,6 +696,27 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
 
   if (!isPositiveInteger(value.version)) {
     pushIssue(issues, 'version', 'expected a positive integer version')
+  }
+
+  if (value.textureSize !== undefined) {
+    if (!isRecord(value.textureSize)) {
+      pushIssue(issues, 'textureSize', 'expected a { width, height } object')
+    } else {
+      if (!isPositiveInteger(value.textureSize.width)) {
+        pushIssue(
+          issues,
+          'textureSize.width',
+          'expected a positive integer width',
+        )
+      }
+      if (!isPositiveInteger(value.textureSize.height)) {
+        pushIssue(
+          issues,
+          'textureSize.height',
+          'expected a positive integer height',
+        )
+      }
+    }
   }
 
   const groups = readArray(value.groups, 'groups', issues)

@@ -565,6 +565,30 @@ describe('animation clips', () => {
     ).toEqual([])
   })
 
+  it('round-trips a compact project texture size', () => {
+    const document = createRoundTripDocument()
+    document.textureSize = { width: 128, height: 128 }
+
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.textureSize).toEqual({ width: 128, height: 128 })
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.textureSize).toEqual({ width: 128, height: 128 })
+    expect(parsed).toEqual(document)
+  })
+
+  it('defaults a project without a persisted texture size to 256 x 265', () => {
+    const manifest = validManifest()
+    delete manifest.textureSize
+
+    const parsed = parseProjectManifest(manifest, () => signPixels())
+    expect(parsed.textureSize).toEqual({ width: 256, height: 265 })
+  })
+
   it('requires explicit clips for version 2', () => {
     const manifest = animatedManifest() as unknown as Record<string, unknown>
     delete manifest.clips

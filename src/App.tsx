@@ -70,6 +70,11 @@ import {
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
 import { allocateUv } from './paint/allocateUv'
+import { resizeProjectTexture } from './paint/resizeTexture'
+import {
+  TEXTURE_SIZE_PRESETS,
+  projectTextureSize,
+} from './paint/textureSize'
 import { makeFacesPaintable } from './paint/makePaintable'
 import {
   sampleDocumentColor,
@@ -510,6 +515,7 @@ export default function App() {
     primaryPartId === null
       ? null
       : editableBlockReason(primaryPartId, partViewState)
+  const currentTextureSize = projectTextureSize(document)
   const selectedNodeId = selectedGroupId ?? primaryPartId
   const selectedNode =
     selectedNodeId === null
@@ -1504,6 +1510,33 @@ export default function App() {
     }
   }
 
+  const handleTextureSizeChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    const [width, height] = event.target.value.split('x').map(Number)
+    if (!Number.isFinite(width) || !Number.isFinite(height)) {
+      return
+    }
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before resizing the texture.')
+      return
+    }
+
+    try {
+      const resized = resizeProjectTexture(document, width, height)
+      const applied = session.apply(() => resized)
+      setStatus(
+        applied
+          ? `Project texture ${width} × ${height}`
+          : `Project texture already ${width} × ${height}`,
+      )
+    } catch (error) {
+      setStatus(
+        error instanceof Error
+          ? error.message
+          : 'Could not resize the project texture',
+      )
+    }
+  }
+
   const handleShapeStart = (kind: ShapeKind, partId: string): void => {
     const part = session.document.parts.find(
       (candidate) => candidate.id === partId,
@@ -2477,6 +2510,7 @@ export default function App() {
       data-paint-tool={paintTool}
       data-paint-color={paintColor}
       data-paint-brush-size={paintBrushSize}
+      data-texture-size={`${currentTextureSize.width}x${currentTextureSize.height}`}
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
       data-importing={importing ? 'true' : 'false'}
       data-import-phase={importPhase ?? ''}
@@ -2699,6 +2733,25 @@ export default function App() {
                     )
                   }}
                 />
+              </label>
+              <label className="paint-brush-size">
+                <span>Texture size</span>
+                <select
+                  aria-label="Project texture size"
+                  data-texture-size-select=""
+                  value={`${currentTextureSize.width}x${currentTextureSize.height}`}
+                  disabled={session.isEditing || exporting}
+                  onChange={handleTextureSizeChange}
+                >
+                  {TEXTURE_SIZE_PRESETS.map((preset) => (
+                    <option
+                      key={preset.id}
+                      value={`${preset.width}x${preset.height}`}
+                    >
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
               </label>
             </div>
           )}

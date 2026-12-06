@@ -122,7 +122,7 @@ export function facePaintWindow(
 ): PixelRect | null {
   const image = imagePixelRect(texture.width, texture.height)
   const window = isProjectAtlasTexture(texture)
-    ? slotPixelRect(face.slot)
+    ? slotPixelRect(face.slot, texture.width, texture.height)
     : image
   return intersectPixelRects(window, image)
 }

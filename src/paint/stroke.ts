@@ -188,7 +188,10 @@ export class PaintStroke {
     if (!containsPixel(imagePixelRect(texture.width, texture.height), point)) {
       return null
     }
-    if (!imported && !containsPixel(slotPixelRect(face.slot), point)) {
+    if (
+      !imported &&
+      !containsPixel(slotPixelRect(face.slot, texture.width, texture.height), point)
+    ) {
       return null
     }
 
@@ -220,7 +223,10 @@ export class PaintStroke {
     }
 
     if (!imported) {
-      bounds = intersectPixelRects(bounds, slotPixelRect(face.slot))
+      bounds = intersectPixelRects(
+        bounds,
+        slotPixelRect(face.slot, texture.width, texture.height),
+      )
       if (bounds === null) {
         return false
       }

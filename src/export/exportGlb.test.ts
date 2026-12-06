@@ -933,4 +933,42 @@ describe('exportProjectGlb', () => {
     expect(png.height).toBe(265)
     expect([...png.data]).toEqual([...atlas.pixels])
   })
+
+  it('embeds a compact atlas at its actual 128 x 128 dimensions', async () => {
+    const box = createPrimitivePart({
+      id: 'compact-box',
+      name: 'Compact box',
+      kind: 'box',
+    })
+    const start = createProject({
+      id: 'project-compact-export',
+      name: 'Compact export',
+      parts: [box],
+      textureSize: { width: 128, height: 128 },
+    })
+    const allocated = allocateUv(
+      start,
+      box.id,
+      box.mesh.faces.map((face) => face.id),
+    )
+    const atlas = allocated.document.textures[0]
+    expect(atlas.width).toBe(128)
+    expect(atlas.height).toBe(128)
+
+    const buffer = await exportProjectGlb(allocated.document)
+    const { json, bin } = parseGlb(buffer)
+
+    expect(json.images).toHaveLength(1)
+    const image = json.images[0]
+    const view = json.bufferViews[image.bufferView]
+    const bytes = new Uint8Array(
+      bin.buffer,
+      bin.byteOffset + (view.byteOffset ?? 0),
+      view.byteLength,
+    )
+    const png = decodePng(bytes)
+    expect(png.width).toBe(128)
+    expect(png.height).toBe(128)
+    expect([...png.data]).toEqual([...atlas.pixels])
+  })
 })

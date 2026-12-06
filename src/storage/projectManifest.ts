@@ -8,6 +8,7 @@
  */
 
 import {
+  DEFAULT_TEXTURE_PAGE_SIZE,
   ProjectDocumentValidationError,
   validateProjectDocument,
   type Face,
@@ -19,6 +20,7 @@ import {
   type ProjectDocument,
   type Rgba,
   type TextureKind,
+  type TexturePageSize,
   type TextureRecord,
   type ValidationIssue,
 } from '../editor/document'
@@ -27,6 +29,7 @@ import {
   validateAnimationClips,
 } from '../editor/animationClipValidation'
 import type { AnimationClip } from '../editor/animationTypes'
+import { isDefaultTextureSize } from '../paint/textureSize'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
 
@@ -64,6 +67,8 @@ export interface ProjectManifest {
     name: string
     version: number
   }
+  /** Project-level shared atlas size; omitted when it is the default. */
+  textureSize?: TexturePageSize
   groups: GroupRecord[]
   parts: PartRecord[]
   textures: ManifestTextureRecord[]
@@ -550,6 +555,27 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     }
   }
 
+  if (value.textureSize !== undefined) {
+    if (!isRecord(value.textureSize)) {
+      pushIssue(issues, 'textureSize', 'expected a { width, height } object')
+    } else {
+      if (!isPositiveInteger(value.textureSize.width)) {
+        pushIssue(
+          issues,
+          'textureSize.width',
+          'expected a positive integer width',
+        )
+      }
+      if (!isPositiveInteger(value.textureSize.height)) {
+        pushIssue(
+          issues,
+          'textureSize.height',
+          'expected a positive integer height',
+        )
+      }
+    }
+  }
+
   const groups = readArray(value.groups, 'groups', issues)
   const parts = readArray(value.parts, 'parts', issues)
   const textures = readArray(value.textures, 'textures', issues)
@@ -682,7 +708,9 @@ export function serializeProjectManifest(
 
   const formatVersion: ProjectFormatVersion =
     document.clips.length > 0 ||
-    document.textures.some((texture) => texture.kind !== undefined)
+    document.textures.some((texture) => texture.kind !== undefined) ||
+    (document.textureSize !== undefined &&
+      !isDefaultTextureSize(document.textureSize))
       ? 2
       : 1
 
@@ -694,6 +722,15 @@ export function serializeProjectManifest(
       name: document.name,
       version: document.version,
     },
+    ...(document.textureSize !== undefined &&
+    !isDefaultTextureSize(document.textureSize)
+      ? {
+          textureSize: {
+            width: document.textureSize.width,
+            height: document.textureSize.height,
+          },
+        }
+      : {}),
     groups: document.groups.map(cloneNode),
     parts: document.parts.map(clonePart),
     textures: document.textures.map((texture) => {
@@ -812,6 +849,9 @@ export function parseProjectManifest(
     groups: manifest.groups.map(cloneNode),
     parts: manifest.parts.map(clonePart),
     textures,
+    textureSize: {
+      ...(manifest.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
+    },
     clips:
       manifest.formatVersion === 2
         ? cloneAnimationClips(manifest.clips ?? [])

@@ -21,7 +21,6 @@
  */
 
 import {
-  PAINT_SLOTS_PER_PAGE,
   PAINT_SLOT_SIZE,
   allocateUv,
   paintSlotLocation,
@@ -30,6 +29,7 @@ import {
   type AllocateUvResult,
   type PaintRegionAllocation,
 } from '../paint/allocateUv'
+import { paintPageCapacity } from '../paint/textureSize'
 import type {
   Face,
   MappedFace,
@@ -107,7 +107,11 @@ function resolveSupportedMapping(
     )
   }
 
-  const location = paintSlotLocation(face.slot)
+  const location = paintSlotLocation(
+    face.slot,
+    texture.width,
+    texture.height,
+  )
   if (location.pageIndex !== pageIndex) {
     throw new Error(
       `Cannot inset painted face "${face.id}": slot ${face.slot} does not belong to atlas page "${texture.id}"`,
@@ -189,15 +193,16 @@ function freeAtlasSlots(document: ProjectDocument): number {
   let free = 0
 
   for (const texture of projectAtlasPages(document)) {
+    const capacity = paintPageCapacity(texture.width, texture.height)
     const occupied = new Set<number>()
     for (const part of document.parts) {
       for (const face of part.mesh.faces) {
         if (face.textureId === texture.id) {
-          occupied.add(face.slot % PAINT_SLOTS_PER_PAGE)
+          occupied.add(face.slot % capacity)
         }
       }
     }
-    free += PAINT_SLOTS_PER_PAGE - occupied.size
+    free += capacity - occupied.size
   }
 
   return free

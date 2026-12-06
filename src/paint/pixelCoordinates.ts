@@ -7,7 +7,12 @@
  * slot or image.
  */
 
-import { PAINT_SLOT_SIZE, paintSlotLocation } from './allocateUv'
+import {
+  PAINT_PAGE_HEIGHT,
+  PAINT_PAGE_WIDTH,
+  PAINT_SLOT_SIZE,
+  paintSlotLocation,
+} from './allocateUv'
 
 /** One texel in upper-left image coordinates. */
 export interface PixelPoint {
@@ -32,9 +37,13 @@ export function toPixelPoint(x: number, y: number): PixelPoint {
   return { x: Math.floor(x), y: Math.floor(y) }
 }
 
-/** Pixel rectangle for one document slot on its texture page. */
-export function slotPixelRect(slot: number): PixelRect {
-  const location = paintSlotLocation(slot)
+/** Pixel rectangle for one document slot on a paint page. */
+export function slotPixelRect(
+  slot: number,
+  pageWidth: number = PAINT_PAGE_WIDTH,
+  pageHeight: number = PAINT_PAGE_HEIGHT,
+): PixelRect {
+  const location = paintSlotLocation(slot, pageWidth, pageHeight)
   return {
     x: location.x,
     y: location.y,

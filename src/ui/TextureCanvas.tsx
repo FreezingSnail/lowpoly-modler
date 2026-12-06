@@ -333,9 +333,9 @@ export default function TextureCanvas({
   // Imported images have no fixed slot; their only on-image guide is the UV
   // loop at source resolution.
   const slotRect =
-    selectedFace === null || importedTexture
+    selectedFace === null || importedTexture || activeTexture === null
       ? null
-      : faceSlotOutline(selectedFace)
+      : faceSlotOutline(selectedFace, activeTexture)
   const polygonPoints =
     selectedFace === null || activeTexture === null
       ? []

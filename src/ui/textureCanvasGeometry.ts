@@ -222,7 +222,10 @@ function faceContainsImagePoint(
       faceUvPolygonPixels(face, texture.width, texture.height),
     )
   }
-  return containsPixel(slotPixelRect(face.slot), toPixelPoint(x, y))
+  return containsPixel(
+    slotPixelRect(face.slot, texture.width, texture.height),
+    toPixelPoint(x, y),
+  )
 }
 
 /**
@@ -425,9 +428,12 @@ export function faceGuideEmphasis(
   return 'mapped'
 }
 
-/** Pixel rectangle of the face's allocated slot. */
-export function faceSlotOutline(face: MappedFace): PixelRect {
-  return slotPixelRect(face.slot)
+/** Pixel rectangle of the face's allocated slot on its actual page. */
+export function faceSlotOutline(
+  face: MappedFace,
+  texture: Pick<TextureRecord, 'width' | 'height'>,
+): PixelRect {
+  return slotPixelRect(face.slot, texture.width, texture.height)
 }
 
 /** UV loop in image pixels, suitable for an SVG polygon overlay. */

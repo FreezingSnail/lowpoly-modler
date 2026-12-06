@@ -7,7 +7,12 @@ import {
   type SolidFace,
 } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
-import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
+import {
+  PAINT_PAGE_HEIGHT,
+  PAINT_PAGE_WIDTH,
+  allocateUv,
+  PROJECT_ATLAS_TEXTURE_ID,
+} from '../paint/allocateUv'
 import { slotPixelRect } from '../paint/pixelCoordinates'
 import {
   clampTextureZoom,
@@ -171,19 +176,19 @@ describe('texture page lookup', () => {
   })
 
   it('returns every referenced page and resolves slots on later pages', () => {
-    const pixels = new Uint8Array(4 * 4 * 4)
+    const pixels = new Uint8Array(PAINT_PAGE_WIDTH * PAINT_PAGE_HEIGHT * 4)
     const pageA = {
       id: 'page-a',
       ownerPartId: 'part-multi',
-      width: 4,
-      height: 4,
+      width: PAINT_PAGE_WIDTH,
+      height: PAINT_PAGE_HEIGHT,
       pixels,
     }
     const pageB = {
       id: 'page-b',
       ownerPartId: 'part-multi',
-      width: 4,
-      height: 4,
+      width: PAINT_PAGE_WIDTH,
+      height: PAINT_PAGE_HEIGHT,
       pixels,
     }
     const solid: SolidFace = {
@@ -286,7 +291,9 @@ describe('face slot resolution', () => {
       throw new Error('expected a mapped face')
     }
 
-    expect(faceSlotOutline(face)).toEqual(slotPixelRect(allocation.slot))
+    expect(faceSlotOutline(face, texture)).toEqual(
+      slotPixelRect(allocation.slot, texture.width, texture.height),
+    )
     const polygon = faceUvPolygonPixels(
       face,
       texture.width,
