@@ -1,0 +1,633 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { decode as decodePng, encode as encodePng } from 'fast-png'
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import {
+  createGroup,
+  createPart,
+  createProject,
+  createIdentityTransform,
+} from '../editor/document'
+import { createBoxMesh } from '../editor/primitives'
+import { createNodeWorldMatrix } from '../viewport/meshGeometry'
+import {
+  ANIMATION_FIXTURE_CLIP_NAMES,
+  ANIMATION_FIXTURE_NODE_IDS,
+  ANIMATION_FIXTURE_SAMPLE_TIMES,
+  ANIMATION_FIXTURE_TOLERANCES,
+  createAnimationFixture,
+  createFixtureTexturePixels,
+  sampleFixtureMotion,
+} from './animationFixture'
+import {
+  createAnimatedExportScene,
+  exportProjectGlb,
+  exportProjectGlbAnimated,
+} from './exportGlb'
+
+class TestImageData {
+  readonly data: Uint8ClampedArray
+  readonly width: number
+  readonly height: number
+
+  constructor(data: Uint8ClampedArray | Uint8Array | number[], width: number, height: number) {
+    this.data = data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data)
+    this.width = width
+    this.height = height
+  }
+}
+
+class TestCanvasContext {
+  private image: TestImageData | null = null
+
+  translate(): void {}
+  scale(): void {}
+
+  putImageData(image: TestImageData): void {
+    this.image = image
+  }
+
+  encode(): Uint8Array {
+    if (this.image === null) throw new Error('test canvas has no image data')
+    return encodePng({
+      width: this.image.width,
+      height: this.image.height,
+      data: this.image.data,
+      channels: 4,
+      depth: 8,
+    })
+  }
+}
+
+class TestCanvas {
+  width = 1
+  height = 1
+  private readonly context = new TestCanvasContext()
+
+  getContext(): TestCanvasContext {
+    return this.context
+  }
+
+  toBlob(callback: (blob: Blob | null) => void, mimeType = 'image/png'): void {
+    const bytes = this.context.encode()
+    callback(new Blob([new Uint8Array(bytes)], { type: mimeType }))
+  }
+}
+
+class TestFileReader {
+  result: ArrayBuffer | null = null
+  onloadend: (() => void) | null = null
+
+  readAsArrayBuffer(blob: Blob): void {
+    void blob.arrayBuffer().then((buffer) => {
+      this.result = buffer
+      this.onloadend?.()
+    })
+  }
+}
+
+beforeAll(() => {
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => {
+      if (tag !== 'canvas') throw new Error(`unexpected element "${tag}"`)
+      return new TestCanvas()
+    },
+  })
+  vi.stubGlobal('ImageData', TestImageData)
+  vi.stubGlobal('FileReader', TestFileReader)
+  vi.stubGlobal('self', globalThis)
+  vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+    const png = decodePng(new Uint8Array(await blob.arrayBuffer()))
+    return { width: png.width, height: png.height, close: () => {} }
+  })
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+})
+
+interface GlbChunks {
+  json: Record<string, any>
+  bin: Uint8Array
+}
+
+function parseGlb(buffer: ArrayBuffer): GlbChunks {
+  const view = new DataView(buffer)
+  if (view.getUint32(0, true) !== 0x46546c67) throw new Error('not a GLB')
+  let offset = 12
+  let json: Record<string, any> | null = null
+  let bin: Uint8Array | null = null
+
+  while (offset < buffer.byteLength) {
+    const length = view.getUint32(offset, true)
+    const type = view.getUint32(offset + 4, true)
+    const start = offset + 8
+    const bytes = new Uint8Array(buffer, start, length)
+    if (type === 0x4e4f534a) {
+      json = JSON.parse(new TextDecoder().decode(bytes).replace(/\0+$/u, ''))
+    } else if (type === 0x004e4942) {
+      bin = bytes
+    }
+    offset = start + length
+  }
+
+  if (json === null || bin === null) throw new Error('GLB missing chunks')
+  return { json, bin }
+}
+
+const COMPONENT_SIZE: Record<number, number> = {
+  5120: 1,
+  5121: 1,
+  5122: 2,
+  5123: 2,
+  5125: 4,
+  5126: 4,
+}
+
+const ITEM_SIZE: Record<string, number> = {
+  SCALAR: 1,
+  VEC2: 2,
+  VEC3: 3,
+  VEC4: 4,
+}
+
+function readAccessor(json: Record<string, any>, bin: Uint8Array, index: number): number[] {
+  const accessor = json.accessors[index]
+  const bufferView = json.bufferViews[accessor.bufferView]
+  const size = COMPONENT_SIZE[accessor.componentType]
+  const width = ITEM_SIZE[accessor.type]
+  const stride = bufferView.byteStride ?? size * width
+  const start = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0)
+  const view = new DataView(bin.buffer, bin.byteOffset, bin.byteLength)
+  const values: number[] = []
+
+  for (let element = 0; element < accessor.count; element += 1) {
+    for (let component = 0; component < width; component += 1) {
+      const at = start + element * stride + component * size
+      switch (accessor.componentType) {
+        case 5126:
+          values.push(view.getFloat32(at, true))
+          break
+        case 5125:
+          values.push(view.getUint32(at, true))
+          break
+        case 5123:
+          values.push(view.getUint16(at, true))
+          break
+        case 5121:
+          values.push(view.getUint8(at))
+          break
+        default:
+          throw new Error(`unsupported component ${accessor.componentType}`)
+      }
+    }
+  }
+
+  return values
+}
+
+function multiplyMatrices(a: number[], b: number[]): number[] {
+  const result = new Array<number>(16).fill(0)
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0
+      for (let index = 0; index < 4; index += 1) {
+        sum += a[index * 4 + row] * b[column * 4 + index]
+      }
+      result[column * 4 + row] = sum
+    }
+  }
+  return result
+}
+
+function nodeLocalMatrix(node: Record<string, any>): number[] {
+  if (Array.isArray(node.matrix)) return node.matrix as number[]
+  const [tx, ty, tz] = (node.translation as number[] | undefined) ?? [0, 0, 0]
+  const [x, y, z, w] = (node.rotation as number[] | undefined) ?? [0, 0, 0, 1]
+  const [sx, sy, sz] = (node.scale as number[] | undefined) ?? [1, 1, 1]
+  const xx = x * x
+  const yy = y * y
+  const zz = z * z
+  const xy = x * y
+  const xz = x * z
+  const yz = y * z
+  const wx = w * x
+  const wy = w * y
+  const wz = w * z
+
+  return [
+    (1 - 2 * (yy + zz)) * sx,
+    2 * (xy + wz) * sx,
+    2 * (xz - wy) * sx,
+    0,
+    2 * (xy - wz) * sy,
+    (1 - 2 * (xx + zz)) * sy,
+    2 * (yz + wx) * sy,
+    0,
+    2 * (xz + wy) * sz,
+    2 * (yz - wx) * sz,
+    (1 - 2 * (xx + yy)) * sz,
+    0,
+    tx,
+    ty,
+    tz,
+    1,
+  ]
+}
+
+function worldMatrices(json: Record<string, any>): number[][] {
+  const matrices: number[][] = []
+  const visit = (nodeIndex: number, parent: number[]): void => {
+    const node = json.nodes[nodeIndex]
+    const matrix = multiplyMatrices(parent, nodeLocalMatrix(node))
+    matrices[nodeIndex] = matrix
+    for (const child of (node.children as number[] | undefined) ?? []) visit(child, matrix)
+  }
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+  for (const root of (json.scenes[json.scene].nodes as number[] | undefined) ?? []) {
+    visit(root, identity)
+  }
+  return matrices
+}
+
+function nodeIndexByName(json: Record<string, any>, name: string): number {
+  const index = json.nodes.findIndex((node: Record<string, any>) => node.name === name)
+  if (index < 0) throw new Error(`missing node "${name}"`)
+  return index
+}
+
+function matrixClose(actual: number[], expected: number[], tolerance = 1e-5): void {
+  expect(actual).toHaveLength(16)
+  actual.forEach((value, index) => {
+    expect(value).toBeCloseTo(expected[index], Math.log10(1 / tolerance))
+  })
+}
+
+function angleBetweenQuaternions(a: THREE.Quaternion, b: THREE.Quaternion): number {
+  const dot = Math.min(1, Math.abs(a.normalize().dot(b.normalize())))
+  return 2 * Math.acos(dot)
+}
+
+function expectedQuaternion(rotation: { x: number; y: number; z: number; w: number }): THREE.Quaternion {
+  return new THREE.Quaternion(rotation.x, rotation.y, rotation.z, rotation.w)
+}
+
+function makeAnimatedClip(
+  nodeId: string,
+  name = 'Clip',
+): import('./exportGlb').AnimatedClip {
+  return {
+    name,
+    tracks: [
+      {
+        nodeId,
+        keys: [
+          {
+            time: 0,
+            position: { x: 0, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+          {
+            time: 1,
+            position: { x: 0.5, y: 0, z: 0 },
+            rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+          },
+        ],
+      },
+    ],
+  }
+}
+
+describe('animated GLB adapter', () => {
+  it('exports unique clips, TRS nodes, boundary samples and unchanged appearance', async () => {
+    const fixture = createAnimationFixture()
+    const staticBytes = await exportProjectGlb(fixture.document)
+    const animatedBytes = await exportProjectGlbAnimated(fixture.document, fixture.clips)
+    const staticGlb = parseGlb(staticBytes)
+    const animated = parseGlb(animatedBytes)
+
+    expect(animated.json.asset.version).toBe('2.0')
+    expect(animated.json.animations).toHaveLength(2)
+    expect(
+      animated.json.animations.map((animation: Record<string, any>) => animation.name),
+    ).toEqual([
+      ANIMATION_FIXTURE_CLIP_NAMES.loop,
+      ANIMATION_FIXTURE_CLIP_NAMES.swing,
+    ])
+
+    const nodeNames = animated.json.nodes.map((node: Record<string, any>) => node.name)
+    expect(new Set(nodeNames).size).toBe(nodeNames.length)
+    expect(animated.json.nodes.some((node: Record<string, any>) => node.matrix !== undefined)).toBe(
+      false,
+    )
+
+    const animatedWorld = worldMatrices(animated.json)
+    for (const node of [...fixture.document.groups, ...fixture.document.parts]) {
+      const bodyName = `${node.name} body`
+      const bodyMatrix = animatedWorld[nodeIndexByName(animated.json, bodyName)]
+      matrixClose(bodyMatrix, createNodeWorldMatrix(node, fixture.document).elements)
+    }
+
+    const staticWorld = worldMatrices(staticGlb.json)
+    for (const node of [...fixture.document.groups, ...fixture.document.parts]) {
+      const staticIndex = nodeIndexByName(staticGlb.json, node.name)
+      const bodyIndex = nodeIndexByName(animated.json, `${node.name} body`)
+      matrixClose(animatedWorld[bodyIndex], staticWorld[staticIndex])
+    }
+
+    for (const animation of animated.json.animations) {
+      let clipEnd = 0
+      for (const sampler of animation.samplers) {
+        const times = readAccessor(animated.json, animated.bin, sampler.input)
+        expect(times.length).toBeGreaterThanOrEqual(2)
+        expect(times[0]).toBe(0)
+        for (let index = 1; index < times.length; index += 1) {
+          expect(times[index]).toBeGreaterThan(times[index - 1])
+        }
+        clipEnd = Math.max(clipEnd, times[times.length - 1])
+        expect(sampler.interpolation ?? 'LINEAR').toBe('LINEAR')
+      }
+      expect(clipEnd).toBeCloseTo(1, 6)
+    }
+
+    for (const animation of animated.json.animations) {
+      for (const channel of animation.channels) {
+        const node = animated.json.nodes[channel.target.node]
+        expect(String(node.name).endsWith(' body')).toBe(false)
+        expect(String(node.name).endsWith('body')).toBe(false)
+        expect(['translation', 'rotation']).toContain(channel.target.path)
+      }
+    }
+
+    // Texture pixels and primitive UV accessors are identical to the static path.
+    expect(animated.json.images).toHaveLength(1)
+    const image = animated.json.images[0]
+    const imageView = animated.json.bufferViews[image.bufferView]
+    const imageBytes = new Uint8Array(
+      animated.bin.buffer,
+      animated.bin.byteOffset + (imageView.byteOffset ?? 0),
+      imageView.byteLength,
+    )
+    const png = decodePng(imageBytes)
+    expect([...png.data]).toEqual([...createFixtureTexturePixels()])
+
+    const uvAccessors = (glb: GlbChunks): number[][] =>
+      glb.json.meshes.flatMap((mesh: Record<string, any>) =>
+        mesh.primitives.map((primitive: Record<string, any>) =>
+          readAccessor(glb.json, glb.bin, primitive.attributes.TEXCOORD_0),
+        ),
+      )
+    expect(uvAccessors(animated)).toEqual(uvAccessors(staticGlb))
+  })
+
+  it('parses through GLTFLoader and plays both clips with AnimationMixer', async () => {
+    const fixture = createAnimationFixture()
+    const buffer = await exportProjectGlbAnimated(fixture.document, fixture.clips)
+    const gltf = await new GLTFLoader().parseAsync(buffer.slice(0), '')
+    gltf.scene.updateMatrixWorld(true)
+
+    expect(gltf.animations.map((clip) => clip.name)).toEqual([
+      ANIMATION_FIXTURE_CLIP_NAMES.loop,
+      ANIMATION_FIXTURE_CLIP_NAMES.swing,
+    ])
+    for (const clip of gltf.animations) {
+      expect(clip.duration).toBeCloseTo(1, 6)
+    }
+
+    const door = gltf.scene.getObjectByName('Door_body') as THREE.Object3D
+    const base = gltf.scene.getObjectByName('Base_body') as THREE.Object3D
+    const hinge = gltf.scene.getObjectByName('Hinge') as THREE.Object3D
+    const carriage = gltf.scene.getObjectByName('Carriage') as THREE.Object3D
+    expect(door).toBeDefined()
+    expect(base).toBeDefined()
+    expect(hinge).toBeDefined()
+    expect(carriage).toBeDefined()
+
+    // Rest pose before any mixer exists.
+    const restDoor = new THREE.Vector3().setFromMatrixPosition(door.matrixWorld)
+    expect(restDoor.x).toBeCloseTo(1, 6)
+    expect(restDoor.y).toBeCloseTo(0.5, 6)
+    expect(restDoor.z).toBeCloseTo(0, 6)
+
+    const doorMeshes = meshesUnder(door)
+    expect(doorMeshes.length).toBeGreaterThan(0)
+    const bounds = new THREE.Box3()
+    for (const mesh of doorMeshes) {
+      mesh.geometry.computeBoundingBox()
+      bounds.union(
+        mesh.geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld),
+      )
+    }
+    const size = bounds.getSize(new THREE.Vector3())
+    expect(size.x).toBeCloseTo(1, 6)
+    expect(size.y).toBeCloseTo(1, 6)
+    expect(size.z).toBeCloseTo(1, 6)
+
+    for (const clip of gltf.animations) {
+      const times =
+        clip.name === ANIMATION_FIXTURE_CLIP_NAMES.loop
+          ? ANIMATION_FIXTURE_SAMPLE_TIMES.loop
+          : ANIMATION_FIXTURE_SAMPLE_TIMES.swing
+
+      for (const time of times) {
+        const mixer = new THREE.AnimationMixer(gltf.scene)
+        const action = mixer.clipAction(clip)
+        action.setLoop(THREE.LoopOnce, 1)
+        action.clampWhenFinished = true
+        action.play()
+        mixer.setTime(time)
+        gltf.scene.updateMatrixWorld(true)
+
+        const expected = sampleFixtureMotion(clip.name, time)
+        const doorWorld = new THREE.Vector3().setFromMatrixPosition(door.matrixWorld)
+        const doorRotation = new THREE.Quaternion().setFromRotationMatrix(door.matrixWorld)
+        expect(doorWorld.x).toBeCloseTo(expected.doorOrigin.x, 6)
+        expect(doorWorld.y).toBeCloseTo(expected.doorOrigin.y, 6)
+        expect(doorWorld.z).toBeCloseTo(expected.doorOrigin.z, 6)
+        expect(
+          THREE.MathUtils.radToDeg(
+            angleBetweenQuaternions(doorRotation, expectedQuaternion(expected.doorRotation)),
+          ),
+        ).toBeLessThan(ANIMATION_FIXTURE_TOLERANCES.degrees)
+
+        const hingeWorld = new THREE.Vector3().setFromMatrixPosition(hinge.matrixWorld)
+        const carriageWorld = new THREE.Vector3().setFromMatrixPosition(carriage.matrixWorld)
+        expect(carriageWorld.x).toBeCloseTo(expected.carriageX, 6)
+        expect(hingeWorld.distanceTo(doorWorld)).toBeCloseTo(0.5, 6)
+        expect(hingeWorld.x).toBeCloseTo(expected.hingeOrigin.x, 6)
+
+        const baseWorld = new THREE.Vector3().setFromMatrixPosition(base.matrixWorld)
+        expect(baseWorld.x).toBeCloseTo(0, 6)
+        expect(baseWorld.y).toBeCloseTo(0.5, 6)
+        expect(baseWorld.z).toBeCloseTo(0, 6)
+        mixer.stopAllAction()
+        mixer.uncacheRoot(gltf.scene)
+      }
+    }
+
+    const loop = gltf.animations.find(
+      (clip) => clip.name === ANIMATION_FIXTURE_CLIP_NAMES.loop,
+    )!
+    const loopMixer = new THREE.AnimationMixer(gltf.scene)
+    const loopAction = loopMixer.clipAction(loop)
+    loopAction.setLoop(THREE.LoopRepeat, Infinity)
+    loopAction.play()
+    loopMixer.setTime(1.25)
+    gltf.scene.updateMatrixWorld(true)
+    const loopDoor = new THREE.Vector3().setFromMatrixPosition(door.matrixWorld)
+    const expectedQuarter = sampleFixtureMotion(loop.name, 0.25)
+    expect(loopDoor.x).toBeCloseTo(expectedQuarter.doorOrigin.x, 6)
+    expect(loopDoor.z).toBeCloseTo(expectedQuarter.doorOrigin.z, 6)
+    loopMixer.stopAllAction()
+    loopMixer.uncacheRoot(gltf.scene)
+
+    // Model forward: the painted +Z faces retain outward +Z normals.
+    let frontNormals = 0
+    let texturedMaterial: THREE.MeshStandardMaterial | null = null
+    for (const mesh of doorMeshes) {
+      const normals = mesh.geometry.getAttribute('normal')
+      for (let index = 0; index < normals.count; index += 1) {
+        if (
+          normals.getZ(index) > 0.999 &&
+          Math.abs(normals.getX(index)) < 1e-6
+        ) {
+          frontNormals += 1
+        }
+      }
+      const material = mesh.material as THREE.MeshStandardMaterial
+      if (material.map !== null) texturedMaterial = material
+    }
+    expect(frontNormals).toBeGreaterThan(0)
+    expect(texturedMaterial).not.toBeNull()
+    expect(texturedMaterial!.map!.flipY).toBe(false)
+    expect(texturedMaterial!.map!.image).toMatchObject({ width: 8, height: 8 })
+  })
+
+  it('keeps rest transforms for nested pivots, signed scale and duplicate names', async () => {
+    const root = createGroup({ id: 'root', name: 'Same' })
+    const nested = createGroup({
+      id: 'nested',
+      name: 'Same',
+      parentGroupId: root.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.5, z: 0 },
+        pivot: { x: 0.25, y: 0, z: 0 },
+        scale: { x: -1, y: 1, z: 1 },
+      },
+    })
+    const mesh = createBoxMesh({ idPrefix: 'duplicate-part' })
+    const part = createPart({
+      id: 'part',
+      name: 'Same',
+      parentGroupId: nested.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+        pivot: { x: 0.5, y: 0, z: 0 },
+      },
+      mesh,
+    })
+    const document = createProject({
+      id: 'duplicates',
+      name: 'Duplicates',
+      groups: [root, nested],
+      parts: [part],
+    })
+    const clip = makeAnimatedClip(nested.id)
+    const built = createAnimatedExportScene(document, [clip])
+    const names: string[] = []
+    built.scene.traverse((object) => {
+      if (object.name.length > 0) names.push(object.name)
+    })
+    expect(new Set(names).size).toBe(names.length)
+    built.dispose()
+
+    const buffer = await exportProjectGlbAnimated(document, [clip])
+    const glb = parseGlb(buffer)
+    const nodeNames = glb.json.nodes.map((node: Record<string, any>) => node.name)
+    expect(new Set(nodeNames).size).toBe(nodeNames.length)
+    expect(nodeNames.filter((name: string) => name.startsWith('Same')).length).toBeGreaterThan(3)
+
+    const animatedWorld = worldMatrices(glb.json)
+
+    const signedScaleNode = glb.json.nodes.find(
+      (node: Record<string, any>) => Array.isArray(node.scale) && node.scale[0] === -1,
+    )
+    expect(signedScaleNode).toBeDefined()
+
+    for (const node of [...document.groups, ...document.parts]) {
+      const expected = createNodeWorldMatrix(node, document).elements
+      const entry = glb.json.nodes.find(
+        (_candidate: Record<string, any>, index: number) =>
+          matrixMatches(animatedWorld[index], expected),
+      )
+      expect(entry).toBeDefined()
+    }
+  })
+
+  it('rejects unknown nodes, duplicate clip names and non-increasing key times', () => {
+    const fixture = createAnimationFixture()
+    expect(() =>
+      createAnimatedExportScene(fixture.document, [
+        {
+          name: 'Bad',
+          tracks: [
+            {
+              nodeId: 'missing',
+              keys: [
+                {
+                  time: 0,
+                  position: { x: 0, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    ).toThrow(/unknown node/)
+
+    const clip = makeAnimatedClip(ANIMATION_FIXTURE_NODE_IDS.carriage)
+    expect(() =>
+      createAnimatedExportScene(fixture.document, [clip, { ...clip }]),
+    ).toThrow(/not unique/)
+
+    expect(() =>
+      createAnimatedExportScene(fixture.document, [
+        {
+          name: 'NonMonotonic',
+          tracks: [
+            {
+              nodeId: ANIMATION_FIXTURE_NODE_IDS.carriage,
+              keys: [
+                {
+                  time: 0.5,
+                  position: { x: 0, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+                {
+                  time: 0.5,
+                  position: { x: 0, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    ).toThrow(/strictly increase/)
+  })
+})
+
+function matrixMatches(actual: number[], expected: number[]): boolean {
+  return actual.every((value, index) => Math.abs(value - expected[index]) < 1e-5)
+}
+
+function meshesUnder(root: THREE.Object3D): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = []
+  root.traverse((object) => {
+    if ((object as THREE.Mesh).isMesh) meshes.push(object as THREE.Mesh)
+  })
+  return meshes
+}

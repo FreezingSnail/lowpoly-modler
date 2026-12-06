@@ -24,7 +24,9 @@ import type {
   GroupRecord,
   PartRecord,
   ProjectDocument,
+  Quaternion,
   TextureRecord,
+  Vec3,
 } from '../editor/document'
 import {
   createNodeLocalMatrix,
@@ -37,6 +39,39 @@ import {
 export interface ExportScene {
   scene: THREE.Scene
   dispose(): void
+}
+
+/**
+ * One resolved pose sample for an animated node, in clip-local seconds.
+ *
+ * The contract stores absolute local position and normalized XYZW rotation.
+ * Callers resolve keyframes, boundary samples, quaternion signs and seconds
+ * before handing the track to the exporter.
+ */
+export interface AnimatedPoseKey {
+  /** Seconds from the clip start. Strictly increasing within a track. */
+  time: number
+  position: Vec3
+  rotation: Quaternion
+}
+
+/** A resolved track addressed by stable editable-project node id. */
+export interface AnimatedNodeTrack {
+  nodeId: string
+  keys: readonly AnimatedPoseKey[]
+}
+
+/** A resolved clip; the editable project keeps loop preference separately. */
+export interface AnimatedClip {
+  name: string
+  tracks: readonly AnimatedNodeTrack[]
+}
+
+/** Animated scene plus its Three.js clips and carrier lookup. */
+export interface AnimatedExportScene extends ExportScene {
+  /** Pivot carriers keyed by document node id; animation binds to these. */
+  carriers: ReadonlyMap<string, THREE.Object3D>
+  animations: THREE.AnimationClip[]
 }
 
 function createExportTexture(record: TextureRecord): THREE.DataTexture {
@@ -120,6 +155,17 @@ function writeDocumentUvs(
   uv.needsUpdate = true
 }
 
+interface CreatePartMeshOptions {
+  /** Output node name; defaults to the editable part name. */
+  name?: string
+  /**
+   * Use explicit TRS instead of the composed local matrix. The animated path
+   * writes the document TRS on a carrier and the fixed pivot offset on the
+   * mesh body.
+   */
+  pivotOffset?: Vec3
+}
+
 function createPartMesh(
   part: PartRecord,
   textureFor: (textureId: string) => THREE.Texture | null,
@@ -127,6 +173,7 @@ function createPartMesh(
     geometries: THREE.BufferGeometry[]
     materials: THREE.Material[]
   },
+  options: CreatePartMeshOptions = {},
 ): THREE.Mesh {
   const derived = derivePartGeometry(part)
   writeDocumentUvs(part, derived)
@@ -150,9 +197,19 @@ function createPartMesh(
   }
 
   const mesh = new THREE.Mesh(derived.geometry, materials)
-  mesh.name = part.name
-  mesh.matrixAutoUpdate = false
-  mesh.matrix.copy(createNodeLocalMatrix(part))
+  mesh.name = options.name ?? part.name
+
+  if (options.pivotOffset === undefined) {
+    mesh.matrixAutoUpdate = false
+    mesh.matrix.copy(createNodeLocalMatrix(part))
+  } else {
+    mesh.position.set(
+      -options.pivotOffset.x,
+      -options.pivotOffset.y,
+      -options.pivotOffset.z,
+    )
+    mesh.updateMatrix()
+  }
 
   resources.geometries.push(derived.geometry)
   resources.materials.push(...materials)
@@ -277,6 +334,315 @@ export async function exportProjectGlb(
     const result: unknown = await new GLTFExporter().parseAsync(built.scene, {
       binary: true,
     })
+    if (!(result instanceof ArrayBuffer)) {
+      throw new Error('GLB export did not produce a binary ArrayBuffer')
+    }
+    return result
+  } finally {
+    built.dispose()
+  }
+}
+
+/** Readable, unique output names independent of document names or IDs. */
+function createNameAllocator(): (base: string) => string {
+  const used = new Set<string>()
+
+  return (base: string): string => {
+    const trimmed = base.trim() || 'Node'
+    if (!used.has(trimmed)) {
+      used.add(trimmed)
+      return trimmed
+    }
+
+    let suffix = 2
+    while (used.has(`${trimmed} ${suffix}`)) {
+      suffix += 1
+    }
+    const name = `${trimmed} ${suffix}`
+    used.add(name)
+    return name
+  }
+}
+
+function normalizeQuaternion(value: Quaternion): THREE.Quaternion {
+  const quaternion = new THREE.Quaternion(
+    value.x,
+    value.y,
+    value.z,
+    value.w,
+  )
+  if (!Number.isFinite(quaternion.lengthSq()) || quaternion.lengthSq() === 0) {
+    throw new Error('Animated key has an invalid quaternion')
+  }
+  return quaternion.normalize()
+}
+
+function createAnimationClip(
+  clip: AnimatedClip,
+  carriers: ReadonlyMap<string, THREE.Object3D>,
+): THREE.AnimationClip {
+  if (clip.name.trim().length === 0) {
+    throw new Error('Animated clips must have non-empty names')
+  }
+  if (clip.tracks.length === 0) {
+    throw new Error(`Animation clip "${clip.name}" has no tracks`)
+  }
+
+  const seenNodeIds = new Set<string>()
+  const tracks: THREE.KeyframeTrack[] = []
+  let duration = 0
+
+  for (const nodeTrack of clip.tracks) {
+    if (seenNodeIds.has(nodeTrack.nodeId)) {
+      throw new Error(
+        `Animation clip "${clip.name}" repeats node "${nodeTrack.nodeId}"`,
+      )
+    }
+    seenNodeIds.add(nodeTrack.nodeId)
+
+    const carrier = carriers.get(nodeTrack.nodeId)
+    if (carrier === undefined) {
+      throw new Error(
+        `Animation clip "${clip.name}" targets unknown node "${nodeTrack.nodeId}"`,
+      )
+    }
+    if (nodeTrack.keys.length === 0) {
+      throw new Error(
+        `Animation clip "${clip.name}" has an empty track for "${nodeTrack.nodeId}"`,
+      )
+    }
+
+    const times = new Float32Array(nodeTrack.keys.length)
+    const positions = new Float32Array(nodeTrack.keys.length * 3)
+    const rotations = new Float32Array(nodeTrack.keys.length * 4)
+    let previousQuaternion: THREE.Quaternion | null = null
+
+    nodeTrack.keys.forEach((key, index) => {
+      if (!Number.isFinite(key.time)) {
+        throw new Error(
+          `Animation clip "${clip.name}" has a non-finite key time`,
+        )
+      }
+
+      const time = Math.fround(key.time)
+      if (index > 0 && !(time > times[index - 1])) {
+        throw new Error(
+          `Animation clip "${clip.name}" key times must strictly increase`,
+        )
+      }
+      times[index] = time
+
+      const position = [key.position.x, key.position.y, key.position.z]
+      if (!position.every(Number.isFinite)) {
+        throw new Error(
+          `Animation clip "${clip.name}" has a non-finite position`,
+        )
+      }
+      positions.set(position, index * 3)
+
+      const quaternion = normalizeQuaternion(key.rotation)
+      if (previousQuaternion !== null && previousQuaternion.dot(quaternion) < 0) {
+        quaternion.set(-quaternion.x, -quaternion.y, -quaternion.z, -quaternion.w)
+      }
+      previousQuaternion = quaternion
+      rotations.set(
+        [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+        index * 4,
+      )
+    })
+
+    duration = Math.max(duration, times[times.length - 1])
+    tracks.push(
+      new THREE.VectorKeyframeTrack(
+        `${carrier.uuid}.position`,
+        times,
+        positions,
+      ),
+      new THREE.QuaternionKeyframeTrack(
+        `${carrier.uuid}.quaternion`,
+        times,
+        rotations,
+      ),
+    )
+  }
+
+  return new THREE.AnimationClip(clip.name, duration, tracks)
+}
+
+/**
+ * Build an animated asset scene with one pivot carrier and one fixed-offset
+ * contents node per document node. Every node carries TRS so `GLTFExporter`
+ * can target carriers with resolved seconds-based tracks while unkeyed nodes
+ * keep their rest transforms.
+ */
+export function createAnimatedExportScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[],
+): AnimatedExportScene {
+  const scene = new THREE.Scene()
+  scene.name = document.name
+
+  const resources = {
+    geometries: [] as THREE.BufferGeometry[],
+    materials: [] as THREE.Material[],
+    textures: [] as THREE.DataTexture[],
+  }
+  const texturesById = new Map<string, THREE.DataTexture>()
+
+  const textureFor = (textureId: string): THREE.Texture | null => {
+    const existing = texturesById.get(textureId)
+    if (existing !== undefined) {
+      return existing
+    }
+
+    const record = document.textures.find(
+      (texture) => texture.id === textureId,
+    )
+    if (record === undefined) {
+      return null
+    }
+
+    const texture = createExportTexture(record)
+    texturesById.set(textureId, texture)
+    resources.textures.push(texture)
+    return texture
+  }
+
+  const allocateName = createNameAllocator()
+  const outputNames = new Map<string, { carrier: string; body: string }>()
+  for (const node of [...document.groups, ...document.parts]) {
+    const base = node.name.trim() || 'Node'
+    outputNames.set(node.id, {
+      carrier: allocateName(base),
+      body: allocateName(`${base} body`),
+    })
+  }
+
+  const carriers = new Map<string, THREE.Object3D>()
+  const bodies = new Map<string, THREE.Object3D>()
+
+  const configureCarrier = (
+    carrier: THREE.Object3D,
+    node: GroupRecord | PartRecord,
+    name: string,
+  ): void => {
+    carrier.name = name
+    carrier.position.set(node.position.x, node.position.y, node.position.z)
+    carrier.quaternion.copy(normalizeQuaternion(node.rotation))
+    carrier.scale.set(node.scale.x, node.scale.y, node.scale.z)
+    carrier.updateMatrix()
+  }
+
+  for (const group of document.groups) {
+    const names = outputNames.get(group.id)!
+    const carrier = new THREE.Group()
+    configureCarrier(carrier, group, names.carrier)
+
+    const body = new THREE.Group()
+    body.name = names.body
+    body.position.set(-group.pivot.x, -group.pivot.y, -group.pivot.z)
+    body.updateMatrix()
+    carrier.add(body)
+
+    carriers.set(group.id, carrier)
+    bodies.set(group.id, body)
+  }
+
+  for (const part of document.parts) {
+    const names = outputNames.get(part.id)!
+    const carrier = new THREE.Group()
+    configureCarrier(carrier, part, names.carrier)
+
+    const body = createPartMesh(part, textureFor, resources, {
+      name: names.body,
+      pivotOffset: part.pivot,
+    })
+    carrier.add(body)
+
+    carriers.set(part.id, carrier)
+    bodies.set(part.id, body)
+  }
+
+  for (const group of document.groups) {
+    const carrier = carriers.get(group.id)!
+    const parentBody =
+      group.parentGroupId === null
+        ? null
+        : bodies.get(group.parentGroupId) ?? null
+    if (parentBody === null) {
+      scene.add(carrier)
+    } else {
+      parentBody.add(carrier)
+    }
+  }
+
+  for (const part of document.parts) {
+    const carrier = carriers.get(part.id)!
+    const parentBody =
+      part.parentGroupId === null
+        ? null
+        : bodies.get(part.parentGroupId) ?? null
+    if (parentBody === null) {
+      scene.add(carrier)
+    } else {
+      parentBody.add(carrier)
+    }
+  }
+
+  scene.updateMatrixWorld(true)
+
+  const clipNames = new Set<string>()
+  const animations = clips.map((clip) => {
+    if (clipNames.has(clip.name)) {
+      throw new Error(`Animation clip name "${clip.name}" is not unique`)
+    }
+    clipNames.add(clip.name)
+    return createAnimationClip(clip, carriers)
+  })
+
+  let disposed = false
+  return {
+    scene,
+    carriers,
+    animations,
+    dispose(): void {
+      if (disposed) {
+        return
+      }
+      disposed = true
+      for (const geometry of resources.geometries) {
+        geometry.dispose()
+      }
+      for (const material of resources.materials) {
+        material.dispose()
+      }
+      for (const texture of resources.textures) {
+        texture.dispose()
+      }
+    },
+  }
+}
+
+/**
+ * Export the project with resolved animation clips. The static path above is
+ * unchanged for projects without tracks.
+ */
+export async function exportProjectGlbAnimated(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[],
+): Promise<ArrayBuffer> {
+  const built = createAnimatedExportScene(document, clips)
+
+  try {
+    const options: Record<string, unknown> = { binary: true }
+    if (built.animations.length > 0) {
+      options.animations = built.animations
+    }
+
+    const result: unknown = await new GLTFExporter().parseAsync(
+      built.scene,
+      options,
+    )
     if (!(result instanceof ArrayBuffer)) {
       throw new Error('GLB export did not produce a binary ArrayBuffer')
     }
