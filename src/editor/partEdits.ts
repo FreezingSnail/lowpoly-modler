@@ -173,7 +173,21 @@ export function deleteNode(
     return [{ ...texture, ownerPartId: nextOwnerId }]
   })
 
-  return { ...document, groups, parts, textures }
+  // Remove every track that targets a deleted node, in the same edit as the
+  // geometry deletion. Renaming a surviving node keeps its track, and an
+  // emptied clip stays valid because it may be authored again later.
+  const deletedNodeIds = new Set<string>([
+    ...deletedGroupIds,
+    ...deletedPartIds,
+  ])
+  const clips = document.clips.map((clip) => {
+    const tracks = clip.tracks.filter(
+      (track) => !deletedNodeIds.has(track.nodeId),
+    )
+    return tracks.length === clip.tracks.length ? clip : { ...clip, tracks }
+  })
+
+  return { ...document, groups, parts, textures, clips }
 }
 
 /**
