@@ -128,6 +128,61 @@ describe('paintSampleFromHit', () => {
     ).toBeNull()
   })
 
+  it('returns imported hit pixels far beyond the 32px atlas slot', () => {
+    const mesh = createPlaneMesh({ idPrefix: 'roadliner' })
+    const base = mesh.faces[0]
+    const face: MappedFace = {
+      id: 'roadliner-face',
+      vertexIds: [...base.vertexIds],
+      baseColor: [255, 255, 255, 255],
+      textureId: 'roadliner-image',
+      slot: 0,
+      uvs: [
+        { u: 0.8, v: 0.5 },
+        { u: 0.95, v: 0.5 },
+        { u: 0.95, v: 0.8 },
+        { u: 0.8, v: 0.8 },
+      ],
+    }
+    const document = createProject({
+      id: 'project-roadliner',
+      name: 'Roadliner',
+      parts: [
+        createPart({
+          id: 'roadliner',
+          name: 'Roadliner',
+          mesh: { vertices: mesh.vertices, faces: [face] },
+        }),
+      ],
+      textures: [
+        {
+          id: 'roadliner-image',
+          ownerPartId: 'roadliner',
+          width: 1024,
+          height: 512,
+          pixels: new Uint8Array(1024 * 512 * 4),
+          kind: 'imported',
+          source: {
+            name: 'roadliner.png',
+            uri: 'roadliner.png',
+            mimeType: 'image/png',
+            width: 1024,
+            height: 512,
+            wrap: 'clamp',
+          },
+        },
+      ],
+    })
+
+    expect(paintSampleFromHit(document, hitFor(face.id, 0.9, 0.6))).toEqual({
+      textureId: 'roadliner-image',
+      slot: 0,
+      faceId: face.id,
+      x: 921.6,
+      y: 307.2,
+    })
+  })
+
   it('resolves the hit face page id on the shared overflow atlas', () => {
     const mesh = createPlaneMesh({ idPrefix: 'overflow' })
     const base = mesh.faces[0]

@@ -15,10 +15,11 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
-import type {
-  MappedFace,
-  ProjectDocument,
-  TextureRecord,
+import {
+  isImportedTexture,
+  type MappedFace,
+  type ProjectDocument,
+  type TextureRecord,
 } from '../editor/document'
 import {
   isPartEditable,
@@ -31,8 +32,10 @@ import {
   clampTextureZoom,
   displayPointToImagePoint,
   faceGuideEmphasis,
+  faceSharesUvPixels,
   faceSlotOutline,
   faceUvPolygonPixels,
+  fitTextureScale,
   mappedFacesOnTexture,
   resolveFaceAtImagePixel,
   resolveMappedFaceAtImagePixel,
@@ -41,6 +44,9 @@ import {
 
 /** Pointer travel that turns a click-only paint tool into a non-action drag. */
 const CLICK_TOOL_SLOP_PX = 4
+
+/** Visible height of the scroll viewport, matching the panel CSS. */
+const TEXTURE_FIT_MAX_HEIGHT = 262
 
 interface ShapePreview {
   kind: ShapeKind
@@ -110,6 +116,7 @@ export default function TextureCanvas({
   onPaintCancel,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const documentRef = useRef(document)
   const partIdRef = useRef(partId)
   const viewStateRef = useRef<PartViewState>({
@@ -161,6 +168,7 @@ export default function TextureCanvas({
   const [zoom, setZoom] = useState(1)
   const [guidesVisible, setGuidesVisible] = useState(true)
   const [inspectMode, setInspectMode] = useState(false)
+  const [fitWidth, setFitWidth] = useState(0)
 
   const activeTexture =
     pages.find((page) => page.id === activeTextureId) ?? pages[0] ?? null
@@ -182,6 +190,42 @@ export default function TextureCanvas({
   useEffect(() => {
     setZoom(1)
   }, [activeTexture?.id])
+
+  // Selecting a face switches the canvas to the image it actually uses. Imported
+  // faces and atlas faces can coexist in one part after Make paintable.
+  useEffect(() => {
+    if (partId === null || selectedFaceId === null) {
+      return
+    }
+    const part = documentRef.current.parts.find(
+      (candidate) => candidate.id === partId,
+    )
+    const face = part?.mesh.faces.find(
+      (candidate) => candidate.id === selectedFaceId,
+    )
+    if (
+      face !== undefined &&
+      face.textureId !== null &&
+      pages.some((page) => page.id === face.textureId)
+    ) {
+      setActiveTextureId(face.textureId)
+    }
+  }, [pageKey, partId, selectedFaceId])
+
+  useEffect(() => {
+    const scroll = scrollRef.current
+    if (scroll === null) {
+      return
+    }
+    const update = (): void => setFitWidth(scroll.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(scroll)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     if (shapePreview === null) {
@@ -284,8 +328,14 @@ export default function TextureCanvas({
     return rank(left.face.id) - rank(right.face.id)
   })
 
+  const importedTexture =
+    activeTexture !== null && isImportedTexture(activeTexture)
+  // Imported images have no fixed slot; their only on-image guide is the UV
+  // loop at source resolution.
   const slotRect =
-    selectedFace === null ? null : faceSlotOutline(selectedFace)
+    selectedFace === null || importedTexture
+      ? null
+      : faceSlotOutline(selectedFace)
   const polygonPoints =
     selectedFace === null || activeTexture === null
       ? []
@@ -294,6 +344,10 @@ export default function TextureCanvas({
           activeTexture.width,
           activeTexture.height,
         )
+  const selectedSharesUv =
+    selectedFace !== null &&
+    activeTexture !== null &&
+    faceSharesUvPixels(document, activeTexture.id, selectedFace.id)
 
   const activePartEditable =
     partId !== null &&
@@ -371,6 +425,7 @@ export default function TextureCanvas({
       faceId: face.id,
       x: point.x,
       y: point.y,
+      origin: '2d',
     }
   }
 
@@ -732,10 +787,18 @@ export default function TextureCanvas({
     )
   }
 
+  const fitScale =
+    activeTexture === null || !importedTexture
+      ? 1
+      : fitTextureScale(activeTexture.width, activeTexture.height, {
+          width: fitWidth > 0 ? Math.max(1, fitWidth - 4) : 0,
+          height: TEXTURE_FIT_MAX_HEIGHT,
+        })
+  const displayScale = fitScale * zoom
   const displayWidth =
-    activeTexture === null ? 0 : activeTexture.width * zoom
+    activeTexture === null ? 0 : activeTexture.width * displayScale
   const displayHeight =
-    activeTexture === null ? 0 : activeTexture.height * zoom
+    activeTexture === null ? 0 : activeTexture.height * displayScale
   const polygonString = (points: { x: number; y: number }[]): string =>
     points
       .map((point) => `${point.x.toFixed(3)},${point.y.toFixed(3)}`)
@@ -767,6 +830,9 @@ export default function TextureCanvas({
       data-page-index={activePageIndex}
       data-page-count={pages.length}
       data-zoom={zoom}
+      data-texture-imported={importedTexture ? 'true' : 'false'}
+      data-texture-fit-scale={fitScale}
+      data-shared-uv={selectedSharesUv ? 'true' : 'false'}
       data-texture-guides={guidesVisible ? 'true' : 'false'}
       data-texture-inspect={inspectMode ? 'true' : 'false'}
       data-paint-tool={tool}
@@ -829,6 +895,7 @@ export default function TextureCanvas({
 
           <div
             className="texture-canvas-scroll"
+            ref={scrollRef}
             onWheel={handleWheel}
             data-texture-scroll=""
           >
@@ -994,7 +1061,11 @@ export default function TextureCanvas({
                           ? 'Eyedropper · click a pixel to pick its colour'
                           : inspectMode
                             ? 'Inspect · click a face to select it without painting'
-                            : 'Nearest-neighbour · click a mapped slot to paint'}
+                            : selectedSharesUv
+                              ? 'Overlapping UVs share pixels · painting updates every connected surface'
+                              : importedTexture
+                                ? 'Imported image · 2D brush edits source pixels directly · UV outlines show each face'
+                                : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
         </>

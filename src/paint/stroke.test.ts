@@ -230,6 +230,239 @@ function expectNoChangeBetween(
   expect(mismatched).toEqual([])
 }
 
+const IMPORTED_WIDTH = 128
+const IMPORTED_HEIGHT = 96
+const IMPORTED_BASE: Rgba = [24, 48, 72, 255]
+const IMPORTED_SOURCE = {
+  name: 'roadliner-source.png',
+  uri: 'roadliner-source.png',
+  mimeType: 'image/png',
+  width: IMPORTED_WIDTH,
+  height: IMPORTED_HEIGHT,
+  wrap: 'clamp' as const,
+}
+
+function importedTexture(id = 'imported'): TextureRecord {
+  const pixels = new Uint8Array(IMPORTED_WIDTH * IMPORTED_HEIGHT * 4)
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    pixels[offset] = IMPORTED_BASE[0]
+    pixels[offset + 1] = IMPORTED_BASE[1]
+    pixels[offset + 2] = IMPORTED_BASE[2]
+    pixels[offset + 3] = IMPORTED_BASE[3]
+  }
+  return {
+    id,
+    ownerPartId: 'part-imported',
+    width: IMPORTED_WIDTH,
+    height: IMPORTED_HEIGHT,
+    pixels,
+    kind: 'imported',
+    source: IMPORTED_SOURCE,
+  }
+}
+
+function importedQuad(
+  id: string,
+  prefix: string,
+  textureId: string,
+  box: { left: number; top: number; right: number; bottom: number },
+): MappedFace {
+  const uvs = [
+    { u: box.left / IMPORTED_WIDTH, v: box.top / IMPORTED_HEIGHT },
+    { u: box.right / IMPORTED_WIDTH, v: box.top / IMPORTED_HEIGHT },
+    { u: box.right / IMPORTED_WIDTH, v: box.bottom / IMPORTED_HEIGHT },
+    { u: box.left / IMPORTED_WIDTH, v: box.bottom / IMPORTED_HEIGHT },
+  ]
+  return {
+    id,
+    vertexIds: [0, 1, 2, 3].map((corner) => `${prefix}-${corner}`),
+    baseColor: [255, 255, 255, 255],
+    textureId,
+    slot: 0,
+    uvs,
+  }
+}
+
+function importedDocument(
+  faces: MappedFace[],
+  texture: TextureRecord = importedTexture(),
+): ProjectDocument {
+  const vertices = faces.flatMap((_, index) => quadVertices(`imported-${index}`))
+  return createProject({
+    id: 'project-imported',
+    name: 'Imported paint fixture',
+    parts: [
+      createPart({
+        id: 'part-imported',
+        name: 'Imported',
+        mesh: { vertices, faces },
+      }),
+    ],
+    textures: [texture],
+  })
+}
+
+function importedSample(
+  face: MappedFace,
+  x: number,
+  y: number,
+  origin?: '2d' | '3d',
+): StrokeSample {
+  return {
+    textureId: face.textureId,
+    slot: face.slot,
+    faceId: face.id,
+    x,
+    y,
+    ...(origin === undefined ? {} : { origin }),
+  }
+}
+
+describe('PaintStroke imported images', () => {
+  it('paints source pixels beyond the first atlas slot and undo restores bytes', () => {
+    const face = importedQuad('face-imported', 'imported-0', 'imported', {
+      left: 80,
+      top: 50,
+      right: 120,
+      bottom: 90,
+    })
+    const fixture = importedDocument([face])
+    const original = Uint8Array.from(fixture.textures[0].pixels)
+    const session = new EditorSession(fixture)
+    const stroke = beginStroke(session, { tool: 'pencil', color: INK })
+
+    expect(
+      stroke.addSample(importedSample(face, 100.5, 70.5, '3d')),
+    ).toBe(true)
+
+    const painted = findTexture(session.document, 'imported')
+    expect(pixelAt(painted, 100, 70)).toEqual([...INK])
+    // The old 32 x 32 slot corner is outside the hit UV island and untouched.
+    expect(pixelAt(painted, 0, 0)).toEqual([...IMPORTED_BASE])
+    expect(pixelAt(painted, 32, 32)).toEqual([...IMPORTED_BASE])
+
+    expect(stroke.commit()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(
+      Array.from(findTexture(session.document, 'imported').pixels),
+    ).toEqual(Array.from(original))
+  })
+
+  it('lets the 2D brush edit imported pixels directly outside the UV polygon', () => {
+    const face = importedQuad('face-imported', 'imported-0', 'imported', {
+      left: 80,
+      top: 50,
+      right: 120,
+      bottom: 90,
+    })
+    const fixture = importedDocument([face])
+    const session = new EditorSession(fixture)
+    const direct = beginStroke(session, { tool: 'pencil', color: INK })
+
+    expect(direct.addSample(importedSample(face, 5.5, 5.5, '2d'))).toBe(true)
+    expect(pixelAt(findTexture(session.document, 'imported'), 5, 5)).toEqual([
+      ...INK,
+    ])
+
+    expect(direct.commit()).toBe(true)
+    const clipped = beginStroke(session, { tool: 'pencil', color: INK })
+    expect(clipped.addSample(importedSample(face, 6.5, 6.5, '3d'))).toBe(false)
+    expect(clipped.commit()).toBe(false)
+  })
+
+  it('clips a 3D brush to the hit UV island instead of the atlas slot', () => {
+    const face = importedQuad('face-imported', 'imported-0', 'imported', {
+      left: 0,
+      top: 0,
+      right: 20,
+      bottom: 20,
+    })
+    const fixture = importedDocument([face])
+    const session = new EditorSession(fixture)
+    const before = Uint8Array.from(fixture.textures[0].pixels)
+    const stroke = beginStroke(session, {
+      tool: 'pencil',
+      color: INK,
+      brushSize: 5,
+    })
+
+    expect(stroke.addSample(importedSample(face, 18.5, 10.5, '3d'))).toBe(true)
+    const painted = findTexture(session.document, 'imported')
+    const changed = changedPixelOffsets(before, painted.pixels)
+    expect(changed.length).toBeGreaterThan(0)
+    for (const offset of changed) {
+      const pixel = offset / 4
+      expect(pixel % IMPORTED_WIDTH).toBeLessThan(20)
+    }
+  })
+
+  it('does not interpolate between disconnected imported UV islands', () => {
+    const faceA = importedQuad('face-a', 'imported-0', 'imported', {
+      left: 0,
+      top: 0,
+      right: 20,
+      bottom: 20,
+    })
+    const faceB = importedQuad('face-b', 'imported-1', 'imported', {
+      left: 80,
+      top: 0,
+      right: 100,
+      bottom: 20,
+    })
+    const fixture = importedDocument([faceA, faceB])
+    const session = new EditorSession(fixture)
+    const before = Uint8Array.from(fixture.textures[0].pixels)
+    const stroke = beginStroke(session, { tool: 'pencil', color: INK })
+
+    expect(stroke.addSample(importedSample(faceA, 5.5, 5.5, '3d'))).toBe(true)
+    expect(stroke.addSample(importedSample(faceB, 90.5, 5.5, '3d'))).toBe(true)
+
+    const changed = changedPixelOffsets(
+      before,
+      findTexture(session.document, 'imported').pixels,
+    )
+    expect(changed).toHaveLength(2)
+  })
+
+  it('shares imported pixels between faces with overlapping UVs', () => {
+    const box = { left: 40, top: 30, right: 70, bottom: 60 }
+    const faceA = importedQuad('face-a', 'imported-0', 'imported', box)
+    const faceB = importedQuad('face-b', 'imported-1', 'imported', box)
+    const fixture = importedDocument([faceA, faceB])
+    const session = new EditorSession(fixture)
+    const stroke = beginStroke(session, { tool: 'pencil', color: INK })
+
+    expect(stroke.addSample(importedSample(faceA, 50.5, 40.5, '2d'))).toBe(true)
+    const painted = findTexture(session.document, 'imported')
+    expect(pixelAt(painted, 50, 40)).toEqual([...INK])
+
+    // Both face loops resolve to the same image coordinates, so the second
+    // surface samples the bytes painted through the first.
+    expect(faceB.uvs).toEqual(faceA.uvs)
+  })
+
+  it('erases an imported texel back to the hit face base colour', () => {
+    const face = importedQuad('face-imported', 'imported-0', 'imported', {
+      left: 80,
+      top: 50,
+      right: 120,
+      bottom: 90,
+    })
+    const fixture = importedDocument([face])
+    const session = new EditorSession(fixture)
+
+    const pencil = beginStroke(session, { tool: 'pencil', color: INK })
+    pencil.addSample(importedSample(face, 100.5, 70.5, '2d'))
+    expect(pencil.commit()).toBe(true)
+
+    const eraser = beginStroke(session, { tool: 'eraser', color: INK })
+    expect(eraser.addSample(importedSample(face, 100.5, 70.5, '2d'))).toBe(true)
+    expect(pixelAt(findTexture(session.document, 'imported'), 100, 70)).toEqual(
+      [...face.baseColor],
+    )
+  })
+})
+
 describe('PaintStroke', () => {
   it('marks two widely separated slots and leaves the space between them untouched', () => {
     const fixture = createTwoFaceDocument()

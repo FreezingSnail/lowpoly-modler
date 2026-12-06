@@ -55,6 +55,7 @@ import {
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
 import { allocateUv } from './paint/allocateUv'
+import { makeFacesPaintable } from './paint/makePaintable'
 import {
   sampleDocumentColor,
   sampledColorToHex,
@@ -407,6 +408,17 @@ export default function App() {
     effectiveFaceIds.length === 0
       ? null
       : effectiveFaceIds[effectiveFaceIds.length - 1]
+  const selectedSolidFaceIds =
+    primaryPart === null
+      ? []
+      : primaryPart.mesh.faces
+          .filter(
+            (face) =>
+              effectiveFaceIds.includes(face.id) && face.textureId === null,
+          )
+          .map((face) => face.id)
+  const canMakePaintable =
+    primaryPartEditable && selectedSolidFaceIds.length > 0
   const effectiveCornerIds =
     primaryPart === null
       ? []
@@ -1104,6 +1116,35 @@ export default function App() {
       editableBlockReason(partId, partViewState) ??
         'Part cannot be painted',
     )
+  }
+
+  const handleMakePaintable = (): void => {
+    if (primaryPartId === null || selectedSolidFaceIds.length === 0) {
+      return
+    }
+
+    const result = makeFacesPaintable(
+      session.document,
+      primaryPartId,
+      selectedSolidFaceIds,
+    )
+    if (!result.ok) {
+      setStatus(result.message)
+      return
+    }
+
+    try {
+      const applied = session.apply(() => result.document)
+      setStatus(
+        applied
+          ? `${result.message} Cmd/Ctrl+Z to undo`
+          : result.message,
+      )
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : 'Could not make faces paintable',
+      )
+    }
   }
 
   const handleShapeStart = (kind: ShapeKind, partId: string): void => {
@@ -1880,6 +1921,16 @@ export default function App() {
                 onClick={() => setPaintTool('eraser')}
               >
                 Eraser
+              </button>
+              <button
+                type="button"
+                data-make-paintable=""
+                aria-label="Make selected solid faces paintable"
+                title="Allocate a project-atlas paint region for the selected solid faces"
+                disabled={!canMakePaintable}
+                onClick={handleMakePaintable}
+              >
+                Make paintable
               </button>
               <button
                 type="button"

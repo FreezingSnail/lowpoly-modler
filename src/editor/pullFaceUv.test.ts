@@ -177,3 +177,141 @@ describe('pullFaceWithUvs', () => {
     expect(capTexture.pixels).toBe(mappedStart.textures[0].pixels)
   })
 })
+
+describe('pullFaceWithUvs imported cap', () => {
+  it('keeps the imported cap mapping and pixels while allocating atlas sides', () => {
+    const mesh = createCylinderMesh({ idPrefix: 'imported-cylinder' })
+    const part = createPart({
+      id: 'imported-cylinder',
+      name: 'Imported cylinder',
+      mesh,
+    })
+    const cap = part.mesh.faces.find(
+      (face) => face.id === 'imported-cylinder-face-top-cap',
+    )!
+    const existing = part.mesh.faces.find(
+      (face) => face.id === 'imported-cylinder-face-bottom-cap',
+    )!
+    const importedPixels = Uint8Array.of(
+      10, 20, 30, 255,
+      40, 50, 60, 255,
+      70, 80, 90, 255,
+      100, 110, 120, 255,
+    )
+    const imported: MappedFace = {
+      id: cap.id,
+      vertexIds: [...cap.vertexIds],
+      baseColor: [255, 255, 255, 255],
+      textureId: 'roadliner-image',
+      slot: 0,
+      uvs: cap.vertexIds.map((_, index) => ({
+        u: index / cap.vertexIds.length,
+        v: 0.25,
+      })),
+    }
+    const atlasPixels = new Uint8Array(256 * 265 * 4)
+    for (let y = 0; y < 32; y += 1) {
+      for (let x = 0; x < 32; x += 1) {
+        const offset = (y * 256 + x) * 4
+        atlasPixels[offset] = 200
+        atlasPixels[offset + 1] = 10
+        atlasPixels[offset + 2] = 10
+        atlasPixels[offset + 3] = 255
+      }
+    }
+    const atlasPainted: MappedFace = {
+      id: existing.id,
+      vertexIds: [...existing.vertexIds],
+      baseColor: [200, 10, 10, 255],
+      textureId: 'project-atlas',
+      slot: 0,
+      uvs: [
+        { u: 0.01, v: 0.01 },
+        { u: 0.1, v: 0.01 },
+        { u: 0.1, v: 0.1 },
+      ],
+    }
+    const start = createProject({
+      id: 'project-imported-pull',
+      name: 'Imported pull',
+      parts: [
+        {
+          ...part,
+          mesh: {
+            vertices: part.mesh.vertices,
+            faces: part.mesh.faces.map((face) =>
+              face.id === cap.id
+                ? imported
+                : face.id === existing.id
+                  ? atlasPainted
+                  : face,
+            ),
+          },
+        },
+      ],
+      textures: [
+        {
+          id: 'roadliner-image',
+          ownerPartId: part.id,
+          width: 2,
+          height: 2,
+          pixels: importedPixels,
+          kind: 'imported',
+          source: {
+            name: 'roadliner.png',
+            uri: 'roadliner.png',
+            mimeType: 'image/png',
+            width: 2,
+            height: 2,
+            wrap: 'clamp',
+          },
+        },
+        {
+          id: 'project-atlas',
+          ownerPartId: part.id,
+          width: 256,
+          height: 265,
+          pixels: atlasPixels,
+        },
+      ],
+    })
+
+    const result = pullFaceWithUvs(start, part.id, cap.id, 0.4)
+
+    expect(result.uvAllocated).toBe(true)
+    expect(result.uvWarning).toBeNull()
+    const pulled = findPart(result.document, part.id)
+    const pulledCap = pulled.mesh.faces.find((face) => face.id === cap.id)!
+    expect(pulledCap.textureId).toBe('roadliner-image')
+    expect(pulledCap.uvs).toBe(imported.uvs)
+
+    const importedAfter = result.document.textures.find(
+      (texture) => texture.id === 'roadliner-image',
+    )!
+    expect(importedAfter.pixels).toBe(importedPixels)
+
+    const atlasAfter = result.document.textures.find(
+      (texture) => texture.id === 'project-atlas',
+    )!
+    expect(atlasAfter.pixels).not.toBe(atlasPixels)
+    for (const [x, y] of [
+      [0, 0],
+      [31, 0],
+      [0, 31],
+      [31, 31],
+    ] as const) {
+      const offset = (y * 256 + x) * 4
+      expect([
+        atlasAfter.pixels[offset],
+        atlasAfter.pixels[offset + 1],
+        atlasAfter.pixels[offset + 2],
+        atlasAfter.pixels[offset + 3],
+      ]).toEqual([200, 10, 10, 255])
+    }
+
+    const sides = result.sideFaceIds.map(
+      (faceId) => pulled.mesh.faces.find((face) => face.id === faceId)!,
+    )
+    expect(sides.every((face) => face.textureId === 'project-atlas')).toBe(true)
+  })
+})

@@ -3,6 +3,7 @@ import {
   createPart,
   createProject,
   type MappedFace,
+  type ProjectDocument,
   type SolidFace,
 } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
@@ -12,8 +13,10 @@ import {
   clampTextureZoom,
   displayPointToImagePoint,
   faceGuideEmphasis,
+  faceSharesUvPixels,
   faceSlotOutline,
   faceUvPolygonPixels,
+  fitTextureScale,
   imagePointToDisplayPoint,
   mappedFacesOnTexture,
   resolveFaceAtImagePixel,
@@ -21,6 +24,7 @@ import {
   texturePagesForPart,
   TEXTURE_ZOOM_MAX,
   TEXTURE_ZOOM_MIN,
+  uvPolygonsOverlap,
 } from './textureCanvasGeometry'
 
 function createMappedBox() {
@@ -469,5 +473,149 @@ describe('texture face guides', () => {
     expect(faceGuideEmphasis('face-b', 'face-a', 'face-b')).toBe('hovered')
     expect(faceGuideEmphasis('face-c', 'face-a', 'face-b')).toBe('mapped')
     expect(faceGuideEmphasis('face-c', null, null)).toBe('mapped')
+  })
+})
+
+function importedMeshDocument(
+  faces: MappedFace[],
+  width = 100,
+  height = 80,
+): ProjectDocument {
+  const vertices = faces.flatMap((_, index) =>
+    [0, 1, 2, 3].map((corner) => ({
+      id: `imported-${index}-${corner}`,
+      position: { x: corner % 2, y: Math.floor(corner / 2), z: 0 },
+    })),
+  )
+  return createProject({
+    id: 'project-imported-canvas',
+    name: 'Imported canvas',
+    parts: [
+      createPart({
+        id: 'part-imported',
+        name: 'Imported',
+        mesh: { vertices, faces },
+      }),
+    ],
+    textures: [
+      {
+        id: 'imported-image',
+        ownerPartId: 'part-imported',
+        width,
+        height,
+        pixels: new Uint8Array(width * height * 4),
+        kind: 'imported',
+        source: {
+          name: 'source.png',
+          uri: 'source.png',
+          mimeType: 'image/png',
+          width,
+          height,
+          wrap: 'clamp',
+        },
+      },
+    ],
+  })
+}
+
+function importedFace(
+  id: string,
+  prefix: string,
+  box: { left: number; top: number; right: number; bottom: number },
+  width = 100,
+  height = 80,
+): MappedFace {
+  return {
+    id,
+    vertexIds: [0, 1, 2, 3].map((corner) => `${prefix}-${corner}`),
+    baseColor: [255, 255, 255, 255],
+    textureId: 'imported-image',
+    slot: 0,
+    uvs: [
+      { u: box.left / width, v: box.top / height },
+      { u: box.right / width, v: box.top / height },
+      { u: box.right / width, v: box.bottom / height },
+      { u: box.left / width, v: box.bottom / height },
+    ],
+  }
+}
+
+describe('imported texture canvas', () => {
+  it('fits large source images and leaves small ones at source resolution', () => {
+    expect(
+      fitTextureScale(1024, 512, { width: 344, height: 262 }),
+    ).toBeCloseTo(344 / 1024)
+    expect(fitTextureScale(16, 16, { width: 344, height: 262 })).toBe(1)
+    expect(fitTextureScale(0, 16, { width: 344, height: 262 })).toBe(1)
+    expect(fitTextureScale(16, 16, { width: 0, height: 262 })).toBe(1)
+  })
+
+  it('resolves imported paint targets by UV loop instead of the 32px slot', () => {
+    const face = importedFace('face-imported', 'imported-0', {
+      left: 60,
+      top: 40,
+      right: 80,
+      bottom: 60,
+    })
+    const document = importedMeshDocument([face])
+
+    expect(
+      resolveFaceAtImagePixel(
+        document,
+        'part-imported',
+        'imported-image',
+        70,
+        50,
+      )?.id,
+    ).toBe('face-imported')
+    expect(
+      resolveFaceAtImagePixel(
+        document,
+        'part-imported',
+        'imported-image',
+        10,
+        10,
+      ),
+    ).toBeNull()
+    expect(
+      resolveMappedFaceAtImagePixel(
+        document,
+        'imported-image',
+        70,
+        50,
+      )?.face.id,
+    ).toBe('face-imported')
+  })
+
+  it('detects UV loops that share pixels across faces', () => {
+    const box = { left: 60, top: 40, right: 80, bottom: 60 }
+    const shared = importedFace('face-shared', 'imported-0', box)
+    const sameBox = importedFace('face-same', 'imported-1', box)
+    const away = importedFace('face-away', 'imported-2', {
+      left: 0,
+      top: 0,
+      right: 20,
+      bottom: 20,
+    })
+    const overlap = importedMeshDocument([shared, sameBox, away])
+
+    expect(
+      faceSharesUvPixels(overlap, 'imported-image', 'face-shared'),
+    ).toBe(true)
+    expect(
+      faceSharesUvPixels(overlap, 'imported-image', 'face-away'),
+    ).toBe(false)
+    expect(
+      uvPolygonsOverlap(
+        faceUvPolygonPixels(shared, 100, 80),
+        faceUvPolygonPixels(sameBox, 100, 80),
+      ),
+    ).toBe(true)
+    expect(
+      uvPolygonsOverlap(
+        faceUvPolygonPixels(shared, 100, 80),
+        faceUvPolygonPixels(away, 100, 80),
+      ),
+    ).toBe(false)
   })
 })

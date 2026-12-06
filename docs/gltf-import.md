@@ -87,6 +87,32 @@ loaded.dispose()
   as skins, morph targets, lines, points, or sprites produces an error result.
   Omitted animation clips and extra scenes are reported as warnings.
 
+## Painting imported images
+
+Imported materials keep their source image dimensions and upper-left per-corner
+UVs in a texture record marked `kind: "imported"`. Paint uses that UV loop, not
+the editor's 32 x 32 atlas slot:
+
+- A 3D brush samples the hit face's image UV and writes the source pixels
+  directly. The brush footprint is clipped to the hit face's UV polygon, and
+  interpolation never continues into another face or disconnected UV island.
+  An eraser restores the hit face's `baseColor`.
+- The 2D texture canvas switches to the selected face's image, keeps the
+  canvas backing store at the source resolution, and fits large images into the
+  panel. It hides the atlas slot outline and draws the face UV loops instead. A
+  2D brush edits image pixels directly at the pointer position.
+- Fill Face and the Line/Rectangle tools use the face UV polygon as their mask
+  for imported images.
+- Overlapping UVs intentionally share the same image bytes. Painting a shared
+  texel updates every surface that covers it, and the canvas hint says so.
+- **Make paintable** in the Paint toolbar allocates a project-atlas region for
+  the selected solid faces through the regular allocator. Faces already using
+  an imported image keep their UVs and pixels.
+- Pulling an imported-mapped cap keeps the cap texture and UVs. The new side
+  faces are allocated on the project atlas, and other atlas paint is preserved.
+- If an atlas-specific action cannot safely edit an imported mapping, it
+  returns an actionable result and leaves every pixel unchanged.
+
 ## Selection contract
 
 - Select exactly one `.glb` or `.gltf` model.

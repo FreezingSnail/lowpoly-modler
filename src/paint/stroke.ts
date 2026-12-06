@@ -8,19 +8,24 @@
  * complete document previews through the editor session, so a stroke that
  * crosses several atlas slots or pages still commits as one undo step.
  *
- * Pixel writes are clipped to the intersection of the face slot and the image.
- * A sample whose texel falls outside its slot is skipped without changing the
+ * Atlas and legacy slot writes are clipped to the intersection of the face slot
+ * and the image. Imported textures ignore the slot rectangle: a 3D sample is
+ * clipped to the hit face's UV polygon so a stroke cannot cross a UV seam into
+ * an unrelated island, while a 2D sample edits the source image directly. A
+ * sample whose texel falls outside the image is skipped without changing the
  * document. Erasing resolves the face's `baseColor` and writes those RGBA
- * bytes, restoring the slot's allocated colour.
+ * bytes, restoring the slot's allocated colour or the hit imported face's base.
  */
 
-import type {
-  MappedFace,
-  ProjectDocument,
-  Rgba,
-  TextureRecord,
+import {
+  isImportedTexture,
+  type MappedFace,
+  type ProjectDocument,
+  type Rgba,
+  type TextureRecord,
 } from '../editor/document'
 import type { EditorSession } from '../editor/session'
+import { faceUvPolygonPixels, pointInPolygon } from './fillFace'
 import {
   brushPixelRect,
   containsPixel,
@@ -31,6 +36,9 @@ import {
   toPixelPoint,
   type PixelPoint,
 } from './pixelCoordinates'
+
+/** Input surface that produced a paint sample. */
+export type StrokeOrigin = '3d' | '2d'
 
 export type StrokeTool = 'pencil' | 'eraser'
 
@@ -47,6 +55,12 @@ export interface StrokeSample {
   faceId: string
   x: number
   y: number
+  /**
+   * Surface that produced the sample. Imported 3D samples clip pixels to the
+   * hit face's UV polygon; 2D samples edit the image directly. Defaults to
+   * `3d` so callers that predate imported images keep seam-safe behavior.
+   */
+  origin?: StrokeOrigin
 }
 
 export interface StrokeOptions {
@@ -61,6 +75,10 @@ interface PreparedSample {
   texture: TextureRecord
   face: MappedFace
   point: PixelPoint
+  imported: boolean
+  /** Hit face UV loop in image pixels, used to clip imported 3D writes. */
+  uvPolygon: PixelPoint[] | null
+  clipToUv: boolean
 }
 
 /**
@@ -126,7 +144,9 @@ export class PaintStroke {
     }
 
     const color = this.tool === 'eraser' ? prepared.face.baseColor : this.color
-    const key = `${prepared.texture.id}\u0000${prepared.face.slot}`
+    // Key by face as well as texture: every imported face shares slot 0, so a
+    // slot-only key would interpolate a line between disconnected UV islands.
+    const key = `${prepared.texture.id}\u0000${prepared.face.id}`
     const centers =
       this.last !== null && this.last.key === key
         ? rasterLine(this.last.point, prepared.point)
@@ -134,13 +154,13 @@ export class PaintStroke {
 
     let changed = false
     for (const center of centers) {
-      if (this.stamp(prepared.texture, prepared.face.slot, color, center)) {
+      if (this.stamp(prepared, color, center)) {
         changed = true
       }
     }
 
     // A face or page switch starts fresh at the next sample; continuous
-    // interpolation is only for consecutive samples on the same slot.
+    // interpolation is only for consecutive samples on the same face.
     this.last = { key, point: prepared.point }
     if (changed) {
       this.dirty = true
@@ -164,35 +184,46 @@ export class PaintStroke {
     }
 
     const point = toPixelPoint(sample.x, sample.y)
-    if (
-      !containsPixel(slotPixelRect(face.slot), point) ||
-      !containsPixel(imagePixelRect(texture.width, texture.height), point)
-    ) {
+    const imported = isImportedTexture(texture)
+    if (!containsPixel(imagePixelRect(texture.width, texture.height), point)) {
+      return null
+    }
+    if (!imported && !containsPixel(slotPixelRect(face.slot), point)) {
       return null
     }
 
-    return { texture, face, point }
+    return {
+      texture,
+      face,
+      point,
+      imported,
+      uvPolygon: imported
+        ? faceUvPolygonPixels(face, texture.width, texture.height)
+        : null,
+      clipToUv: imported && (sample.origin ?? '3d') === '3d',
+    }
   }
 
   private stamp(
-    texture: TextureRecord,
-    slot: number,
+    prepared: PreparedSample,
     color: Rgba,
     center: PixelPoint,
   ): boolean {
-    const slotRect = slotPixelRect(slot)
+    const { texture, face, imported } = prepared
     const imageRect = imagePixelRect(texture.width, texture.height)
-    const withinSlot = intersectPixelRects(
+    let bounds = intersectPixelRects(
       brushPixelRect(center, this.brushSize),
-      slotRect,
+      imageRect,
     )
-    if (withinSlot === null) {
+    if (bounds === null) {
       return false
     }
 
-    const bounds = intersectPixelRects(withinSlot, imageRect)
-    if (bounds === null) {
-      return false
+    if (!imported) {
+      bounds = intersectPixelRects(bounds, slotPixelRect(face.slot))
+      if (bounds === null) {
+        return false
+      }
     }
 
     let pixels = this.workingPixels.get(texture.id)
@@ -201,9 +232,17 @@ export class PaintStroke {
       this.workingPixels.set(texture.id, pixels)
     }
 
+    const polygon = prepared.clipToUv ? prepared.uvPolygon : null
     let changed = false
     for (let y = bounds.y; y < bounds.y + bounds.height; y += 1) {
       for (let x = bounds.x; x < bounds.x + bounds.width; x += 1) {
+        if (
+          polygon !== null &&
+          !pointInPolygon({ x: x + 0.5, y: y + 0.5 }, polygon)
+        ) {
+          continue
+        }
+
         const offset = (y * texture.width + x) * 4
         if (
           pixels[offset] === color[0] &&

@@ -8,11 +8,12 @@
  * shared stroke transaction.
  */
 
-import type {
-  MappedFace,
-  PartRecord,
-  ProjectDocument,
-  TextureRecord,
+import {
+  isImportedTexture,
+  type MappedFace,
+  type PartRecord,
+  type ProjectDocument,
+  type TextureRecord,
 } from '../editor/document'
 import {
   containsPixel,
@@ -21,6 +22,7 @@ import {
   type PixelPoint,
   type PixelRect,
 } from '../paint/pixelCoordinates'
+import { pointInPolygon } from '../paint/fillFace'
 import { projectAtlasPages } from '../paint/allocateUv'
 
 /** Rectangle of a rendered element in CSS pixels. */
@@ -78,6 +80,33 @@ export function displayPointToImagePoint(
   }
 
   return { x, y }
+}
+
+/**
+ * Multiplier that fits an imported source image into the canvas viewport.
+ * Large images shrink below 1; small images keep their source resolution so
+ * nearest-neighbour pixels stay one screen pixel at the default zoom.
+ */
+export function fitTextureScale(
+  imageWidth: number,
+  imageHeight: number,
+  bounds: { width: number; height: number },
+): number {
+  if (
+    !Number.isFinite(imageWidth) ||
+    !Number.isFinite(imageHeight) ||
+    imageWidth <= 0 ||
+    imageHeight <= 0 ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0
+  ) {
+    return 1
+  }
+
+  const scale = Math.min(bounds.width / imageWidth, bounds.height / imageHeight)
+  return Number.isFinite(scale) && scale > 0 ? Math.min(1, scale) : 1
 }
 
 /** Convert an image pixel coordinate back to a CSS-pixel position. */
@@ -180,10 +209,26 @@ export function mappedFacesOnTexture(
   return mapped
 }
 
+/** Whether a face's on-image region contains a continuous image point. */
+function faceContainsImagePoint(
+  face: MappedFace,
+  texture: TextureRecord,
+  x: number,
+  y: number,
+): boolean {
+  if (isImportedTexture(texture)) {
+    return pointInPolygon(
+      { x, y },
+      faceUvPolygonPixels(face, texture.width, texture.height),
+    )
+  }
+  return containsPixel(slotPixelRect(face.slot), toPixelPoint(x, y))
+}
+
 /**
- * Find the mapped face on `partId` whose slot contains an image pixel. The
- * canvas uses this to choose the paint target; the shared painter still clips
- * every brush footprint to the same slot.
+ * Find the mapped face on `partId` whose image region contains a point. Atlas
+ * and legacy faces use their 32 x 32 slot; imported faces use their per-corner
+ * UV loop so painting is independent of any fixed slot.
  */
 export function resolveFaceAtImagePixel(
   document: ProjectDocument,
@@ -199,16 +244,18 @@ export function resolveFaceAtImagePixel(
   const part: PartRecord | undefined = document.parts.find(
     (candidate) => candidate.id === partId,
   )
-  if (part === undefined) {
+  const texture = document.textures.find(
+    (candidate) => candidate.id === textureId,
+  )
+  if (part === undefined || texture === undefined) {
     return null
   }
 
-  const point = toPixelPoint(x, y)
   for (const face of part.mesh.faces) {
     if (face.textureId !== textureId || face.slot === null) {
       continue
     }
-    if (containsPixel(slotPixelRect(face.slot), point)) {
+    if (faceContainsImagePoint(face, texture, x, y)) {
       return face
     }
   }
@@ -233,7 +280,13 @@ export function resolveMappedFaceAtImagePixel(
     return null
   }
 
-  const point = toPixelPoint(x, y)
+  const texture = document.textures.find(
+    (candidate) => candidate.id === textureId,
+  )
+  if (texture === undefined) {
+    return null
+  }
+
   for (const part of document.parts) {
     if (hiddenPartIds.has(part.id)) {
       continue
@@ -242,13 +295,116 @@ export function resolveMappedFaceAtImagePixel(
       if (face.textureId !== textureId || face.slot === null) {
         continue
       }
-      if (containsPixel(slotPixelRect(face.slot), point)) {
+      if (faceContainsImagePoint(face, texture, x, y)) {
         return { partId: part.id, face }
       }
     }
   }
 
   return null
+}
+
+function segmentsIntersect(
+  a: PixelPoint,
+  b: PixelPoint,
+  c: PixelPoint,
+  d: PixelPoint,
+): boolean {
+  const cross = (p: PixelPoint, q: PixelPoint, r: PixelPoint): number =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+
+  const d1 = cross(a, b, c)
+  const d2 = cross(a, b, d)
+  const d3 = cross(c, d, a)
+  const d4 = cross(c, d, b)
+  return (
+    ((d1 >= 0 && d2 <= 0) || (d1 <= 0 && d2 >= 0)) &&
+    ((d3 >= 0 && d4 <= 0) || (d3 <= 0 && d4 >= 0))
+  )
+}
+
+/** Whether two UV loops cover at least one shared point in the image. */
+export function uvPolygonsOverlap(
+  left: readonly PixelPoint[],
+  right: readonly PixelPoint[],
+): boolean {
+  if (left.length < 3 || right.length < 3) {
+    return false
+  }
+
+  for (const point of left) {
+    if (pointInPolygon(point, right)) {
+      return true
+    }
+  }
+  for (const point of right) {
+    if (pointInPolygon(point, left)) {
+      return true
+    }
+  }
+
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]
+    const b = left[(index + 1) % left.length]
+    for (let other = 0; other < right.length; other += 1) {
+      const c = right[other]
+      const d = right[(other + 1) % right.length]
+      if (segmentsIntersect(a, b, c, d)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+/**
+ * Whether another face on the same image covers pixels that the requested face
+ * also covers. Overlapping UV regions are intentional in imported models, but
+ * the surfaces then share every painted texel.
+ */
+export function faceSharesUvPixels(
+  document: ProjectDocument,
+  textureId: string,
+  faceId: string,
+): boolean {
+  const texture = document.textures.find(
+    (candidate) => candidate.id === textureId,
+  )
+  if (texture === undefined || !isImportedTexture(texture)) {
+    return false
+  }
+
+  let selected: PixelPoint[] | null = null
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.id !== faceId || face.textureId !== textureId || face.slot === null) {
+        continue
+      }
+      selected = faceUvPolygonPixels(face, texture.width, texture.height)
+    }
+  }
+  if (selected === null) {
+    return false
+  }
+
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (
+        face.id === faceId ||
+        face.textureId !== textureId ||
+        face.slot === null
+      ) {
+        continue
+      }
+      const polygon = faceUvPolygonPixels(face, texture.width, texture.height)
+      if (uvPolygonsOverlap(selected, polygon)) {
+        return true
+      }
+    }
+  }
+
+  return false
 }
 
 /** Visual weight of one mapped-face guide. */
