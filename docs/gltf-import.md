@@ -182,3 +182,17 @@ idempotent.
 Imported images and faces are ordinary `.lowpoly` data. The manifest reader
 contract, including texture kinds, in-package PNG paths, hierarchy, transforms,
 and upper-left UVs, is documented in [project-archive.md](project-archive.md).
+
+## Compatibility fixtures
+
+`src/import/fixtures/self-contained.glb` is a small project-owned GLB with an
+embedded PNG. It is committed for automated regression coverage through
+`src/import/fixtures.test.ts`, which imports the hierarchy and texture, then
+round-trips the result through an encoded `.lowpoly` archive without the source
+GLB.
+
+The larger ComfyRV `camp-chair`, `roadliner`, and `daytripper` assets remain
+local compatibility fixtures outside this repository. They are useful for
+manual laptop-viewport checks of the nested hierarchy, 1024 × 512 paint image,
+multiple source images, and material primitives. Do not make automated tests
+depend on those external paths.
