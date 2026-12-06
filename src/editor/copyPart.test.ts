@@ -625,3 +625,121 @@ describe('copyPart with a shared atlas', () => {
     ).toEqual([6, 7, 8, 9, 10, 11])
   })
 })
+
+describe('copyPart with imported images owned outside the part', () => {
+  function importedDocument(): ProjectDocument {
+    const source = sourcePart()
+    const second = source.mesh.faces[1]
+    const mappedSecond: MappedFace = {
+      id: second.id,
+      vertexIds: [...second.vertexIds],
+      baseColor: second.baseColor,
+      textureId: SOURCE_TEXTURE_ID,
+      slot: 0,
+      uvs: [
+        { u: 0, v: 0 },
+        { u: 1, v: 0 },
+        { u: 1, v: 1 },
+        { u: 0, v: 1 },
+      ],
+    }
+    source.mesh.faces[1] = mappedSecond
+
+    const owner = createPart({
+      id: 'part-owner',
+      name: 'Owner',
+      mesh: { vertices: [], faces: [] },
+    })
+    const imported: TextureRecord = {
+      ...sourceTexture(),
+      ownerPartId: owner.id,
+      kind: 'imported',
+      source: {
+        name: 'fin-paint.png',
+        uri: 'fin-paint.png',
+        mimeType: 'image/png',
+        width: 2,
+        height: 2,
+        wrap: 'clamp',
+      },
+    }
+    const base = sourceDocument()
+
+    return createProject({
+      id: base.id,
+      name: base.name,
+      groups: base.groups,
+      parts: [source, owner],
+      textures: [imported],
+    })
+  }
+
+  it('copies a referenced imported image once and preserves sharing in the copy', () => {
+    const start = importedDocument()
+    const original = findTexture(start, SOURCE_TEXTURE_ID)
+
+    const result = duplicatePart(start, SOURCE_ID, { id: 'part-copy' })
+
+    assertValidProjectDocument(result.document)
+    expect(result.textureIdBySourceId.size).toBe(1)
+    const copiedId = result.textureIdBySourceId.get(SOURCE_TEXTURE_ID)
+    expect(copiedId).toBeDefined()
+    expect(copiedId).not.toBe(SOURCE_TEXTURE_ID)
+
+    const copiedFaces = findPart(result.document, 'part-copy').mesh.faces
+    expect(copiedFaces).toHaveLength(start.parts[0].mesh.faces.length)
+    expect(
+      copiedFaces
+        .filter((face) => face.textureId !== null)
+        .every((face) => face.textureId === copiedId),
+    ).toBe(true)
+
+    const copied = findTexture(result.document, copiedId!)
+    expect(copied.ownerPartId).toBe('part-copy')
+    expect(copied.kind).toBe('imported')
+    expect(copied.source).toEqual(original.source)
+    expect(copied.pixels).toEqual(original.pixels)
+    expect(copied.pixels).not.toBe(original.pixels)
+
+    const retained = findTexture(result.document, SOURCE_TEXTURE_ID)
+    expect(retained).toBe(original)
+    expect(retained.ownerPartId).toBe('part-owner')
+  })
+
+  it('copies imported images once for a mirror and reverses per-corner UVs', () => {
+    const start = importedDocument()
+    const original = findTexture(start, SOURCE_TEXTURE_ID)
+
+    const result = mirrorPart(start, SOURCE_ID, 'x', { id: 'part-mirror' })
+
+    assertValidProjectDocument(result.document)
+    expect(result.textureIdBySourceId.size).toBe(1)
+    const copiedId = result.textureIdBySourceId.get(SOURCE_TEXTURE_ID)!
+    const copied = findTexture(result.document, copiedId)
+    expect(copied.kind).toBe('imported')
+    expect(copied.ownerPartId).toBe('part-mirror')
+    expect(findTexture(result.document, SOURCE_TEXTURE_ID)).toBe(original)
+
+    const sourceMapped = start.parts[0].mesh.faces.filter(
+      (face) => face.textureId !== null,
+    )
+    const mirrorFaces = findPart(result.document, 'part-mirror').mesh.faces
+    expect(mirrorFaces).toHaveLength(start.parts[0].mesh.faces.length)
+    expect(
+      mirrorFaces
+        .filter((face) => face.textureId !== null)
+        .every((face) => face.textureId === copiedId),
+    ).toBe(true)
+
+    for (const sourceFace of sourceMapped) {
+      const copiedFaceId = result.faceIdBySourceId.get(sourceFace.id)
+      expect(copiedFaceId).toBeDefined()
+      const copiedFace = mirrorFaces.find(
+        (face) => face.id === copiedFaceId,
+      )
+      expect(copiedFace).toBeDefined()
+      if (copiedFace === undefined) continue
+      expect(copiedFace.uvs).toEqual([...sourceFace.uvs].reverse())
+    }
+  })
+})

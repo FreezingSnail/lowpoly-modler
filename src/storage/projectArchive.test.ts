@@ -319,6 +319,52 @@ describe('decodeProjectArchive', () => {
     }
   })
 
+  it('round-trips imported images with kind, source metadata, and pixels', () => {
+    const base = createFixtureDocument()
+    const document: ProjectDocument = {
+      ...base,
+      textures: [
+        {
+          ...base.textures[0],
+          kind: 'imported',
+          source: {
+            name: 'sign.png',
+            uri: 'sign.png',
+            mimeType: 'image/png',
+            width: TEXTURE_WIDTH,
+            height: TEXTURE_HEIGHT,
+            wrap: 'clamp',
+          },
+        },
+      ],
+    }
+
+    const entries = unzipSync(encodeProjectArchive(document))
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.textures[0]).toMatchObject({
+      kind: 'imported',
+      image: `textures/${TEXTURE_ID}.png`,
+      source: {
+        name: 'sign.png',
+        mimeType: 'image/png',
+        width: TEXTURE_WIDTH,
+        height: TEXTURE_HEIGHT,
+        wrap: 'clamp',
+      },
+    })
+
+    const decoded = decodeProjectArchive(encodeProjectArchive(document))
+    expect(decoded).toEqual(document)
+    expect(decoded.textures[0].kind).toBe('imported')
+    expect(decoded.textures[0].source).toEqual(
+      document.textures[0].source,
+    )
+  })
+
   it('rejects an empty or damaged ZIP payload', () => {
     expectArchiveError(new Uint8Array(), 'invalid-archive')
     expectArchiveError(Uint8Array.of(0x50, 0x4b, 0x03, 0x04), 'invalid-archive')
@@ -347,11 +393,11 @@ describe('decodeProjectArchive', () => {
     )
 
     const unsupported = createArchive(document, (entries, manifest) => {
-      manifest.formatVersion = 2 as typeof manifest.formatVersion
+      manifest.formatVersion = 3 as unknown as ProjectManifest['formatVersion']
       entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
     })
     const versionError = expectArchiveError(unsupported, 'invalid-manifest')
-    expect(versionError.message).toContain('unsupported formatVersion 2')
+    expect(versionError.message).toContain('unsupported formatVersion 3')
   })
 
   it('rejects a missing referenced PNG', () => {

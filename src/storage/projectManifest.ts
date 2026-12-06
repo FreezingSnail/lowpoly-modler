@@ -12,17 +12,31 @@ import {
   validateProjectDocument,
   type Face,
   type GroupRecord,
+  type ImportedImageMetadata,
   type Mesh,
   type NodeRecord,
   type PartRecord,
   type ProjectDocument,
   type Rgba,
+  type TextureKind,
   type TextureRecord,
   type ValidationIssue,
 } from '../editor/document'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
-export const PROJECT_FORMAT_VERSION = 1
+
+/**
+ * Newest archive version this codec can write. Version 1 is the original
+ * slot-texture archive. Version 2 adds explicit imported texture records and
+ * is also the version later animation clips can extend; older readers can
+ * still open version 1.
+ */
+export const PROJECT_FORMAT_VERSION = 2
+
+/** Oldest archive version this codec can read. */
+export const PROJECT_FORMAT_VERSION_MIN = 1
+
+export type ProjectFormatVersion = 1 | 2
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -32,11 +46,15 @@ export interface ManifestTextureRecord {
   height: number
   /** Canonical in-package path, always `textures/<id>.png`. */
   image: string
+  /** Omitted for version-1 slot textures. */
+  kind?: TextureKind
+  /** Present when `kind` is `imported`. */
+  source?: ImportedImageMetadata
 }
 
 export interface ProjectManifest {
   format: typeof PROJECT_FORMAT
-  formatVersion: typeof PROJECT_FORMAT_VERSION
+  formatVersion: ProjectFormatVersion
   project: {
     id: string
     name: string
@@ -318,6 +336,75 @@ function textureImagePath(id: string): string {
   return `textures/${id}.png`
 }
 
+function validateImportedSourceShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  textureWidth: unknown,
+  textureHeight: unknown,
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected imported source image metadata')
+    return
+  }
+
+  validateString(
+    value.name,
+    `${path}.name`,
+    'expected a non-empty source image name',
+    issues,
+  )
+
+  if (value.uri !== null && !isNonEmptyString(value.uri)) {
+    pushIssue(issues, `${path}.uri`, 'expected a source URI or null')
+  }
+
+  validateString(
+    value.mimeType,
+    `${path}.mimeType`,
+    'expected a source image MIME type',
+    issues,
+  )
+  if (
+    isNonEmptyString(value.mimeType) &&
+    value.mimeType !== 'image/png' &&
+    value.mimeType !== 'image/jpeg'
+  ) {
+    pushIssue(
+      issues,
+      `${path}.mimeType`,
+      'expected "image/png" or "image/jpeg"',
+    )
+  }
+
+  if (!isPositiveInteger(value.width)) {
+    pushIssue(issues, `${path}.width`, 'expected a positive integer width')
+  } else if (isPositiveInteger(textureWidth) && value.width !== textureWidth) {
+    pushIssue(
+      issues,
+      `${path}.width`,
+      `expected source width ${textureWidth}, received ${value.width}`,
+    )
+  }
+
+  if (!isPositiveInteger(value.height)) {
+    pushIssue(issues, `${path}.height`, 'expected a positive integer height')
+  } else if (
+    isPositiveInteger(textureHeight) &&
+    value.height !== textureHeight
+  ) {
+    pushIssue(
+      issues,
+      `${path}.height`,
+      `expected source height ${textureHeight}, received ${value.height}`,
+    )
+  }
+
+  if (value.wrap !== 'clamp') {
+    pushIssue(issues, `${path}.wrap`, 'expected "clamp" sampling')
+  }
+}
+
 function validateTextureShape(
   value: unknown,
   path: string,
@@ -354,6 +441,34 @@ function validateTextureShape(
 
   if (!isPositiveInteger(value.height)) {
     pushIssue(issues, `${path}.height`, 'expected a positive integer height')
+  }
+
+  if (
+    value.kind !== undefined &&
+    value.kind !== 'slot' &&
+    value.kind !== 'imported'
+  ) {
+    pushIssue(
+      issues,
+      `${path}.kind`,
+      'expected "slot", "imported", or an omitted kind',
+    )
+  }
+
+  if (value.kind === 'imported') {
+    validateImportedSourceShape(
+      value.source,
+      `${path}.source`,
+      issues,
+      value.width,
+      value.height,
+    )
+  } else if (value.source !== undefined) {
+    pushIssue(
+      issues,
+      `${path}.source`,
+      'expected no source metadata for a slot texture',
+    )
   }
 
   if (!isNonEmptyString(value.image)) {
@@ -394,11 +509,15 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     )
   }
 
-  if (value.formatVersion !== PROJECT_FORMAT_VERSION) {
+  const formatVersion = value.formatVersion
+  if (
+    formatVersion !== PROJECT_FORMAT_VERSION_MIN &&
+    formatVersion !== PROJECT_FORMAT_VERSION
+  ) {
     pushIssue(
       issues,
       'formatVersion',
-      `unsupported formatVersion ${JSON.stringify(value.formatVersion)}, expected ${PROJECT_FORMAT_VERSION}`,
+      `unsupported formatVersion ${JSON.stringify(formatVersion)}, expected ${PROJECT_FORMAT_VERSION_MIN} or ${PROJECT_FORMAT_VERSION}`,
     )
   }
 
@@ -443,6 +562,18 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
   textures.forEach((texture, index) => {
     validateTextureShape(texture, `textures[${index}]`, issues)
   })
+
+  if (formatVersion === PROJECT_FORMAT_VERSION_MIN) {
+    textures.forEach((texture, index) => {
+      if (isRecord(texture) && texture.kind === 'imported') {
+        pushIssue(
+          issues,
+          `textures[${index}].kind`,
+          'imported textures require formatVersion 2',
+        )
+      }
+    })
+  }
 
   return issues
 }
@@ -523,9 +654,15 @@ export function serializeProjectManifest(
     throw new ProjectDocumentValidationError(issues)
   }
 
+  const formatVersion: ProjectFormatVersion = document.textures.some(
+    (texture) => texture.kind !== undefined,
+  )
+    ? 2
+    : 1
+
   return {
     format: PROJECT_FORMAT,
-    formatVersion: PROJECT_FORMAT_VERSION,
+    formatVersion,
     project: {
       id: document.id,
       name: document.name,
@@ -533,13 +670,40 @@ export function serializeProjectManifest(
     },
     groups: document.groups.map(cloneNode),
     parts: document.parts.map(clonePart),
-    textures: document.textures.map((texture) => ({
-      id: texture.id,
-      ownerPartId: texture.ownerPartId,
-      width: texture.width,
-      height: texture.height,
-      image: textureImagePath(texture.id),
-    })),
+    textures: document.textures.map((texture) => {
+      const base = {
+        id: texture.id,
+        ownerPartId: texture.ownerPartId,
+        width: texture.width,
+        height: texture.height,
+        image: textureImagePath(texture.id),
+      }
+
+      if (formatVersion === 1) {
+        return base
+      }
+
+      if (texture.kind === 'imported' && texture.source !== undefined) {
+        return {
+          ...base,
+          kind: 'imported' as const,
+          source: {
+            name: texture.source.name,
+            uri: texture.source.uri,
+            mimeType: texture.source.mimeType,
+            width: texture.source.width,
+            height: texture.source.height,
+            wrap: 'clamp' as const,
+          },
+        }
+      }
+
+      if (texture.kind === 'slot') {
+        return { ...base, kind: 'slot' as const }
+      }
+
+      return base
+    }),
   }
 }
 
@@ -592,6 +756,19 @@ export function parseProjectManifest(
       width: texture.width,
       height: texture.height,
       pixels,
+      ...(texture.kind === undefined ? {} : { kind: texture.kind }),
+      ...(texture.kind === 'imported' && texture.source !== undefined
+        ? {
+            source: {
+              name: texture.source.name,
+              uri: texture.source.uri,
+              mimeType: texture.source.mimeType,
+              width: texture.source.width,
+              height: texture.source.height,
+              wrap: texture.source.wrap,
+            },
+          }
+        : {}),
     })
   })
 

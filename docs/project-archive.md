@@ -1,0 +1,194 @@
+# `.lowpoly` project archive reader contract
+
+A `.lowpoly` file is a ZIP containing one UTF-8 JSON manifest and one PNG per
+texture record. It is self-contained: a reader using only this document and the
+archive can reconstruct the edited model, its mappings, and its pixels without
+the original glTF, `.bin`, or image files.
+
+```text
+project.json
+textures/<texture-id>.png
+```
+
+`src/storage/projectManifest.ts` owns the manifest codec and
+`src/storage/projectArchive.ts` owns the ZIP and PNG codec.
+
+## Manifest
+
+```json
+{
+  "format": "lowpoly-project",
+  "formatVersion": 1,
+  "project": { "id": "project-id", "name": "Display name", "version": 1 },
+  "groups": [],
+  "parts": [],
+  "textures": []
+}
+```
+
+- `format` is always `"lowpoly-project"`.
+- `formatVersion` is `1` or `2`.
+  - Version 1 is the original slot-texture archive.
+  - Version 2 adds explicit imported-texture records. A project without
+    imported textures is still written as version 1, so older fixtures stay
+    byte-compatible.
+  - Readers must reject other versions. Version 2 is additive: imported image
+    metadata is defined here, and later additive fields (for example animation
+    clips) may share version 2. Readers should ignore unknown fields they do
+    not understand.
+- `project.version` is the editable document revision, not the archive format.
+- `groups` and `parts` hold the node hierarchy.
+- `textures` describes every PNG payload.
+
+## Nodes, transforms, and pivots
+
+Every group and part record has:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable string id, unique across groups and parts. |
+| `name` | Display name. Names need not be unique. |
+| `parentGroupId` | Parent group id, or `null` for a top-level node. |
+| `position` | Parent-space location of the node's pivot. |
+| `rotation` | Local quaternion `{ x, y, z, w }`. |
+| `scale` | Local `{ x, y, z }` scale; a negative value mirrors. |
+| `pivot` | Local pivot point that anchors rotation and scale. |
+
+The local matrix is:
+
+```text
+translate(position) * rotate(rotation) * scale(scale) * translate(-pivot)
+```
+
+World placement is the parent group chain multiplied by that local matrix. A
+part's `mesh.vertices[].position` is in local object space, so the same matrix
+places both vertices and texture-mapped faces. Top-level nodes have
+`parentGroupId: null`; an imported model normally contributes one root group.
+
+## Mesh and face references
+
+A part adds `mesh`:
+
+```json
+{
+  "vertices": [{ "id": "vertex-1", "position": { "x": 0, "y": 0, "z": 0 } }],
+  "faces": [
+    {
+      "id": "face-1",
+      "vertexIds": ["vertex-1", "vertex-2", "vertex-3"],
+      "baseColor": [180, 170, 150, 255],
+      "textureId": null,
+      "slot": null,
+      "uvs": null
+    }
+  ]
+}
+```
+
+- `face.vertexIds` is an ordered loop of corner vertex ids in the same part.
+  The first corner starts the loop. Every id must exist in that part.
+- Vertex ids are unique within a part and across the project. Face ids are
+  unique across the project.
+- Render triangles are derived by triangulating the loop. The archive does not
+  store a separate triangle list.
+- `baseColor` is sRGB RGBA with integer channels `0..255`. It is the fallback
+  colour and the colour used by a solid face.
+
+### Solid and mapped faces
+
+- A solid face has `textureId: null`, `slot: null`, and `uvs: null`. It shows
+  `baseColor`.
+- A mapped face has a non-null `textureId`, a non-negative integer `slot`, and
+  one `{ "u", "v" }` pair per corner in `uvs`, parallel to `vertexIds`.
+- UVs are upper-left image coordinates: `u` grows right from the left edge and
+  `v` grows down from the top edge. Values may sit slightly outside `0..1`
+  after floating-point conversion; a reader must clamp to the image edge.
+- Imported faces keep their source UVs unchanged and use clamp-to-edge,
+  nearest-neighbour sampling. Their `slot` value is `0` and has no paint-slot
+  meaning.
+- Slot faces use the editor's fixed paint-page semantics. Their `slot` indexes
+  a 32 x 32 region on a 256 x 265 paint page in the legacy layout. Imported
+  images are independent of slot bounds.
+
+## Texture records
+
+```json
+{
+  "id": "import-1-texture-1",
+  "ownerPartId": "part-1",
+  "width": 1024,
+  "height": 512,
+  "image": "textures/import-1-texture-1.png",
+  "kind": "imported",
+  "source": {
+    "name": "body.png",
+    "uri": "body.png",
+    "mimeType": "image/png",
+    "width": 1024,
+    "height": 512,
+    "wrap": "clamp"
+  }
+}
+```
+
+- `id` is a package-safe stable id. `image` is always the canonical path
+  `textures/<id>.png`; readers must reject other paths, absolute paths,
+  traversal, query strings, or remote URLs.
+- `ownerPartId` names the part that owns the image. Faces on other parts may
+  still reference it. If the owner is deleted, the project moves ownership to
+  the first surviving part that references the image, and the image is removed
+  only when no face uses it.
+- `width` and `height` are the source pixel dimensions. The PNG payload must
+  match them exactly.
+- `kind` is `slot` or `imported`. Version-1 texture records omit `kind`, which
+  means `slot`.
+- `kind: "imported"` requires `source`, the explicit imported-image metadata.
+  It preserves the source name, optional source-relative `uri`, MIME type,
+  original dimensions, and `wrap: "clamp"` sampling policy.
+- An imported image keeps its original pixels and dimensions; it is never
+  downscaled, reoriented, or folded into the fixed paint atlas.
+
+The PNG payload is 8-bit RGBA (RGB is also accepted and treated as opaque). It
+uses the normal PNG top-left row order, which matches the document's row-major
+upper-left pixel convention. Imported faces' `uv` values therefore address the
+PNG directly without a vertical flip. `source.mimeType` describes the original
+source file; the in-package payload is always PNG.
+
+## Reconstruction
+
+1. Unzip the archive and parse `project.json`.
+2. Reject a missing manifest, unsupported `format`/`formatVersion`, duplicate
+   ids, unknown node or texture references, mismatched UV counts, or missing
+   PNGs.
+3. For every texture record, read `texture.image`, decode the PNG, and verify
+   its decoded dimensions equal `width` x `height`. Store RGBA bytes in
+   top-left row-major order.
+4. Build the hierarchy from `parentGroupId`, compose transforms with the pivot
+   rule above, and triangulate each face loop.
+5. For a solid face, shade with `baseColor`. For a mapped face, sample the
+   referenced texture at each corner's `uv`, with clamp-to-edge and nearest
+   filtering.
+
+Material details simplified during glTF import are recorded as messages in the
+import result, not lost silently. Solid glTF base-colour factors are converted
+from linear space to the sRGB `baseColor` tuple. A tinted base-colour image is
+baked in linear space into its stored PNG, so the archive contains the exact
+pixels both the viewport and a downstream consumer should display. Unlit and
+PBR-only shading features are simplified to the editor's flat lit shading; the
+base colour and base-colour image remain.
+
+## Imported material conversion
+
+`src/import/gltfMaterials.ts` turns the appearance descriptors from
+`convertGltfScene` into these records:
+
+- faces without a base-colour image become solid faces;
+- faces with a base-colour image become mapped faces;
+- one image is reused inside an import when the same source image is referenced
+  with the same base-colour tint;
+- different tints produce separate baked images;
+- generated texture ids use the import's fresh id prefix, so separate imports
+  never share identities;
+- duplicate and mirror copy every referenced imported image once per action,
+  including when the image owner is outside the copied part, preserve sharing
+  inside the copy, and leave the original image independent.

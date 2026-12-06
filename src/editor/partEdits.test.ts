@@ -285,6 +285,38 @@ describe('deleteNode', () => {
     expect(session.document.textures[0].ownerPartId).toBe(owner.id)
   })
 
+  it('moves imported image ownership while keeping its kind and source metadata', () => {
+    const owner = boxPart('part-owner')
+    const borrower = mappedPlanePart('part-borrower', 'texture-imported')
+    const texture: TextureRecord = {
+      ...textureRecord('texture-imported', owner.id),
+      kind: 'imported',
+      source: {
+        name: 'paint.png',
+        uri: 'paint.png',
+        mimeType: 'image/png',
+        width: 1,
+        height: 1,
+        wrap: 'clamp',
+      },
+    }
+    const start = createProject({
+      parts: [owner, borrower],
+      textures: [texture],
+    })
+    const session = new EditorSession(start)
+
+    expect(session.apply(deleteNodeEdit(owner.id))).toBe(true)
+    const next = session.document
+    expect(next.textures[0].ownerPartId).toBe(borrower.id)
+    expect(next.textures[0].kind).toBe('imported')
+    expect(next.textures[0].source).toEqual(texture.source)
+    expect(validateProjectDocument(next)).toEqual([])
+
+    const mappedFace = next.parts[0].mesh.faces[0]
+    expect(mappedFace.textureId).toBe('texture-imported')
+  })
+
   it('throws for unknown nodes instead of silently changing the document', () => {
     expect(() => deleteNode(createSampleDocument(), 'part-missing')).toThrow(
       'unknown node',

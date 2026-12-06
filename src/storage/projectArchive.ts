@@ -10,9 +10,11 @@
  *
  * The manifest is the versioned JSON document produced by
  * `serializeProjectManifest`. Every texture is stored as an 8-bit RGBA PNG so
- * painted pixels survive the round trip byte-for-byte. The decoder validates
- * the ZIP structure, manifest, entry set, and image dimensions before it
- * reconstructs an editable `ProjectDocument`.
+ * painted pixels survive the round trip byte-for-byte, including imported
+ * source images that keep their original dimensions. Version-1 archives remain
+ * readable; version 2 adds explicit imported-texture records. The decoder
+ * validates the ZIP structure, manifest, entry set, image dimensions, and
+ * texture metadata before it reconstructs an editable `ProjectDocument`.
  */
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'

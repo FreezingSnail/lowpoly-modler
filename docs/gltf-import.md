@@ -39,15 +39,35 @@ returns issues and leaves the open project untouched.
 const loaded = await importGltfFiles(files)
 if (!loaded.ok) return
 
-const converted = convertGltfScene(loaded, { idPrefix: freshImportId() })
+const importId = freshImportId()
+const converted = convertGltfScene(loaded, { idPrefix: importId })
 if (!converted.ok) {
   // Show converted.errors; the project and undo history are unchanged.
   return
 }
 
-// Apply converted.scene.groups, parts, and appearances in one session edit.
+const materials = await importGltfMaterials(converted.scene, {
+  idPrefix: importId,
+})
+if (!materials.ok) {
+  // Show materials.errors; nothing has been applied yet.
+  return
+}
+
+// Apply converted.scene.groups, materials.parts, and materials.textures in one
+// session edit, then report materials.warnings and materials.stats.
 loaded.dispose()
 ```
+
+- `importGltfMaterials` converts source base-colour factors to sRGB solid
+  faces and maps base-colour images into imported texture records. Images keep
+  their original dimensions, upper-left per-corner UVs, and clamp sampling.
+  Non-white source tints are baked into the pixels in linear space.
+- Images are reused within one import when the source image and tint match.
+  Generated texture ids use the same fresh `idPrefix`, so separate imports are
+  independent.
+- The result reports material simplifications, including baked tints and image
+  primitives that have no UV attribute.
 
 - `idPrefix` must be fresh for each import. Every group, part, vertex, face,
   and material descriptor id derives from it, so a reused glTF mesh still
@@ -130,3 +150,9 @@ used.
 abandoned. A successful `LoadedGltfImport.dispose()` releases all reachable
 geometries, materials, textures, and local resource URLs. Disposal is
 idempotent.
+
+## Saved archive
+
+Imported images and faces are ordinary `.lowpoly` data. The manifest reader
+contract, including texture kinds, in-package PNG paths, hierarchy, transforms,
+and upper-left UVs, is documented in [project-archive.md](project-archive.md).

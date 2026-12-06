@@ -10,7 +10,6 @@ import {
 } from '../editor/document'
 import {
   PROJECT_FORMAT,
-  PROJECT_FORMAT_VERSION,
   ProjectManifestValidationError,
   parseProjectManifest,
   serializeProjectManifest,
@@ -125,7 +124,7 @@ describe('serializeProjectManifest', () => {
     const manifest = serializeProjectManifest(document)
 
     expect(manifest.format).toBe(PROJECT_FORMAT)
-    expect(manifest.formatVersion).toBe(PROJECT_FORMAT_VERSION)
+    expect(manifest.formatVersion).toBe(1)
     expect(manifest.textures[0].image).toBe('textures/texture-sign.png')
     expect(manifest.textures[0]).not.toHaveProperty('pixels')
     expect(JSON.parse(JSON.stringify(manifest))).toEqual(manifest)
@@ -157,7 +156,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 2 as typeof PROJECT_FORMAT_VERSION
+    unknownVersion.formatVersion = 3 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(
@@ -236,6 +235,107 @@ describe('texture image paths', () => {
     const issues = validateProjectManifest(manifest)
 
     expect(issues.some((issue) => issue.path === 'textures[0].id')).toBe(true)
+  })
+})
+
+describe('imported texture records', () => {
+  function importedDocument(): ProjectDocument {
+    const document = createRoundTripDocument()
+    document.textures[0] = {
+      ...document.textures[0],
+      kind: 'imported',
+      source: {
+        name: 'sign.png',
+        uri: 'textures/sign.png',
+        mimeType: 'image/png',
+        width: 2,
+        height: 2,
+        wrap: 'clamp',
+      },
+    }
+    return document
+  }
+
+  it('writes version 2 and round-trips kind and source metadata', () => {
+    const document = importedDocument()
+    const manifest = serializeProjectManifest(document)
+
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.textures[0]).toMatchObject({
+      kind: 'imported',
+      image: 'textures/texture-sign.png',
+      source: {
+        name: 'sign.png',
+        uri: 'textures/sign.png',
+        mimeType: 'image/png',
+        width: 2,
+        height: 2,
+        wrap: 'clamp',
+      },
+    })
+    expect(manifest.textures[0]).not.toHaveProperty('pixels')
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+  })
+
+  it('round-trips a version 2 archive that mixes imported and slot textures', () => {
+    const document = importedDocument()
+    document.textures.push({
+      id: 'texture-slot-mixed',
+      ownerPartId: 'part-wall',
+      width: 2,
+      height: 2,
+      pixels: signPixels(),
+    })
+
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.textures[1].kind).toBeUndefined()
+    expect(manifest.textures[0].kind).toBe('imported')
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+  })
+
+  it('rejects imported textures in a version 1 manifest', () => {
+    const manifest = serializeProjectManifest(importedDocument())
+    manifest.formatVersion = 1
+    const issues = validateProjectManifest(manifest)
+    expect(
+      issues.some((issue) => issue.path === 'textures[0].kind'),
+    ).toBe(true)
+  })
+
+  it('rejects source dimensions that disagree with the texture record', () => {
+    const manifest = serializeProjectManifest(importedDocument())
+    manifest.textures[0].source!.width = 4
+    const issues = validateProjectManifest(manifest)
+    expect(
+      issues.some((issue) => issue.path === 'textures[0].source.width'),
+    ).toBe(true)
+  })
+
+  it('rejects source metadata on a slot texture', () => {
+    const manifest = validManifest()
+    manifest.textures[0].source = {
+      name: 'sign.png',
+      uri: null,
+      mimeType: 'image/png',
+      width: 2,
+      height: 2,
+      wrap: 'clamp',
+    }
+    const issues = validateProjectManifest(manifest)
+    expect(
+      issues.some((issue) => issue.path === 'textures[0].source'),
+    ).toBe(true)
   })
 })
 

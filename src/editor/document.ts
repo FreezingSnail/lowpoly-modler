@@ -100,6 +100,36 @@ export interface PartRecord extends NodeRecord {
   mesh: Mesh
 }
 
+/**
+ * How a texture image participates in the document.
+ *
+ * `slot` is the original editor behaviour: the image is a fixed-size paint
+ * page divided into face slots. `imported` marks an image that came from an
+ * external model and keeps its original dimensions and upper-left UV space.
+ * Older documents omit `kind`, which means `slot`.
+ */
+export type TextureKind = 'slot' | 'imported'
+
+/**
+ * Source metadata retained for an imported image. The bytes live in the PNG
+ * payload, not in the manifest; these fields describe where the image came
+ * from and how it must be sampled.
+ */
+export interface ImportedImageMetadata {
+  /** Source image name, or a generated fallback such as `Image 0`. */
+  name: string
+  /** Source-relative file URI, or null for embedded data or buffer views. */
+  uri: string | null
+  /** Source MIME type: `image/png` or `image/jpeg`. */
+  mimeType: string
+  /** Original source width in pixels; must match the texture width. */
+  width: number
+  /** Original source height in pixels; must match the texture height. */
+  height: number
+  /** Imported images use clamp-to-edge sampling and retain upper-left UVs. */
+  wrap: 'clamp'
+}
+
 export interface TextureRecord {
   id: string
   /** Part that owns this texture; faces on other parts may still reference it. */
@@ -111,6 +141,17 @@ export interface TextureRecord {
    * as immutable once committed; commit a replacement buffer for edits.
    */
   readonly pixels: Uint8Array
+  /** Omitted means `slot` for documents written before imported images. */
+  kind?: TextureKind
+  /** Explicit source metadata required when `kind` is `imported`. */
+  source?: ImportedImageMetadata
+}
+
+/** Whether a texture uses imported-image semantics instead of a paint slot. */
+export function isImportedTexture(texture: {
+  kind?: TextureKind
+}): boolean {
+  return texture.kind === 'imported'
 }
 
 export interface ProjectDocument {
@@ -548,6 +589,64 @@ function validateUv(
   }
 }
 
+function validateImportedImageSource(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  textureWidth: unknown,
+  textureHeight: unknown,
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected imported source image metadata')
+    return
+  }
+
+  if (!isNonEmptyString(value.name)) {
+    pushIssue(issues, `${path}.name`, 'expected a non-empty source image name')
+  }
+
+  if (value.uri !== null && !isNonEmptyString(value.uri)) {
+    pushIssue(issues, `${path}.uri`, 'expected a source URI or null')
+  }
+
+  if (!isNonEmptyString(value.mimeType)) {
+    pushIssue(issues, `${path}.mimeType`, 'expected a source image MIME type')
+  } else if (
+    value.mimeType !== 'image/png' &&
+    value.mimeType !== 'image/jpeg'
+  ) {
+    pushIssue(
+      issues,
+      `${path}.mimeType`,
+      'expected "image/png" or "image/jpeg"',
+    )
+  }
+
+  if (!isPositiveInteger(value.width)) {
+    pushIssue(issues, `${path}.width`, 'expected a positive integer width')
+  } else if (isPositiveInteger(textureWidth) && value.width !== textureWidth) {
+    pushIssue(
+      issues,
+      `${path}.width`,
+      `expected source width ${textureWidth}, received ${value.width}`,
+    )
+  }
+
+  if (!isPositiveInteger(value.height)) {
+    pushIssue(issues, `${path}.height`, 'expected a positive integer height')
+  } else if (isPositiveInteger(textureHeight) && value.height !== textureHeight) {
+    pushIssue(
+      issues,
+      `${path}.height`,
+      `expected source height ${textureHeight}, received ${value.height}`,
+    )
+  }
+
+  if (value.wrap !== 'clamp') {
+    pushIssue(issues, `${path}.wrap`, 'expected "clamp" sampling')
+  }
+}
+
 /**
  * Validate a candidate document and return every problem found. An empty
  * array means the document is safe to use. Paths in issues point at the
@@ -685,6 +784,34 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
 
     if (!isPositiveInteger(texture.height)) {
       pushIssue(issues, `${path}.height`, 'expected a positive integer height')
+    }
+
+    if (
+      texture.kind !== undefined &&
+      texture.kind !== 'slot' &&
+      texture.kind !== 'imported'
+    ) {
+      pushIssue(
+        issues,
+        `${path}.kind`,
+        'expected "slot", "imported", or an omitted kind',
+      )
+    }
+
+    if (texture.kind === 'imported') {
+      validateImportedImageSource(
+        texture.source,
+        `${path}.source`,
+        issues,
+        texture.width,
+        texture.height,
+      )
+    } else if (texture.source !== undefined) {
+      pushIssue(
+        issues,
+        `${path}.source`,
+        'expected no source metadata for a slot texture',
+      )
     }
 
     if (!(texture.pixels instanceof Uint8Array)) {

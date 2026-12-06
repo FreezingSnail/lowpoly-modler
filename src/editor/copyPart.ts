@@ -4,8 +4,11 @@
  * Both operations create a new part in the source part's parent group and
  * leave the source record, mesh, transform and pixels untouched. Every part,
  * vertex, face and texture in the copy receives a fresh, deterministically
- * claimed id. Textures owned by the source are copied by value, so painting
- * either part later never changes the other.
+ * claimed id. Slot textures owned by the source and every imported image the
+ * source faces reference are copied by value, so painting either part later
+ * never changes the other. An imported image is copied once per action even
+ * when its owner sits outside the copied part, and sharing inside the copy is
+ * preserved.
  *
  * A mirror reflects the source across one axis plane through the parent
  * origin. The reflected parent-space positions are baked back into the copy's
@@ -33,6 +36,7 @@ import type {
   Uv,
   Vec3,
 } from './document'
+import { isImportedTexture } from './document'
 import type { DocumentEdit } from './session'
 import {
   allocateUv,
@@ -395,22 +399,48 @@ interface CopiedTextures {
   idBySourceId: Map<string, string>
 }
 
-function copyOwnedTextures(
+function referencedImportedTextureIds(
+  document: ProjectDocument,
+  source: PartRecord,
+): Set<string> {
+  const referenced = new Set<string>()
+  const importedIds = new Set(
+    document.textures
+      .filter((texture) => isImportedTexture(texture))
+      .map((texture) => texture.id),
+  )
+
+  for (const face of source.mesh.faces) {
+    if (face.textureId !== null && importedIds.has(face.textureId)) {
+      referenced.add(face.textureId)
+    }
+  }
+
+  return referenced
+}
+
+function copyReferencedTextures(
   document: ProjectDocument,
   source: PartRecord,
   newPartId: string,
   takenIds: Set<string>,
   atlasTextureIds: ReadonlySet<string>,
 ): CopiedTextures {
-  const owned = document.textures.filter(
-    (texture) =>
-      texture.ownerPartId === source.id &&
-      !atlasTextureIds.has(texture.id),
-  )
+  const referencedImported = referencedImportedTextureIds(document, source)
+  const toCopy = document.textures.filter((texture) => {
+    if (atlasTextureIds.has(texture.id)) {
+      return false
+    }
+    if (isImportedTexture(texture)) {
+      return referencedImported.has(texture.id)
+    }
+    return texture.ownerPartId === source.id
+  })
+
   const records: TextureRecord[] = []
   const idBySourceId = new Map<string, string>()
 
-  owned.forEach((texture, index) => {
+  toCopy.forEach((texture, index) => {
     const base =
       index === 0
         ? `${newPartId}-texture`
@@ -423,6 +453,19 @@ function copyOwnedTextures(
       width: texture.width,
       height: texture.height,
       pixels: texture.pixels.slice(),
+      ...(texture.kind === undefined ? {} : { kind: texture.kind }),
+      ...(texture.source === undefined
+        ? {}
+        : {
+            source: {
+              name: texture.source.name,
+              uri: texture.source.uri,
+              mimeType: texture.source.mimeType,
+              width: texture.source.width,
+              height: texture.source.height,
+              wrap: texture.source.wrap,
+            },
+          }),
     })
   })
 
@@ -547,7 +590,10 @@ function copyPartStructure(
   const name = resolvePartName(source, kind, options)
   const atlasTextureIds = new Set(
     document.textures
-      .filter((texture) => isProjectAtlasTexture(texture))
+      .filter(
+        (texture) =>
+          !isImportedTexture(texture) && isProjectAtlasTexture(texture),
+      )
       .map((texture) => texture.id),
   )
 
@@ -569,7 +615,7 @@ function copyPartStructure(
     mesh: { vertices: [], faces: [] },
   }
 
-  const textures = copyOwnedTextures(
+  const textures = copyReferencedTextures(
     document,
     source,
     partId,

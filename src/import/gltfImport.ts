@@ -165,6 +165,12 @@ export interface GltfSourceImageMetadata {
   width: number
   height: number
   source: 'file' | 'data-uri' | 'buffer-view'
+  /**
+   * Validated encoded image bytes retained for the material importer. Decoding
+   * these bytes keeps the original upper-left pixel orientation and avoids a
+   * second browser decode for PNG textures.
+   */
+  bytes?: Uint8Array
 }
 
 export interface GltfSourceBufferMetadata {
@@ -2091,6 +2097,7 @@ async function readImages(
       width: info.width,
       height: info.height,
       source,
+      bytes,
     })
     if (externalResource !== null) {
       external.push(externalResource)
