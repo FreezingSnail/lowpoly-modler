@@ -25,14 +25,22 @@ import * as THREE from 'three'
 export const DITHERED_LIGHTING_SHADER_MARKER =
   'LOWPOLY_DITHERED_LIGHTING_ACTIVE'
 
-/** Fixed world-space key direction; roughly matches the old key light. */
+/**
+ * Fixed world-space key direction; roughly matches the old key light. The
+ * uneven x/y/z weights keep a box's three visible faces in different bands
+ * instead of bunching the two sides into one flat shade.
+ */
 export const DITHER_LIGHT_DIRECTION = Object.freeze([6, 10, 8] as const)
 
 /** Lowest shade factor, used for faces pointing away from the key light. */
-export const DITHER_AMBIENT_FLOOR = 0.38
+export const DITHER_AMBIENT_FLOOR = 0.24
 
-/** Number of discrete brightness bands, including the untouched top band. */
-export const DITHER_BAND_COUNT = 4
+/**
+ * Number of discrete brightness bands, including the untouched top band.
+ * Three bands put the common box normals on separate steps with the fixed
+ * light above; four left the front and side faces sharing a shade.
+ */
+export const DITHER_BAND_COUNT = 3
 
 /** Standard 4x4 Bayer thresholds, in row-major order. */
 export const BAYER_4X4: readonly number[] = Object.freeze([

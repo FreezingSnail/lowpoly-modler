@@ -97,6 +97,14 @@ describe('shade bands', () => {
     expect(shadeFactorForBand(DITHER_BAND_COUNT - 1)).toBe(1)
   })
 
+  it('leaves a wide step between PS1 contrast bands', () => {
+    expect(DITHER_BAND_COUNT).toBe(3)
+    expect(DITHER_AMBIENT_FLOOR).toBeLessThan(0.3)
+    expect(
+      shadeFactorForBand(1) - shadeFactorForBand(0),
+    ).toBeGreaterThan(0.3)
+  })
+
   it('chooses adjacent bands from the ordered threshold', () => {
     const mid = 1.5 / (DITHER_BAND_COUNT - 1)
     expect(quantizeShadeBand(mid, 0.24)).toBe(1)
