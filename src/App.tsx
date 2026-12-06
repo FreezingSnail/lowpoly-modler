@@ -14,7 +14,7 @@ import type {
   Rgba,
   Vec3,
 } from './editor/document'
-import { createProject } from './editor/document'
+import { createGroup, createProject } from './editor/document'
 import { collectGroupPartIds } from './editor/groupNodes'
 import {
   canTransformNode,
@@ -49,6 +49,11 @@ import { joinFaces } from './editor/joinFaces'
 import { runInsetFaceAction } from './editor/insetFaceAction'
 import { applyShapeFacePick } from './editor/faceSelection'
 import { EditorSession } from './editor/session'
+import {
+  attachNodeEdit,
+  detachNodeEdit,
+  setNodePivotEdit,
+} from './editor/rigEdits'
 import {
   createLiveEditorApi,
   installLiveEditorApi,
@@ -111,6 +116,7 @@ import Viewport, {
 } from './viewport/Viewport'
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
+import AnimationRigPanel from './ui/AnimationRigPanel'
 import './App.css'
 
 const transformTools: ReadonlyArray<{
@@ -214,6 +220,15 @@ function importFailureMessage(
     : `${errors.map((error) => error.message).join(' ')} The current project and history are unchanged.`
 }
 
+function nodeHasAuthoredKeys(
+  document: ProjectDocument,
+  nodeId: string,
+): boolean {
+  return document.clips.some((clip) =>
+    clip.tracks.some((track) => track.nodeId === nodeId),
+  )
+}
+
 const importPhaseLabels: Record<ImportModelPhase, string> = {
   validating: 'Checking files',
   loading: 'Reading model',
@@ -274,6 +289,8 @@ export default function App() {
     useState<ActiveCameraView>('perspective')
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
+  const [setPivotEnabled, setSetPivotEnabled] = useState(false)
+  const [attachPending, setAttachPending] = useState(false)
   const [selectedFaceIds, setSelectedFaceIds] = useState<string[]>([])
   const [hoveredFace, setHoveredFace] = useState<{
     partId: string
@@ -447,6 +464,12 @@ export default function App() {
       ? null
       : editableBlockReason(primaryPartId, partViewState)
   const selectedNodeId = selectedGroupId ?? primaryPartId
+  const selectedNode =
+    selectedNodeId === null
+      ? null
+      : document.parts.find((part) => part.id === selectedNodeId) ??
+        document.groups.find((group) => group.id === selectedNodeId) ??
+        null
   const selectedNodeTransformable =
     selectedNodeId !== null &&
     canTransformNode(document, selectedNodeId, partViewState)
@@ -509,14 +532,18 @@ export default function App() {
   const canAlign =
     editorMode === 'object' && selectedGroupId === null && alignAnchor !== null
   const toolLabel =
-    selectedGroupId !== null && editorMode === 'object'
-      ? 'Group Move'
-      : editorMode === 'shape'
-        ? 'Shape'
-        : editorMode === 'paint'
-          ? 'Paint'
-          : transformTools.find((tool) => tool.id === transformTool)?.label ??
-            'Move'
+    editorMode === 'animate'
+      ? setPivotEnabled
+        ? 'Pivot'
+        : 'Rig'
+      : selectedGroupId !== null && editorMode === 'object'
+        ? 'Group Move'
+        : editorMode === 'shape'
+          ? 'Shape'
+          : editorMode === 'paint'
+            ? 'Paint'
+            : transformTools.find((tool) => tool.id === transformTool)?.label ??
+              'Move'
 
   const applyAction = (action: () => void): void => {
     try {
@@ -586,7 +613,36 @@ export default function App() {
     }
   }
 
+  const attachSelectedNodeToGroup = (groupId: string): void => {
+    if (selectedNodeId === null) {
+      setStatus('Select a part or pivot to attach')
+      return
+    }
+    const target = document.groups.find((group) => group.id === groupId)
+    if (target === undefined) {
+      setStatus('Attach target is no longer available')
+      return
+    }
+
+    applyAction(() => {
+      const applied = session.apply(
+        attachNodeEdit(selectedNodeId, groupId),
+      )
+      setAttachPending(false)
+      setStatus(
+        applied
+          ? `Attached ${selectedNode?.name ?? 'node'} to ${target.name} · Cmd/Ctrl+Z to undo`
+          : 'Attach unchanged · node is already in that pivot',
+      )
+    })
+  }
+
   const selectGroupOnly = (groupId: string): void => {
+    if (editorMode === 'animate' && attachPending) {
+      attachSelectedNodeToGroup(groupId)
+      return
+    }
+
     setSelectedGroupId(groupId)
     setSelectedPartIds([])
     setSelectedFaceIds([])
@@ -784,6 +840,164 @@ export default function App() {
       recorded
         ? 'Transform committed · Cmd/Ctrl+Z to undo'
         : 'Transform unchanged',
+    )
+  }
+
+  const handlePivotStart = (): void => {
+    if (session.isEditing) {
+      return
+    }
+    if (selectedNodeId === null || !selectedNodeTransformable) {
+      setStatus(
+        selectedGroupId !== null
+          ? 'Group contains a locked part · unlock it before moving the pivot'
+          : primaryPartBlockReason ?? 'Select an editable part or group',
+      )
+      return
+    }
+    session.begin()
+    setStatus('Moving pivot · resting placement preserved · release to keep it')
+  }
+
+  const handlePivotPreview = (nodeId: string, pivot: Vec3): void => {
+    if (!session.isEditing) {
+      return
+    }
+    try {
+      session.preview(setNodePivotEdit(nodeId, pivot))
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Pivot move rejected')
+    }
+  }
+
+  const handlePivotEnd = (): void => {
+    if (!session.isEditing) {
+      return
+    }
+    try {
+      const recorded = session.commit()
+      setStatus(
+        recorded
+          ? 'Pivot moved · resting placement kept · Cmd/Ctrl+Z to undo'
+          : 'Pivot unchanged',
+      )
+    } catch (error) {
+      if (session.isEditing) {
+        session.cancel()
+      }
+      setStatus(error instanceof Error ? error.message : 'Pivot move rejected')
+    }
+  }
+
+  const handleAddPivot = (): void => {
+    applyAction(() => {
+      const name = nextGroupName(document.groups)
+      const groupId = createNodeId('group')
+      const applied = session.apply((current) => ({
+        ...current,
+        groups: [
+          ...current.groups,
+          createGroup({ id: groupId, name }),
+        ],
+      }))
+      if (applied) {
+        setSelectedGroupId(groupId)
+        setSelectedPartIds([])
+        setSelectedFaceIds([])
+        setSelectedCornerIds([])
+        setStatus(
+          `Added empty pivot ${name} · attach parts or another pivot from Parts`,
+        )
+      }
+    })
+  }
+
+  const toggleSetPivot = (): void => {
+    if (setPivotEnabled) {
+      setSetPivotEnabled(false)
+      setStatus('Set Pivot off · rig marker stays visible')
+      return
+    }
+    if (selectedNodeId === null) {
+      setStatus('Select a part or pivot group to set its pivot')
+      return
+    }
+    if (nodeHasAuthoredKeys(document, selectedNodeId)) {
+      setStatus(
+        'Cannot move this pivot while it has animation keys · remove the keys first',
+      )
+      return
+    }
+    if (!selectedNodeTransformable) {
+      setStatus(
+        selectedGroupId !== null
+          ? 'Group contains a locked part · unlock it before setting the pivot'
+          : primaryPartBlockReason ?? 'Selected part cannot be edited',
+      )
+      return
+    }
+    setAttachPending(false)
+    setSetPivotEnabled(true)
+    setStatus('Set Pivot on · drag the amber handle to place the hinge')
+  }
+
+  const handleBeginAttach = (): void => {
+    if (selectedNodeId === null) {
+      setStatus('Select a part or pivot group to attach')
+      return
+    }
+    setSetPivotEnabled(false)
+    setAttachPending(true)
+    setStatus(
+      `Attach ${selectedNode?.name ?? 'node'} · click a group row in Parts as the parent`,
+    )
+  }
+
+  const handleCancelAttach = (): void => {
+    setAttachPending(false)
+    setStatus('Attach cancelled')
+  }
+
+  const handleDetach = (): void => {
+    if (selectedNodeId === null) {
+      setStatus('Select a part or pivot group to detach')
+      return
+    }
+    applyAction(() => {
+      const applied = session.apply(detachNodeEdit(selectedNodeId))
+      setStatus(
+        applied
+          ? `Detached ${selectedNode?.name ?? 'node'} to the scene root · Cmd/Ctrl+Z to undo`
+          : 'Already at the scene root',
+      )
+    })
+  }
+
+  const clearAnimateState = (): void => {
+    setSetPivotEnabled(false)
+    setAttachPending(false)
+  }
+
+  const toggleAnimateMode = (): void => {
+    if (editorMode === 'animate') {
+      if (session.isEditing) {
+        session.cancel()
+      }
+      clearAnimateState()
+      setEditorMode('object')
+      setStatus('Object mode · usual tools restored')
+      return
+    }
+
+    clearAnimateState()
+    setEditorMode('animate')
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setShapePointEditing(false)
+    setStatus(
+      selectedNodeId === null
+        ? 'Animate · select a part or pivot group in Parts'
+        : 'Animate · rig the selected part or shared pivot',
     )
   }
 
@@ -1274,6 +1488,7 @@ export default function App() {
       return
     }
 
+    clearAnimateState()
     setEditorMode('paint')
     setSelectedCornerIds([])
     setShapePointEditing(false)
@@ -1290,6 +1505,7 @@ export default function App() {
       return
     }
 
+    clearAnimateState()
     setEditorMode('shape')
     setSelectedCornerIds([])
     setShapePointEditing(false)
@@ -1319,6 +1535,7 @@ export default function App() {
 
   const chooseTransformTool = (tool: TransformTool): void => {
     setTransformTool(tool)
+    clearAnimateState()
     setEditorMode('object')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
@@ -1855,9 +2072,16 @@ export default function App() {
         <li key={group.id} className="group-row">
           <button
             type="button"
-            className="group-row-label"
+            className={
+              editorMode === 'animate' && attachPending
+                ? 'group-row-label group-row-label--attach-target'
+                : 'group-row-label'
+            }
             style={{ paddingLeft: 8 + depth * 12 }}
             data-group-id={group.id}
+            data-attach-target={
+              editorMode === 'animate' && attachPending ? 'true' : undefined
+            }
             data-parent-group={group.parentGroupId ?? ''}
             data-position={formatVec(group.position)}
             data-rotation={`${group.rotation.x},${group.rotation.y},${group.rotation.z},${group.rotation.w}`}
@@ -1873,6 +2097,12 @@ export default function App() {
               ▾
             </span>
             <span className="group-name">{group.name}</span>
+            {editorMode === 'animate' &&
+              collectGroupPartIds(document, group.id).length === 0 && (
+                <span className="group-empty-badge" data-group-empty="">
+                  Empty
+                </span>
+              )}
             {groupSelected && (
               <span className="group-row-action" data-group-action="move">
                 Move
@@ -2016,6 +2246,8 @@ export default function App() {
       data-locked-part-count={lockedPartIds.size}
       data-selected-group-id={selectedGroupId ?? ''}
       data-editor-mode={editorMode}
+      data-set-pivot={setPivotEnabled ? 'true' : 'false'}
+      data-attach-pending={attachPending ? 'true' : 'false'}
       data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
       data-paint-tool={paintTool}
       data-paint-color={paintColor}
@@ -2138,6 +2370,14 @@ export default function App() {
             onClick={togglePaintMode}
           >
             Paint
+          </button>
+          <button
+            type="button"
+            aria-pressed={editorMode === 'animate'}
+            data-tool="animate"
+            onClick={toggleAnimateMode}
+          >
+            Animate
           </button>
           {editorMode === 'paint' && (
             <div className="paint-controls" role="group" aria-label="Paint tools">
@@ -2343,6 +2583,10 @@ export default function App() {
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
             onTransformEnd={handleTransformEnd}
+            setPivotEnabled={setPivotEnabled}
+            onPivotStart={handlePivotStart}
+            onPivotPreview={handlePivotPreview}
+            onPivotEnd={handlePivotEnd}
             onPaintStart={handlePaintStart}
             onPaintSample={handlePaintSample}
             onPaintEnd={handlePaintEnd}
@@ -2409,13 +2653,27 @@ export default function App() {
           </div>
 
           <ul className="parts-list">
-            {document.parts.length === 0 && (
+            {document.parts.length === 0 && document.groups.length === 0 && (
               <li className="parts-empty">
                 No parts yet. Use Add to create one.
               </li>
             )}
             {renderLevel(null, 0)}
           </ul>
+
+          {editorMode === 'animate' && (
+            <AnimationRigPanel
+              document={document}
+              selectedNodeId={selectedNodeId}
+              setPivotEnabled={setPivotEnabled}
+              attachPending={attachPending}
+              onToggleSetPivot={toggleSetPivot}
+              onAddPivot={handleAddPivot}
+              onBeginAttach={handleBeginAttach}
+              onCancelAttach={handleCancelAttach}
+              onDetach={handleDetach}
+            />
+          )}
 
           {editorMode === 'object' &&
             selectedGroupId === null &&

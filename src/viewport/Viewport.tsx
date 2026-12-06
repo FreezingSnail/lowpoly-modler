@@ -38,6 +38,11 @@ import {
   frameSelectionPartIds,
 } from './frameSelection'
 import { createNodeWorldMatrix, readPartHit } from './meshGeometry'
+import {
+  pivotFromWorldPosition,
+  pivotHandleMatrix,
+  pivotWorldPosition,
+} from './pivotHandle'
 import { paintSampleFromHit } from './paintInteraction'
 import {
   worldMatrixToLocalTransform,
@@ -66,8 +71,8 @@ import { isPointOccluded } from './shapeVisibility'
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
 
-/** Object transforms parts; Shape picks faces by default and edits points on demand; Paint brushes pixels. */
-export type EditorMode = 'object' | 'shape' | 'paint'
+/** Object transforms parts; Shape picks faces; Paint brushes pixels; Animate rigs pivots. */
+export type EditorMode = 'object' | 'shape' | 'paint' | 'animate'
 
 /** Shared painter mode used by the 3D brush and 2D canvas. */
 export type PaintTool =
@@ -152,6 +157,14 @@ export interface ViewportProps {
   ) => void
   /** Finish the gesture so the session can record one history step. */
   onTransformEnd?: () => void
+  /** Animate Rig: expose the selected node's pivot marker and handle. */
+  setPivotEnabled?: boolean
+  /** Begin one undoable pivot drag. */
+  onPivotStart?: () => void
+  /** Move the saved pivot to a new local position without moving the mesh. */
+  onPivotPreview?: (nodeId: string, pivot: Vec3) => void
+  /** Finish the pivot drag so the session records one history step. */
+  onPivotEnd?: () => void
   /** Begin one 3D paint gesture at the first mapped ray hit. */
   onPaintStart?: (sample: StrokeSample) => void
   /** Continue the active 3D paint gesture at a new mapped ray hit. */
@@ -228,6 +241,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onTransformStartRef = useRef(props.onTransformStart)
   const onTransformPreviewRef = useRef(props.onTransformPreview)
   const onTransformEndRef = useRef(props.onTransformEnd)
+  const setPivotEnabledRef = useRef(props.setPivotEnabled ?? false)
+  const onPivotStartRef = useRef(props.onPivotStart)
+  const onPivotPreviewRef = useRef(props.onPivotPreview)
+  const onPivotEndRef = useRef(props.onPivotEnd)
   const modeRef = useRef(props.mode)
   const selectedFaceIdRef = useRef(props.selectedFaceId)
   const selectedFaceIdsRef = useRef(props.selectedFaceIds)
@@ -305,6 +322,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onTransformEndRef.current = props.onTransformEnd
   }, [props.onTransformEnd])
+
+  useEffect(() => {
+    setPivotEnabledRef.current = props.setPivotEnabled ?? false
+  }, [props.setPivotEnabled])
+
+  useEffect(() => {
+    onPivotStartRef.current = props.onPivotStart
+  }, [props.onPivotStart])
+
+  useEffect(() => {
+    onPivotPreviewRef.current = props.onPivotPreview
+  }, [props.onPivotPreview])
+
+  useEffect(() => {
+    onPivotEndRef.current = props.onPivotEnd
+  }, [props.onPivotEnd])
 
   useEffect(() => {
     modeRef.current = props.mode
@@ -548,26 +581,81 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     transformControls.detach()
 
     let attachedNodeId: string | null = null
+    let pivotEditActive = false
+    let pivotDragBaseline: {
+      node: NonNullable<ReturnType<typeof findNode>>
+      document: ProjectDocument
+    } | null = null
+
+    const pivotMarker = new THREE.Group()
+    pivotMarker.name = 'RigPivotMarker'
+    pivotMarker.visible = false
+    const pivotMarkerMaterial = new THREE.LineBasicMaterial({
+      color: 0xffc857,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.98,
+    })
+    const pivotMarkerLines = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.3, 0, 0),
+        new THREE.Vector3(0.3, 0, 0),
+        new THREE.Vector3(0, -0.3, 0),
+        new THREE.Vector3(0, 0.3, 0),
+        new THREE.Vector3(0, 0, -0.3),
+        new THREE.Vector3(0, 0, 0.3),
+      ]),
+      pivotMarkerMaterial,
+    )
+    pivotMarkerLines.renderOrder = 12
+    pivotMarker.add(pivotMarkerLines)
+    scene.add(pivotMarker)
 
     const currentViewState = (): PartViewState => ({
       hiddenPartIds: hiddenPartIdsRef.current,
       lockedPartIds: lockedPartIdsRef.current,
     })
 
+    const syncPivotMarker = (): void => {
+      if (modeRef.current !== 'animate') {
+        pivotMarker.visible = false
+        return
+      }
+
+      const groupId = selectedGroupIdRef.current
+      const partId = groupId === null ? selectedPartIdRef.current : null
+      const nodeId = groupId ?? partId
+      const node =
+        nodeId === null ? undefined : findNode(documentRef.current, nodeId)
+      if (node === undefined) {
+        pivotMarker.visible = false
+        return
+      }
+
+      pivotMarker.position.copy(
+        pivotWorldPosition(node, documentRef.current),
+      )
+      pivotMarker.visible = true
+    }
+
     const syncTransform = (): void => {
+      syncPivotMarker()
+
       const groupId = selectedGroupIdRef.current
       const partId = groupId === null ? selectedPartIdRef.current : null
       const nodeId = groupId ?? partId
       const tool = transformToolRef.current
       const viewState = currentViewState()
+      const pivotMode =
+        modeRef.current === 'animate' && setPivotEnabledRef.current
       const useHandles =
-        modeRef.current === 'object' &&
         nodeId !== null &&
-        tool !== null &&
         interactionModeRef.current === 'orbit' &&
-        canTransformNode(documentRef.current, nodeId, viewState)
+        canTransformNode(documentRef.current, nodeId, viewState) &&
+        (pivotMode || (modeRef.current === 'object' && tool !== null))
 
       if (!useHandles) {
+        pivotEditActive = false
         transformControls.detach()
         attachedNodeId = null
         requestRender()
@@ -584,6 +672,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         node === undefined ||
         (groupId === null && partObject === undefined)
       ) {
+        pivotEditActive = false
         transformControls.detach()
         attachedNodeId = null
         requestRender()
@@ -596,23 +685,31 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         const scale = new THREE.Vector3()
         let handleWorld: THREE.Matrix4
 
-        if (partObject !== undefined) {
+        if (pivotMode) {
+          handleWorld = pivotHandleMatrix(node, documentRef.current)
+        } else if (partObject !== undefined) {
           partObject.object.updateMatrixWorld(true)
           handleWorld = partObject.object.matrixWorld
+            .clone()
+            .multiply(
+              new THREE.Matrix4().makeTranslation(
+                node.pivot.x,
+                node.pivot.y,
+                node.pivot.z,
+              ),
+            )
         } else {
           handleWorld = createNodeWorldMatrix(node, documentRef.current)
+            .multiply(
+              new THREE.Matrix4().makeTranslation(
+                node.pivot.x,
+                node.pivot.y,
+                node.pivot.z,
+              ),
+            )
         }
 
-        handleWorld
-          .clone()
-          .multiply(
-            new THREE.Matrix4().makeTranslation(
-              node.pivot.x,
-              node.pivot.y,
-              node.pivot.z,
-            ),
-          )
-          .decompose(position, rotation, scale)
+        handleWorld.decompose(position, rotation, scale)
         transformProxy.position.copy(position)
         transformProxy.quaternion.copy(rotation)
         transformProxy.scale.copy(scale)
@@ -620,10 +717,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       attachedNodeId = node.id
+      pivotEditActive = pivotMode
       transformControls.setMode(
-        tool === 'move' ? 'translate' : tool === 'rotate' ? 'rotate' : 'scale',
+        pivotMode
+          ? 'translate'
+          : tool === 'move'
+            ? 'translate'
+            : tool === 'rotate'
+              ? 'rotate'
+              : 'scale',
       )
-      transformControls.setSpace(tool === 'rotate' ? 'local' : 'world')
+      transformControls.setSpace(
+        pivotMode || tool !== 'rotate' ? 'world' : 'local',
+      )
       const snap = snapEnabledRef.current
       transformControls.setTranslationSnap(
         snap ? TRANSLATION_SNAP : null,
@@ -639,12 +745,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      transformProxy.updateMatrixWorld(true)
+
+      if (pivotEditActive && pivotDragBaseline !== null) {
+        const target = new THREE.Vector3().setFromMatrixPosition(
+          transformProxy.matrixWorld,
+        )
+        const pivot = pivotFromWorldPosition(
+          pivotDragBaseline.node,
+          pivotDragBaseline.document,
+          target,
+        )
+        onPivotPreviewRef.current?.(attachedNodeId, pivot)
+        requestRender()
+        return
+      }
+
       const node = findNode(documentRef.current, attachedNodeId)
       if (node === undefined) {
         return
       }
 
-      transformProxy.updateMatrixWorld(true)
       const transform = worldMatrixToLocalTransform(
         node,
         documentRef.current,
@@ -658,9 +779,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       value: unknown
     }): void => {
       if (Boolean(event.value)) {
-        onTransformStartRef.current?.()
+        if (pivotEditActive && attachedNodeId !== null) {
+          const node = findNode(documentRef.current, attachedNodeId)
+          pivotDragBaseline =
+            node === undefined
+              ? null
+              : { node, document: documentRef.current }
+        } else {
+          pivotDragBaseline = null
+        }
+        if (pivotEditActive) {
+          onPivotStartRef.current?.()
+        } else {
+          onTransformStartRef.current?.()
+        }
       } else {
-        onTransformEndRef.current?.()
+        if (pivotEditActive) {
+          onPivotEndRef.current?.()
+        } else {
+          onTransformEndRef.current?.()
+        }
+        pivotDragBaseline = null
       }
       requestRender()
     }
@@ -1910,6 +2049,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.snapEnabled,
     props.interactionMode,
     props.mode,
+    props.setPivotEnabled,
     props.selectedFaceId,
     props.selectedFaceIds,
     props.selectedCornerIds,
@@ -2036,6 +2176,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-hidden-part-count={props.hiddenPartIds.size}
       data-locked-part-count={props.lockedPartIds.size}
       data-selected-group-id={props.selectedGroupId ?? ''}
+      data-set-pivot={props.setPivotEnabled ? 'true' : 'false'}
       data-selected-face-id={props.selectedFaceId ?? ''}
       data-selected-face-ids={props.selectedFaceIds.join(',')}
       data-selected-face-count={props.selectedFaceIds.length}
@@ -2044,7 +2185,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
     >
       <p className="viewport-hint">
-        {props.mode === 'shape'
+        {props.mode === 'animate'
+          ? props.setPivotEnabled
+            ? 'Drag the amber pivot handle · Snap applies · Drag empty space to orbit'
+            : 'Select a part or group · Set Pivot shows the rig handle'
+          : props.mode === 'shape'
           ? 'Drag empty space to orbit · Scroll to zoom'
           : props.mode === 'paint'
             ? props.paintTool === 'fill'
