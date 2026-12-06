@@ -5,11 +5,14 @@ import {
   DITHER_AMBIENT_FLOOR,
   DITHER_BAND_COUNT,
   DITHERED_LIGHTING_SHADER_MARKER,
+  SOLID_DITHER_CELLS_PER_UNIT,
   bayer4x4Threshold,
   createDitheredLightingMaterial,
   createDitheredLightingState,
   quantizeShadeBand,
   shadeFactorForBand,
+  solidDitherCell,
+  textureDitherCell,
 } from './ditheredLighting'
 import { createPart, createProject } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
@@ -25,6 +28,64 @@ describe('ordered dither thresholds', () => {
 
     expect(bayer4x4Threshold(4, 0)).toBe(bayer4x4Threshold(0, 0))
     expect(bayer4x4Threshold(-1, -1)).toBe(bayer4x4Threshold(3, 3))
+  })
+})
+
+describe('texture-space dither cells', () => {
+  it('indexes the real texel grid, including non-square images', () => {
+    expect(textureDitherCell(0, 0, 256, 265)).toEqual({ x: 0, y: 0 })
+    expect(textureDitherCell(0.5, 0.5, 256, 265)).toEqual({
+      x: 128,
+      y: 132,
+    })
+    expect(textureDitherCell(0.25, 0.75, 17, 9)).toEqual({ x: 4, y: 6 })
+  })
+
+  it('keeps the lower-left renderer origin and clamps edges', () => {
+    // Document upper-left v=1 arrives here after the one renderer-side flip.
+    expect(textureDitherCell(0, 1, 256, 265)).toEqual({ x: 0, y: 264 })
+    expect(textureDitherCell(1, 1, 256, 265)).toEqual({ x: 255, y: 264 })
+    expect(textureDitherCell(-0.25, 1.5, 256, 265)).toEqual({
+      x: 0,
+      y: 264,
+    })
+  })
+
+  it('scales cells with equivalent normalized coverage at two resolutions', () => {
+    const small = textureDitherCell(0.25, 0.25, 256, 256)
+    const large = textureDitherCell(0.25, 0.25, 512, 512)
+    expect(small).toEqual({ x: 64, y: 64 })
+    expect(large).toEqual({ x: 128, y: 128 })
+  })
+
+  it('gives the same dither density for the same texel count', () => {
+    const small = textureDitherCell(16 / 256, 16 / 265, 256, 265)
+    const large = textureDitherCell(16 / 512, 16 / 530, 512, 530)
+    expect(small).toEqual({ x: 16, y: 16 })
+    expect(large).toEqual({ x: 16, y: 16 })
+    expect(bayer4x4Threshold(small.x, small.y)).toBe(
+      bayer4x4Threshold(large.x, large.y),
+    )
+  })
+})
+
+describe('solid-face dither fallback', () => {
+  it('projects onto two stable coordinates chosen by the face axis', () => {
+    const position = { x: 1, y: 2, z: 3 }
+    const scale = SOLID_DITHER_CELLS_PER_UNIT
+
+    expect(solidDitherCell(position, { x: 1, y: 0, z: 0 })).toEqual({
+      x: 3 * scale,
+      y: 2 * scale,
+    })
+    expect(solidDitherCell(position, { x: 0, y: -1, z: 0 })).toEqual({
+      x: scale,
+      y: 3 * scale,
+    })
+    expect(solidDitherCell(position, { x: 0, y: 0, z: 1 })).toEqual({
+      x: scale,
+      y: 2 * scale,
+    })
   })
 })
 
@@ -74,8 +135,8 @@ describe('dithered lighting material', () => {
     expect(material.fragmentShader).toContain(DITHERED_LIGHTING_SHADER_MARKER)
   })
 
-  it('shares the toggle and pixel-ratio uniforms across materials', () => {
-    const lighting = createDitheredLightingState(true, 2)
+  it('shares the toggle and solid fallback scale across materials', () => {
+    const lighting = createDitheredLightingState(true)
     const solid = createDitheredLightingMaterial({
       name: 'solid',
       color: new THREE.Color(1, 1, 1),
@@ -85,18 +146,21 @@ describe('dithered lighting material', () => {
       lighting,
     })
 
+    expect(solid.uniforms.uSolidCellScale.value).toBe(
+      SOLID_DITHER_CELLS_PER_UNIT,
+    )
+    expect(solid.fragmentShader).not.toContain('gl_FragCoord')
+    expect(solid.fragmentShader).not.toContain('uPixelRatio')
+
     lighting.setEnabled(false)
     expect(solid.uniforms.uDitherEnabled.value).toBe(0)
-
-    lighting.setPixelRatio(3)
-    expect(solid.uniforms.uPixelRatio.value).toBe(3)
   })
 
-  it('keeps mapped textures and alpha on the model material', () => {
+  it('keeps mapped textures, real dimensions and alpha on the material', () => {
     const texture = new THREE.DataTexture(
       Uint8Array.of(255, 255, 255, 255),
-      1,
-      1,
+      17,
+      9,
       THREE.RGBAFormat,
     )
     const lighting = createDitheredLightingState(true)
@@ -111,6 +175,9 @@ describe('dithered lighting material', () => {
 
     expect(material.defines.USE_MAP).toBe('')
     expect(material.uniforms.uMap.value).toBe(texture)
+    expect(material.uniforms.uTextureSize.value).toEqual(
+      new THREE.Vector2(17, 9),
+    )
     expect(material.uniforms.uOpacity.value).toBe(0.5)
     expect(material.transparent).toBe(true)
   })

@@ -500,7 +500,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const documentScene = new DocumentScene({
       ditheredLighting: ditheredLightingRef.current,
     })
-    documentScene.setPixelRatio(renderer.getPixelRatio())
     scene.add(documentScene.root)
 
     const shapeGroup = new THREE.Group()
@@ -870,7 +869,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setSize(width, height, false)
-      documentScene.setPixelRatio(renderer.getPixelRatio())
       cameraRig.setViewportSize(width, height)
       requestRender()
     }

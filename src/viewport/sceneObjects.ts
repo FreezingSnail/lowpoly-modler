@@ -45,7 +45,7 @@ export interface CreatePartObjectOptions {
   poseOverrides?: PoseOverrideMap
   /** Look up a texture by document id. Missing textures fall back to colour. */
   textureFor?: (textureId: string) => THREE.Texture | null
-  /** Shared viewport lighting toggle and screen-density uniforms. */
+  /** Shared viewport lighting toggle. */
   lighting?: DitheredLightingState
 }
 
@@ -291,11 +291,6 @@ export class DocumentScene {
   /** Session-only hidden parts leave the rendered scene and picking. */
   setHiddenPartIds(ids: ReadonlySet<string>): void {
     this.hiddenPartIds = ids
-  }
-
-  /** Keep the ordered pattern one CSS pixel per cell on the current display. */
-  setPixelRatio(pixelRatio: number): void {
-    this.lighting.setPixelRatio(pixelRatio)
   }
 
   sync(

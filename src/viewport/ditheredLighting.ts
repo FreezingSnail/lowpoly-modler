@@ -3,9 +3,15 @@
  *
  * The light has one fixed world-space direction and an ambient floor. Face
  * brightness is quantised into a few bands, and a 4x4 ordered threshold
- * alternates between adjacent bands. The dither is anchored to the viewport
- * in CSS-pixel cells by dividing `gl_FragCoord` by the renderer pixel ratio,
- * so a stationary camera shows a stationary pattern on any display density.
+ * alternates between adjacent bands. For a textured face the threshold cell is
+ * one texel of the currently bound image: the same UVs and real width/height
+ * as nearest-neighbour sampling, including the lower-left renderer origin and
+ * clamped image edges. The pattern therefore sits on the painted surface and
+ * moves with the model through orbit, zoom and pan.
+ *
+ * Solid faces have no image grid, so they use a stable local-space fallback
+ * projected onto the face's dominant normal axis. It is independent of the
+ * camera and display density.
  *
  * The brightest band is exactly the authored colour. When the toggle is off
  * the shader returns that authored colour directly. Rendered colours stay in
@@ -43,6 +49,86 @@ export function bayer4x4Threshold(x: number, y: number): number {
   return (BAYER_4X4[row * 4 + column] + 0.5) / 16
 }
 
+/** One ordered-dither cell in texel or fallback-grid units. */
+export interface DitherCell {
+  readonly x: number
+  readonly y: number
+}
+
+function positiveDimension(value: number): number {
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 1
+}
+
+function clampUnit(value: number): number {
+  return Math.min(1, Math.max(0, value))
+}
+
+function clampedCell(value: number, dimension: number): number {
+  return Math.min(dimension - 1, Math.max(0, Math.floor(value * dimension)))
+}
+
+/**
+ * Threshold cell for a renderer texture coordinate, matching nearest-neighbour
+ * sampling. `u`/`v` are Three.js lower-left UVs, so document upper-left `v`
+ * reaches this helper after the single flip in `derivePartGeometry`. Values
+ * outside the image clamp to the edge texel, matching clamp sampling.
+ */
+export function textureDitherCell(
+  u: number,
+  v: number,
+  width: number,
+  height: number,
+): DitherCell {
+  const safeWidth = positiveDimension(width)
+  const safeHeight = positiveDimension(height)
+  return {
+    x: clampedCell(clampUnit(u), safeWidth),
+    y: clampedCell(clampUnit(v), safeHeight),
+  }
+}
+
+/** Fallback dither cells per local-space unit for solid faces. */
+export const SOLID_DITHER_CELLS_PER_UNIT = 64
+
+export interface SolidDitherPosition {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+}
+
+/**
+ * Threshold cell for a solid face in local space. The face's dominant normal
+ * axis chooses two stable coordinates, so the pattern stays on the surface as
+ * the camera orbits and moves with part transforms.
+ */
+export function solidDitherCell(
+  position: SolidDitherPosition,
+  normal: SolidDitherPosition,
+  cellsPerUnit = SOLID_DITHER_CELLS_PER_UNIT,
+): DitherCell {
+  const absX = Math.abs(normal.x)
+  const absY = Math.abs(normal.y)
+  const absZ = Math.abs(normal.z)
+  const scale = Number.isFinite(cellsPerUnit) ? cellsPerUnit : 0
+
+  if (absX >= absY && absX >= absZ) {
+    return {
+      x: Math.floor(position.z * scale),
+      y: Math.floor(position.y * scale),
+    }
+  }
+  if (absY >= absZ) {
+    return {
+      x: Math.floor(position.x * scale),
+      y: Math.floor(position.z * scale),
+    }
+  }
+  return {
+    x: Math.floor(position.x * scale),
+    y: Math.floor(position.y * scale),
+  }
+}
+
 /** Choose a shade band for a Lambert term and ordered threshold. */
 export function quantizeShadeBand(
   lambert: number,
@@ -70,23 +156,16 @@ export function shadeFactorForBand(
 /** Shared uniforms; every model material points at the same toggle state. */
 export interface DitheredLightingState {
   readonly uDitherEnabled: { value: number }
-  readonly uPixelRatio: { value: number }
   setEnabled(enabled: boolean): void
-  setPixelRatio(pixelRatio: number): void
 }
 
 export function createDitheredLightingState(
   enabled = true,
-  pixelRatio = 1,
 ): DitheredLightingState {
   return {
     uDitherEnabled: { value: enabled ? 1 : 0 },
-    uPixelRatio: { value: Math.max(1, pixelRatio) },
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
-    },
-    setPixelRatio(next: number): void {
-      this.uPixelRatio.value = Math.max(1, next)
     },
   }
 }
@@ -94,10 +173,14 @@ export function createDitheredLightingState(
 const VERTEX_SHADER = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vViewNormal;
+varying vec3 vObjectPosition;
+varying vec3 vObjectNormal;
 
 void main() {
   vUv = uv;
   vViewNormal = normalize(normalMatrix * normal);
+  vObjectPosition = position;
+  vObjectNormal = normal;
 
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * viewPosition;
@@ -110,7 +193,8 @@ const FRAGMENT_SHADER = /* glsl */ `
 uniform vec3 uColor;
 uniform float uOpacity;
 uniform float uDitherEnabled;
-uniform float uPixelRatio;
+uniform vec2 uTextureSize;
+uniform float uSolidCellScale;
 uniform vec3 uLightDirection;
 uniform float uAmbientFloor;
 uniform float uBandCount;
@@ -121,6 +205,8 @@ uniform sampler2D uMap;
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
+varying vec3 vObjectPosition;
+varying vec3 vObjectNormal;
 
 /**
  * 4x4 ordered thresholds, matching BAYER_4X4 in ditheredLighting.ts.
@@ -154,7 +240,25 @@ void main() {
   float lambert = clamp(dot(surfaceNormal, viewLightDirection), 0.0, 1.0);
 
   float bands = max(uBandCount, 2.0);
-  float threshold = bayer4(gl_FragCoord.xy / uPixelRatio);
+  vec2 ditherCell;
+
+  #ifdef USE_MAP
+    vec2 clampedUv = clamp(vUv, 0.0, 1.0);
+    ditherCell = min(floor(clampedUv * uTextureSize), uTextureSize - 1.0);
+  #else
+    vec3 objectNormal = abs(normalize(vObjectNormal));
+    vec2 faceCoord;
+    if (objectNormal.x >= objectNormal.y && objectNormal.x >= objectNormal.z) {
+      faceCoord = vObjectPosition.zy;
+    } else if (objectNormal.y >= objectNormal.z) {
+      faceCoord = vObjectPosition.xz;
+    } else {
+      faceCoord = vObjectPosition.xy;
+    }
+    ditherCell = floor(faceCoord * uSolidCellScale);
+  #endif
+
+  float threshold = bayer4(ditherCell);
   float band = clamp(floor(lambert * (bands - 1.0) + threshold), 0.0, bands - 1.0);
   float litFactor = mix(uAmbientFloor, 1.0, band / (bands - 1.0));
 
@@ -183,6 +287,16 @@ export interface DitheredLightingMaterialOptions {
   lighting: DitheredLightingState
 }
 
+function readTexturePixelSize(texture: THREE.Texture | null): THREE.Vector2 {
+  const image = texture?.image as
+    | { width?: number; height?: number }
+    | null
+    | undefined
+  const width = positiveDimension(image?.width ?? 1)
+  const height = positiveDimension(image?.height ?? 1)
+  return new THREE.Vector2(width, height)
+}
+
 /** Build the viewport-only model material for one document appearance. */
 export function createDitheredLightingMaterial(
   options: DitheredLightingMaterialOptions,
@@ -196,7 +310,8 @@ export function createDitheredLightingMaterial(
     uAmbientFloor: { value: DITHER_AMBIENT_FLOOR },
     uBandCount: { value: DITHER_BAND_COUNT },
     uDitherEnabled: options.lighting.uDitherEnabled,
-    uPixelRatio: options.lighting.uPixelRatio,
+    uTextureSize: { value: readTexturePixelSize(options.texture) },
+    uSolidCellScale: { value: SOLID_DITHER_CELLS_PER_UNIT },
   }
 
   const defines: Record<string, string> = {}
