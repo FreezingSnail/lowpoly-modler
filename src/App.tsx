@@ -135,6 +135,12 @@ import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
+import SnapSettingsPanel from './ui/SnapSettingsPanel'
+import {
+  defaultSnapSettings,
+  updateSnapSetting,
+  type SnapSettingKey,
+} from './viewport/snapSettings'
 import './App.css'
 
 const transformTools: ReadonlyArray<{
@@ -326,6 +332,8 @@ export default function App() {
   const [shapePointEditing, setShapePointEditing] = useState(false)
   const [autoJoinOnPull, setAutoJoinOnPull] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
+  const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
+  const [vertexSnapEnabled, setVertexSnapEnabled] = useState(false)
   const [ditheredLighting, setDitheredLighting] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
@@ -535,6 +543,8 @@ export default function App() {
       : document.clips.find((clip) => clip.id === animation.activeClipId) ??
         null
   const animationStaged = animation.stagedNodeIds.length > 0
+  const vertexSnapActive =
+    vertexSnapEnabled && editorMode === 'animate' && activeClip !== null
   const effectiveFaceIds =
     primaryPart === null
       ? []
@@ -2347,6 +2357,27 @@ export default function App() {
     })
   }
 
+  const handleSnapSettingCommit = (
+    key: SnapSettingKey,
+    value: number,
+  ): void => {
+    setSnapSettings((current) => updateSnapSetting(current, key, value))
+  }
+
+  const handleRestoreSnapDefaults = (): void => {
+    setSnapSettings(defaultSnapSettings())
+  }
+
+  const handleToggleVertexSnap = (): void => {
+    const next = !vertexSnapEnabled
+    setVertexSnapEnabled(next)
+    setStatus(
+      next
+        ? 'Vertex Snap preview on · applies while a selected clip is playing or paused'
+        : 'Vertex Snap preview off · smooth preview restored',
+    )
+  }
+
   const groupsByParent = new Map<string | null, GroupRecord[]>()
   for (const group of document.groups) {
     const bucket = groupsByParent.get(group.parentGroupId) ?? []
@@ -2661,6 +2692,11 @@ export default function App() {
           >
             Snap
           </button>
+          <SnapSettingsPanel
+            settings={snapSettings}
+            onCommit={handleSnapSettingCommit}
+            onRestoreDefaults={handleRestoreSnapDefaults}
+          />
           <button
             type="button"
             aria-pressed={editorMode === 'shape'}
@@ -2894,6 +2930,8 @@ export default function App() {
             }
             poseOverrides={animation.poseOverrides}
             snapEnabled={snapEnabled}
+            snapSettings={snapSettings}
+            vertexSnap={vertexSnapActive}
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
@@ -3037,6 +3075,8 @@ export default function App() {
                 }
                 onTogglePlay={() => animationWorkspace.togglePlay()}
                 onToggleLoop={handleAnimationToggleLoop}
+                vertexSnapEnabled={vertexSnapEnabled}
+                onToggleVertexSnap={handleToggleVertexSnap}
                 onSetLength={handleAnimationSetLength}
                 onSetKey={handleAnimationSetKey}
                 onMoveKey={handleAnimationMoveKey}
@@ -3062,8 +3102,12 @@ export default function App() {
           <div className="panel-section">
             <div className="panel-section-heading">
               <h3>Tools</h3>
-              <span className="tool-readout">
-                {toolLabel} · Snap {snapEnabled ? 'on' : 'off'}
+              <span className="tool-readout" data-snap-readout="">
+                {toolLabel} · Snap{' '}
+                {snapEnabled
+                  ? `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`
+                  : 'off'}
+                {vertexSnapActive ? ' · Vertex Snap' : ''}
               </span>
             </div>
             <div className="parts-actions" role="group" aria-label="Part actions">

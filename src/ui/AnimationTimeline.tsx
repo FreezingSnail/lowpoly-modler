@@ -24,6 +24,9 @@ export interface AnimationTimelineProps {
   onScrub: (frame: number) => void
   onTogglePlay: () => void
   onToggleLoop: () => void
+  /** Session-only preview; applies while a selected clip is playing or paused. */
+  vertexSnapEnabled: boolean
+  onToggleVertexSnap: () => void
   onSetLength: (endFrame: number) => void
   onSetKey: () => void
   onMoveKey: (fromFrame: number, toFrame: number) => void
@@ -61,6 +64,8 @@ export default function AnimationTimeline({
   onScrub,
   onTogglePlay,
   onToggleLoop,
+  vertexSnapEnabled,
+  onToggleVertexSnap,
   onSetLength,
   onSetKey,
   onMoveKey,
@@ -138,6 +143,7 @@ export default function AnimationTimeline({
       data-animation-staged={staged ? 'true' : 'false'}
       data-animation-target-id={selectedNodeId ?? ''}
       data-animation-key-count={keys.length}
+      data-animation-vertex-snap-state={vertexSnapEnabled ? 'true' : 'false'}
     >
       <div className="panel-section-heading">
         <h3>Timeline</h3>
@@ -205,6 +211,15 @@ export default function AnimationTimeline({
           onClick={onToggleLoop}
         >
           Loop
+        </button>
+        <button
+          type="button"
+          data-animation-vertex-snap=""
+          aria-pressed={vertexSnapEnabled}
+          title="Round animated model vertices to a PS1-style screen grid while previewing the selected clip"
+          onClick={onToggleVertexSnap}
+        >
+          Vertex Snap
         </button>
         <label className="timeline-field">
           <span>Frame</span>

@@ -54,6 +54,10 @@ import {
 } from './partTransform'
 import { DocumentScene } from './sceneObjects'
 import {
+  gestureSnapSteps,
+  type SnapSettings,
+} from './snapSettings'
+import {
   axisDragAmount,
   faceNormal,
   normalizedScreenDirection,
@@ -118,6 +122,10 @@ export interface ViewportProps {
   /** Sampled clip poses merged with staging; never written to the document. */
   poseOverrides?: PoseOverrideMap
   snapEnabled: boolean
+  /** Session-only Snap increments shared by every snapping gesture. */
+  snapSettings: SnapSettings
+  /** Preview vertex snapping on animated models; never touches the document. */
+  vertexSnap?: boolean
   mode: EditorMode
   /** Primary face for single-face Pull, Shrink and Grow. */
   selectedFaceId: string | null
@@ -224,15 +232,12 @@ interface ViewportRuntime {
   syncShapeOverlay: () => void
   clearShapeHover: () => void
   setDitheredLighting: (enabled: boolean) => void
+  setVertexSnap: (enabled: boolean) => void
 }
 
 const DRAG_THRESHOLD_PX = 4
 const EMPTY_POSE_OVERRIDES: PoseOverrideMap = new Map()
 
-const TRANSLATION_SNAP = 0.25
-const ROTATION_SNAP = Math.PI / 12
-const SCALE_SNAP = 0.1
-const SHAPE_SNAP = 0.25
 const AXIS_HANDLE_OFFSET_PX = 46
 const PULL_HANDLE_OFFSET_PX = 72
 
@@ -256,6 +261,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
   )
   const snapEnabledRef = useRef(props.snapEnabled)
+  const snapSettingsRef = useRef(props.snapSettings)
   const onTransformStartRef = useRef(props.onTransformStart)
   const onTransformPreviewRef = useRef(props.onTransformPreview)
   const onTransformEndRef = useRef(props.onTransformEnd)
@@ -337,6 +343,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     snapEnabledRef.current = props.snapEnabled
   }, [props.snapEnabled])
+
+  useEffect(() => {
+    snapSettingsRef.current = props.snapSettings
+  }, [props.snapSettings])
 
   useEffect(() => {
     onTransformStartRef.current = props.onTransformStart
@@ -469,6 +479,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.ditheredLighting])
 
   useEffect(() => {
+    runtimeRef.current?.setVertexSnap(props.vertexSnap === true)
+  }, [props.vertexSnap])
+
+  useEffect(() => {
     const host = hostRef.current
     if (host === null) {
       return
@@ -504,6 +518,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const documentScene = new DocumentScene({
       ditheredLighting: ditheredLightingRef.current,
+      vertexSnap: props.vertexSnap === true,
+      vertexSnapAspect: host.clientWidth / Math.max(host.clientHeight, 1),
     })
     scene.add(documentScene.root)
 
@@ -785,11 +801,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               : 'local',
       )
       const snap = snapEnabledRef.current
-      transformControls.setTranslationSnap(
-        snap ? TRANSLATION_SNAP : null,
-      )
-      transformControls.setRotationSnap(snap ? ROTATION_SNAP : null)
-      transformControls.setScaleSnap(snap ? SCALE_SNAP : null)
+      const steps = gestureSnapSteps(snap, snapSettingsRef.current)
+      transformControls.setTranslationSnap(steps.translation)
+      transformControls.setRotationSnap(steps.rotation)
+      transformControls.setScaleSnap(steps.scale)
       transformControls.attach(transformProxy)
       requestRender()
     }
@@ -875,6 +890,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setSize(width, height, false)
       cameraRig.setViewportSize(width, height)
+      documentScene.setVertexSnapAspect(width / height)
       requestRender()
     }
 
@@ -1150,7 +1166,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
         const deltaX = moveEvent.clientX - startX
         const deltaY = moveEvent.clientY - startY
-        const snap = snapEnabledRef.current ? SHAPE_SNAP : null
+        const snap = snapEnabledRef.current
+          ? snapSettingsRef.current.distance
+          : null
 
         if (data.kind === 'axis' && data.axis !== null) {
           const amount = axisDragAmount(
@@ -2016,6 +2034,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.setDitheredLightingEnabled(enabled)
         requestRender()
       },
+      setVertexSnap(enabled: boolean): void {
+        documentScene.setVertexSnapEnabled(enabled)
+        requestRender()
+      },
     }
 
     return () => {
@@ -2101,6 +2123,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedGroupId,
     props.transformTool,
     props.snapEnabled,
+    props.snapSettings,
     props.interactionMode,
     props.mode,
     props.setPivotEnabled,
@@ -2255,6 +2278,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-selected-corner-count={props.selectedCornerIds.length}
       data-highlight-face-id={props.highlightFace?.faceId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
+      data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
     >
       <p className="viewport-hint">
         {props.mode === 'animate'

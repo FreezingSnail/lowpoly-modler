@@ -20,6 +20,12 @@
  */
 
 import * as THREE from 'three'
+import {
+  createVertexSnapState,
+  VERTEX_SNAP_GLSL,
+  VERTEX_SNAP_SHADER_MARKER,
+  type VertexSnapState,
+} from './vertexSnap'
 
 /** Marker kept in the fragment source so browser checks can identify the program. */
 export const DITHERED_LIGHTING_SHADER_MARKER =
@@ -179,6 +185,12 @@ export function createDitheredLightingState(
 }
 
 const VERTEX_SHADER = /* glsl */ `
+#define ${VERTEX_SNAP_SHADER_MARKER} 1
+
+uniform float uVertexSnapEnabled;
+uniform float uVertexSnapAspect;
+uniform float uVertexSnapGridLines;
+
 varying vec2 vUv;
 varying vec3 vViewNormal;
 varying vec3 vObjectPosition;
@@ -191,7 +203,9 @@ void main() {
   vObjectNormal = normal;
 
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_Position = projectionMatrix * viewPosition;
+  vec4 clipPosition = projectionMatrix * viewPosition;
+${VERTEX_SNAP_GLSL}
+  gl_Position = clipPosition;
 }
 `
 
@@ -293,6 +307,8 @@ export interface DitheredLightingMaterialOptions {
   transparent: boolean
   texture: THREE.Texture | null
   lighting: DitheredLightingState
+  /** Shared preview state; defaults to a private disabled state. */
+  vertexSnap?: VertexSnapState
 }
 
 function readTexturePixelSize(texture: THREE.Texture | null): THREE.Vector2 {
@@ -309,6 +325,7 @@ function readTexturePixelSize(texture: THREE.Texture | null): THREE.Vector2 {
 export function createDitheredLightingMaterial(
   options: DitheredLightingMaterialOptions,
 ): THREE.ShaderMaterial {
+  const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
   const uniforms: Record<string, THREE.IUniform> = {
     uColor: { value: options.color },
     uOpacity: { value: options.opacity },
@@ -320,6 +337,9 @@ export function createDitheredLightingMaterial(
     uDitherEnabled: options.lighting.uDitherEnabled,
     uTextureSize: { value: readTexturePixelSize(options.texture) },
     uSolidCellScale: { value: SOLID_DITHER_CELLS_PER_UNIT },
+    uVertexSnapEnabled: vertexSnap.uVertexSnapEnabled,
+    uVertexSnapAspect: vertexSnap.uVertexSnapAspect,
+    uVertexSnapGridLines: vertexSnap.uVertexSnapGridLines,
   }
 
   const defines: Record<string, string> = {}

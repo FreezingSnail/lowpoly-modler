@@ -16,6 +16,10 @@ import {
   type DitheredLightingState,
 } from './ditheredLighting'
 import {
+  createVertexSnapState,
+  type VertexSnapState,
+} from './vertexSnap'
+import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
@@ -47,6 +51,8 @@ export interface CreatePartObjectOptions {
   textureFor?: (textureId: string) => THREE.Texture | null
   /** Shared viewport lighting toggle. */
   lighting?: DitheredLightingState
+  /** Shared vertex-snap uniforms; all model materials may point at one state. */
+  vertexSnap?: VertexSnapState
 }
 
 /**
@@ -170,6 +176,7 @@ function createMaterial(
   info: DerivedMaterialInfo,
   textureFor: (textureId: string) => THREE.Texture | null,
   lighting: DitheredLightingState,
+  vertexSnap: VertexSnapState,
 ): THREE.ShaderMaterial {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -190,6 +197,7 @@ function createMaterial(
     transparent: alpha < 1,
     texture,
     lighting,
+    vertexSnap,
   })
 }
 
@@ -201,12 +209,13 @@ export function createPartObject(
   const derived = derivePartGeometry(part)
   const textureFor = options.textureFor ?? (() => null)
   const lighting = options.lighting ?? createDitheredLightingState()
+  const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
   const materials: THREE.Material[] = []
   const materialIndexByKey = new Map<string, number>()
 
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
-    const material = createMaterial(info, textureFor, lighting)
+    const material = createMaterial(info, textureFor, lighting, vertexSnap)
     if (part.mesh.faces.length === 1) {
       material.side = THREE.DoubleSide
     }
@@ -270,12 +279,23 @@ export class DocumentScene {
   private readonly parts = new Map<string, PartObject>()
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
+  private readonly vertexSnap: VertexSnapState
   private hiddenPartIds: ReadonlySet<string> = new Set<string>()
 
-  constructor(options: { ditheredLighting?: boolean } = {}) {
+  constructor(
+    options: {
+      ditheredLighting?: boolean
+      vertexSnap?: boolean
+      vertexSnapAspect?: number
+    } = {},
+  ) {
     this.root.name = 'DocumentScene'
     this.lighting = createDitheredLightingState(
       options.ditheredLighting ?? true,
+    )
+    this.vertexSnap = createVertexSnapState(
+      options.vertexSnap ?? false,
+      options.vertexSnapAspect,
     )
   }
 
@@ -286,6 +306,16 @@ export class DocumentScene {
   /** Toggle shading without rebuilding geometry, textures or materials. */
   setDitheredLightingEnabled(enabled: boolean): void {
     this.lighting.setEnabled(enabled)
+  }
+
+  /** Toggle the animated-model vertex snap preview on every model material. */
+  setVertexSnapEnabled(enabled: boolean): void {
+    this.vertexSnap.setEnabled(enabled)
+  }
+
+  /** Keep the virtual grid width aligned with the viewport aspect ratio. */
+  setVertexSnapAspect(aspect: number): void {
+    this.vertexSnap.setAspect(aspect)
   }
 
   /** Session-only hidden parts leave the rendered scene and picking. */
@@ -328,6 +358,7 @@ export class DocumentScene {
         worldMatrix,
         textureFor: (textureId) => this.textures.get(textureId),
         lighting: this.lighting,
+        vertexSnap: this.vertexSnap,
       })
 
       if (existing !== undefined) {
