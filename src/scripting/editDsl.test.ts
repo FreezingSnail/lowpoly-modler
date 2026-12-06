@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
   EDIT_DSL_VERSION,
   EditBatchValidationError,
@@ -531,3 +532,209 @@ function fillBatchWithFaceId(faceId: string): EditBatchRequest {
     ],
   }
 }
+
+function addBatch(overrides: Record<string, unknown> = {}): EditBatchRequest {
+  return {
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: 0,
+    commands: [
+      {
+        type: 'add-part',
+        primitive: 'box',
+        position: { x: 0, y: 0, z: 0 },
+        ...overrides,
+      },
+    ],
+  } as EditBatchRequest
+}
+
+function transformBatch(
+  fields: Record<string, unknown>,
+): EditBatchRequest {
+  return {
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: 2,
+    commands: [
+      {
+        type: 'transform-part',
+        partId: 'part-box',
+        ...fields,
+      },
+    ],
+  } as EditBatchRequest
+}
+
+describe('edit DSL add-part command', () => {
+  it('accepts every canonical primitive kind with explicit placement', () => {
+    for (const primitive of PRIMITIVE_KINDS) {
+      expect(
+        validateEditBatch(
+          addBatch({
+            primitive,
+            position: { x: 1.5, y: -2, z: 3 },
+            rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+            scale: { x: 2, y: 0.5, z: 1 },
+          }),
+        ),
+      ).toEqual([])
+    }
+  })
+
+  it('requires the primitive name and position', () => {
+    const missingPrimitive = addBatch()
+    delete (missingPrimitive.commands[0] as unknown as Record<string, unknown>)
+      .primitive
+    expect(validateEditBatch(missingPrimitive)).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].primitive',
+        commandIndex: 0,
+        field: 'primitive',
+      }),
+    )
+
+    const missingPosition = addBatch()
+    delete (missingPosition.commands[0] as unknown as Record<string, unknown>)
+      .position
+    expect(validateEditBatch(missingPosition)).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].position',
+        commandIndex: 0,
+        field: 'position',
+      }),
+    )
+  })
+
+  it('rejects unknown primitives', () => {
+    for (const primitive of ['cube', 'Box', '', null, 3]) {
+      expect(
+        validateEditBatch(addBatch({ primitive })),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'unknown-primitive',
+          path: 'commands[0].primitive',
+          commandIndex: 0,
+          field: 'primitive',
+        }),
+      )
+    }
+  })
+
+  it('rejects malformed positions, rotations and scales', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { position: null },
+      { position: { x: 0, y: 0 } },
+      { position: { x: 0, y: 0, z: Infinity } },
+      { rotation: { x: 0, y: 0, z: 0, w: 0 } },
+      { rotation: { x: 0, y: NaN, z: 0, w: 1 } },
+      { scale: { x: 1, y: 0, z: 1 } },
+      { scale: { x: -1, y: 1, z: 1 } },
+      { scale: { x: 1, y: 1 } },
+    ]
+
+    for (const fields of cases) {
+      const issues = validateEditBatch(addBatch(fields))
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-transform',
+          path: expect.stringMatching(/^commands\[0\]\.(position|rotation|scale)/),
+          commandIndex: 0,
+        }),
+      )
+    }
+  })
+
+  it('rejects unknown add-part fields', () => {
+    expect(validateEditBatch(addBatch({ name: 'Crate' }))).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].name',
+        commandIndex: 0,
+        field: 'name',
+      }),
+    )
+  })
+})
+
+describe('edit DSL transform-part command', () => {
+  it('accepts each transform field alone and together', () => {
+    expect(
+      validateEditBatch(transformBatch({ position: { x: 1, y: 2, z: 3 } })),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        transformBatch({ rotation: { x: 0, y: 0, z: 0, w: 1 } }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(transformBatch({ scale: { x: 2, y: 2, z: 2 } })),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        transformBatch({
+          position: { x: 1, y: 2, z: 3 },
+          rotation: { x: 0, y: 1, z: 0, w: 0 },
+          scale: { x: 2, y: 2, z: 2 },
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires a part id and at least one transform field', () => {
+    const missingId = transformBatch({ position: { x: 0, y: 0, z: 0 } })
+    delete (missingId.commands[0] as unknown as Record<string, unknown>).partId
+    expect(validateEditBatch(missingId)).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].partId',
+        commandIndex: 0,
+        field: 'partId',
+      }),
+    )
+
+    expect(validateEditBatch(transformBatch({}))).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-transform',
+        path: 'commands[0]',
+        commandIndex: 0,
+        field: 'transform',
+      }),
+    )
+  })
+
+  it('rejects invalid fields, ids and transform values', () => {
+    expect(
+      validateEditBatch(transformBatch({ position: { x: 0, y: 0, z: 0 }, speed: 1 })),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].speed',
+        commandIndex: 0,
+        field: 'speed',
+      }),
+    )
+
+    expect(
+      validateEditBatch(transformBatch({ partId: 'bad id', scale: { x: 1, y: 1, z: 1 } })),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-id',
+        path: 'commands[0].partId',
+        commandIndex: 0,
+        field: 'partId',
+      }),
+    )
+
+    expect(
+      validateEditBatch(transformBatch({ scale: { x: 1, y: 1, z: 0 } })),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-transform',
+        path: 'commands[0].scale.z',
+        commandIndex: 0,
+        field: 'scale',
+      }),
+    )
+  })
+})

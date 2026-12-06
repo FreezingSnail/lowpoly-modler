@@ -26,7 +26,68 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts exactly two command names.
+`type` is the required discriminant. V1 accepts these four command names. The
+creation and placement commands extend the existing discriminated union without
+changing envelope semantics, so `dslVersion` stays `1`.
+
+### `add-part`
+
+Create one primitive from the editor's Add menu at an explicit local transform.
+The editor generates a deterministic stable part id and derives every vertex and
+face id from it with the existing `createPrimitivePart` helper.
+
+```json
+{
+  "type": "add-part",
+  "primitive": "box",
+  "position": { "x": 1, "y": 0.5, "z": -2 },
+  "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+  "scale": { "x": 2, "y": 1, "z": 0.5 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `primitive` | One of `box`, `chamfered-box`, `plane`, `cylinder`, `tube`, `sphere`, `wedge`, `pyramid`, `car-body`. Any other value is `unknown-primitive`. |
+| `position` | Required local pivot position `{ x, y, z }` with finite components. |
+| `rotation` | Optional `{ x, y, z, w }` quaternion with finite components and non-zero length. Defaults to identity. Non-unit input is normalized deterministically. |
+| `scale` | Optional positive local `{ x, y, z }` scale. Defaults to `{ x: 1, y: 1, z: 1 }`. |
+
+The generated id is `part-<primitive>-r<baseRevision>-<commandIndex>`. For
+example, the first command in a batch based on revision `0` is
+`part-box-r0-0`. If that id already exists as a group or part, a deterministic
+numeric suffix is appended: `part-box-r0-0-1`, `part-box-r0-0-2`, and so on.
+Replaying the same inspected document and batch therefore produces the same
+ids. The part name is a deterministic title of the primitive kind, such as
+`Box` or `Chamfered Box`.
+
+### `transform-part`
+
+Replace explicitly supplied local transform fields on an existing part. Fields
+that are omitted keep their current value. At least one transform field is
+required.
+
+```json
+{
+  "type": "transform-part",
+  "partId": "part-box-r0-0",
+  "position": { "x": 3, "y": 1, "z": 0 },
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
+  "scale": { "x": 2, "y": 1, "z": 0.5 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Stable id of an existing part. An id absent from the open document is `unknown-part`. |
+| `position` | Optional replacement local pivot position with finite components. |
+| `rotation` | Optional replacement quaternion with finite components and non-zero length. Non-unit input is normalized deterministically. |
+| `scale` | Optional replacement positive local scale. |
+| (at least one) | Omitting all three fields is `invalid-transform`. |
+
+`transform-part` changes only the listed transform fields. The part's mesh,
+pivot and name are preserved. A transform whose supplied values equal the
+current values is a no-op and contributes no affected id.
 
 ### `resize-part`
 
@@ -67,8 +128,11 @@ clipped to the face's UV polygon within its texture slot; the face's
 | `color` | `[r, g, b, a]` paint colour; each channel an integer in `0`-`255`. |
 
 Stable ids start with an ASCII letter or digit and contain only letters,
-digits, `.`, `_` and `-`. IDs are not checked for existence by this schema
-layer; the applying layer resolves them against the open document.
+digits, `.`, `_` and `-`. IDs supplied for existing objects are not checked for
+existence by this schema layer; the applying layer resolves them against the
+open document. New ids from `add-part` are generated deterministically by the
+applying layer, so an agent reads them from the apply result or the next
+inspection.
 
 ## Representative valid batch
 
@@ -105,6 +169,11 @@ layer; the applying layer resolves them against the open document.
 | Resize factor | `0.001`-`1000`, finite | `invalid-factor` |
 | Color channels | integers `0`-`255` | `invalid-color` |
 | Base revision | non-negative safe integer | `invalid-revision` |
+| Primitive kind | one of the nine `PRIMITIVE_KINDS` | `unknown-primitive` |
+| Position components | finite numbers | `invalid-transform` |
+| Rotation quaternion | finite components, non-zero length | `invalid-transform` |
+| Placement scale | finite positive components | `invalid-transform` |
+| Transform fields | at least one of position, rotation, scale | `invalid-transform` |
 
 An oversized batch is rejected before its commands are examined, so
 validation work stays bounded for untrusted input.

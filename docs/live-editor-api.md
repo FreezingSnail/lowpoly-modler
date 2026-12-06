@@ -89,6 +89,31 @@ revision untouched. A successful batch is one undo step regardless of how many
 commands it contains. Affected `partIds` and `faceIds` are unique and listed in
 first-command order; commands that change nothing contribute no id.
 
+### `add-part`
+
+Builds one part with the existing `createPrimitivePart` helper. The command
+supplies the primitive kind and an explicit local position, with optional
+rotation and scale. The part name, pivot and generated ids are deterministic:
+
+- Part id: `part-<primitive>-r<baseRevision>-<commandIndex>`.
+- If that node id already exists, append `-1`, `-2`, and so on.
+- Vertex and face ids derive from the part id through the primitive builder, so
+  they stay stable across a save/reopen round trip.
+
+Any supplied rotation is normalized to a unit quaternion. The new part is
+appended to `parts`. Its local-space bounds appear in the next `inspect()`
+response, and its stable part id is listed in the result's affected `partIds`.
+An unknown primitive is `unknown-primitive`; malformed position, rotation or
+scale fields are `invalid-transform`.
+
+### `transform-part`
+
+Finds an existing part and replaces only the supplied local `position`,
+`rotation` or `scale` fields. The mesh, pivot, name and any omitted transform
+field stay unchanged. At least one transform field is required. An unknown part
+is `unknown-part`; invalid values are `invalid-transform`. A transform whose
+supplied values equal the current values contributes no affected id.
+
 ### `resize-part`
 
 Multiplies the part's local `scale[axis]` by `factor`. The replacement part

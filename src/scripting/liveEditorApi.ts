@@ -32,10 +32,16 @@ import type {
   MappedFace,
   PartRecord,
   ProjectDocument,
+  Quaternion,
   Rgba,
+  Transform,
   Vec3,
 } from '../editor/document'
 import type { EditorSession } from '../editor/session'
+import {
+  createPrimitivePart,
+  type PrimitiveKind,
+} from '../editor/primitives'
 import { paintFacePixels } from '../paint/fillFace'
 
 /** Property name where the live API is published on a host object. */
@@ -117,6 +123,82 @@ function cloneRgba(value: Rgba): Rgba {
   return [value[0], value[1], value[2], value[3]]
 }
 
+function cloneQuaternion(value: Quaternion): Quaternion {
+  return { x: value.x, y: value.y, z: value.z, w: value.w }
+}
+
+/**
+ * Normalize a supplied rotation. The DSL rejects zero-length quaternions, and
+ * scale is irrelevant to a rotation, so any non-zero input becomes a unit
+ * quaternion deterministically.
+ */
+function normalizeQuaternion(value: Quaternion): Quaternion {
+  const length = Math.hypot(value.x, value.y, value.z, value.w)
+  if (Math.abs(length - 1) <= 1e-12) {
+    return cloneQuaternion(value)
+  }
+  return {
+    x: value.x / length,
+    y: value.y / length,
+    z: value.z / length,
+    w: value.w / length,
+  }
+}
+
+const IDENTITY_ROTATION: Quaternion = { x: 0, y: 0, z: 0, w: 1 }
+const UNIT_SCALE: Vec3 = { x: 1, y: 1, z: 1 }
+const ZERO_PIVOT: Vec3 = { x: 0, y: 0, z: 0 }
+
+/** Stable, readable default name for a generated primitive part. */
+function primitiveDisplayName(primitive: PrimitiveKind): string {
+  return primitive
+    .split('-')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+}
+
+/**
+ * Deterministic id for a part created by one command.
+ *
+ * The open revision plus the command index identify the creation event, so
+ * replaying the same inspected document and batch produces the same id. Any
+ * collision with an existing group or part (for example an imported id in a
+ * fresh session) is resolved with a deterministic numeric suffix.
+ */
+function generatePartId(
+  document: ProjectDocument,
+  primitive: PrimitiveKind,
+  baseRevision: number,
+  commandIndex: number,
+): string {
+  const base = `part-${primitive}-r${baseRevision}-${commandIndex}`
+  const usedIds = new Set<string>([
+    ...document.groups.map((group) => group.id),
+    ...document.parts.map((part) => part.id),
+  ])
+
+  let candidate = base
+  let suffix = 1
+  while (usedIds.has(candidate)) {
+    candidate = `${base}-${suffix}`
+    suffix += 1
+  }
+  return candidate
+}
+
+function vec3Equal(left: Vec3, right: Vec3): boolean {
+  return left.x === right.x && left.y === right.y && left.z === right.z
+}
+
+function quaternionEqual(left: Quaternion, right: Quaternion): boolean {
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.z === right.z &&
+    left.w === right.w
+  )
+}
+
 /** Local-space bounds of a part mesh, or `null` when it has no vertices. */
 function partBounds(
   part: PartRecord,
@@ -192,6 +274,92 @@ function recordAffected(affected: MutableAffected, kind: 'part' | 'face', id: st
   if (!affected.seenFaceIds.has(id)) {
     affected.seenFaceIds.add(id)
     affected.faceIds.push(id)
+  }
+}
+
+function applyAddPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'add-part' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const id = generatePartId(working, command.primitive, baseRevision, index)
+  const transform: Transform = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : cloneQuaternion(IDENTITY_ROTATION),
+    scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+
+  const part = createPrimitivePart({
+    id,
+    name: primitiveDisplayName(command.primitive),
+    kind: command.primitive,
+    transform,
+  })
+
+  recordAffected(affected, 'part', part.id)
+
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyTransformPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'transform-part' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const partIndex = working.parts.findIndex(
+    (part) => part.id === command.partId,
+  )
+  if (partIndex === -1) {
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  const part = working.parts[partIndex]
+  const position = command.position ? cloneVec3(command.position) : part.position
+  const rotation = command.rotation
+    ? normalizeQuaternion(command.rotation)
+    : part.rotation
+  const scale = command.scale ? cloneVec3(command.scale) : part.scale
+
+  if (
+    vec3Equal(position, part.position) &&
+    quaternionEqual(rotation, part.rotation) &&
+    vec3Equal(scale, part.scale)
+  ) {
+    return working
+  }
+
+  recordAffected(affected, 'part', part.id)
+
+  const nextPart: PartRecord = {
+    ...part,
+    position,
+    rotation,
+    scale,
+  }
+
+  return {
+    ...working,
+    parts: working.parts.map((candidate, candidateIndex) =>
+      candidateIndex === partIndex ? nextPart : candidate,
+    ),
   }
 }
 
@@ -348,6 +516,7 @@ function applyFillFace(
 function planBatch(
   document: ProjectDocument,
   commands: readonly EditCommand[],
+  baseRevision: number,
 ): PlannedBatch {
   const affected: MutableAffected = {
     partIds: [],
@@ -359,6 +528,12 @@ function planBatch(
   let working = document
   commands.forEach((command, index) => {
     switch (command.type) {
+      case 'add-part':
+        working = applyAddPart(working, command, index, baseRevision, affected)
+        return
+      case 'transform-part':
+        working = applyTransformPart(working, command, index, affected)
+        return
       case 'resize-part':
         working = applyResizePart(working, command, index, affected)
         return
@@ -450,7 +625,11 @@ export function createLiveEditorApi(
 
       let planned: PlannedBatch
       try {
-        planned = planBatch(session.document, batch.commands)
+        planned = planBatch(
+          session.document,
+          batch.commands,
+          batch.baseRevision,
+        )
       } catch (error) {
         if (error instanceof EditPlanError) {
           return {

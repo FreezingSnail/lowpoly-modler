@@ -163,6 +163,26 @@ describe('CLI batch shaping', () => {
     })
   })
 
+  it('forwards add-part and transform-part commands unchanged', () => {
+    const commands = [
+      {
+        type: 'add-part',
+        primitive: 'box',
+        position: { x: 0, y: 0.5, z: 0 },
+      },
+      {
+        type: 'transform-part',
+        partId: 'part-box-r0-0',
+        scale: { x: 2, y: 1, z: 1 },
+      },
+    ]
+    expect(buildBatch(commands, 0)).toEqual({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands,
+    })
+  })
+
   it('carries an input label and allows a flag override', () => {
     const input = {
       label: 'from file',

@@ -6,7 +6,11 @@
  * part and face ids on the canonical `ProjectDocument`, and a later runtime
  * layer applies an already-validated batch atomically.
  *
- * V1 has two commands:
+ * V1 commands:
+ * - `add-part` creates one primitive from the editor's createPrimitivePart
+ *   kinds at an explicit local transform with a deterministic stable id.
+ * - `transform-part` replaces explicit position, rotation or scale fields on
+ *   an existing part.
  * - `resize-part` scales one local axis of a part by a positive factor.
  * - `fill-face` paints the mapped texture pixels covered by one face's UV
  *   polygon, leaving its `baseColor` and unrelated texels untouched.
@@ -16,6 +20,7 @@
  */
 
 import type { Quaternion, Rgba, Vec3 } from '../editor/document'
+import { PRIMITIVE_KINDS, type PrimitiveKind } from '../editor/primitives'
 
 /** The only DSL version accepted by this validator. */
 export const EDIT_DSL_VERSION = 1 as const
@@ -40,6 +45,9 @@ export const MAX_RESIZE_FACTOR = 1000
 /** RGBA channels are integers in this inclusive range. */
 export const MIN_COLOR_CHANNEL = 0
 export const MAX_COLOR_CHANNEL = 255
+
+/** Smallest accepted quaternion length; zero-length rotations are invalid. */
+export const MIN_QUATERNION_LENGTH = 1e-8
 
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 const STABLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -73,8 +81,48 @@ export interface FillFaceCommand {
   color: Rgba
 }
 
+/**
+ * Create one primitive from the editor's canonical primitive kinds.
+ *
+ * The new part receives a deterministic stable id derived from the batch
+ * `baseRevision`, the command index and the primitive kind. `position` is
+ * required and is the part's local pivot location; `rotation` defaults to the
+ * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`.
+ */
+export interface AddPartCommand {
+  type: 'add-part'
+  /** One of PRIMITIVE_KINDS from the editor's Add menu. */
+  primitive: PrimitiveKind
+  /** Local pivot position in the parent's space. */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+}
+
+/**
+ * Replace explicitly supplied local transform fields on an existing part.
+ * Omitted fields keep their current value. At least one field is required.
+ */
+export interface TransformPartCommand {
+  type: 'transform-part'
+  /** Stable id of an existing part. */
+  partId: string
+  /** Replacement local pivot position. */
+  position?: Vec3
+  /** Replacement local rotation quaternion. */
+  rotation?: Quaternion
+  /** Replacement positive local scale. */
+  scale?: Vec3
+}
+
 /** Discriminated union of every accepted V1 command. */
-export type EditCommand = ResizePartCommand | FillFaceCommand
+export type EditCommand =
+  | AddPartCommand
+  | TransformPartCommand
+  | ResizePartCommand
+  | FillFaceCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -181,6 +229,8 @@ export type EditDslIssueCode =
   | 'invalid-axis'
   | 'invalid-factor'
   | 'invalid-color'
+  | 'invalid-transform'
+  | 'unknown-primitive'
   | 'unknown-part'
   | 'unknown-face'
   | 'unmapped-face'
@@ -214,6 +264,20 @@ export class EditBatchValidationError extends Error {
 }
 
 const BATCH_FIELDS = ['dslVersion', 'baseRevision', 'label', 'commands'] as const
+const ADD_PART_FIELDS = [
+  'type',
+  'primitive',
+  'position',
+  'rotation',
+  'scale',
+] as const
+const TRANSFORM_PART_FIELDS = [
+  'type',
+  'partId',
+  'position',
+  'rotation',
+  'scale',
+] as const
 const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
 const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
 
@@ -337,6 +401,222 @@ function validateColor(
   })
 }
 
+function validatePosition(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'position',
+        'expected a { x, y, z } position object',
+      ),
+    )
+    return
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          'position',
+          `expected position.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+}
+
+function validateScale(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'scale',
+        'expected a { x, y, z } scale object',
+      ),
+    )
+    return
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis]) || value[axis] <= 0) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          'scale',
+          `expected scale.${axis} to be a finite positive number`,
+        ),
+      )
+    }
+  }
+}
+
+function validateRotation(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'rotation',
+        'expected a { x, y, z, w } rotation object',
+      ),
+    )
+    return
+  }
+
+  let lengthSquared = 0
+  for (const axis of ['x', 'y', 'z', 'w'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          'rotation',
+          `expected rotation.${axis} to be a finite number`,
+        ),
+      )
+      return
+    }
+    lengthSquared += value[axis] * value[axis]
+  }
+
+  if (lengthSquared <= MIN_QUATERNION_LENGTH * MIN_QUATERNION_LENGTH) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'rotation',
+        'expected a non-zero rotation quaternion',
+      ),
+    )
+  }
+}
+
+function validateAddPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ADD_PART_FIELDS, path, commandIndex, issues)
+
+  if (!('primitive' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.primitive`,
+        commandIndex,
+        'primitive',
+        'missing primitive',
+      ),
+    )
+  } else if (
+    typeof command.primitive !== 'string' ||
+    !PRIMITIVE_KINDS.includes(command.primitive as PrimitiveKind)
+  ) {
+    issues.push(
+      issue(
+        'unknown-primitive',
+        `${path}.primitive`,
+        commandIndex,
+        'primitive',
+        `unknown primitive ${JSON.stringify(command.primitive)}; expected one of ${PRIMITIVE_KINDS.join(', ')}`,
+      ),
+    )
+  }
+
+  if (!('position' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.position`,
+        commandIndex,
+        'position',
+        'missing position',
+      ),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+}
+
+function validateTransformPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TRANSFORM_PART_FIELDS, path, commandIndex, issues)
+
+  if (!('partId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.partId`, commandIndex, 'partId', 'missing partId'),
+    )
+  } else {
+    validateStableId(command.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+
+  let hasTransformField = false
+  if ('position' in command) {
+    hasTransformField = true
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    hasTransformField = true
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    hasTransformField = true
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+
+  if (!hasTransformField) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'transform',
+        'expected at least one of position, rotation or scale',
+      ),
+    )
+  }
+}
+
 function validateResizePart(
   command: Record<string, unknown>,
   path: string,
@@ -447,6 +727,12 @@ function validateCommand(
   }
 
   switch (value.type) {
+    case 'add-part':
+      validateAddPart(value, path, index, issues)
+      return
+    case 'transform-part':
+      validateTransformPart(value, path, index, issues)
+      return
     case 'resize-part':
       validateResizePart(value, path, index, issues)
       return

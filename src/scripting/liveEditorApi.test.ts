@@ -511,6 +511,292 @@ describe('live editor api fill-face clipping', () => {
   })
 })
 
+describe('live editor api empty-scene creation', () => {
+  function emptyProject(): ProjectDocument {
+    return createProject({ id: 'project-empty', name: 'Empty' })
+  }
+
+  it('creates and places a primitive from revision zero as one undo step', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    expect(api.inspect()).toMatchObject({
+      revision: 0,
+      parts: [],
+      faces: [],
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Add and place a box',
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 1, y: 0.5, z: -2 },
+        },
+        {
+          type: 'transform-part',
+          partId: 'part-box-r0-0',
+          rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+          scale: { x: 2, y: 1, z: 0.5 },
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-box-r0-0'], faceIds: [] },
+      label: 'Add and place a box',
+    })
+
+    expect(session.revision).toBe(1)
+    expect(session.document.parts).toHaveLength(1)
+    const created = findPart(session.document, 'part-box-r0-0')
+    expect(created).toMatchObject({
+      name: 'Box',
+      parentGroupId: null,
+      position: { x: 1, y: 0.5, z: -2 },
+      rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+      scale: { x: 2, y: 1, z: 0.5 },
+      pivot: { x: 0, y: 0, z: 0 },
+    })
+    expect(created.mesh.vertices).toHaveLength(8)
+    expect(created.mesh.faces).toHaveLength(6)
+    expect(created.mesh.vertices[0].id).toBe('part-box-r0-0-vertex-0')
+    expect(created.mesh.faces[0].id).toBe('part-box-r0-0-face-bottom')
+
+    const after = api.inspect()
+    expect(after.revision).toBe(1)
+    const inspected = after.parts.find((part) => part.id === 'part-box-r0-0')
+    expect(inspected?.bounds).toEqual({
+      min: { x: -0.5, y: -0.5, z: -0.5 },
+      max: { x: 0.5, y: 0.5, z: 0.5 },
+    })
+    expect(after.faces.map((face) => face.id)).toContain(
+      'part-box-r0-0-face-bottom',
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(2)
+    expect(session.canUndo).toBe(false)
+
+    expect(
+      session.apply((document) => ({ ...document, name: 'Started again' })),
+    ).toBe(true)
+    expect(session.revision).toBe(3)
+    expect(session.document.name).toBe('Started again')
+  })
+
+  it('resolves deterministic generated ids around existing nodes', () => {
+    const start = createProject({
+      id: 'project-existing',
+      name: 'Existing',
+      parts: [
+        createPart({ id: 'part-box-r0-0', name: 'Preexisting box' }),
+      ],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-box-r0-0-1'] },
+    })
+    expect(session.document.parts.map((part) => part.id)).toEqual([
+      'part-box-r0-0',
+      'part-box-r0-0-1',
+    ])
+  })
+
+  it('rejects a stale add batch without mutating the empty scene', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 1,
+        commands: [
+          {
+            type: 'add-part',
+            primitive: 'plane',
+            position: { x: 0, y: 0, z: 0 },
+          },
+        ],
+      }),
+    ).toEqual({
+      ok: false,
+      code: 'stale-revision',
+      revision: 0,
+      issues: [],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects unknown primitives and invalid transforms atomically', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'dodecahedron',
+          position: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(unknown).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'unknown-primitive',
+          path: 'commands[0].primitive',
+          commandIndex: 0,
+          field: 'primitive',
+        }),
+      ],
+    })
+
+    const invalid = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        {
+          type: 'transform-part',
+          partId: 'part-box-r0-0',
+          scale: { x: 1, y: 0, z: 1 },
+        },
+      ],
+    })
+    expect(invalid).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'invalid-transform',
+          path: 'commands[1].scale.y',
+          commandIndex: 1,
+          field: 'scale',
+        }),
+      ],
+    })
+
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects a batch whose later transform targets a missing part', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'cylinder',
+          position: { x: 0, y: 0.5, z: 0 },
+        },
+        {
+          type: 'transform-part',
+          partId: 'part-missing',
+          position: { x: 5, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'unknown-part',
+          path: 'commands[1].partId',
+          commandIndex: 1,
+          field: 'partId',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('transforms an existing part without touching its mesh or pivot', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const original = findPart(start, 'part-sign')
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-sign',
+          position: { x: 2, y: 3, z: 4 },
+          rotation: { x: 0, y: 2, z: 0, w: 2 },
+          scale: { x: 2, y: 2, z: 2 },
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-sign'], faceIds: [] },
+      label: null,
+    })
+    const transformed = findPart(session.document, 'part-sign')
+    expect(transformed.position).toEqual({ x: 2, y: 3, z: 4 })
+    expect(transformed.rotation.x).toBe(0)
+    expect(transformed.rotation.y).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(transformed.rotation.z).toBe(0)
+    expect(transformed.rotation.w).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(transformed.scale).toEqual({ x: 2, y: 2, z: 2 })
+    expect(transformed.pivot).toEqual(original.pivot)
+    expect(transformed.mesh).toBe(original.mesh)
+  })
+})
+
 describe('live editor api installation', () => {
   it('publishes and cleans up the global property', () => {
     const host: Record<string, unknown> = {}
