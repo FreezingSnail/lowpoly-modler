@@ -1,0 +1,90 @@
+/**
+ * Desktop byte I/O for projects and GLB exports.
+ *
+ * The Tauri commands own the native user-selected dialog and the matching
+ * read/write. This adapter reuses the canonical archive encoder/decoder and
+ * GLB exporter; it only changes where the bytes come from and go to.
+ */
+
+import { invoke } from '@tauri-apps/api/core'
+import type { ProjectDocument } from '../editor/document'
+import { exportProjectGlb } from '../export/exportGlb'
+import {
+  encodeProjectFile,
+  openProjectFile,
+  type EncodedProjectFile,
+  type OpenedProjectFile,
+} from '../ui/projectFile'
+import { glbFileName, type ExportedGlbFile } from '../ui/exportFile'
+
+interface PickedProjectFile {
+  filename: string
+  bytes: number[]
+}
+
+function invokeError(cause: unknown, fallback: string): Error {
+  if (typeof cause === 'string' && cause.trim().length > 0) {
+    return new Error(cause)
+  }
+  if (cause instanceof Error) {
+    return cause
+  }
+  return new Error(fallback)
+}
+
+/** Show the native open dialog and decode the selected project. */
+export async function openProjectFileDesktop(): Promise<OpenedProjectFile | null> {
+  let picked: PickedProjectFile | null
+  try {
+    picked = await invoke<PickedProjectFile | null>('open_project_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not open project file')
+  }
+
+  if (picked === null) {
+    return null
+  }
+
+  const file = new File([new Uint8Array(picked.bytes)], picked.filename, {
+    type: 'application/zip',
+  })
+  return openProjectFile(file)
+}
+
+/** Encode the project and let the native save dialog write it. */
+export async function saveProjectFileDesktop(
+  project: ProjectDocument,
+): Promise<EncodedProjectFile | null> {
+  const encoded = encodeProjectFile(project)
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_project_file', {
+      suggestedName: encoded.filename,
+      bytes: Array.from(encoded.bytes),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not save project file')
+  }
+
+  return savedName === null ? null : { ...encoded, filename: savedName }
+}
+
+/** Export GLB bytes and let the native save dialog write them. */
+export async function exportProjectGlbFileDesktop(
+  project: ProjectDocument,
+): Promise<ExportedGlbFile | null> {
+  const bytes = await exportProjectGlb(project)
+  const filename = glbFileName(project.name)
+
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_glb_file', {
+      suggestedName: filename,
+      bytes: Array.from(new Uint8Array(bytes)),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not export GLB')
+  }
+
+  return savedName === null ? null : { filename: savedName, bytes }
+}

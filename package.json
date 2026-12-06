@@ -9,11 +9,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build",
     "cli": "node scripts/bridge/cli.mjs",
     "bridge": "node scripts/bridge/server.mjs",
     "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "fast-png": "^7.0.1",
     "fflate": "^0.8.3",
     "react": "^19.2.0",
@@ -21,6 +24,7 @@
     "three": "^0.181.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.181.0",

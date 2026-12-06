@@ -10,3 +10,7 @@ node_modules/
 dist/
 coverage/
 *.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/

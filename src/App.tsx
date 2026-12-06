@@ -113,8 +113,14 @@ import TransformFields from './ui/TransformFields'
 import TextureCanvas from './ui/TextureCanvas'
 import { exportProjectGlbFile } from './ui/exportFile'
 import {
+  exportProjectGlbFileDesktop,
+  openProjectFileDesktop,
+  saveProjectFileDesktop,
+} from './desktop/projectIo'
+import {
   openProjectFile,
   saveProjectFile,
+  type OpenedProjectFile,
 } from './ui/projectFile'
 import {
   appendImportedModel,
@@ -133,6 +139,7 @@ import Viewport, {
 } from './viewport/Viewport'
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
+import { isDesktopRuntime } from './desktop/runtime'
 import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
 import SnapSettingsPanel from './ui/SnapSettingsPanel'
@@ -293,6 +300,7 @@ function isTextTarget(target: EventTarget | null): boolean {
 }
 
 export default function App() {
+  const desktopRuntime = isDesktopRuntime()
   const [session] = useState(
     () => new EditorSession(createProject({ name: 'Untitled project' })),
   )
@@ -1745,10 +1753,26 @@ export default function App() {
     }
   }
 
-  const handleSaveProject = (): void => {
+  const handleSaveProject = async (): Promise<void> => {
     setFileError(null)
     if (session.isEditing || paintStrokeRef.current !== null) {
       setStatus('Finish the current edit before saving')
+      return
+    }
+
+    if (desktopRuntime) {
+      try {
+        const saved = await saveProjectFileDesktop(session.document)
+        if (saved === null) {
+          return
+        }
+        setStatus(`Saved ${saved.filename}`)
+      } catch (error) {
+        setFileError(
+          error instanceof Error ? error.message : 'Could not save project file',
+        )
+        setStatus('Save failed · project preserved')
+      }
       return
     }
 
@@ -1767,7 +1791,12 @@ export default function App() {
 
     setExporting(true)
     try {
-      const exported = await exportProjectGlbFile(session.document)
+      const exported = desktopRuntime
+        ? await exportProjectGlbFileDesktop(session.document)
+        : await exportProjectGlbFile(session.document)
+      if (exported === null) {
+        return
+      }
       setStatus(`Exported ${exported.filename}`)
     } catch (error) {
       setExportError(
@@ -1779,21 +1808,37 @@ export default function App() {
     }
   }
 
-  const handleOpenProjectClick = (): void => {
-    setFileError(null)
-    projectFileInputRef.current?.click()
+  const applyOpenedProject = (opened: OpenedProjectFile): void => {
+    if (paintStrokeRef.current !== null) {
+      const stroke = paintStrokeRef.current
+      paintStrokeRef.current = null
+      stroke.cancel()
+    }
+    if (session.isEditing) {
+      session.cancel()
+    }
+    shapeDragBaselineRef.current = null
+    shapePullResultRef.current = null
+
+    // Replacing the document validates again and starts a fresh history.
+    session.replaceDocument(opened.document)
+
+    setSelectedPartIds([])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    setHiddenPartIds(new Set<string>())
+    setLockedPartIds(new Set<string>())
+    setEditorMode('object')
+    setAddOpen(false)
+    setRenamingId(null)
+    setRenameValue('')
+    setStatus(`Opened ${opened.filename} · fresh edit history`)
   }
 
-  const handleProjectFileChange = async (
-    event: ChangeEvent<HTMLInputElement>,
+  const runOpenProject = async (
+    open: () => Promise<OpenedProjectFile | null>,
   ): Promise<void> => {
-    const input = event.currentTarget
-    const file = input.files?.[0] ?? null
-    input.value = ''
-    if (file === null) {
-      return
-    }
-
     const requestId = fileRequestRef.current + 1
     fileRequestRef.current = requestId
     // Opening replaces the project, so any in-flight import is now stale.
@@ -1805,36 +1850,14 @@ export default function App() {
     setFileError(null)
 
     try {
-      const opened = await openProjectFile(file)
+      const opened = await open()
+      if (opened === null) {
+        return
+      }
       if (requestId !== fileRequestRef.current) {
         return
       }
-
-      if (paintStrokeRef.current !== null) {
-        const stroke = paintStrokeRef.current
-        paintStrokeRef.current = null
-        stroke.cancel()
-      }
-      if (session.isEditing) {
-        session.cancel()
-      }
-      shapeDragBaselineRef.current = null
-      shapePullResultRef.current = null
-
-      // Replacing the document validates again and starts a fresh history.
-      session.replaceDocument(opened.document)
-
-      setSelectedPartIds([])
-      setSelectedFaceIds([])
-      setSelectedCornerIds([])
-      setHoveredFace(null)
-      setHiddenPartIds(new Set<string>())
-      setLockedPartIds(new Set<string>())
-      setEditorMode('object')
-      setAddOpen(false)
-      setRenamingId(null)
-      setRenameValue('')
-      setStatus(`Opened ${opened.filename} · fresh edit history`)
+      applyOpenedProject(opened)
     } catch (error) {
       if (requestId !== fileRequestRef.current) {
         return
@@ -1844,6 +1867,27 @@ export default function App() {
       )
       setStatus('Open failed · current project preserved')
     }
+  }
+
+  const handleOpenProjectClick = (): void => {
+    setFileError(null)
+    if (desktopRuntime) {
+      void runOpenProject(openProjectFileDesktop)
+      return
+    }
+    projectFileInputRef.current?.click()
+  }
+
+  const handleProjectFileChange = (
+    event: ChangeEvent<HTMLInputElement>,
+  ): void => {
+    const input = event.currentTarget
+    const file = input.files?.[0] ?? null
+    input.value = ''
+    if (file === null) {
+      return
+    }
+    void runOpenProject(() => openProjectFile(file))
   }
 
   const handleImportModelClick = (): void => {
@@ -2599,7 +2643,7 @@ export default function App() {
           <span className="titlebar-note">Low-poly workstation</span>
           <span className="titlebar-status">
             <span className="status-led" aria-hidden="true" />
-            WebGL
+            {desktopRuntime ? 'Desktop' : 'WebGL'}
           </span>
         </div>
 
@@ -3199,7 +3243,7 @@ export default function App() {
                 </button>
               ))}
             </div>
-            <BridgePanel api={liveApi} />
+            {!desktopRuntime && <BridgePanel api={liveApi} />}
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
             </p>
