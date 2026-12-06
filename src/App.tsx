@@ -43,11 +43,13 @@ import {
   translateVerticesEdit,
 } from './editor/editCorners'
 import {
-  pullFaceWithUvs,
+  pullFaceWithUvsAndAutoJoin,
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
 import { joinFaces } from './editor/joinFaces'
 import { runInsetFaceAction } from './editor/insetFaceAction'
+import { runSimplifyModelAction } from './editor/simplifyModelAction'
+import { remapFaceSelection } from './editor/simplifyModel'
 import { applyShapeFacePick } from './editor/faceSelection'
 import { EditorSession } from './editor/session'
 import {
@@ -322,6 +324,7 @@ export default function App() {
   } | null>(null)
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [shapePointEditing, setShapePointEditing] = useState(false)
+  const [autoJoinOnPull, setAutoJoinOnPull] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [ditheredLighting, setDitheredLighting] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
@@ -1206,15 +1209,20 @@ export default function App() {
     }
 
     try {
-      const result = pullFaceWithUvs(
+      const result = pullFaceWithUvsAndAutoJoin(
         shapeDragBaselineRef.current,
         primaryPartId,
         effectiveFaceId,
         distance,
+        autoJoinOnPull,
       )
       shapePullResultRef.current = result
       session.preview(() => result.document)
-      setStatus(`Pulling whole face · ${distance.toFixed(2)} m`)
+      setStatus(
+        autoJoinOnPull
+          ? `Pulling whole face · ${distance.toFixed(2)} m · auto-joining coplanar sides`
+          : `Pulling whole face · ${distance.toFixed(2)} m`,
+      )
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Face pull failed')
     }
@@ -1240,11 +1248,16 @@ export default function App() {
     }
 
     if (kind === 'pull') {
+      const merged = pullResult?.autoJoin?.mergedCount ?? 0
       setStatus(
         recorded && pullResult !== null
-          ? pullResult.uvAllocated
-            ? 'Pulled whole face · side faces mapped to new paint regions · Cmd/Ctrl+Z to undo'
-            : 'Pulled whole face · side faces left unpainted (UV allocation unavailable) · Cmd/Ctrl+Z to undo'
+          ? merged > 0
+            ? `Pulled whole face · ${merged} new side${
+                merged === 1 ? '' : 's'
+              } auto-joined · Cmd/Ctrl+Z to undo`
+            : pullResult.uvAllocated
+              ? 'Pulled whole face · side faces mapped to new paint regions · Cmd/Ctrl+Z to undo'
+              : 'Pulled whole face · side faces left unpainted (UV allocation unavailable) · Cmd/Ctrl+Z to undo'
           : 'Face pull unchanged',
       )
       return
@@ -1298,6 +1311,33 @@ export default function App() {
       } else {
         setStatus('Faces already form one face')
       }
+    })
+  }
+
+  const handleSimplifyModel = (): void => {
+    applyAction(() => {
+      const action = runSimplifyModelAction({
+        session,
+        viewState: partViewState,
+      })
+
+      if (action.applied && action.result !== null) {
+        const faceRemap = action.result.faceRemap
+        setSelectedFaceIds((current) =>
+          remapFaceSelection(current, faceRemap),
+        )
+
+        const vertexIds = new Set(
+          session.document.parts.flatMap((part) =>
+            part.mesh.vertices.map((vertex) => vertex.id),
+          ),
+        )
+        setSelectedCornerIds((current) =>
+          current.filter((id) => vertexIds.has(id)),
+        )
+      }
+
+      setStatus(action.status)
     })
   }
 
@@ -2865,6 +2905,19 @@ export default function App() {
             onSelectPart={selectOnly}
             onPickShape={handlePickShape}
             onJoinFaces={handleJoinFaces}
+            onSimplifyModel={handleSimplifyModel}
+            autoJoinOnPull={autoJoinOnPull}
+            onToggleAutoJoinOnPull={() => {
+              setAutoJoinOnPull((enabled) => {
+                const next = !enabled
+                setStatus(
+                  next
+                    ? 'Auto-Join on Pull on · coplanar new sides merge into their neighbours'
+                    : 'Auto-Join on Pull off · every pull keeps four new side faces',
+                )
+                return next
+              })
+            }}
             onToggleCorner={handleToggleCorner}
             onShapeDragStart={handleShapeDragStart}
             onCornerDragPreview={handleCornerDragPreview}

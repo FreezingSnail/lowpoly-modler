@@ -1,0 +1,560 @@
+/**
+ * Shape-mode Simplify Model.
+ *
+ * The command removes redundant seams inside each editable part. Two faces are
+ * candidates when they are coplanar with the same outward facing and meet along
+ * one full shared edge. The edge may use the same vertex ids on both faces or
+ * two coincident, oppositely directed copies of the same edge with split ids.
+ *
+ * A candidate region is merged as one simple outline through the same
+ * validation and paint baking as Join Faces. The earliest face in part order
+ * keeps its id, split seam endpoints are welded only inside the candidate
+ * faces, and the remaining duplicate vertices are pruned. Gaps, point-only
+ * contacts, overlaps, non-manifold seams, hard edges, holes, painted detail
+ * that cannot be resampled, and locked or hidden parts are left untouched.
+ *
+ * The whole model is processed as one caller-owned snapshot so the editor can
+ * commit it as a single undo step.
+ */
+
+import { Vector3 } from 'three'
+import { facesAllowAutomaticPaintMerge } from '../paint/facePaintUniformity'
+import type { Face, PartRecord, ProjectDocument, Vec3 } from './document'
+import { isPartEditable, type PartViewState } from './editability'
+import { faceNormal } from './faceGeometry'
+import { joinFaces } from './joinFaces'
+
+const POSITION_EPSILON = 1e-6
+const NORMAL_EPSILON = 1e-6
+const COPLANAR_EPSILON = 1e-5
+
+interface EdgeUse {
+  faceId: string
+  fromKey: string
+  toKey: string
+  fromId: string
+  toId: string
+}
+
+interface FaceInfo {
+  face: Face
+  order: number
+  normal: Vector3
+  corners: Vector3[]
+}
+
+interface Adjacency {
+  a: string
+  b: string
+  aFromId: string
+  aToId: string
+  bFromId: string
+  bToId: string
+}
+
+interface Component {
+  faceIds: string[]
+  faces: Face[]
+  edges: Adjacency[]
+}
+
+interface PartAnalysis {
+  components: Component[]
+}
+
+/** Result of simplifying one part. */
+export interface SimplifyPartResult {
+  document: ProjectDocument
+  changed: boolean
+  /** Consumed face id to the surviving face id. */
+  faceRemap: Map<string, string>
+  /** Surviving ids of faces that absorbed at least one neighbor. */
+  mergedFaceIds: string[]
+  /** Number of successful merge operations. */
+  mergedRegions: number
+  /** Faces removed from the part. */
+  removedFaces: number
+}
+
+/** Result of simplifying every visible, unlocked part. */
+export interface SimplifyModelResult {
+  document: ProjectDocument
+  changed: boolean
+  changedParts: string[]
+  /** Consumed face id to the surviving face id across all parts. */
+  faceRemap: Map<string, string>
+  mergedRegions: number
+  removedFaces: number
+}
+
+function positionKey(position: Vec3): string {
+  const x = Math.round(position.x / POSITION_EPSILON)
+  const y = Math.round(position.y / POSITION_EPSILON)
+  const z = Math.round(position.z / POSITION_EPSILON)
+  return `${x},${y},${z}`
+}
+
+function edgeKey(from: string, to: string): string {
+  return from < to ? `${from}|${to}` : `${to}|${from}`
+}
+
+function vertexKeys(part: PartRecord): Map<string, string> {
+  return new Map(
+    part.mesh.vertices.map((vertex) => [
+      vertex.id,
+      positionKey(vertex.position),
+    ]),
+  )
+}
+
+function buildFaceInfos(
+  part: PartRecord,
+): Map<string, FaceInfo> {
+  const positions = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+  )
+  const infos = new Map<string, FaceInfo>()
+
+  part.mesh.faces.forEach((face, order) => {
+    const corners = face.vertexIds.map((id) => {
+      const position = positions.get(id)
+      if (position === undefined) {
+        throw new Error(`Face "${face.id}" references missing vertex "${id}"`)
+      }
+      return new Vector3(position.x, position.y, position.z)
+    })
+    const normal = faceNormal(corners.map(({ x, y, z }) => ({ x, y, z })))
+    infos.set(face.id, {
+      face,
+      order,
+      normal: normal === null
+        ? new Vector3()
+        : new Vector3(normal.x, normal.y, normal.z),
+      corners,
+    })
+  })
+
+  return infos
+}
+
+function collectEdgeUses(
+  part: PartRecord,
+  keys: ReadonlyMap<string, string>,
+): Map<string, EdgeUse[]> {
+  const uses = new Map<string, EdgeUse[]>()
+
+  for (const face of part.mesh.faces) {
+    face.vertexIds.forEach((fromId, index) => {
+      const toId = face.vertexIds[(index + 1) % face.vertexIds.length]
+      const fromKey = keys.get(fromId)
+      const toKey = keys.get(toId)
+      if (fromKey === undefined || toKey === undefined || fromKey === toKey) {
+        return
+      }
+      const key = edgeKey(fromKey, toKey)
+      const list = uses.get(key) ?? []
+      list.push({ faceId: face.id, fromKey, toKey, fromId, toId })
+      uses.set(key, list)
+    })
+  }
+
+  return uses
+}
+
+function coplanarSameFacing(a: FaceInfo, b: FaceInfo): boolean {
+  if (a.normal.lengthSq() === 0 || b.normal.lengthSq() === 0) {
+    return false
+  }
+  if (a.normal.dot(b.normal) < 1 - NORMAL_EPSILON) {
+    return false
+  }
+
+  const origin = a.corners[0]
+  return [...a.corners, ...b.corners].every(
+    (corner) =>
+      Math.abs(a.normal.dot(corner.clone().sub(origin))) <= COPLANAR_EPSILON,
+  )
+}
+
+function collectComponents(
+  part: PartRecord,
+  infos: ReadonlyMap<string, FaceInfo>,
+  edges: readonly Adjacency[],
+): Component[] {
+  const neighbors = new Map<string, Set<string>>()
+  for (const edge of edges) {
+    const a = neighbors.get(edge.a) ?? new Set<string>()
+    a.add(edge.b)
+    neighbors.set(edge.a, a)
+    const b = neighbors.get(edge.b) ?? new Set<string>()
+    b.add(edge.a)
+    neighbors.set(edge.b, b)
+  }
+
+  const seen = new Set<string>()
+  const components: Component[] = []
+
+  for (const face of part.mesh.faces) {
+    if (seen.has(face.id) || !neighbors.has(face.id)) {
+      continue
+    }
+
+    const queue = [face.id]
+    const faceIds: string[] = []
+    seen.add(face.id)
+    for (const id of queue) {
+      faceIds.push(id)
+      for (const neighbor of neighbors.get(id) ?? []) {
+        if (!seen.has(neighbor)) {
+          seen.add(neighbor)
+          queue.push(neighbor)
+        }
+      }
+    }
+
+    if (faceIds.length < 2) {
+      continue
+    }
+
+    const idSet = new Set(faceIds)
+    components.push({
+      faceIds,
+      faces: faceIds.map((id) => infos.get(id)!.face),
+      edges: edges.filter(
+        (edge) => idSet.has(edge.a) && idSet.has(edge.b),
+      ),
+    })
+  }
+
+  return components
+}
+
+function analyzePart(part: PartRecord): PartAnalysis {
+  const keys = vertexKeys(part)
+  const infos = buildFaceInfos(part)
+  const edgeUses = collectEdgeUses(part, keys)
+  const adjacency: Adjacency[] = []
+
+  for (const uses of edgeUses.values()) {
+    // Only a clean two-face seam is a candidate. Three or more uses are an
+    // overlap or non-manifold junction and stay separate.
+    if (uses.length !== 2) {
+      continue
+    }
+
+    const [a, b] = uses
+    if (a.faceId === b.faceId) {
+      continue
+    }
+    if (a.fromKey !== b.toKey || a.toKey !== b.fromKey) {
+      continue
+    }
+
+    const infoA = infos.get(a.faceId)!
+    const infoB = infos.get(b.faceId)!
+    if (!coplanarSameFacing(infoA, infoB)) {
+      continue
+    }
+
+    adjacency.push({
+      a: a.faceId,
+      b: b.faceId,
+      aFromId: a.fromId,
+      aToId: a.toId,
+      bFromId: b.fromId,
+      bToId: b.toId,
+    })
+  }
+
+  return { components: collectComponents(part, infos, adjacency) }
+}
+
+/**
+ * Choose one canonical vertex id per coincident seam position inside one
+ * component. The earliest face in part order wins, which keeps the surviving
+ * face's existing ids wherever possible.
+ */
+function buildWeldMap(
+  part: PartRecord,
+  keys: ReadonlyMap<string, string>,
+  component: Component,
+): Map<string, string> {
+  const order = new Map(
+    component.faceIds.map((id, index) => [id, index]),
+  )
+  const idsAtPosition = new Map<string, Set<string>>()
+  const candidatePositions = new Set<string>()
+
+  for (const edge of component.edges) {
+    const aFromKey = keys.get(edge.aFromId)
+    const aToKey = keys.get(edge.aToId)
+    if (aFromKey !== undefined) candidatePositions.add(aFromKey)
+    if (aToKey !== undefined) candidatePositions.add(aToKey)
+  }
+
+  // Weld every part-level use of a candidate seam endpoint, not only the
+  // component faces. Adjacent faces that used the split copy stay connected to
+  // the merged region instead of quietly becoming a coincident crack.
+  for (const face of part.mesh.faces) {
+    for (const id of face.vertexIds) {
+      const key = keys.get(id)
+      if (key === undefined || !candidatePositions.has(key)) {
+        continue
+      }
+      const ids = idsAtPosition.get(key) ?? new Set<string>()
+      ids.add(id)
+      idsAtPosition.set(key, ids)
+    }
+  }
+
+  const firstOrder = new Map<string, number>()
+  for (const face of component.faces) {
+    const faceOrder = order.get(face.id)!
+    for (const id of face.vertexIds) {
+      const current = firstOrder.get(id)
+      if (current === undefined || faceOrder < current) {
+        firstOrder.set(id, faceOrder)
+      }
+    }
+  }
+
+  const weld = new Map<string, string>()
+  for (const ids of idsAtPosition.values()) {
+    if (ids.size < 2) {
+      continue
+    }
+
+    const canonical = [...ids].sort((left, right) => {
+      const orderDelta =
+        (firstOrder.get(left) ?? Number.POSITIVE_INFINITY) -
+        (firstOrder.get(right) ?? Number.POSITIVE_INFINITY)
+      return orderDelta !== 0 ? orderDelta : left.localeCompare(right)
+    })[0]
+
+    for (const id of ids) {
+      if (id !== canonical) {
+        weld.set(id, canonical)
+      }
+    }
+  }
+
+  return weld
+}
+
+function pruneOrphanedVertices(
+  document: ProjectDocument,
+  partId: string,
+): ProjectDocument {
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    return document
+  }
+
+  const used = new Set(part.mesh.faces.flatMap((face) => face.vertexIds))
+  if (used.size === part.mesh.vertices.length) {
+    return document
+  }
+
+  return {
+    ...document,
+    parts: document.parts.map((candidate) =>
+      candidate.id === partId
+        ? {
+            ...candidate,
+            mesh: {
+              ...candidate.mesh,
+              vertices: candidate.mesh.vertices.filter(({ id }) => used.has(id)),
+            },
+          }
+        : candidate,
+    ),
+  }
+}
+
+function weldComponent(
+  document: ProjectDocument,
+  partId: string,
+  weld: ReadonlyMap<string, string>,
+): ProjectDocument {
+  if (weld.size === 0) {
+    return document
+  }
+
+  return {
+    ...document,
+    parts: document.parts.map((part): PartRecord => {
+      if (part.id !== partId) {
+        return part
+      }
+
+      return {
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face) => {
+            const vertexIds = face.vertexIds.map((id) => weld.get(id) ?? id)
+            if (new Set(vertexIds).size !== vertexIds.length) {
+              throw new Error(
+                `Simplify would collapse face "${face.id}" onto one of its own corners`,
+              )
+            }
+            return vertexIds.every((id, index) => id === face.vertexIds[index])
+              ? face
+              : { ...face, vertexIds }
+          }),
+        },
+      }
+    }),
+  }
+}
+
+function mergeComponent(
+  document: ProjectDocument,
+  partId: string,
+  component: Component,
+): ProjectDocument {
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    throw new Error(`Cannot simplify unknown part "${partId}"`)
+  }
+
+  const keys = vertexKeys(part)
+  const weld = buildWeldMap(part, keys, component)
+  const welded = weldComponent(document, partId, weld)
+  const joined = joinFaces(welded, partId, component.faceIds)
+  return pruneOrphanedVertices(joined, partId)
+}
+
+/**
+ * Remove redundant seams within one part. Returns the same document reference
+ * when there is nothing safe to merge.
+ */
+export function simplifyPart(
+  document: ProjectDocument,
+  partId: string,
+): SimplifyPartResult {
+  let current = document
+  const faceRemap = new Map<string, string>()
+  const mergedFaceIds = new Set<string>()
+  const skipped = new Set<string>()
+  let mergedRegions = 0
+  let removedFaces = 0
+
+  while (true) {
+    const part = current.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      break
+    }
+
+    const analysis = analyzePart(part)
+    let mergedThisPass = false
+
+    for (const component of analysis.components) {
+      const signature = component.faceIds.join('\u0000')
+      if (skipped.has(signature)) {
+        continue
+      }
+
+      if (!facesAllowAutomaticPaintMerge(current, component.faces)) {
+        skipped.add(signature)
+        continue
+      }
+
+      try {
+        const next = mergeComponent(current, partId, component)
+        const anchor = component.faceIds[0]
+        for (const id of component.faceIds) {
+          faceRemap.set(id, anchor)
+        }
+        for (const [consumed, surviving] of faceRemap) {
+          if (component.faceIds.includes(surviving)) {
+            faceRemap.set(consumed, anchor)
+          }
+        }
+        mergedFaceIds.add(anchor)
+        mergedRegions += 1
+        removedFaces += component.faceIds.length - 1
+        current = next
+        mergedThisPass = true
+        break
+      } catch {
+        // A hole, overlap, ambiguous seam or unsupported outline is left as-is.
+        skipped.add(signature)
+      }
+    }
+
+    if (!mergedThisPass) {
+      break
+    }
+  }
+
+  return {
+    document: current,
+    changed: current !== document,
+    faceRemap,
+    mergedFaceIds: [...mergedFaceIds],
+    mergedRegions,
+    removedFaces,
+  }
+}
+
+/**
+ * Follow a face-id selection through a simplify remap, dropping duplicates and
+ * preserving the original order.
+ */
+export function remapFaceSelection(
+  faceIds: readonly string[],
+  faceRemap: ReadonlyMap<string, string>,
+): string[] {
+  const next: string[] = []
+  for (const id of faceIds) {
+    const surviving = faceRemap.get(id) ?? id
+    if (!next.includes(surviving)) {
+      next.push(surviving)
+    }
+  }
+  return next
+}
+
+/**
+ * Remove redundant seams across every part that is visible and unlocked.
+ * Parts are independent, so part boundaries never merge.
+ */
+export function simplifyModel(
+  document: ProjectDocument,
+  viewState: PartViewState,
+): SimplifyModelResult {
+  let current = document
+  const changedParts: string[] = []
+  const faceRemap = new Map<string, string>()
+  let mergedRegions = 0
+  let removedFaces = 0
+
+  for (const part of document.parts) {
+    if (!isPartEditable(part.id, viewState)) {
+      continue
+    }
+
+    const result = simplifyPart(current, part.id)
+    if (!result.changed) {
+      continue
+    }
+
+    current = result.document
+    changedParts.push(part.id)
+    mergedRegions += result.mergedRegions
+    removedFaces += result.removedFaces
+    for (const [consumed, surviving] of result.faceRemap) {
+      faceRemap.set(consumed, surviving)
+    }
+  }
+
+  return {
+    document: current,
+    changed: changedParts.length > 0,
+    changedParts,
+    faceRemap,
+    mergedRegions,
+    removedFaces,
+  }
+}

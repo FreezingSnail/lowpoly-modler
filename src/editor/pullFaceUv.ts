@@ -13,15 +13,28 @@
  */
 
 import { allocateUv } from '../paint/allocateUv'
+import { autoJoinPulledSides } from './autoJoinPull'
 import type { ProjectDocument } from './document'
 import { pullFace, type PullFaceResult } from './pullFace'
 import type { DocumentEdit } from './session'
+
+/** Summary of an optional Auto-Join on Pull pass. */
+export interface PullFaceAutoJoinInfo {
+  /** Number of new side quads absorbed by an existing coplanar neighbour. */
+  mergedCount: number
+  /** New side ids that stayed separate and received their own paint region. */
+  survivingSideFaceIds: string[]
+  /** Merged side id to the surviving neighbour id. */
+  sideToFace: ReadonlyMap<string, string>
+}
 
 export interface PullFaceWithUvResult extends PullFaceResult {
   /** True when every new side face received a paint region. */
   uvAllocated: boolean
   /** Allocator error message when `uvAllocated` is false. */
   uvWarning: string | null
+  /** Present when the pull was run with Auto-Join on Pull. */
+  autoJoin?: PullFaceAutoJoinInfo
 }
 
 /**
@@ -62,4 +75,81 @@ export function pullFaceWithUvsEdit(
 ): DocumentEdit {
   return (document) =>
     pullFaceWithUvs(document, partId, faceId, distance).document
+}
+
+/**
+ * Pull a face and, when requested, absorb new side quads into coplanar
+ * neighbouring faces before allocating paint for the sides that survive.
+ *
+ * Merged sides are baked by Join Faces into the neighbour's new paint region;
+ * only surviving side faces receive separate allocations. The cap keeps its
+ * id, UVs and mapping in every case.
+ */
+export function pullFaceWithUvsAndAutoJoin(
+  document: ProjectDocument,
+  partId: string,
+  faceId: string,
+  distance: number,
+  autoJoin: boolean,
+): PullFaceWithUvResult {
+  const pulled = pullFace(document, partId, faceId, distance)
+
+  if (!autoJoin) {
+    return pullFaceWithUvs(document, partId, faceId, distance)
+  }
+
+  const joined = autoJoinPulledSides(
+    pulled.document,
+    partId,
+    pulled.capFaceId,
+    pulled.sideFaceIds,
+  )
+
+  if (joined.survivingSideFaceIds.length === 0) {
+    return {
+      ...pulled,
+      document: joined.document,
+      uvAllocated: true,
+      uvWarning: null,
+      autoJoin: {
+        mergedCount: joined.mergedCount,
+        survivingSideFaceIds: [],
+        sideToFace: joined.sideToFace,
+      },
+    }
+  }
+
+  try {
+    const allocated = allocateUv(
+      joined.document,
+      partId,
+      joined.survivingSideFaceIds,
+    )
+    return {
+      ...pulled,
+      document: allocated.document,
+      uvAllocated: true,
+      uvWarning: null,
+      autoJoin: {
+        mergedCount: joined.mergedCount,
+        survivingSideFaceIds: joined.survivingSideFaceIds,
+        sideToFace: joined.sideToFace,
+      },
+    }
+  } catch (error) {
+    return {
+      ...pulled,
+      document: joined.document,
+      uvAllocated: false,
+      uvWarning:
+        error instanceof Error
+          ? error.message
+          : 'side-face UV allocation failed',
+      autoJoin: {
+        mergedCount: joined.mergedCount,
+        survivingSideFaceIds: joined.survivingSideFaceIds,
+        sideToFace: joined.sideToFace,
+      },
+    }
+  }
 }

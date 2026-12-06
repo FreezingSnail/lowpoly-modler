@@ -140,6 +140,11 @@ export interface ViewportProps {
   ) => void
   /** Merge the selected same-part coplanar faces into one editable face. */
   onJoinFaces?: () => void
+  /** Remove redundant coplanar seams across every visible, unlocked part. */
+  onSimplifyModel?: () => void
+  /** Session-only pull setting: absorb coplanar new side quads. */
+  autoJoinOnPull?: boolean
+  onToggleAutoJoinOnPull?: () => void
   /** Add or remove one corner from the Shape-mode selection. */
   onToggleCorner: (vertexId: string) => void
   /** Begin one undoable Shape drag. */
@@ -2239,6 +2244,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
       data-shape-point-editing={props.pointEditing ? 'true' : 'false'}
+      data-auto-join-pull={props.autoJoinOnPull ? 'true' : 'false'}
       data-hidden-part-count={props.hiddenPartIds.size}
       data-locked-part-count={props.lockedPartIds.size}
       data-selected-group-id={props.selectedGroupId ?? ''}
@@ -2296,6 +2302,32 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             >
               Join Faces
             </button>
+            <button
+              type="button"
+              data-simplify-model=""
+              aria-label="Simplify Model"
+              title="Remove redundant coplanar seams inside visible, unlocked parts"
+              disabled={
+                !props.document.parts.some(
+                  (part) =>
+                    !props.hiddenPartIds.has(part.id) &&
+                    !props.lockedPartIds.has(part.id),
+                )
+              }
+              onClick={() => props.onSimplifyModel?.()}
+            >
+              Simplify Model
+            </button>
+            <button
+              type="button"
+              aria-pressed={props.autoJoinOnPull === true}
+              data-auto-join-pull=""
+              aria-label="Auto-Join on Pull"
+              title="Merge new Pull Face side quads into coplanar neighbours · session only"
+              onClick={() => props.onToggleAutoJoinOnPull?.()}
+            >
+              Auto-Join on Pull
+            </button>
             {insetControl.visible && (
               <button
                 type="button"
@@ -2328,7 +2360,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           <span className="shape-hud-hint">
             {props.pointEditing
               ? 'Click corners to add or remove · Shift-click also works · camera drags stay on empty space'
-              : 'Click a face to replace the selection · Shift-click to toggle faces on the same part · Join Faces merges coplanar faces · drag Pull Face to lengthen one face'}
+              : 'Click a face to replace the selection · Shift-click to toggle faces on the same part · Join Faces merges selected coplanar faces · Simplify Model removes redundant seams · drag Pull Face to lengthen one face'}
           </span>
         </div>
       )}
