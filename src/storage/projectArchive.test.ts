@@ -1,6 +1,7 @@
-import { encode as encodePng } from 'fast-png'
+import { decode as decodePng, encode as encodePng } from 'fast-png'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
+import v1PaintedFixtureDataUrl from '../../evidence/kgd.3/fixture/storefront.lowpoly?inline'
 import {
   createGroup,
   createPart,
@@ -452,5 +453,165 @@ describe('decodeProjectArchive', () => {
     expect(error.message).toContain(
       `Texture "textures/${TEXTURE_ID}.png" is 2x2 but the manifest declares ${TEXTURE_WIDTH}x${TEXTURE_HEIGHT}`,
     )
+  })
+})
+
+function decodeDataUrl(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',')
+  if (comma < 0) {
+    throw new Error('expected a base64 data URL')
+  }
+  const binary = atob(dataUrl.slice(comma + 1))
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+}
+
+describe('version 1 painted archive compatibility', () => {
+  it('opens an existing painted fixture with stable ids, pivots, UVs and pixel bytes', () => {
+    const bytes = decodeDataUrl(v1PaintedFixtureDataUrl)
+    const entries = unzipSync(bytes)
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+
+    expect(manifest.formatVersion).toBe(1)
+    expect(manifest).not.toHaveProperty('clips')
+
+    const decoded = decodeProjectArchive(bytes)
+
+    expect(decoded.clips).toEqual([])
+    expect(decoded.groups.map((group) => group.id)).toEqual([
+      'group-e6d88003-49ef-4a10-bfbd-ead99d1b7399',
+    ])
+    expect(decoded.parts.map((part) => part.id)).toEqual([
+      'part-box-af2066c5-0320-42db-b3ed-b6d092afc8f1',
+      'part-box-346371de-8a2f-4ca6-afd1-44008d001b27',
+      'part-box-e6956872-b541-466b-b7fe-73d33a2f9e08',
+    ])
+    expect(decoded.parts.map((part) => part.pivot)).toEqual([
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+    ])
+
+    const firstFace = decoded.parts[0].mesh.faces[0]
+    expect(firstFace.uvs).toEqual([
+      { u: 0.001953125, v: 0.11886792452830189 },
+      { u: 0.123046875, v: 0.11886792452830189 },
+      { u: 0.123046875, v: 0.0018867924528301887 },
+      { u: 0.001953125, v: 0.0018867924528301887 },
+    ])
+
+    for (const texture of decoded.textures) {
+      const png = entries[`textures/${texture.id}.png`]
+      expect(png).toBeDefined()
+      const direct = decodePng(png!)
+      expect(texture.pixels).toEqual(new Uint8Array(direct.data))
+    }
+  })
+})
+
+describe('animation clip archives', () => {
+  it('round-trips a version 2 project with two clips, nested nodes and painted textures', () => {
+    const document = createFixtureDocument()
+    document.clips = [
+      {
+        id: 'clip-swing',
+        name: 'Awning swing',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'group-awning',
+            keys: [
+              {
+                frame: 0,
+                position: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+              {
+                frame: 24,
+                position: { x: 0, y: 0, z: 0 },
+                rotation: {
+                  x: 0,
+                  y: 0.7071067811865475,
+                  z: 0,
+                  w: 0.7071067811865476,
+                },
+              },
+            ],
+          },
+          {
+            nodeId: 'part-sign',
+            keys: [
+              {
+                frame: 12,
+                position: { x: 0.5, y: 1, z: -0.25 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'clip-bob',
+        name: 'Cutout bob',
+        endFrame: 24,
+        loop: true,
+        tracks: [
+          {
+            nodeId: 'group-cutout',
+            keys: [
+              {
+                frame: 0,
+                position: { x: -4.5, y: 0.25, z: 12 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+              {
+                frame: 12,
+                position: { x: -4.5, y: 0.4, z: 12 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+              {
+                frame: 24,
+                position: { x: -4.5, y: 0.25, z: 12 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const entries = unzipSync(encodeProjectArchive(document))
+
+    expect(Object.keys(entries).sort()).toEqual([
+      PROJECT_MANIFEST_ENTRY,
+      `textures/${TEXTURE_ID}.png`,
+    ])
+
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.clips).toEqual(document.clips)
+
+    const decoded = decodeProjectArchive(encodeProjectArchive(document))
+    expect(decoded).toEqual(document)
+    expect(decoded.clips.map((clip) => clip.name)).toEqual([
+      'Awning swing',
+      'Cutout bob',
+    ])
+    expect(decoded.clips[1].loop).toBe(true)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+  })
+
+  it('writes version 1 for still-only projects', () => {
+    const entries = unzipSync(encodeProjectArchive(createFixtureDocument()))
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+
+    expect(manifest.formatVersion).toBe(1)
+    expect(manifest).not.toHaveProperty('clips')
   })
 })

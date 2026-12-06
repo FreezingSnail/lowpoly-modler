@@ -422,3 +422,272 @@ describe('parseProjectManifest', () => {
     ).toBe(true)
   })
 })
+
+function animatedDocument(): ProjectDocument {
+  const document = createRoundTripDocument()
+  document.clips = [
+    {
+      id: 'clip-door',
+      name: 'Door swing',
+      endFrame: 24,
+      loop: false,
+      tracks: [
+        {
+          nodeId: 'group-wing',
+          keys: [
+            {
+              frame: 0,
+              position: { x: 0, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 24,
+              position: { x: 0, y: 0, z: 0 },
+              rotation: {
+                x: 0,
+                y: 0.7071067811865475,
+                z: 0,
+                w: 0.7071067811865476,
+              },
+            },
+          ],
+        },
+        {
+          nodeId: 'part-wall',
+          keys: [
+            {
+              frame: 12,
+              position: { x: 0.5, y: 0.25, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'clip-idle',
+      name: 'Idle loop',
+      endFrame: 24,
+      loop: true,
+      tracks: [
+        {
+          nodeId: 'group-building',
+          keys: [
+            {
+              frame: 0,
+              position: { x: 2, y: 1, z: -3 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 24,
+              position: { x: 2, y: 1, z: -3 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+          ],
+        },
+      ],
+    },
+  ]
+  return document
+}
+
+function animatedManifest(): ProjectManifest {
+  return serializeProjectManifest(animatedDocument())
+}
+
+describe('animation clips', () => {
+  it('writes version 2 and round-trips two named clips with nested targets', () => {
+    const document = animatedDocument()
+    const manifest = animatedManifest()
+
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.clips).toEqual(document.clips)
+    expect(JSON.parse(JSON.stringify(manifest))).toEqual(manifest)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+
+    expect(parsed.clips).toEqual(document.clips)
+    expect(parsed.clips.map((clip) => clip.name)).toEqual([
+      'Door swing',
+      'Idle loop',
+    ])
+    expect(parsed.clips[1].loop).toBe(true)
+    expect(parsed.clips[0].tracks.map((track) => track.nodeId)).toEqual([
+      'group-wing',
+      'part-wall',
+    ])
+    expect(parsed).toEqual(document)
+  })
+
+  it('writes version 1 without clips for a still-only project', () => {
+    const manifest = validManifest()
+
+    expect(manifest.formatVersion).toBe(1)
+    expect(manifest).not.toHaveProperty('clips')
+
+    const parsed = parseProjectManifest(manifest, () => signPixels())
+    expect(parsed.clips).toEqual([])
+  })
+
+  it('normalizes a version 1 manifest to an empty clip list', () => {
+    const manifest = validManifest() as ProjectManifest
+    manifest.clips = animatedManifest().clips
+
+    const parsed = parseProjectManifest(manifest, () => signPixels())
+
+    expect(parsed.clips).toEqual([])
+  })
+
+  it('writes an explicit empty clips array in a version 2 still project', () => {
+    const document = createRoundTripDocument()
+    document.textures[0] = {
+      ...document.textures[0],
+      kind: 'imported',
+      source: {
+        name: 'sign.png',
+        uri: null,
+        mimeType: 'image/png',
+        width: 2,
+        height: 2,
+        wrap: 'clamp',
+      },
+    }
+
+    const manifest = serializeProjectManifest(document)
+
+    expect(manifest.formatVersion).toBe(2)
+    expect(manifest.clips).toEqual([])
+    expect(
+      parseProjectManifest(manifest, () => signPixels()).clips,
+    ).toEqual([])
+  })
+
+  it('requires explicit clips for version 2', () => {
+    const manifest = animatedManifest() as unknown as Record<string, unknown>
+    delete manifest.clips
+
+    expect(validateProjectManifest(manifest)).toContainEqual({
+      path: 'clips',
+      message: 'expected a clips array for formatVersion 2',
+    })
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+
+  it('accepts an empty version 2 clip list', () => {
+    const manifest = animatedManifest()
+    manifest.clips = []
+
+    expect(validateProjectManifest(manifest)).toEqual([])
+    expect(
+      parseProjectManifest(manifest, () => signPixels()).clips,
+    ).toEqual([])
+  })
+
+  it('rejects invalid clip records before reconstructing the document', () => {
+    const cases: Array<{
+      label: string
+      mutate: (manifest: ProjectManifest) => void
+      path: string
+    }> = [
+      {
+        label: 'missing target',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[0].nodeId = 'node-missing'
+        },
+        path: 'clips[0].tracks[0].nodeId',
+      },
+      {
+        label: 'duplicate clip id',
+        mutate: (manifest) => {
+          manifest.clips![1].id = manifest.clips![0].id
+        },
+        path: 'clips[1].id',
+      },
+      {
+        label: 'duplicate channel',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[1].nodeId =
+            manifest.clips![0].tracks[0].nodeId
+        },
+        path: 'clips[0].tracks[1].nodeId',
+      },
+      {
+        label: 'duplicate frame',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[0].keys[1].frame = 0
+        },
+        path: 'clips[0].tracks[0].keys[1].frame',
+      },
+      {
+        label: 'out-of-range frame',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[0].keys[1].frame = 25
+        },
+        path: 'clips[0].tracks[0].keys[1].frame',
+      },
+      {
+        label: 'non-finite position',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[1].keys[0].position.x =
+            Number.POSITIVE_INFINITY
+        },
+        path: 'clips[0].tracks[1].keys[0].position.x',
+      },
+      {
+        label: 'zero rotation',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[1].keys[0].rotation = {
+            x: 0,
+            y: 0,
+            z: 0,
+            w: 0,
+          }
+        },
+        path: 'clips[0].tracks[1].keys[0].rotation',
+      },
+      {
+        label: 'non-normalized rotation',
+        mutate: (manifest) => {
+          manifest.clips![0].tracks[1].keys[0].rotation = {
+            x: 0,
+            y: 0,
+            z: 0,
+            w: 3,
+          }
+        },
+        path: 'clips[0].tracks[1].keys[0].rotation',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const manifest = animatedManifest()
+      testCase.mutate(manifest)
+
+      const issues = validateProjectManifest(manifest)
+      expect(issues, testCase.label).toContainEqual(
+        expect.objectContaining({ path: testCase.path }),
+      )
+      expect(
+        () => parseProjectManifest(manifest, () => signPixels()),
+        testCase.label,
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('leaves a previously opened document untouched when a clip record is rejected', () => {
+    const open = animatedDocument()
+    const manifest = animatedManifest()
+    manifest.clips![0].tracks[0].nodeId = 'node-missing'
+
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+    expect(open).toEqual(animatedDocument())
+    expect(validateProjectDocument(open)).toEqual([])
+  })
+})

@@ -28,14 +28,16 @@ textures/<texture-id>.png
 
 - `format` is always `"lowpoly-project"`.
 - `formatVersion` is `1` or `2`.
-  - Version 1 is the original slot-texture archive.
-  - Version 2 adds explicit imported-texture records. A project without
-    imported textures is still written as version 1, so older fixtures stay
-    byte-compatible.
-  - Readers must reject other versions. Version 2 is additive: imported image
-    metadata is defined here, and later additive fields (for example animation
-    clips) may share version 2. Readers should ignore unknown fields they do
-    not understand.
+  - Version 1 is the original slot-texture archive. It has no clip list;
+    readers open it with `clips: []`.
+  - Version 2 adds explicit imported-texture records and animation clips.
+    Version 2 requires a `clips` array, which may be empty. Any project with
+    clips is written as version 2.
+  - A still-only project with no imported texture metadata is written as
+    version 1, so older fixtures stay byte-compatible.
+  - Readers must reject other versions. Version 2 is additive: later fields
+    may share version 2. Readers should ignore unknown fields they do not
+    understand.
 - `project.version` is the editable document revision, not the archive format.
 - `groups` and `parts` hold the node hierarchy.
 - `textures` describes every PNG payload.
@@ -154,18 +156,63 @@ upper-left pixel convention. Imported faces' `uv` values therefore address the
 PNG directly without a vertical flip. `source.mimeType` describes the original
 source file; the in-package payload is always PNG.
 
+## Animation clips
+
+Version 2 stores committed animation clips in the manifest:
+
+```json
+{
+  "clips": [
+    {
+      "id": "clip-door",
+      "name": "Door swing",
+      "endFrame": 24,
+      "loop": false,
+      "tracks": [
+        {
+          "nodeId": "group-door",
+          "keys": [
+            {
+              "frame": 0,
+              "position": { "x": 0, "y": 0, "z": 0 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Frames are integers at 24 frames per second. `endFrame` is a positive
+  integer; frame zero is the clip start and keys must stay inside
+  `0..endFrame`.
+- `id` is unique within the project. `name` is a non-empty display label and
+  need not be unique. `loop` is a boolean consumer preference.
+- `tracks` is keyed by an existing group or part id. A clip must not repeat a
+  target. An empty clip list, and a clip with no tracks, are valid.
+- Each track's `keys` are sorted by strictly increasing frame and contain no
+  duplicate frames. Every key stores the target's absolute local `position`
+  and XYZW `rotation`; positions must be finite and rotations must be finite,
+  nonzero unit quaternions.
+- Animation adds no ZIP entries. The PNG layout is unchanged.
+
 ## Reconstruction
 
 1. Unzip the archive and parse `project.json`.
 2. Reject a missing manifest, unsupported `format`/`formatVersion`, duplicate
-   ids, unknown node or texture references, mismatched UV counts, or missing
-   PNGs.
+   ids, unknown node or texture references, mismatched UV counts, invalid clip
+   targets or keys, or missing PNGs. A version 1 manifest ignores any clip
+   field and opens with an empty clip list; version 2 must carry `clips`.
 3. For every texture record, read `texture.image`, decode the PNG, and verify
    its decoded dimensions equal `width` x `height`. Store RGBA bytes in
    top-left row-major order.
 4. Build the hierarchy from `parentGroupId`, compose transforms with the pivot
    rule above, and triangulate each face loop.
-5. For a solid face, shade with `baseColor`. For a mapped face, sample the
+5. Read version 2 clips, resolve each track against the reconstructed group and
+   part ids, and keep the loop preference with the editable project.
+6. For a solid face, shade with `baseColor`. For a mapped face, sample the
    referenced texture at each corner's `uv`, with clamp-to-edge and nearest
    filtering.
 

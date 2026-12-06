@@ -7,6 +7,9 @@
  * save/reopen round trip.
  */
 
+import { validateAnimationClips } from './animationClipValidation'
+import type { AnimationClip } from './animationTypes'
+
 export const DOCUMENT_VERSION = 1
 
 /** Local-space position or scale. One unit is one metre. */
@@ -161,6 +164,8 @@ export interface ProjectDocument {
   groups: GroupRecord[]
   parts: PartRecord[]
   textures: TextureRecord[]
+  /** Committed animation clips; always present, possibly empty. */
+  clips: AnimationClip[]
 }
 
 export interface CreateProjectOptions {
@@ -170,6 +175,7 @@ export interface CreateProjectOptions {
   groups?: GroupRecord[]
   parts?: PartRecord[]
   textures?: TextureRecord[]
+  clips?: AnimationClip[]
 }
 
 export interface CreateNodeOptions {
@@ -196,6 +202,7 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     groups: options.groups ? [...options.groups] : [],
     parts: options.parts ? [...options.parts] : [],
     textures: options.textures ? [...options.textures] : [],
+    clips: options.clips ? [...options.clips] : [],
   }
 }
 
@@ -846,6 +853,8 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       )
     }
   }
+
+  issues.push(...validateAnimationClips(value.clips, nodeIds))
 
   return issues
 }

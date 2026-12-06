@@ -22,6 +22,7 @@ describe('createProject', () => {
     expect(document.groups).toEqual([])
     expect(document.parts).toEqual([])
     expect(document.textures).toEqual([])
+    expect(document.clips).toEqual([])
     expect(validateProjectDocument(document)).toEqual([])
     expect(() => assertValidProjectDocument(document)).not.toThrow()
   })
@@ -116,6 +117,43 @@ describe('validateProjectDocument', () => {
 
     expect(issues).toContain(
       'parts[1].mesh.vertices[0].position.x: expected a finite number',
+    )
+  })
+
+  it('accepts clips that target its parts and rejects unknown targets', () => {
+    const document = createSampleDocument()
+    document.clips = [
+      {
+        id: 'clip-open',
+        name: 'Open',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'part-sign',
+            keys: [
+              {
+                frame: 0,
+                position: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+              {
+                frame: 24,
+                position: { x: 1, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            ],
+          },
+        ],
+      },
+    ]
+
+    expect(validateProjectDocument(document)).toEqual([])
+
+    document.clips[0].tracks[0].nodeId = 'part-missing'
+
+    expect(messages(document)).toContain(
+      'clips[0].tracks[0].nodeId: references unknown node "part-missing"',
     )
   })
 

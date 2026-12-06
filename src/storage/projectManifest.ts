@@ -22,14 +22,18 @@ import {
   type TextureRecord,
   type ValidationIssue,
 } from '../editor/document'
+import {
+  cloneAnimationClips,
+  validateAnimationClips,
+} from '../editor/animationClipValidation'
+import type { AnimationClip } from '../editor/animationTypes'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
 
 /**
  * Newest archive version this codec can write. Version 1 is the original
  * slot-texture archive. Version 2 adds explicit imported texture records and
- * is also the version later animation clips can extend; older readers can
- * still open version 1.
+ * animation clips; older readers can still open version 1.
  */
 export const PROJECT_FORMAT_VERSION = 2
 
@@ -63,6 +67,11 @@ export interface ProjectManifest {
   groups: GroupRecord[]
   parts: PartRecord[]
   textures: ManifestTextureRecord[]
+  /**
+   * Animation clips. Omitted from version 1 manifests, which always open with
+   * an empty clip list. Version 2 requires this field, even when empty.
+   */
+  clips?: AnimationClip[]
 }
 
 export class ProjectManifestValidationError extends Error {
@@ -544,9 +553,13 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
   const groups = readArray(value.groups, 'groups', issues)
   const parts = readArray(value.parts, 'parts', issues)
   const textures = readArray(value.textures, 'textures', issues)
+  const nodeIds = new Set<string>()
 
   groups.forEach((group, index) => {
     validateNodeShape(group, `groups[${index}]`, issues)
+    if (isRecord(group) && isNonEmptyString(group.id)) {
+      nodeIds.add(group.id)
+    }
   })
 
   parts.forEach((part, index) => {
@@ -554,6 +567,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     validateNodeShape(part, path, issues)
     if (isRecord(part)) {
       validateMeshShape(part.mesh, `${path}.mesh`, issues)
+      if (isNonEmptyString(part.id)) {
+        nodeIds.add(part.id)
+      }
     } else {
       validateMeshShape(undefined, `${path}.mesh`, issues)
     }
@@ -573,6 +589,16 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         )
       }
     })
+  } else if (formatVersion === PROJECT_FORMAT_VERSION) {
+    if (!Array.isArray(value.clips)) {
+      pushIssue(
+        issues,
+        'clips',
+        'expected a clips array for formatVersion 2',
+      )
+    } else {
+      issues.push(...validateAnimationClips(value.clips, nodeIds))
+    }
   }
 
   return issues
@@ -654,11 +680,11 @@ export function serializeProjectManifest(
     throw new ProjectDocumentValidationError(issues)
   }
 
-  const formatVersion: ProjectFormatVersion = document.textures.some(
-    (texture) => texture.kind !== undefined,
-  )
-    ? 2
-    : 1
+  const formatVersion: ProjectFormatVersion =
+    document.clips.length > 0 ||
+    document.textures.some((texture) => texture.kind !== undefined)
+      ? 2
+      : 1
 
   return {
     format: PROJECT_FORMAT,
@@ -704,6 +730,9 @@ export function serializeProjectManifest(
 
       return base
     }),
+    ...(formatVersion === 2
+      ? { clips: cloneAnimationClips(document.clips) }
+      : {}),
   }
 }
 
@@ -783,6 +812,10 @@ export function parseProjectManifest(
     groups: manifest.groups.map(cloneNode),
     parts: manifest.parts.map(clonePart),
     textures,
+    clips:
+      manifest.formatVersion === 2
+        ? cloneAnimationClips(manifest.clips ?? [])
+        : [],
   }
 
   const documentIssues = validateProjectDocument(document)

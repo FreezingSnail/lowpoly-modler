@@ -4,8 +4,9 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
-  // Keep the committed GLB test fixture available to `?inline` imports.
-  assetsInclude: ['**/*.glb'],
+  // Keep the committed GLB and painted project fixtures available to `?inline`
+  // imports in tests.
+  assetsInclude: ['**/*.glb', '**/*.lowpoly'],
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs'],
