@@ -1,0 +1,87 @@
+/**
+ * Bridge from committed project clips to the seconds-based GLB animation
+ * contract.
+ *
+ * `ProjectDocument.clips` stores authored integer frames and only the poses the
+ * user keyed. This module resolves the boundary poses with the shared sampler,
+ * converts frames to seconds on the 24 fps time base and hands the low-level
+ * exporter the `AnimatedClip` shapes it already understands.
+ *
+ * The bridge is pure and reads only the committed document. It never looks at
+ * the animate workspace, a scrubbed playhead or a staged preview pose, so a
+ * preview on screen cannot change the exported asset.
+ */
+
+import { ANIMATION_FPS } from '../editor/animationTypes'
+import { resolveClipTracks } from '../editor/animationPose'
+import type { ProjectDocument } from '../editor/document'
+import type {
+  AnimatedClip,
+  AnimatedNodeTrack,
+  AnimatedPoseKey,
+} from './exportGlb'
+import { createRuntimeNameAllocator } from './runtimeNames'
+
+/**
+ * Reject tracks whose seconds collide once written as 32-bit floats. glTF
+ * stores key times as Float32, so a pair that differs in double precision can
+ * still land on the same value. Collapsing would silently drop authored keys.
+ */
+function assertStrictFloatTimes(
+  clipName: string,
+  keys: readonly AnimatedPoseKey[],
+): void {
+  let previous = Number.NEGATIVE_INFINITY
+
+  for (const key of keys) {
+    if (!Number.isFinite(key.time)) {
+      throw new Error(
+        `Animation clip "${clipName}" has a non-finite key time`,
+      )
+    }
+
+    const time = Math.fround(key.time)
+    if (!(time > previous)) {
+      throw new Error(
+        `Animation clip "${clipName}" key times collapse after Float32 conversion; move the adjacent frames further apart`,
+      )
+    }
+    previous = time
+  }
+}
+
+/**
+ * Convert every nonempty committed clip to the exporter's seconds-based shape.
+ *
+ * Clips with no tracks are omitted. Resolved tracks already include an
+ * explicit rest pose at frame zero and a held final pose at the clip end. Node
+ * targets stay addressed by document node id; display names never bind.
+ */
+export function createAnimatedClips(
+  document: ProjectDocument,
+): AnimatedClip[] {
+  const allocateName = createRuntimeNameAllocator('Clip')
+  const clips: AnimatedClip[] = []
+
+  for (const clip of document.clips) {
+    if (clip.tracks.length === 0) {
+      continue
+    }
+
+    const resolved = resolveClipTracks(document, clip)
+    const name = allocateName(clip.name)
+    const tracks: AnimatedNodeTrack[] = resolved.map((track) => {
+      const keys: AnimatedPoseKey[] = track.keys.map((key) => ({
+        time: key.frame / ANIMATION_FPS,
+        position: { ...key.position },
+        rotation: { ...key.rotation },
+      }))
+      assertStrictFloatTimes(clip.name, keys)
+      return { nodeId: track.nodeId, keys }
+    })
+
+    clips.push({ name, tracks })
+  }
+
+  return clips
+}

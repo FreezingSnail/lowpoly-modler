@@ -2,13 +2,20 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { decode as decodePng, encode as encodePng } from 'fast-png'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { ANIMATION_FPS, type AnimationClip, type PoseKey } from '../editor/animationTypes'
 import {
   createGroup,
   createPart,
   createProject,
   createIdentityTransform,
+  type ProjectDocument,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import { AnimationWorkspaceController } from '../ui/animationWorkspace'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import {
   ANIMATION_FIXTURE_CLIP_NAMES,
@@ -23,6 +30,7 @@ import {
   createAnimatedExportScene,
   exportProjectGlb,
   exportProjectGlbAnimated,
+  type AnimatedClip,
 } from './exportGlb'
 
 class TestImageData {
@@ -275,7 +283,7 @@ function expectedQuaternion(rotation: { x: number; y: number; z: number; w: numb
 function makeAnimatedClip(
   nodeId: string,
   name = 'Clip',
-): import('./exportGlb').AnimatedClip {
+): AnimatedClip {
   return {
     name,
     tracks: [
@@ -295,6 +303,48 @@ function makeAnimatedClip(
         ],
       },
     ],
+  }
+}
+
+/** Convert adapter-style seconds clips into committed 24 fps project clips. */
+function commitAnimationClips(
+  clips: readonly AnimatedClip[],
+): AnimationClip[] {
+  return clips.map((clip, index) => {
+    const frames = clip.tracks.flatMap((track) =>
+      track.keys.map((key) => Math.round(key.time * ANIMATION_FPS)),
+    )
+    return {
+      id: `committed-clip-${index}`,
+      name: clip.name,
+      endFrame: frames.length === 0 ? ANIMATION_FPS : Math.max(...frames),
+      loop: index === 0,
+      tracks: clip.tracks.map((track) => ({
+        nodeId: track.nodeId,
+        keys: track.keys.map(
+          (key): PoseKey => ({
+            frame: Math.round(key.time * ANIMATION_FPS),
+            position: { ...key.position },
+            rotation: { ...key.rotation },
+          }),
+        ),
+      })),
+    }
+  })
+}
+
+function withCommittedClips(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[],
+): ProjectDocument {
+  return { ...document, clips: commitAnimationClips(clips) }
+}
+
+function frameKey(frame: number, x = 0): PoseKey {
+  return {
+    frame,
+    position: { x, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
   }
 }
 
@@ -563,6 +613,267 @@ describe('animated GLB adapter', () => {
           matrixMatches(animatedWorld[index], expected),
       )
       expect(entry).toBeDefined()
+    }
+  })
+
+  it('exports committed project clips through exportProjectGlb with explicit seconds boundaries', async () => {
+    const fixture = createAnimationFixture()
+    const document = withCommittedClips(fixture.document, fixture.clips)
+    const saved = decodeProjectArchive(encodeProjectArchive(document))
+    const staticGlb = parseGlb(await exportProjectGlb(fixture.document))
+    const animated = parseGlb(await exportProjectGlb(saved))
+
+    expect(animated.json.animations).toHaveLength(2)
+    expect(
+      animated.json.animations.map(
+        (animation: Record<string, any>) => animation.name,
+      ),
+    ).toEqual([
+      ANIMATION_FIXTURE_CLIP_NAMES.loop,
+      ANIMATION_FIXTURE_CLIP_NAMES.swing,
+    ])
+
+    const animatedWorld = worldMatrices(animated.json)
+    const staticWorld = worldMatrices(staticGlb.json)
+    for (const node of [...saved.groups, ...saved.parts]) {
+      matrixClose(
+        animatedWorld[nodeIndexByName(animated.json, `${node.name} body`)],
+        staticWorld[nodeIndexByName(staticGlb.json, node.name)],
+      )
+    }
+
+    for (const animation of animated.json.animations) {
+      let clipEnd = 0
+      for (const sampler of animation.samplers) {
+        const times = readAccessor(animated.json, animated.bin, sampler.input)
+        expect(times[0]).toBe(0)
+        for (let index = 1; index < times.length; index += 1) {
+          expect(times[index]).toBeGreaterThan(times[index - 1])
+        }
+        clipEnd = Math.max(clipEnd, times[times.length - 1])
+        expect(sampler.interpolation ?? 'LINEAR').toBe('LINEAR')
+      }
+      expect(clipEnd).toBeCloseTo(1, 6)
+
+      for (const channel of animation.channels) {
+        const target = animated.json.nodes[channel.target.node]
+        expect(String(target.name).endsWith(' body')).toBe(false)
+        expect(['translation', 'rotation']).toContain(channel.target.path)
+      }
+    }
+
+    const uvAccessors = (glb: GlbChunks): number[][] =>
+      glb.json.meshes.flatMap((mesh: Record<string, any>) =>
+        mesh.primitives.map((primitive: Record<string, any>) =>
+          readAccessor(glb.json, glb.bin, primitive.attributes.TEXCOORD_0),
+        ),
+      )
+    expect(uvAccessors(animated)).toEqual(uvAccessors(staticGlb))
+
+    const image = animated.json.images[0]
+    const imageView = animated.json.bufferViews[image.bufferView]
+    const imageBytes = new Uint8Array(
+      animated.bin.buffer,
+      animated.bin.byteOffset + (imageView.byteOffset ?? 0),
+      imageView.byteLength,
+    )
+    expect([...decodePng(imageBytes).data]).toEqual([
+      ...createFixtureTexturePixels(),
+    ])
+  })
+
+  it('keeps static export when every clip is empty and omits empty clips beside nonempty ones', async () => {
+    const fixture = createAnimationFixture()
+    const empty: AnimationClip = {
+      id: 'empty',
+      name: 'Empty',
+      endFrame: ANIMATION_FPS,
+      loop: false,
+      tracks: [],
+    }
+
+    const onlyEmpty = { ...fixture.document, clips: [empty] }
+    const staticOnly = parseGlb(await exportProjectGlb(onlyEmpty))
+    expect(staticOnly.json.animations).toBeUndefined()
+    expect(
+      staticOnly.json.nodes.some((node: Record<string, any>) =>
+        Array.isArray(node.matrix),
+      ),
+    ).toBe(true)
+
+    const mixed = {
+      ...fixture.document,
+      clips: [empty, ...commitAnimationClips(fixture.clips)],
+    }
+    const mixedGlb = parseGlb(await exportProjectGlb(mixed))
+    expect(mixedGlb.json.animations).toHaveLength(2)
+    expect(
+      mixedGlb.json.animations.map(
+        (animation: Record<string, any>) => animation.name,
+      ),
+    ).not.toContain('Empty')
+  })
+
+  it('sanitizes unique clip and target names while binding tracks by node id', async () => {
+    const root = createGroup({ id: 'root', name: 'Same\u0000Name' })
+    const nested = createGroup({
+      id: 'nested',
+      name: ' Same   Name ',
+      parentGroupId: root.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0, z: 0 },
+      },
+    })
+    const part = createPart({
+      id: 'part',
+      name: 'Same\u0007Name',
+      parentGroupId: nested.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'sanitize-part' }),
+    })
+    const document = createProject({
+      id: 'sanitized',
+      name: 'Sanitized',
+      groups: [root, nested],
+      parts: [part],
+      clips: [
+        {
+          id: 'clip-a',
+          name: 'Open\u0000Door',
+          endFrame: ANIMATION_FPS,
+          loop: false,
+          tracks: [
+            {
+              nodeId: nested.id,
+              keys: [frameKey(0), frameKey(ANIMATION_FPS, 1)],
+            },
+          ],
+        },
+        {
+          id: 'clip-b',
+          name: ' Open   Door ',
+          endFrame: ANIMATION_FPS,
+          loop: false,
+          tracks: [
+            {
+              nodeId: part.id,
+              keys: [frameKey(0), frameKey(ANIMATION_FPS, 1)],
+            },
+          ],
+        },
+        {
+          id: 'clip-c',
+          name: 'Open Door',
+          endFrame: ANIMATION_FPS,
+          loop: false,
+          tracks: [
+            {
+              nodeId: root.id,
+              keys: [frameKey(0), frameKey(ANIMATION_FPS, 1)],
+            },
+          ],
+        },
+      ],
+    })
+
+    const glb = parseGlb(await exportProjectGlb(document))
+    const nodeNames = glb.json.nodes.map(
+      (node: Record<string, any>) => node.name,
+    )
+    expect(new Set(nodeNames).size).toBe(nodeNames.length)
+    expect(
+      nodeNames.some((name: string) => /[\u0000-\u001f]/.test(name)),
+    ).toBe(false)
+    expect(
+      glb.json.animations.map(
+        (animation: Record<string, any>) => animation.name,
+      ),
+    ).toEqual(['Open Door', 'Open Door 2', 'Open Door 3'])
+
+    for (const animation of glb.json.animations) {
+      for (const channel of animation.channels) {
+        const target = glb.json.nodes[channel.target.node]
+        expect(String(target.name).endsWith(' body')).toBe(false)
+      }
+    }
+  })
+
+  it('rejects key times that collapse after Float32 conversion', async () => {
+    const group = createGroup({ id: 'root', name: 'Root' })
+    const part = createPart({
+      id: 'part',
+      name: 'Part',
+      parentGroupId: group.id,
+      mesh: createBoxMesh({ idPrefix: 'collapse-part' }),
+    })
+    const collapseFrame = 1_000_000_000
+    const document = createProject({
+      id: 'collapse',
+      name: 'Collapse',
+      groups: [group],
+      parts: [part],
+      clips: [
+        {
+          id: 'clip-collapse',
+          name: 'Collapse',
+          endFrame: collapseFrame + 1,
+          loop: false,
+          tracks: [
+            {
+              nodeId: part.id,
+              keys: [
+                {
+                  frame: collapseFrame,
+                  position: { x: 0, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+                {
+                  frame: collapseFrame + 1,
+                  position: { x: 1, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+
+    await expect(exportProjectGlb(document)).rejects.toThrow(/Float32/)
+  })
+
+  it('exports committed data while a workspace pose is staged or scrubbed', async () => {
+    const fixture = createAnimationFixture()
+    const document = withCommittedClips(fixture.document, fixture.clips)
+    const workspace = new AnimationWorkspaceController()
+    workspace.syncDocument(document, 0)
+    workspace.setActive(true)
+    workspace.setFrame(ANIMATION_FPS / 2)
+    workspace.stagePose(ANIMATION_FIXTURE_NODE_IDS.door, {
+      position: { x: 50, y: 50, z: 50 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+    })
+    expect(workspace.getSnapshot().stagedNodeIds).toContain(
+      ANIMATION_FIXTURE_NODE_IDS.door,
+    )
+
+    const glb = parseGlb(await exportProjectGlb(document))
+    const doorWorld =
+      worldMatrices(glb.json)[nodeIndexByName(glb.json, 'Door body')]
+    expect(doorWorld[12]).toBeCloseTo(1, 6)
+    expect(doorWorld[13]).toBeCloseTo(0.5, 6)
+    expect(doorWorld[14]).toBeCloseTo(0, 6)
+
+    for (const animation of glb.json.animations) {
+      for (const sampler of animation.samplers) {
+        const times = readAccessor(glb.json, glb.bin, sampler.input)
+        expect(times[0]).toBe(0)
+        expect(times[times.length - 1]).toBeCloseTo(1, 6)
+      }
     }
   })
 

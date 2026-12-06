@@ -34,6 +34,11 @@ import {
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
+import { createAnimatedClips } from './projectAnimationExport'
+import {
+  createRuntimeNameAllocator,
+  sanitizeRuntimeName,
+} from './runtimeNames'
 
 /** A scene built for export plus the resources that must be released. */
 export interface ExportScene {
@@ -322,12 +327,20 @@ export function createExportScene(document: ProjectDocument): ExportScene {
 /**
  * Export the whole project as one self-contained binary glTF asset.
  *
- * The returned buffer is a complete `.glb` with geometry, hierarchy, and
- * embedded PNG images. It contains no editor-only scene objects.
+ * Committed clips are resolved through the shared sampler and exported as
+ * seconds-based animations beside the rest model. Projects with no nonempty
+ * clip keep the static export path unchanged. The returned buffer is a complete
+ * `.glb` with geometry, hierarchy, and embedded PNG images, and contains no
+ * editor-only scene objects or timeline preview state.
  */
 export async function exportProjectGlb(
   document: ProjectDocument,
 ): Promise<ArrayBuffer> {
+  const clips = createAnimatedClips(document)
+  if (clips.length > 0) {
+    return exportProjectGlbAnimated(document, clips)
+  }
+
   const built = createExportScene(document)
 
   try {
@@ -340,27 +353,6 @@ export async function exportProjectGlb(
     return result
   } finally {
     built.dispose()
-  }
-}
-
-/** Readable, unique output names independent of document names or IDs. */
-function createNameAllocator(): (base: string) => string {
-  const used = new Set<string>()
-
-  return (base: string): string => {
-    const trimmed = base.trim() || 'Node'
-    if (!used.has(trimmed)) {
-      used.add(trimmed)
-      return trimmed
-    }
-
-    let suffix = 2
-    while (used.has(`${trimmed} ${suffix}`)) {
-      suffix += 1
-    }
-    const name = `${trimmed} ${suffix}`
-    used.add(name)
-    return name
   }
 }
 
@@ -427,7 +419,7 @@ function createAnimationClip(
       const time = Math.fround(key.time)
       if (index > 0 && !(time > times[index - 1])) {
         throw new Error(
-          `Animation clip "${clip.name}" key times must strictly increase`,
+          `Animation clip "${clip.name}" key times must strictly increase after Float32 conversion`,
         )
       }
       times[index] = time
@@ -508,10 +500,10 @@ export function createAnimatedExportScene(
     return texture
   }
 
-  const allocateName = createNameAllocator()
+  const allocateName = createRuntimeNameAllocator('Node')
   const outputNames = new Map<string, { carrier: string; body: string }>()
   for (const node of [...document.groups, ...document.parts]) {
-    const base = node.name.trim() || 'Node'
+    const base = sanitizeRuntimeName(node.name, 'Node')
     outputNames.set(node.id, {
       carrier: allocateName(base),
       body: allocateName(`${base} body`),
