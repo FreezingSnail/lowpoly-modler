@@ -26,6 +26,10 @@ use serde_json::{json, Value};
 
 pub use modler_scene_ipc::codes;
 
+mod socket;
+
+pub use socket::SocketTransport;
+
 /// Server identity required by the epic.
 pub const SERVER_NAME: &str = "lowpoly-modler";
 

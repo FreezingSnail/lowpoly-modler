@@ -71,6 +71,10 @@ import {
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
+import {
+  createDesktopSceneClient,
+  type DesktopSceneClient,
+} from './scripting/desktopSceneClient'
 import { allocateUv } from './paint/allocateUv'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
@@ -140,6 +144,10 @@ import Viewport, {
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import { isDesktopRuntime } from './desktop/runtime'
+import {
+  advanceProjectGeneration,
+  projectIdentityName,
+} from './desktop/projectGeneration'
 import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
 import SnapSettingsPanel from './ui/SnapSettingsPanel'
@@ -364,6 +372,8 @@ export default function App() {
     groupIds: [],
     faceIds: [],
   })
+  const desktopSceneRef = useRef<DesktopSceneClient | null>(null)
+  const projectGenerationRef = useRef(0)
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
@@ -450,6 +460,34 @@ export default function App() {
   }, [document])
 
   useEffect(() => installLiveEditorApi(liveApi), [liveApi])
+
+  useEffect(() => {
+    if (!desktopRuntime) {
+      return
+    }
+    const client = createDesktopSceneClient({
+      api: liveApi,
+      getGeneration: () => projectGenerationRef.current,
+    })
+    desktopSceneRef.current = client
+    void client.subscribeScene(session.document.name).catch(() => {
+      // Offline or incompatible desktop shell: browser editing stays usable.
+    })
+    return () => {
+      desktopSceneRef.current = null
+      void client.unsubscribeScene()
+    }
+  }, [desktopRuntime, liveApi, session])
+
+  useEffect(() => {
+    const client = desktopSceneRef.current
+    if (client === null) {
+      return
+    }
+    void client.projectNameChanged(document.name).catch(() => {
+      // Rename notifications are best-effort; the grant is unchanged.
+    })
+  }, [document.name])
 
   useEffect(() => {
     if (!addOpen) {
@@ -1822,6 +1860,24 @@ export default function App() {
 
     // Replacing the document validates again and starts a fresh history.
     session.replaceDocument(opened.document)
+
+    // This is the only project-replacement boundary. Advance the identity
+    // synchronously before notifying Rust so a request for the old project can
+    // never be dispatched against the new one.
+    projectGenerationRef.current = advanceProjectGeneration(
+      projectGenerationRef.current,
+      opened,
+    )
+    const generation = projectGenerationRef.current
+    const projectName = projectIdentityName(session.document.name, opened)
+    const sceneClient = desktopSceneRef.current
+    if (sceneClient !== null) {
+      void sceneClient
+        .projectChanged(generation, projectName)
+        .catch(() => {
+          // The ordinary editor remains usable if the scene bridge is offline.
+        })
+    }
 
     setSelectedPartIds([])
     setSelectedFaceIds([])

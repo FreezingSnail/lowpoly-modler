@@ -1,0 +1,686 @@
+//! User-private Unix socket listener for the desktop scene bridge.
+
+use std::io::{self, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use modler_scene_ipc::endpoint::{
+    ensure_private_dir, prepare_socket_path, remove_owned_socket_after_listener, require_same_user,
+    set_socket_owner_only, EndpointLock,
+};
+use modler_scene_ipc::{
+    encode_frame, read_envelope, AttachmentFrame, Envelope, ErrorFrame, RequestAction,
+    RequestFrame, ResultFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
+};
+
+use super::{AttachmentControl, SceneManager};
+
+struct SocketControl {
+    writer: Arc<Mutex<UnixStream>>,
+}
+
+impl AttachmentControl for SocketControl {
+    fn close(&self) {
+        if let Ok(writer) = self.writer.lock() {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+fn write_value(writer: &Arc<Mutex<UnixStream>>, envelope: &Envelope) -> io::Result<()> {
+    let frame = encode_frame(envelope, MAX_RESPONSE_BYTES).map_err(|error| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("scene frame: {error}"))
+    })?;
+    let mut writer = writer
+        .lock()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "scene writer poisoned"))?;
+    writer.write_all(&frame)?;
+    writer.flush()
+}
+
+fn send_error(
+    writer: &Arc<Mutex<UnixStream>>,
+    id: Option<String>,
+    code: &str,
+    message: impl Into<String>,
+) {
+    let _ = write_value(
+        writer,
+        &Envelope::Error(ErrorFrame {
+            id,
+            code: code.to_owned(),
+            message: message.into(),
+        }),
+    );
+}
+
+fn send_attachment(
+    writer: &Arc<Mutex<UnixStream>>,
+    attachment_id: String,
+    state: modler_scene_ipc::AttachmentState,
+    code: Option<&str>,
+    message: Option<&str>,
+) {
+    let _ = write_value(
+        writer,
+        &Envelope::Attachment(AttachmentFrame {
+            state,
+            attachment_id,
+            code: code.map(str::to_owned),
+            message: message.map(str::to_owned),
+        }),
+    );
+}
+
+fn read_timeout_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+/// establishing ownership; individual connection failures stay on stderr.
+/// Bind and start the scene listener. Failure here leaves normal editing intact.
+pub fn start(manager: SceneManager) -> Result<PathBuf, String> {
+    let config = manager.config().clone();
+    let path = config.endpoint.clone();
+    let parent = path
+        .parent()
+        .ok_or_else(|| "scene socket path has no parent directory".to_owned())?
+        .to_path_buf();
+
+    ensure_private_dir(&parent).map_err(|error| error.to_string())?;
+    let lock = EndpointLock::acquire(&parent).map_err(|error| error.to_string())?;
+    prepare_socket_path(&path).map_err(|error| error.to_string())?;
+
+    let listener = UnixListener::bind(&path).map_err(|error| error.to_string())?;
+    set_socket_owner_only(&path).map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+
+    let thread_manager = manager.clone();
+    let thread_path = path.clone();
+    let handle = std::thread::Builder::new()
+        .name("modler-scene-socket".to_owned())
+        .spawn(move || accept_loop(listener, thread_manager, thread_path, lock))
+        .map_err(|error| error.to_string())?;
+    manager.store_server_thread(handle);
+    Ok(path)
+}
+
+fn accept_loop(listener: UnixListener, manager: SceneManager, path: PathBuf, lock: EndpointLock) {
+    loop {
+        if manager.is_stopped() {
+            break;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let connection_manager = manager.clone();
+                std::thread::Builder::new()
+                    .name("modler-scene-connection".to_owned())
+                    .spawn(move || {
+                        let _ = handle_connection(stream, connection_manager);
+                    })
+                    .ok();
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) if manager.is_stopped() => break,
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+
+    drop(listener);
+    let removal = remove_owned_socket_after_listener(&path);
+    if let Err(error) = removal {
+        eprintln!(
+            "scene endpoint cleanup failed for {}: {error}",
+            path.display()
+        );
+    }
+    drop(lock);
+}
+
+fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<(), String> {
+    require_same_user(&stream).map_err(|error| error.to_string())?;
+    let writer =
+        Arc::new(Mutex::new(stream.try_clone().map_err(|error| {
+            format!("could not clone scene socket: {error}")
+        })?));
+
+    let hello_timeout = manager.config().hello_timeout;
+    stream
+        .set_read_timeout(Some(hello_timeout))
+        .map_err(|error| error.to_string())?;
+
+    let hello = match read_envelope(&mut stream, MAX_REQUEST_BYTES) {
+        Ok(Envelope::Hello(hello)) => hello,
+        Ok(_) => {
+            send_error(
+                &writer,
+                None,
+                modler_scene_ipc::codes::INCOMPATIBLE,
+                "The first scene frame must be a hello.",
+            );
+            return Ok(());
+        }
+        Err(error) => {
+            if matches!(error, modler_scene_ipc::FrameError::TooLarge { .. }) {
+                send_error(
+                    &writer,
+                    None,
+                    modler_scene_ipc::codes::SCENE_TOO_LARGE,
+                    "The hello frame exceeds the scene limit.",
+                );
+            }
+            return Err(error.to_string());
+        }
+    };
+
+    if hello.version != PROTOCOL_VERSION {
+        send_error(
+            &writer,
+            None,
+            modler_scene_ipc::codes::INCOMPATIBLE,
+            format!(
+                "Scene protocol {} is not supported; this app uses {}.",
+                hello.version, PROTOCOL_VERSION
+            ),
+        );
+        return Ok(());
+    }
+    if hello.attach_ticket.is_some() {
+        send_error(
+            &writer,
+            None,
+            modler_scene_ipc::codes::INCOMPATIBLE,
+            "Ticket-based scene attachment is not supported yet.",
+        );
+        return Ok(());
+    }
+
+    let control = Arc::new(SocketControl {
+        writer: writer.clone(),
+    });
+    let (attachment_id, state) = match manager.attach(hello.client_name, control) {
+        Ok(created) => created,
+        Err(error) => {
+            send_error(&writer, None, error.code, error.message);
+            return Ok(());
+        }
+    };
+    send_attachment(
+        &writer,
+        attachment_id.clone(),
+        state,
+        Some(modler_scene_ipc::codes::APPROVAL_REQUIRED),
+        Some("Approve this MCP connection in the Modler project window."),
+    );
+
+    let call_timeout = manager.config().call_timeout;
+    loop {
+        let Some(deadline) = manager.pending_deadline(&attachment_id) else {
+            break;
+        };
+        let state = manager.attachment_state(&attachment_id);
+        let pending = state == Some(modler_scene_ipc::AttachmentState::Pending);
+
+        if pending {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                manager.expire_attachment(&attachment_id);
+                send_error(
+                    &writer,
+                    None,
+                    modler_scene_ipc::codes::APPROVAL_REQUIRED,
+                    "The pending approval expired.",
+                );
+                return Ok(());
+            }
+            stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|error| error.to_string())?;
+        } else {
+            stream
+                .set_read_timeout(None)
+                .map_err(|error| error.to_string())?;
+        }
+
+        let envelope = match read_envelope(&mut stream, MAX_REQUEST_BYTES) {
+            Ok(envelope) => envelope,
+            Err(modler_scene_ipc::FrameError::Io(error)) if read_timeout_error(&error) => {
+                if manager.attachment_state(&attachment_id)
+                    == Some(modler_scene_ipc::AttachmentState::Pending)
+                {
+                    manager.expire_attachment(&attachment_id);
+                    send_error(
+                        &writer,
+                        None,
+                        modler_scene_ipc::codes::APPROVAL_REQUIRED,
+                        "The pending approval expired.",
+                    );
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(modler_scene_ipc::FrameError::TooLarge { .. }) => {
+                send_error(
+                    &writer,
+                    None,
+                    modler_scene_ipc::codes::SCENE_TOO_LARGE,
+                    "The scene request exceeds the request bound.",
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+
+        let request = match envelope {
+            Envelope::Request(RequestFrame { id, action, batch }) => {
+                if id.is_empty() || id.len() > 256 {
+                    send_error(
+                        &writer,
+                        Some(id),
+                        modler_scene_ipc::codes::INCOMPATIBLE,
+                        "The request id is invalid.",
+                    );
+                    continue;
+                }
+                match action {
+                    RequestAction::Inspect if batch.is_some() => {
+                        send_error(
+                            &writer,
+                            Some(id),
+                            modler_scene_ipc::codes::INCOMPATIBLE,
+                            "inspect_scene does not accept a batch.",
+                        );
+                        continue;
+                    }
+                    RequestAction::Apply if batch.is_none() => {
+                        send_error(
+                            &writer,
+                            Some(id),
+                            modler_scene_ipc::codes::INCOMPATIBLE,
+                            "apply_edits requires an edit batch.",
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+                (id, action, batch)
+            }
+            Envelope::Hello(_) => {
+                send_error(
+                    &writer,
+                    None,
+                    modler_scene_ipc::codes::INCOMPATIBLE,
+                    "A scene connection has only one hello.",
+                );
+                return Ok(());
+            }
+            _ => {
+                send_error(
+                    &writer,
+                    None,
+                    modler_scene_ipc::codes::INCOMPATIBLE,
+                    "Only scene request frames are accepted after hello.",
+                );
+                continue;
+            }
+        };
+
+        let (request_id, action, batch) = request;
+        let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
+        let receiver =
+            match manager.dispatch(&attachment_id, &request_id, action, batch, expires_at) {
+                Ok(receiver) => receiver,
+                Err(error) => {
+                    send_error(&writer, Some(request_id), error.code, error.message);
+                    if error.code == modler_scene_ipc::codes::SESSION_ENDED {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
+
+        match receiver.recv_timeout(call_timeout) {
+            Ok(super::ReplyOutcome::Result(data)) => {
+                let _ = write_value(
+                    &writer,
+                    &Envelope::Result(ResultFrame {
+                        id: request_id,
+                        data,
+                    }),
+                );
+            }
+            Ok(super::ReplyOutcome::Error { code, message }) => {
+                send_error(&writer, Some(request_id), &code, message);
+                if code == modler_scene_ipc::codes::SESSION_ENDED {
+                    return Ok(());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                manager.dispatch_timed_out(&attachment_id, &request_id);
+                let code = if action == RequestAction::Apply {
+                    modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN
+                } else {
+                    modler_scene_ipc::codes::TIMEOUT
+                };
+                send_error(
+                    &writer,
+                    Some(request_id),
+                    code,
+                    if action == RequestAction::Apply {
+                        "The edit may have committed, but the app did not return a result. Inspect before editing again."
+                    } else {
+                        "The app did not return a scene result before the deadline."
+                    },
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                send_error(
+                    &writer,
+                    Some(request_id),
+                    modler_scene_ipc::codes::SESSION_ENDED,
+                    "The scene attachment ended before a result arrived.",
+                );
+                return Ok(());
+            }
+        }
+    }
+
+    manager.attachment_closed(&attachment_id);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use modler_scene_ipc::endpoint::effective_uid;
+    use modler_scene_ipc::{
+        read_envelope, write_envelope, AttachmentFrame, HelloFrame, RequestFrame,
+    };
+    use std::io::Read;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let base = PathBuf::from("/tmp/modler-scene-server-tests");
+            std::fs::create_dir_all(&base).unwrap();
+            let dir = base.join(format!(
+                "u{}-{}",
+                effective_uid(),
+                COUNTER.fetch_add(1, Ordering::SeqCst)
+            ));
+            modler_scene_ipc::endpoint::ensure_private_dir(&dir).unwrap();
+            let path = dir.join("scene-v1.sock");
+            Self { dir, path }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[derive(Default)]
+    struct Sink {
+        requests: Mutex<Vec<super::super::SceneRequestEvent>>,
+        states: Mutex<Vec<super::super::SceneStateSnapshot>>,
+    }
+
+    impl super::super::SceneEventSink for Sink {
+        fn send(&self, event: &super::super::SceneEvent) -> Result<(), String> {
+            match event {
+                super::super::SceneEvent::Request { request } => {
+                    self.requests.lock().unwrap().push(request.clone());
+                }
+                super::super::SceneEvent::State { state } => {
+                    self.states.lock().unwrap().push(state.clone());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn manager(path: &Path) -> super::super::SceneManager {
+        super::super::SceneManager::new(super::super::SceneConfig {
+            endpoint: path.to_path_buf(),
+            hello_timeout: Duration::from_millis(120),
+            pending_timeout: Duration::from_secs(2),
+            call_timeout: Duration::from_millis(200),
+            max_pending: 8,
+        })
+    }
+
+    fn connect(path: &Path) -> UnixStream {
+        let stream = UnixStream::connect(path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        stream
+    }
+
+    fn hello(stream: &mut UnixStream, version: u32) -> Envelope {
+        write_envelope(
+            &mut *stream,
+            &Envelope::Hello(HelloFrame {
+                version,
+                client_name: "modler-mcp-test".to_owned(),
+                attach_ticket: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        read_envelope(stream, MAX_RESPONSE_BYTES).unwrap()
+    }
+
+    #[test]
+    fn socket_approval_dispatch_and_reply_use_the_normal_path() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame {
+            state,
+            attachment_id,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected pending attachment");
+        };
+        assert_eq!(state, modler_scene_ipc::AttachmentState::Pending);
+
+        let snapshot = manager
+            .snapshot("main", &sink.states.lock().unwrap()[0].registration_id)
+            .unwrap();
+        manager
+            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
+            .unwrap();
+
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "request-1".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+
+        let request = {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Some(request) = sink.requests.lock().unwrap().pop() {
+                    break request;
+                }
+                assert!(Instant::now() < deadline, "no request forwarded");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(request.request_id, "request-1");
+
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "request-1",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(7),
+                    )]),
+                },
+            )
+            .unwrap();
+
+        let Envelope::Result(result) = read_envelope(&mut stream, MAX_RESPONSE_BYTES).unwrap()
+        else {
+            panic!("expected result");
+        };
+        assert_eq!(result.id, "request-1");
+        assert_eq!(result.data["revision"], 7);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn hello_version_mismatch_and_unsupported_ticket_are_rejected() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        start(manager.clone()).unwrap();
+
+        let mut wrong = connect(&fixture.path);
+        let Envelope::Error(error) = hello(&mut wrong, 99) else {
+            panic!("expected incompatible error");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
+
+        let mut ticket = connect(&fixture.path);
+        write_envelope(
+            &mut ticket,
+            &Envelope::Hello(HelloFrame {
+                version: PROTOCOL_VERSION,
+                client_name: "acp".to_owned(),
+                attach_ticket: Some("ticket".to_owned()),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let Envelope::Error(error) = read_envelope(&mut ticket, MAX_RESPONSE_BYTES).unwrap() else {
+            panic!("expected unsupported ticket error");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn hello_timeout_closes_without_creating_an_attachment() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        stream
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let result = stream.read(&mut byte);
+        match result {
+            Ok(0) => {}
+            Ok(_) => panic!("expected EOF, got a byte"),
+            Err(error) => assert!(matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::WouldBlock
+                    | io::ErrorKind::TimedOut
+            )),
+        }
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn dispatched_apply_timeout_reports_unknown_outcome_over_the_socket() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let initial = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        manager
+            .approval("main", &initial.registration_id, 1, &attachment_id, true)
+            .unwrap();
+
+        let mut batch = serde_json::Map::new();
+        batch.insert("dslVersion".to_owned(), serde_json::Value::from(1));
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "apply-1".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(batch),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+
+        let Envelope::Error(error) = read_envelope(&mut stream, MAX_RESPONSE_BYTES).unwrap() else {
+            panic!("expected timeout error");
+        };
+        assert_eq!(error.id.as_deref(), Some("apply-1"));
+        assert_eq!(error.code, modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn shutdown_removes_the_socket_only_after_the_listener_stops() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        start(manager.clone()).unwrap();
+        assert!(fixture.path.exists());
+        manager.shutdown();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fixture.path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if fixture.path.exists() {
+            eprintln!(
+                "socket still present: {:?}",
+                std::fs::symlink_metadata(&fixture.path)
+            );
+        }
+        assert!(!fixture.path.exists());
+    }
+}

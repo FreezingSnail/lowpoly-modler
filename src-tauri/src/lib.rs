@@ -1,8 +1,9 @@
 mod files;
+mod scene;
 
 use tauri::{
     plugin::{Builder as PluginBuilder, TauriPlugin},
-    Runtime,
+    Manager, Runtime, WindowEvent,
 };
 
 /// Keep the editor webview on trusted local app content.
@@ -28,10 +29,31 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(navigation_policy())
+        .setup(|app| {
+            let manager = scene::SceneManager::new(scene::SceneConfig::default());
+            app.manage(manager.clone());
+            if let Err(error) = scene::start_server(manager) {
+                eprintln!("scene bridge unavailable: {error}");
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                if let Some(manager) = window.app_handle().try_state::<scene::SceneManager>() {
+                    manager.invalidate_window(window.label());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             files::open_project_file,
             files::save_project_file,
-            files::save_glb_file
+            files::save_glb_file,
+            scene::scene_subscribe,
+            scene::scene_project_changed,
+            scene::scene_approval,
+            scene::scene_revoke,
+            scene::scene_reply,
+            scene::scene_unsubscribe
         ]);
 
     #[cfg(feature = "wdio-webdriver")]
@@ -39,7 +61,15 @@ pub fn run() {
         .plugin(tauri_plugin_wdio::init())
         .plugin(tauri_plugin_wdio_webdriver::init());
 
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running Lowpoly Modler");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building Lowpoly Modler");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(manager) = app_handle.try_state::<scene::SceneManager>() {
+                manager.shutdown();
+            }
+        }
+    });
 }

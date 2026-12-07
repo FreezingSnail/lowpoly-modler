@@ -1883,6 +1883,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lowpoly-modler"
 version = "0.1.0"
 dependencies = [
+ "modler-scene-ipc",
  "serde",
  "serde_json",
  "tauri",
@@ -1976,6 +1977,7 @@ dependencies = [
 name = "modler-scene-ipc"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
 ]

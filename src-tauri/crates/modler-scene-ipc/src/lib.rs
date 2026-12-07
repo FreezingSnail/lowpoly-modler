@@ -9,6 +9,8 @@
 //! (`lowpoly-modler-300.2`). This crate only defines the wire contract and the
 //! bounded framing helpers, so it stays testable without a running app.
 
+pub mod endpoint;
+
 use std::fmt;
 use std::io::{self, Read, Write};
 
