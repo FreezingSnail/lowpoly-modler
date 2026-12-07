@@ -9,6 +9,10 @@ execution API published as `window.lowpolyEditorApi`.
 
 Source: `src/scripting/editDsl.ts`.
 
+`dslVersion` stays `1`: animation and painting extend the existing
+discriminated command union and result envelope without changing the request
+envelope or the four original command contracts.
+
 ## Request envelope
 
 Every request is a JSON object with exactly these fields:
@@ -20,15 +24,33 @@ Every request is a JSON object with exactly these fields:
 | `label` | no | Non-empty string of at most 120 characters. |
 | `commands` | yes | Array of 1-64 commands. |
 
-Unknown envelope or command fields are rejected. A request is valid only when
+Unknown envelope fields are rejected. A request is valid only when
 `validateEditBatch` returns an empty issue list; `parseEditBatch` returns a
 typed request or throws `EditBatchValidationError`.
 
+## Shared value rules
+
+- Each command is a strict JSON object with a required `type` and the listed
+  fields. Unknown fields are rejected, including inside new `position`,
+  `rotation`, and point records.
+- New clip IDs use the existing 1-128 character stable-ID grammar
+  `/^[A-Za-z0-9][A-Za-z0-9._-]*$/`.
+- References in new commands accept an exact nonblank stored ID from
+  inspection. The reference is not trimmed and the new-ID grammar is not
+  applied to saved legacy IDs.
+- New display names are nonblank, at most 120 Unicode code points, and stored
+  as supplied. Duplicate display names are valid.
+- A frame is a JavaScript safe integer. `endFrame` is positive; every key
+  frame is nonnegative.
+- A vector is an exact `{ x, y, z }` record of finite numbers.
+- A rotation is an exact `{ x, y, z, w }` record of finite numbers with a
+  finite `Math.hypot` norm greater than `1e-8`.
+- A colour is exactly four integer channels in `0..255`.
+- A point is exactly `{ x, y }`.
+
 ## Commands
 
-`type` is the required discriminant. V1 accepts these four command names. The
-creation and placement commands extend the existing discriminated union without
-changing envelope semantics, so `dslVersion` stays `1`.
+`type` is the required discriminant. V1 accepts these twelve command names.
 
 ### `add-part`
 
@@ -59,7 +81,8 @@ example, the first command in a batch based on revision `0` is
 numeric suffix is appended: `part-box-r0-0-1`, `part-box-r0-0-2`, and so on.
 Replaying the same inspected document and batch therefore produces the same
 ids. The part name is a deterministic title of the primitive kind, such as
-`Box` or `Chamfered Box`.
+`Box` or `Chamfered Box`. Faces created this way are solid and unmapped until
+`make-face-paintable` allocates them.
 
 ### `transform-part`
 
@@ -108,6 +131,131 @@ Scale one local axis of a part by a positive factor.
 | `axis` | One of `"x"`, `"y"`, `"z"`. |
 | `factor` | Finite number in the inclusive range `0.001`-`1000`. |
 
+### `create-clip`
+
+Append one empty animation clip. The caller chooses `clipId` so following keys
+in the same batch can reference it.
+
+```json
+{
+  "type": "create-clip",
+  "clipId": "clip-hinge-smoke",
+  "name": "Hinge Smoke",
+  "endFrame": 24,
+  "loop": false
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | New stable id, unique within the project. A duplicate is `duplicate-clip`. |
+| `name` | Nonblank display name of at most 120 Unicode code points. |
+| `endFrame` | Optional positive frame; defaults to `24`. |
+| `loop` | Optional JSON boolean; defaults to `false`. |
+
+### `update-clip`
+
+Replace metadata on an existing clip. Supply at least one metadata field.
+Omitted properties retain their values.
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Exact stored clip id. An unknown id is `unknown-clip`. |
+| `name` | Optional replacement display name. |
+| `endFrame` | Optional replacement positive final frame. |
+| `loop` | Optional JSON boolean. |
+| (at least one) | Omitting all three is `invalid-clip-update` on `type`. |
+
+Apply order is length, then name, then loop. A length reduction fails with
+`clip-truncates-keys` when a surviving key exceeds the new `endFrame`; earlier
+commands in the same batch can move or delete those keys first. The message
+includes the blocking node and frame. A field equal to its current value
+contributes no affected id.
+
+### `delete-clip`
+
+Remove a clip and its tracks. An unknown id is `unknown-clip`.
+
+```json
+{ "type": "delete-clip", "clipId": "clip-hinge-smoke" }
+```
+
+### `set-key`
+
+Upsert one absolute pose at an authored frame in `0..endFrame` inclusive.
+
+```json
+{
+  "type": "set-key",
+  "clipId": "clip-hinge-smoke",
+  "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+  "frame": 12,
+  "position": { "x": -1.05, "y": 0.5, "z": 0 },
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Existing clip. |
+| `nodeId` | Existing part or group. |
+| `frame` | Nonnegative safe integer within the clip's `endFrame`. |
+| `position` | Absolute parent-space location of the pivot. |
+| `rotation` | Absolute parent-local XYZW quaternion, normalized before storage. |
+
+The command preserves existing rest transforms, scale and pivot. Keys are
+inserted in ascending order, and a track is created when needed. An exact
+repeat of the stored pose, or of its normalized equivalent up to quaternion
+sign, is a no-op and preserves the stored quaternion. Animation changes the
+clip rather than the rest node, so it reports `clipIds` only.
+
+### `move-key`
+
+Move one existing key without changing its pose.
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Existing clip. |
+| `nodeId` | Existing part or group. |
+| `fromFrame` | Existing source frame. A missing key is `missing-key`. |
+| `toFrame` | Destination within the clip. A destination beyond `endFrame` is `frame-out-of-range`; an occupied destination is `key-collision`. |
+
+Moving to the same frame is a no-op. Clip, node and frame bounds are resolved
+before source and destination occupancy.
+
+### `delete-key`
+
+Remove one authored key. The key must exist. Remove its track when it was the
+final key and retain the clip.
+
+```json
+{
+  "type": "delete-key",
+  "clipId": "clip-hinge-smoke",
+  "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+  "frame": 12
+}
+```
+
+### `make-face-paintable`
+
+Allocate the shared atlas slot for one globally unique face using its owning
+part and base colour.
+
+```json
+{ "type": "make-face-paintable", "faceId": "part-box-r0-0-face-front" }
+```
+
+| Field | Contract |
+| --- | --- |
+| `faceId` | Exact stored id of a globally unique face. Unknown is `unknown-face`. |
+
+The allocator uses the project's current page size, normal first-free-slot and
+page-overflow behaviour, and initializes the slot with the face's base colour.
+An already mapped face is a no-op. Allocation failure is
+`paint-allocation-failed`. A following `fill-face` or `draw-face-shape` can use
+the assignment in the same batch because planning runs against the candidate.
+
 ### `fill-face`
 
 Paint the existing mapped texture pixels covered by one face. The write is
@@ -117,45 +265,151 @@ clipped to the face's UV polygon within its texture slot; the face's
 ```json
 {
   "type": "fill-face",
-  "faceId": "part-wall-face-front",
+  "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
   "color": [12, 34, 56, 255]
 }
 ```
 
 | Field | Contract |
 | --- | --- |
-| `faceId` | Stable id string, 1-128 characters, unique across the project. |
+| `faceId` | Exact stored id of a globally unique face. |
 | `color` | `[r, g, b, a]` paint colour; each channel an integer in `0`-`255`. |
 
-Stable ids start with an ASCII letter or digit and contain only letters,
-digits, `.`, `_` and `-`. IDs supplied for existing objects are not checked for
-existence by this schema layer; the applying layer resolves them against the
-open document. New ids from `add-part` are generated deterministically by the
-applying layer, so an agent reads them from the apply result or the next
-inspection.
+This keeps its original command and result shape. It reports the painted face;
+the texture is reachable through that face. A fill that changes no texel is a
+no-op.
 
-## Representative valid batch
+### `draw-face-shape`
+
+Rasterize a line or a one-texel rectangle outline into one face's paint window.
+
+```json
+{
+  "type": "draw-face-shape",
+  "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
+  "kind": "line",
+  "space": "face",
+  "start": { "x": 0, "y": 0 },
+  "end": { "x": 1, "y": 1 },
+  "color": [231, 111, 81, 255]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `faceId` | Exact stored id of a globally unique face. |
+| `kind` | `line` or `rectangle`; rectangle means a one-texel outline. Any other value is `invalid-shape`. |
+| `start`, `end` | Exact `{ x, y }` points. |
+| `color` | Integer RGBA channels in `0..255`. |
+| `space` | `image` or `face`; defaults to `image`. Any other value is `invalid-coordinate-space`. |
+
+Image space: both endpoints are nonnegative safe-integer texel indices inside
+the mapped texture. A component outside the texture is
+`invalid-pixel-coordinate` on `start.x`, `start.y`, `end.x` or `end.y`.
+
+Face space: both points have finite `x`/`y` in inclusive `0..1`. Each axis maps
+to `origin + round(value * (size - 1))` inside the resolved `paintBounds`, so a
+batch can allocate a face and draw with `space: "face"` without knowing the
+atlas page or slot.
+
+## Paint regions and clipping
+
+`paintBounds` is the integer half-open bounding rectangle of the upper-left
+image-space UV loop: floor the per-axis minimum, ceil the per-axis maximum,
+intersect with the image and the relevant paint window, and use `null` when
+empty. It bounds eligible pixels, but the UV polygon is the coverage mask, so a
+texel is painted only when its centre lies inside that polygon.
+
+- Both coordinate spaces include their endpoints. UV/texel-centre clipping
+  applies to coverage, not to the endpoint values.
+- Atlas faces clip against the assigned slot as well as the image.
+- Legacy per-part pages and imported images use the image as the window.
+- Imported images may be shared. Overlapping UVs may therefore show the same
+  changed texels through more than one face.
+- Repeated adjacent UV corners count as coverage; a zero-length boundary
+  segment cannot mark the whole window as covered.
+- The common fill and shape masks agree.
+- A valid mapping with empty bounds or no covered texels is a no-op.
+- A shared texture buffer is replaced immutably.
+
+## Full executable example
+
+Open `test/desktop/fixtures/example-project.lowpoly`, call inspection, and use
+its returned `revision` as `baseRevision`. The checked-in fixture contains
+these real ids:
+
+- hinge part: `part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb` (`HingeBase`)
+- mapped front face: `part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front`
+- framework atlas: `project-atlas`
+
+The following batch creates a clip, keys the hinge part at three frames, fills
+the already-mapped front face, and draws a face-relative diagonal:
 
 ```json
 {
   "dslVersion": 1,
-  "baseRevision": 7,
-  "label": "Warm the storefront sign",
+  "baseRevision": 3,
+  "label": "Paint and animate the hinge",
   "commands": [
     {
-      "type": "resize-part",
-      "partId": "part-sign",
-      "axis": "y",
-      "factor": 1.25
+      "type": "create-clip",
+      "clipId": "clip-hinge-smoke",
+      "name": "Hinge Smoke",
+      "endFrame": 24,
+      "loop": false
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-hinge-smoke",
+      "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+      "frame": 0,
+      "position": { "x": -1.8, "y": 0.5, "z": 0 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-hinge-smoke",
+      "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+      "frame": 12,
+      "position": { "x": -1.05, "y": 0.5, "z": 0 },
+      "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 }
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-hinge-smoke",
+      "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+      "frame": 24,
+      "position": { "x": -1.8, "y": 0.5, "z": 0 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
     },
     {
       "type": "fill-face",
-      "faceId": "part-sign-face-front",
-      "color": [235, 180, 60, 255]
+      "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
+      "color": [18, 52, 86, 255]
+    },
+    {
+      "type": "draw-face-shape",
+      "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
+      "kind": "line",
+      "space": "face",
+      "start": { "x": 0, "y": 0 },
+      "end": { "x": 1, "y": 1 },
+      "color": [231, 111, 81, 255]
     }
   ]
 }
 ```
+
+Replaying this exact batch against the same revision a second time adds no
+second clip because `clip-hinge-smoke` would already exist. Use a fresh clip id
+or inspect and delete the earlier clip first.
+
+To paint a new primitive, split allocation from the mixed batch:
+
+1. Submit `add-part` and read `affected.partIds[0]` or the next inspection.
+2. Find that part's face ids in `inspect().faces`.
+3. Submit `make-face-paintable`, `fill-face`, and `draw-face-shape` for the
+   discovered face id, using the current revision.
 
 ## Exact limits
 
@@ -164,28 +418,42 @@ inspection.
 | DSL version | `1` only | `unsupported-version` |
 | Commands per batch | 1-64 | `empty-batch`, `batch-too-large` |
 | Batch label length | 1-120 characters, non-blank | `invalid-label` |
-| Stable id length | 1-128 characters | `invalid-id` |
-| Stable id grammar | `/^[A-Za-z0-9][A-Za-z0-9._-]*$/` | `invalid-id` |
+| New stable id length | 1-128 characters | `invalid-id` |
+| New stable id grammar | `/^[A-Za-z0-9][A-Za-z0-9._-]*$/` | `invalid-id` |
 | Resize factor | `0.001`-`1000`, finite | `invalid-factor` |
-| Color channels | integers `0`-`255` | `invalid-color` |
+| Colour channels | integers `0`-`255` | `invalid-color` |
 | Base revision | non-negative safe integer | `invalid-revision` |
 | Primitive kind | one of the nine `PRIMITIVE_KINDS` | `unknown-primitive` |
 | Position components | finite numbers | `invalid-transform` |
-| Rotation quaternion | finite components, non-zero length | `invalid-transform` |
+| Rotation quaternion | finite components, norm greater than `1e-8` | `invalid-transform` |
 | Placement scale | finite positive components | `invalid-transform` |
 | Transform fields | at least one of position, rotation, scale | `invalid-transform` |
+| Clip name | nonblank, at most 120 Unicode code points | `invalid-name` |
+| `endFrame` | positive safe integer | `invalid-frame` |
+| Key frame | nonnegative safe integer | `invalid-frame` |
+| `loop` | JSON boolean | `invalid-loop` |
+| Update metadata | at least one of name, endFrame, loop | `invalid-clip-update` |
+| Shape kind | `line` or `rectangle` | `invalid-shape` |
+| Shape space | `image` or `face` | `invalid-coordinate-space` |
+| Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
+| Face endpoint | finite number in inclusive `0..1` | `invalid-pixel-coordinate` |
 
 An oversized batch is rejected before its commands are examined, so
 validation work stays bounded for untrusted input.
 
 ## Structured errors
 
+Schema issues are reported for the whole batch before planning. Planning then
+returns the first failed command as `invalid-batch`.
+
 Each `EditDslIssue` carries:
 
 - `code`: stable machine-readable category.
-- `path`: full request path, for example `commands[2].partId`.
+- `path`: full request path, for example `commands[2].partId` or
+  `commands[4].start.x`.
 - `commandIndex`: zero-based command index, or `null` for the envelope.
-- `field`: offending envelope or command field, for example `partId`.
+- `field`: offending envelope or top-level command property, for example
+  `partId`, `start` or `endFrame`.
 - `message`: human-readable detail.
 
 Example: the second command has an unknown field `speed`.
@@ -200,6 +468,37 @@ Example: the second command has an unknown field `speed`.
 }
 ```
 
+### Schema codes
+
+`missing-field`, `unknown-field`, `invalid-id`, `invalid-name`, `invalid-frame`,
+`invalid-loop`, `invalid-clip-update`, `invalid-transform`, `invalid-color`,
+`invalid-shape`, `invalid-coordinate-space`, `invalid-pixel-coordinate`, plus
+the envelope and legacy command codes above.
+
+### Animation planning codes
+
+- `duplicate-clip` on `clipId` for `create-clip`.
+- `unknown-clip` on `clipId`.
+- `unknown-node` on `nodeId`.
+- `frame-out-of-range` on `frame`, `fromFrame` or `toFrame`.
+- `missing-key` on `frame` or `fromFrame`.
+- `key-collision` on `toFrame`.
+- `clip-truncates-keys` on `endFrame`.
+
+### Paint planning codes
+
+- `unknown-face` on `faceId`.
+- `unmapped-face` on `faceId` when a fill or shape target has no texture.
+- `missing-texture` on `faceId` when the mapped texture record is absent.
+- `invalid-paint-region` on `faceId` for an invalid paint region.
+- `paint-allocation-failed` on `faceId`.
+- `invalid-pixel-coordinate` on `start`/`end` when an image-space component is
+  outside the texture.
+
+An unexpected planner or commit failure on the new command path reports a
+generic `edit-failed` at `$`; it is not classified as a paint failure and does
+not leak an internal message. Legacy error results are unchanged.
+
 ## Result and inspection types
 
 `SceneInspection` reports the current `revision`, selected stable ids, group and
@@ -208,12 +507,59 @@ texture reference.
 
 `EditBatchResult` is discriminated by `ok`:
 
-- Success: `{ ok: true, revision, affected: { partIds, faceIds }, label }`.
-  `revision` is the new revision; affected ids are the stable ids changed by
-  the batch.
+```json
+{
+  "ok": true,
+  "revision": 8,
+  "affected": {
+    "partIds": [],
+    "faceIds": ["part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front"],
+    "clipIds": ["clip-hinge-smoke"],
+    "textureIds": ["project-atlas"]
+  },
+  "label": "Paint and animate the hinge"
+}
+```
+
+- Success: `{ ok: true, revision, affected, label }`.
 - Failure: `{ ok: false, code: "stale-revision" | "invalid-batch", revision,
   issues }`. `revision` is the currently open revision and the document is
   unchanged.
+
+`affected` always keeps `partIds` and `faceIds`. `clipIds` is present only when
+a clip or key changed. `textureIds` is present only when allocation or pixels
+changed through the new paint commands. Legacy `fill-face` continues to report
+its face, through which the texture can be found. IDs are unique and listed in
+first-effective-command order. A step that is reverted later in a committed
+mixed batch may still appear, because affected ids are per-command touches, not
+a diff of the final document.
+
+## Revision and commit semantics
+
+- A batch is accepted only when `baseRevision` exactly equals the revision of
+  the committed snapshot.
+- Validation, stale revision, busy (`editor-busy`) and planning failures leave
+  history, bytes and revision unchanged.
+- A successful changed batch commits the whole candidate with exactly one
+  `session.apply` and advances the revision once.
+- A successful no-op or fully reverted batch returns the same revision with
+  empty `partIds`/`faceIds` and neither optional affected array.
+- Base and detailed reads use the committed snapshot at the returned revision,
+  even while a drag or stroke previews another document.
+
+## Read queries
+
+Detail reads use the three strict query objects below. Their field rules,
+pagination and result schemas are documented in
+[live-editor-api.md](./live-editor-api.md#detail-inspection) and are forwarded
+unchanged by the desktop MCP tool:
+
+- `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m } }`
+- `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
+- `{ "kind": "face-paint", "faceId": "..." }`
+
+A full zero-argument inspection remains the recovery path after an ambiguous
+apply result.
 
 ## Adding commands
 

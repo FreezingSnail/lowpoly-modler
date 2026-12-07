@@ -46,6 +46,37 @@ async function clickButton(label) {
   throw new Error(`enabled button not found: ${label}`)
 }
 
+async function editorMode() {
+  return browser.execute(
+    () => document.querySelector('.app')?.dataset.editorMode ?? '',
+  )
+}
+
+async function selectPartRow(partId) {
+  const row = await $(`.part-row[data-part-id="${partId}"]`)
+  await waitFor(
+    async () => (await row.isExisting()) && (await row.isDisplayed()),
+    { label: `part row ${partId}` },
+  )
+  await row.click()
+}
+
+async function textureHash() {
+  return browser.execute(() => {
+    const canvas = document.querySelector('.texture-canvas-image')
+    if (!(canvas instanceof HTMLCanvasElement)) return null
+    const { data } = canvas
+      .getContext('2d')
+      .getImageData(0, 0, canvas.width, canvas.height)
+    let hash = 0x811c9dc5
+    for (let index = 0; index < data.length; index += 1) {
+      hash ^= data[index]
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+    return { width: canvas.width, height: canvas.height, hash: hash >>> 0 }
+  })
+}
+
 async function panelSnapshot() {
   return browser.execute(() => {
     const panel = document.querySelector('.agent-access-panel')
@@ -100,6 +131,11 @@ class McpClient {
         HOME: process.env.HOME,
         PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
         TMPDIR: process.env.TMPDIR,
+        // Keep the sidecar on the same explicit socket as the packaged app;
+        // with no override the production default is used.
+        ...(process.env.MODLER_SCENE_SOCKET
+          ? { MODLER_SCENE_SOCKET: process.env.MODLER_SCENE_SOCKET }
+          : {}),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -202,6 +238,22 @@ class McpClient {
 
 function resultValue(result) {
   return result.structuredContent ?? {}
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, stableValue(value[key])]),
+    )
+  }
+  return value
+}
+
+function stableJson(value) {
+  return JSON.stringify(stableValue(value))
 }
 
 describe('independent installed MCP client', function () {
@@ -335,7 +387,7 @@ describe('independent installed MCP client', function () {
     const afterFailures = await inspect()
     evidence.failures.revision = afterFailures.revision
     evidence.failures.sceneUnchanged =
-      JSON.stringify(afterFailures.parts) === JSON.stringify(edited.parts)
+      stableJson(afterFailures.parts) === stableJson(edited.parts)
     expect(afterFailures.revision).toBe(edited.revision)
     expect(evidence.failures.sceneUnchanged).toBe(true)
 
@@ -344,9 +396,315 @@ describe('independent installed MCP client', function () {
     const afterUndo = await inspect()
     evidence.undo.revision = afterUndo.revision
     evidence.undo.sceneRestored =
-      JSON.stringify(afterUndo.parts) === JSON.stringify(before.parts)
+      stableJson(afterUndo.parts) === stableJson(before.parts)
     expect(afterUndo.revision).toBe(edited.revision + 1)
     expect(evidence.undo.sceneRestored).toBe(true)
+
+    // Painted hinge through the real approval flow. Select the mapped hinge
+    // part and expose the shared atlas so both the pixels and the MCP reads
+    // are checked from the packaged renderer.
+    await selectPartRow(part.id)
+    await clickButton('Paint')
+    await waitFor(async () => (await editorMode()) === 'paint', {
+      label: 'paint mode',
+    })
+    const baselinePixels = await waitFor(textureHash, {
+      label: 'project atlas canvas',
+    })
+    evidence.paint = {
+      baseline: {
+        revision: afterUndo.revision,
+        pixels: baselinePixels,
+      },
+    }
+
+    const setup = await client.callTool('apply_edits', {
+      dslVersion: 1,
+      baseRevision: afterUndo.revision,
+      label: 'Independent paint setup',
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 3, y: 0.5, z: 0 },
+        },
+      ],
+    })
+    evidence.paint.setup = resultValue(setup)
+    expect(setup.isError).toBe(false)
+    const setupPartId = resultValue(setup).affected.partIds[0]
+    expect(typeof setupPartId).toBe('string')
+    const afterSetup = await inspect()
+    const addedFace = afterSetup.faces.find(
+      (face) => face.partId === setupPartId,
+    )
+    expect(addedFace).toBeDefined()
+    const addedFaceId = addedFace.id
+    evidence.paint.setupPartId = setupPartId
+    evidence.paint.addedFaceId = addedFaceId
+
+    const clipsBefore = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'clips' },
+      }),
+    )
+    const keysBefore = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'keys', clipId: clipsBefore.items[0].clipId },
+      }),
+    )
+    const faceBefore = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'face-paint', faceId: addedFaceId },
+      }),
+    )
+    evidence.paint.preBatch = {
+      revision: afterSetup.revision,
+      clips: clipsBefore,
+      keys: keysBefore,
+      face: faceBefore,
+    }
+    expect(faceBefore.texture).toBeNull()
+
+    const fillColor = [18, 52, 86, 255]
+    const lineColor = [231, 111, 81, 255]
+    const mixed = await client.callTool('apply_edits', {
+      dslVersion: 1,
+      baseRevision: afterSetup.revision,
+      label: 'Independent painted hinge',
+      commands: [
+        {
+          type: 'create-clip',
+          clipId: 'clip-smoke-paint',
+          name: 'Smoke Paint',
+          endFrame: 24,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-smoke-paint',
+          nodeId: part.id,
+          frame: 0,
+          position: part.position,
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-smoke-paint',
+          nodeId: part.id,
+          frame: 12,
+          position: { ...part.position, x: part.position.x + 0.75 },
+          rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-smoke-paint',
+          nodeId: part.id,
+          frame: 24,
+          position: part.position,
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        { type: 'make-face-paintable', faceId: addedFaceId },
+        { type: 'fill-face', faceId: addedFaceId, color: fillColor },
+        {
+          type: 'draw-face-shape',
+          faceId: addedFaceId,
+          kind: 'line',
+          space: 'face',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          color: lineColor,
+        },
+      ],
+    })
+    evidence.paint.mixed = resultValue(mixed)
+    expect(mixed.isError).toBe(false)
+    expect(resultValue(mixed)).toMatchObject({
+      ok: true,
+      revision: afterSetup.revision + 1,
+      affected: {
+        partIds: [],
+        faceIds: [addedFaceId],
+        clipIds: ['clip-smoke-paint'],
+        textureIds: ['project-atlas'],
+      },
+    })
+    const afterPaint = await inspect()
+    expect(afterPaint.revision).toBe(afterSetup.revision + 1)
+
+    const clipsAfter = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'clips' },
+      }),
+    )
+    const smokeClip = clipsAfter.items.find(
+      (item) => item.clipId === 'clip-smoke-paint',
+    )
+    const keysAfter = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'keys', clipId: 'clip-smoke-paint' },
+      }),
+    )
+    const faceAfter = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'face-paint', faceId: addedFaceId },
+      }),
+    )
+    evidence.paint.after = {
+      revision: afterPaint.revision,
+      clips: clipsAfter,
+      keys: keysAfter,
+      face: faceAfter,
+    }
+    expect(smokeClip).toMatchObject({
+      clipId: 'clip-smoke-paint',
+      name: 'Smoke Paint',
+      endFrame: 24,
+      loop: false,
+      trackCount: 1,
+    })
+    expect(keysAfter.items.map((item) => item.frame)).toEqual([0, 12, 24])
+    expect(keysAfter.items.every((item) => item.nodeId === part.id)).toBe(true)
+    expect(faceAfter).toMatchObject({
+      kind: 'face-paint',
+      revision: afterPaint.revision,
+      faceId: addedFaceId,
+      partId: setupPartId,
+      texture: {
+        textureId: 'project-atlas',
+        kind: 'atlas',
+      },
+    })
+    expect(faceAfter.paintBounds).not.toBeNull()
+    const paintedPixels = await waitFor(
+      async () => {
+        const current = await textureHash()
+        return current !== null && current.hash !== baselinePixels.hash
+          ? current
+          : null
+      },
+      { label: 'painted atlas bytes' },
+    )
+    evidence.paint.after.pixels = paintedPixels
+
+    // A late failure paints into the candidate first, then collides a key.
+    const late = await client.callTool('apply_edits', {
+      dslVersion: 1,
+      baseRevision: afterPaint.revision,
+      label: 'Independent paint late failure',
+      commands: [
+        { type: 'fill-face', faceId: addedFaceId, color: [9, 9, 9, 255] },
+        {
+          type: 'move-key',
+          clipId: 'clip-smoke-paint',
+          nodeId: part.id,
+          fromFrame: 0,
+          toFrame: 12,
+        },
+      ],
+    })
+    evidence.paint.lateFailure = resultValue(late)
+    expect(late.isError).toBe(true)
+    expect(resultValue(late)).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: afterPaint.revision,
+      issues: [
+        expect.objectContaining({
+          code: 'key-collision',
+          commandIndex: 1,
+          field: 'toFrame',
+        }),
+      ],
+    })
+    const afterLate = await inspect()
+    const clipsLate = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'clips' },
+      }),
+    )
+    const faceLate = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'face-paint', faceId: addedFaceId },
+      }),
+    )
+    const latePixels = await textureHash()
+    evidence.paint.late = {
+      revision: afterLate.revision,
+      clips: clipsLate,
+      face: faceLate,
+      pixels: latePixels,
+    }
+    expect(afterLate.revision).toBe(afterPaint.revision)
+    expect(stableJson(afterLate.parts)).toBe(stableJson(afterPaint.parts))
+    expect(clipsLate.items).toEqual(clipsAfter.items)
+    expect(faceLate).toEqual(faceAfter)
+    expect(latePixels.hash).toBe(paintedPixels.hash)
+
+    // Re-read the current revision before the next apply. A no-op metadata
+    // update is accepted at that revision and does not add history.
+    const reRead = resultValue(await client.callTool('inspect_scene', {}))
+    const noop = await client.callTool('apply_edits', {
+      dslVersion: 1,
+      baseRevision: reRead.revision,
+      label: 'Independent re-read no-op',
+      commands: [
+        {
+          type: 'update-clip',
+          clipId: 'clip-smoke-paint',
+          endFrame: 24,
+        },
+      ],
+    })
+    evidence.paint.reRead = {
+      revision: reRead.revision,
+      result: resultValue(noop),
+    }
+    expect(noop.isError).toBe(false)
+    expect(resultValue(noop)).toMatchObject({
+      ok: true,
+      revision: reRead.revision,
+      affected: { partIds: [], faceIds: [] },
+    })
+    expect(resultValue(noop).affected.clipIds).toBeUndefined()
+    expect(resultValue(noop).affected.textureIds).toBeUndefined()
+
+    // One UI Undo removes clips, mapping and pixels while keeping the setup
+    // part, and restores the atlas bytes exactly.
+    await clickButton('Undo')
+    const afterPaintUndo = await inspect()
+    const clipsUndone = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'clips' },
+      }),
+    )
+    const faceUndone = resultValue(
+      await client.callTool('inspect_scene', {
+        query: { kind: 'face-paint', faceId: addedFaceId },
+      }),
+    )
+    const undonePixels = await waitFor(
+      async () => {
+        const current = await textureHash()
+        return current !== null && current.hash === baselinePixels.hash
+          ? current
+          : null
+      },
+      { label: 'restored atlas bytes' },
+    )
+    evidence.paint.undo = {
+      revision: afterPaintUndo.revision,
+      clips: clipsUndone,
+      face: faceUndone,
+      pixels: undonePixels,
+      partsRestored:
+        stableJson(afterPaintUndo.parts) === stableJson(afterSetup.parts),
+    }
+    expect(afterPaintUndo.revision).toBe(afterPaint.revision + 1)
+    expect(evidence.paint.undo.partsRestored).toBe(true)
+    expect(clipsUndone.items).toEqual(clipsBefore.items)
+    expect(faceUndone.texture).toBeNull()
+    expect(faceUndone.paintBounds).toBeNull()
+    expect(undonePixels.hash).toBe(baselinePixels.hash)
 
     await disconnect()
     await waitFor(

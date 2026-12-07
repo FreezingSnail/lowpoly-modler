@@ -9,9 +9,12 @@ import {
   createProject,
   createIdentityTransform,
   type ProjectDocument,
+  type Rgba,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { AnimationWorkspaceController } from '../ui/animationWorkspace'
+import { EditorSession } from '../editor/session'
+import { createLiveEditorApi } from '../scripting/liveEditorApi'
 import {
   decodeProjectArchive,
   encodeProjectArchive,
@@ -26,6 +29,7 @@ import {
   createFixtureTexturePixels,
   sampleFixtureMotion,
 } from './animationFixture'
+import { createAnimatedClips } from './projectAnimationExport'
 import {
   createAnimatedExportScene,
   exportProjectGlb,
@@ -682,6 +686,216 @@ describe('animated GLB adapter', () => {
     ])
   })
 
+  it('round-trips DSL-authored paint and hinge animation through archive and animated GLB', async () => {
+    const hingeTransform = createIdentityTransform()
+    hingeTransform.position = { x: 0.5, y: 0.5, z: 0 }
+    hingeTransform.pivot = { x: 0.5, y: 0, z: 0 }
+    const hinge = createGroup({
+      id: 'group-dsl-hinge',
+      name: 'Hinge',
+      transform: hingeTransform,
+    })
+    const doorTransform = createIdentityTransform()
+    doorTransform.position = { x: 1, y: 0, z: 0 }
+    const door = createPart({
+      id: 'part-dsl-door',
+      name: 'Door',
+      parentGroupId: hinge.id,
+      transform: doorTransform,
+      mesh: createBoxMesh({ idPrefix: 'part-dsl-door' }),
+    })
+    const session = new EditorSession(
+      createProject({
+        id: 'project-dsl-paint',
+        name: 'DSL paint',
+        groups: [hinge],
+        parts: [door],
+      }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const setup = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Add a solid face for paint',
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0.5, z: 0 },
+        },
+      ],
+    })
+    if (!setup.ok) throw new Error('expected the DSL setup batch to succeed')
+    expect(setup.affected.partIds).toHaveLength(1)
+    const addedPartId = setup.affected.partIds[0]
+    const inspected = api.inspect()
+    const addedFace = inspected.faces.find(
+      (face) => face.partId === addedPartId,
+    )
+    expect(addedFace).toBeDefined()
+    const addedFaceId = addedFace!.id
+
+    const half = Math.PI / 8
+    const authoredRotation = {
+      x: 0,
+      y: Math.sin(half),
+      z: 0,
+      w: Math.cos(half),
+    }
+    const hingePosition = { x: 0.5, y: 0.5, z: 0 }
+    const fill: Rgba = [18, 52, 86, 255]
+    const draw: Rgba = [231, 111, 81, 255]
+    const painted = api.execute({
+      dslVersion: 1,
+      baseRevision: inspected.revision,
+      label: 'DSL painted hinge',
+      commands: [
+        {
+          type: 'create-clip',
+          clipId: 'clip-dsl-hinge',
+          name: 'DSL Hinge',
+          endFrame: 24,
+          loop: true,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-dsl-hinge',
+          nodeId: hinge.id,
+          frame: 0,
+          position: hingePosition,
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-dsl-hinge',
+          nodeId: hinge.id,
+          frame: 12,
+          position: hingePosition,
+          rotation: authoredRotation,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-dsl-hinge',
+          nodeId: hinge.id,
+          frame: 24,
+          position: hingePosition,
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        { type: 'make-face-paintable', faceId: addedFaceId },
+        { type: 'fill-face', faceId: addedFaceId, color: fill },
+        {
+          type: 'draw-face-shape',
+          faceId: addedFaceId,
+          kind: 'line',
+          space: 'face',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          color: draw,
+        },
+      ],
+    })
+    expect(painted).toEqual({
+      ok: true,
+      revision: 2,
+      affected: {
+        partIds: [],
+        faceIds: [addedFaceId],
+        clipIds: ['clip-dsl-hinge'],
+        textureIds: ['project-atlas'],
+      },
+      label: 'DSL painted hinge',
+    })
+
+    const authored = session.document
+    const mappedFace = authored.parts
+      .find((part) => part.id === addedPartId)!
+      .mesh.faces.find((face) => face.id === addedFaceId)!
+    expect(mappedFace.textureId).toBe('project-atlas')
+    const authoredAtlas = authored.textures.find(
+      (texture) => texture.id === 'project-atlas',
+    )
+    expect(authoredAtlas).toBeDefined()
+    expect(countColor(authoredAtlas!.pixels, fill)).toBeGreaterThan(0)
+    expect(countColor(authoredAtlas!.pixels, draw)).toBeGreaterThan(0)
+
+    const decoded = decodeProjectArchive(encodeProjectArchive(authored))
+    expect(decoded.clips).toEqual(authored.clips)
+    const decodedFace = decoded.parts
+      .find((part) => part.id === addedPartId)!
+      .mesh.faces.find((face) => face.id === addedFaceId)!
+    expect(decodedFace.textureId).toBe('project-atlas')
+    const decodedAtlas = decoded.textures.find(
+      (texture) => texture.id === 'project-atlas',
+    )
+    expect(decodedAtlas).toBeDefined()
+    expect([...decodedAtlas!.pixels]).toEqual([...authoredAtlas!.pixels])
+
+    const buffer = await exportProjectGlbAnimated(
+      decoded,
+      createAnimatedClips(decoded),
+    )
+    const glb = parseGlb(buffer)
+    expect(glb.json.animations).toHaveLength(1)
+    const animation = glb.json.animations[0]
+    expect(animation.name).toBe('DSL Hinge')
+    const targetNames = animation.channels.map((channel: Record<string, any>) =>
+      String(glb.json.nodes[channel.target.node].name),
+    )
+    expect(targetNames.some((name: string) => name.startsWith('Hinge'))).toBe(
+      true,
+    )
+    expect(glb.json.images).toHaveLength(1)
+    const image = glb.json.images[0]
+    const imageView = glb.json.bufferViews[image.bufferView]
+    const imageBytes = new Uint8Array(
+      glb.bin.buffer,
+      glb.bin.byteOffset + (imageView.byteOffset ?? 0),
+      imageView.byteLength,
+    )
+    expect([...decodePng(imageBytes).data]).toEqual([...authoredAtlas!.pixels])
+
+    const gltf = await new GLTFLoader().parseAsync(buffer.slice(0), '')
+    const clip = gltf.animations.find(
+      (candidate) => candidate.name === 'DSL Hinge',
+    )
+    expect(clip).toBeDefined()
+    expect(clip!.duration).toBeCloseTo(1, 6)
+    expect(clip!.tracks.some((track) => track.name.startsWith('Hinge.'))).toBe(
+      true,
+    )
+
+    const mixer = new THREE.AnimationMixer(gltf.scene)
+    const action = mixer.clipAction(clip!)
+    action.setLoop(THREE.LoopOnce, 1)
+    action.clampWhenFinished = true
+    action.play()
+    mixer.setTime(0.5)
+    gltf.scene.updateMatrixWorld(true)
+    const hingeObject = gltf.scene.getObjectByName('Hinge') as THREE.Object3D
+    expect(hingeObject).toBeDefined()
+    const hingeWorld = new THREE.Vector3().setFromMatrixPosition(
+      hingeObject.matrixWorld,
+    )
+    expect(hingeWorld.x).toBeCloseTo(hingePosition.x, 6)
+    expect(hingeWorld.y).toBeCloseTo(hingePosition.y, 6)
+    expect(hingeWorld.z).toBeCloseTo(hingePosition.z, 6)
+    const hingeWorldRotation = new THREE.Quaternion().setFromRotationMatrix(
+      hingeObject.matrixWorld,
+    )
+    const expectedRotation = new THREE.Quaternion(
+      authoredRotation.x,
+      authoredRotation.y,
+      authoredRotation.z,
+      authoredRotation.w,
+    ).normalize()
+    expect(hingeWorldRotation.angleTo(expectedRotation)).toBeLessThan(
+      THREE.MathUtils.degToRad(0.1),
+    )
+    mixer.stopAllAction()
+    mixer.uncacheRoot(gltf.scene)
+  })
+
   it('keeps static export when every clip is empty and omits empty clips beside nonempty ones', async () => {
     const fixture = createAnimationFixture()
     const empty: AnimationClip = {
@@ -933,6 +1147,21 @@ describe('animated GLB adapter', () => {
 
 function matrixMatches(actual: number[], expected: number[]): boolean {
   return actual.every((value, index) => Math.abs(value - expected[index]) < 1e-5)
+}
+
+function countColor(pixels: Uint8Array, color: Rgba): number {
+  let count = 0
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    if (
+      pixels[offset] === color[0] &&
+      pixels[offset + 1] === color[1] &&
+      pixels[offset + 2] === color[2] &&
+      pixels[offset + 3] === color[3]
+    ) {
+      count += 1
+    }
+  }
+  return count
 }
 
 function meshesUnder(root: THREE.Object3D): THREE.Mesh[] {

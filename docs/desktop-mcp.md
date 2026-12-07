@@ -3,8 +3,9 @@
 This is the user-facing workflow for the packaged Modler app and its bundled
 stdio MCP helper. The helper exposes two scene tools:
 
-- `inspect_scene` — read-only scene inspection.
-- `apply_edits` — one revision-checked batch from the versioned edit DSL.
+- `inspect_scene` — read-only full scene inspection, or one detail query.
+- `apply_edits` — one revision-checked batch from the versioned edit DSL,
+  including animation and paint commands.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -215,6 +216,122 @@ Pass that object to `apply_edits`. `dslVersion` must be the JSON number `1`, not
 the string `"1"`. A successful batch is one undo step, returns the new revision
 and stable affected ids, and can be undone with one **Undo** in the app.
 
+### Full and detail reads
+
+`inspect_scene({})` returns the complete `SceneInspection`. To read committed
+animation or paint state without the full payload, pass exactly one `query`
+object:
+
+```json
+{ "query": { "kind": "clips" } }
+```
+
+```json
+{ "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e" } }
+```
+
+```json
+{ "query": { "kind": "face-paint", "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front" } }
+```
+
+A clips page returns:
+
+```json
+{
+  "kind": "clips",
+  "revision": 3,
+  "fps": 24,
+  "items": [
+    {
+      "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e",
+      "name": "ArmWave",
+      "endFrame": 24,
+      "loop": true,
+      "trackCount": 1
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+A keys page returns authored rows in stored track order, then ascending frame.
+A face-paint page returns the face's owning part and either `texture: null` or
+`{ textureId, width, height, kind, slot }`, plus a `paintBounds` rectangle or
+`null`. Texture bytes and UV arrays stay out of the response.
+
+Pages contain at most 64 rows. A cursor is exactly
+`{ "revision": n, "offset": m }` with safe integers and a positive offset;
+reuse the same selector and clip id that produced it. A cursor from another
+revision is `stale-revision`; an offset outside the result set is
+`invalid-arguments`. An empty page is valid and returns `nextCursor: null`.
+
+Full and detail reads both use the committed snapshot at the returned
+revision, even while the UI previews a drag or stroke. The default
+`selection` field stays a live UI hint.
+
+### Painted hinge example
+
+The checked-in fixture `test/desktop/fixtures/example-project.lowpoly` exposes
+the real hinge part `part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb`, its mapped
+front face `part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front`, and the
+`project-atlas` texture. Inspect, then substitute the returned `revision` for
+`3`:
+
+```json
+{
+  "dslVersion": 1,
+  "baseRevision": 3,
+  "label": "Paint and animate the hinge",
+  "commands": [
+    {
+      "type": "create-clip",
+      "clipId": "clip-hinge-smoke",
+      "name": "Hinge Smoke",
+      "endFrame": 24,
+      "loop": false
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-hinge-smoke",
+      "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+      "frame": 0,
+      "position": { "x": -1.8, "y": 0.5, "z": 0 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-hinge-smoke",
+      "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
+      "frame": 12,
+      "position": { "x": -1.05, "y": 0.5, "z": 0 },
+      "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 }
+    },
+    {
+      "type": "fill-face",
+      "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
+      "color": [18, 52, 86, 255]
+    },
+    {
+      "type": "draw-face-shape",
+      "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front",
+      "kind": "line",
+      "space": "face",
+      "start": { "x": 0, "y": 0 },
+      "end": { "x": 1, "y": 1 },
+      "color": [231, 111, 81, 255]
+    }
+  ]
+}
+```
+
+A successful apply returns the new revision, `clipIds` for the clip/key
+changes, and `textureIds: ["project-atlas"]` for the paint. One **Undo** in the
+app restores the clip list, mapping and exact texture bytes. For a new solid
+face, submit `add-part`, inspect the generated part and face ids, then send
+`make-face-paintable`, `fill-face`, and `draw-face-shape` based on the current
+revision. See [edit-dsl.md](./edit-dsl.md) for every field, default and issue
+code.
+
 Common results:
 
 | Result | Meaning | What to do |
@@ -224,11 +341,16 @@ Common results:
 | `agent-starting` | An in-app ACP session reserved this ticket but is not live yet. | Retry the tool when the session panel shows **Ready**. |
 | `session-ended` | The app, project or host closed the connection. | Reopen the project and start a new MCP session. |
 | `app-unavailable` | The app is not running or its socket is gone. | Launch Modler, open the project, then retry. |
-| `stale-revision` | `baseRevision` no longer matches the scene. | Call `inspect_scene`, then resend the batch with the new revision. |
+| `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
+| `invalid-arguments` | A detail query or cursor offset is malformed or outside the result set. | Send one of the three query objects with a positive safe offset. |
+| `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
+| `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
+| `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent; do not invent a texture id. |
 | `busy` | One request is already outstanding on this attachment. | Wait for it to finish, then retry. |
+| `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |
 | `timeout` | The app did not answer in time. | Inspect before editing again. |
-| `edit-outcome-unknown` | An apply may have committed but its result was lost. | Inspect successfully before another apply. |
+| `edit-outcome-unknown` | An apply may have committed but its result was lost. | Call full `inspect_scene({})` successfully before another apply. |
 
 A failed or rejected batch leaves the revision, scene and undo history
 unchanged.
@@ -249,6 +371,14 @@ Opening a different project never silently reuses the previous grant. Start a
 new MCP session and approve it for the new project.
 
 ## Recovery
+
+### An apply result was lost
+
+`edit-outcome-unknown` means the batch may have committed. Do not resend it
+blindly. Call full `inspect_scene({})` successfully and read the revision,
+clips, faces and texture references before deciding whether to retry. A detail
+query is useful after that acknowledgement but does not clear the unknown
+outcome by itself.
 
 ### The app is not running
 
@@ -279,7 +409,37 @@ invent a path or run the editor without the helper.
 
 ## Verification evidence
 
-The ticket evidence lives in
+### Painted-hinge and DSL smoke
+
+`test/desktop/specs/independent-client.e2e.mjs` drives the real stdio helper as
+a separate native process, approves it in the packaged WKWebView, and now also
+covers the painted-hinge workflow: an add-part setup batch, pre-batch clip/key
+and face-paint detail reads, one mixed batch that creates a clip, keys a part at
+three frames, allocates a solid face, fills it and draws a face-relative line,
+revision plus affected-id checks, a late key-collision after paint that leaves
+revision/clips/mapping/pixels unchanged, a revision re-read before a no-op
+apply, and one UI Undo restoring the baseline. Exact archive and animated-GLB
+paint bytes are asserted in `src/export/animatedExport.test.ts`.
+
+The native spec skips unless both independent-client variables are set. A
+skipped native smoke means unverified, not passed. Use an owner-only temporary
+directory for the socket and evidence:
+
+```sh
+TMP=$(mktemp -d)
+mkdir -p -m 700 "$TMP/runtime"
+MODLER_SCENE_SOCKET="$TMP/runtime/scene.sock" \
+LOWPOLY_INDEPENDENT_HELPER="$PWD/src-tauri/target/wdio/release/modler-mcp" \
+LOWPOLY_INDEPENDENT_EVIDENCE="$TMP/independent-client.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-client.e2e.mjs
+```
+
+Use the matching test-only app build from `npm run desktop:test:build`, or
+point `LOWPOLY_WDIO_APP` at an installed bundle whose app and helper are both
+that build. The helper child receives the same `MODLER_SCENE_SOCKET` value as
+the app; without the variable both use the production default.
+
+The historical ticket evidence lives in
 [`evidence/lowpoly-modler-300.4/`](../evidence/lowpoly-modler-300.4/):
 
 - `opencode-flow.json` / `opencode-flow.log` — real OpenCode v2.3.2

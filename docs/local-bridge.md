@@ -127,6 +127,17 @@ Browser-bound wrapper:
 `inspect-result` with the `SceneInspection`, or `apply-result` with the exact
 `EditBatchResult`. A browser-side failure uses `request-error`.
 
+## Interoperability with the extended DSL
+
+The legacy bridge forwards apply batches unchanged, so the animation and paint
+commands (`create-clip`, `set-key`, `make-face-paintable`, `draw-face-shape`,
+and the rest) work through the existing `apply` request and CLI with no new
+arguments or messages. `inspect` remains the full `SceneInspection` snapshot;
+the revision-bound clip, key and face-paint detail queries are available only
+through the direct `window.lowpolyEditorApi.inspectDetails` method and the
+desktop MCP `inspect_scene({ query })` tool. Read the full inspection before an
+apply and inspect again after any ambiguous result.
+
 CLI requests are `{ "type": "inspect", "token": "...", "clientRequestId": "..." }`
 and `{ "type": "apply", "token": "...", "batch": {...}, "clientRequestId": "..." }`.
 The `clientRequestId` is optional and echoed back for correlation. The
