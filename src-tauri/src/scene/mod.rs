@@ -950,16 +950,19 @@ pub fn scene_subscribe(
 pub fn scene_project_changed(
     webview: tauri::Webview,
     manager: tauri::State<'_, SceneManager>,
+    acp: tauri::State<'_, crate::acp::AcpManager>,
     registration_id: String,
     project_generation: u64,
     project_name: String,
 ) -> Result<SceneStateSnapshot, String> {
-    manager.project_changed(
+    let snapshot = manager.project_changed(
         webview.label(),
         &registration_id,
         project_generation,
         project_name,
-    )
+    )?;
+    acp.project_changed(webview.label(), project_generation);
+    Ok(snapshot)
 }
 
 #[tauri::command]

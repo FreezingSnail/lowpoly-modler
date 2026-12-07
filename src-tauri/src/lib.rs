@@ -2,6 +2,8 @@ mod files;
 mod mcp_setup;
 mod scene;
 
+pub mod acp;
+
 use tauri::{
     plugin::{Builder as PluginBuilder, TauriPlugin},
     Manager, Runtime, WindowEvent,
@@ -36,12 +38,21 @@ pub fn run() {
             if let Err(error) = scene::start_server(manager) {
                 eprintln!("scene bridge unavailable: {error}");
             }
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| app.path().app_local_data_dir().unwrap_or_default());
+            let data_dir = app.path().app_local_data_dir().unwrap_or_default();
+            app.manage(acp::AcpManager::for_app(&config_dir, &data_dir));
             Ok(())
         })
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 if let Some(manager) = window.app_handle().try_state::<scene::SceneManager>() {
                     manager.invalidate_window(window.label());
+                }
+                if let Some(manager) = window.app_handle().try_state::<acp::AcpManager>() {
+                    manager.window_destroyed(window.label());
                 }
             }
         })
@@ -55,7 +66,15 @@ pub fn run() {
             scene::scene_approval,
             scene::scene_revoke,
             scene::scene_reply,
-            scene::scene_unsubscribe
+            scene::scene_unsubscribe,
+            acp::acp_profiles,
+            acp::acp_choose_executable,
+            acp::acp_subscribe,
+            acp::acp_start,
+            acp::acp_prompt,
+            acp::acp_cancel,
+            acp::acp_permission,
+            acp::acp_stop
         ]);
 
     #[cfg(feature = "wdio-webdriver")]
@@ -70,6 +89,9 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(manager) = app_handle.try_state::<scene::SceneManager>() {
+                manager.shutdown();
+            }
+            if let Some(manager) = app_handle.try_state::<acp::AcpManager>() {
                 manager.shutdown();
             }
         }
