@@ -53,6 +53,7 @@ import {
   setClipLoop,
   setKey,
 } from '../editor/animationEdits'
+import { normalizeQuaternion as normalizePoseQuaternion } from '../editor/animationPose'
 import { paintFacePixels } from '../paint/fillFace'
 
 /** Property name where the live API is published on a host object. */
@@ -247,8 +248,9 @@ function findNode(
 
 /**
  * Whether a supplied key is exactly the stored pose, or its sign-negated
- * quaternion equivalent. Comparisons are component-exact and use the
- * normalized rotation so a raw and a normalized spelling both count.
+ * quaternion equivalent. Comparisons are component-exact and use the same
+ * full normalization as `setKey` so a raw and a normalized spelling both
+ * count. The legacy transform normalizer is deliberately not used here.
  */
 function poseMatchesStoredKey(
   stored: { position: Vec3; rotation: Quaternion },
@@ -258,7 +260,7 @@ function poseMatchesStoredKey(
     return false
   }
 
-  const normalized = normalizeQuaternion(command.rotation)
+  const normalized = normalizePoseQuaternion(command.rotation)
   const storedRotations = [
     stored.rotation,
     negateQuaternion(stored.rotation),

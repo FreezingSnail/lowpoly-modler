@@ -1123,6 +1123,72 @@ describe('live editor api animation planner', () => {
     )
   })
 
+  it('does not report a clip for near-unit or sign-equivalent rekeys', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session })
+    const position = { x: 1, y: 2, z: 3 }
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'create-clip', clipId: 'clip-a', name: 'A' },
+          {
+            type: 'set-key',
+            clipId: 'clip-a',
+            nodeId: 'part-sign',
+            frame: 0,
+            position,
+            rotation: IDENTITY_ROTATION,
+          },
+        ],
+      }).ok,
+    ).toBe(true)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 0,
+          position,
+          // Just outside the legacy normalizer's skip threshold, but the
+          // full animation normalizer still yields the exact stored pose.
+          rotation: { x: 0, y: 0, z: 0, w: 1 + 1e-13 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 0,
+          position,
+          rotation: { x: 0, y: 0, z: 0, w: -(1 + 1e-13) },
+        },
+        {
+          type: 'resize-part',
+          partId: 'part-sign',
+          axis: 'y',
+          factor: 2,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 2,
+      affected: { partIds: ['part-sign'], faceIds: [] },
+      label: null,
+    })
+    expect(findPart(session.document, 'part-sign').scale.y).toBe(2)
+    expect(session.document.clips[0].tracks[0].keys[0].rotation).toEqual(
+      IDENTITY_ROTATION,
+    )
+  })
+
   it('returns the committed revision for a fully reverted batch', () => {
     const start = createSampleDocument()
     const session = new EditorSession(start)
