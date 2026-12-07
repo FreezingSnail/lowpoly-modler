@@ -6,6 +6,11 @@ import {
   type BridgeWebSocket,
 } from './bridgeClient'
 import type { LiveEditorApi } from './liveEditorApi'
+import { createLiveEditorApi } from './liveEditorApi'
+import { EditorSession } from '../editor/session'
+import { createSampleDocument } from '../editor/document.fixtures'
+import type { ProjectDocument } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
 import type { EditBatchResult, SceneInspection } from './editDsl'
 
 const INSPECTION: SceneInspection = {
@@ -315,6 +320,9 @@ describe('bridge request handling', () => {
       execute: () => {
         throw new Error('not used')
       },
+      inspectDetails: () => {
+        throw new Error('not used')
+      },
     }
     const { client, socket } = setup(api)
     client.connect()
@@ -339,6 +347,9 @@ describe('bridge request handling', () => {
         throw new Error('scene exploded')
       },
       execute: () => {
+        throw new Error('not used')
+      },
+      inspectDetails: () => {
         throw new Error('not used')
       },
     }
@@ -385,5 +396,55 @@ describe('bridge request handling', () => {
 
     socket().receive('x'.repeat(MAX_BRIDGE_MESSAGE_BYTES + 1))
     expect(client.getState().error).toContain('oversized')
+  })
+})
+
+function bridgeInspection(document: ProjectDocument): SceneInspection {
+  const session = new EditorSession(document)
+  const api = createLiveEditorApi({ session })
+  const { client, socket } = setup(api)
+  client.connect()
+  welcome(socket())
+
+  socket().receive({
+    type: 'request',
+    requestId: 'req-detail',
+    action: 'inspect',
+  })
+
+  const message = socket().last()
+  expect(message.type).toBe('inspect-result')
+  return message.inspection as SceneInspection
+}
+
+describe('legacy bridge default inspection', () => {
+  it('stays byte-identical and under the wire cap with a large clip list', () => {
+    const clips: AnimationClip[] = Array.from({ length: 10_000 }, (_, index) => ({
+      id: `clip-${index}`,
+      name: `Authored clip ${index}`,
+      endFrame: 1000,
+      loop: false,
+      tracks: [],
+    }))
+    const rawClipBytes = new TextEncoder().encode(
+      JSON.stringify(clips),
+    ).byteLength
+    expect(rawClipBytes).toBeGreaterThan(MAX_BRIDGE_MESSAGE_BYTES)
+
+    const plain = bridgeInspection(createSampleDocument())
+    const dense = bridgeInspection({
+      ...createSampleDocument(),
+      clips,
+    })
+
+    expect(JSON.stringify(dense)).toBe(JSON.stringify(plain))
+    const wireBytes = new TextEncoder().encode(
+      JSON.stringify({
+        type: 'inspect-result',
+        requestId: 'req-detail',
+        inspection: dense,
+      }),
+    ).byteLength
+    expect(wireBytes).toBeLessThan(MAX_BRIDGE_MESSAGE_BYTES)
   })
 })

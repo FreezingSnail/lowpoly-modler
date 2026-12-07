@@ -24,6 +24,15 @@ import {
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './liveEditorApi'
+import {
+  InspectionError,
+  MAX_INSPECTION_PAGE_ROWS,
+  type ClipsInspectionResult,
+  type InspectionErrorCode,
+  type KeysInspectionResult,
+  type SceneInspectionQueryResult,
+} from './editDsl'
+import type { AnimationClip } from '../editor/animationTypes'
 
 // Delegate to the real allocator by default so tests can inject one unexpected
 // failure without replacing allocation behavior elsewhere.
@@ -243,6 +252,56 @@ function importedDocument(
     }),
     textureId,
   }
+}
+
+/** One authored identity pose at a frame. */
+function makeKey(frame: number) {
+  return {
+    frame,
+    position: { x: frame, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+  }
+}
+
+/** Build one clip from node ids and their ascending frames. */
+function makeClip(
+  id: string,
+  tracks: Array<[nodeId: string, frames: number[]]> = [],
+): AnimationClip {
+  return {
+    id,
+    name: `Clip ${id}`,
+    endFrame: 1000,
+    loop: false,
+    tracks: tracks.map(([nodeId, frames]) => ({
+      nodeId,
+      keys: frames.map(makeKey),
+    })),
+  }
+}
+
+/** Assert a typed, renderer-safe inspection failure. */
+function expectInspectionError(
+  run: () => unknown,
+  code: InspectionErrorCode,
+): InspectionError {
+  let caught: unknown
+  try {
+    run()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(InspectionError)
+  const inspectionError = caught as InspectionError
+  expect(inspectionError.code).toBe(code)
+  return inspectionError
+}
+
+/** Narrow a mixed detail result to the shape the query asked for. */
+function detail<T extends SceneInspectionQueryResult>(
+  result: SceneInspectionQueryResult,
+): T {
+  return result as T
 }
 
 describe('live editor api revision and execution', () => {
@@ -534,6 +593,429 @@ describe('live editor api inspection', () => {
       expect.objectContaining({ id: 'empty-part' }),
     ])
     expect(api.inspect().parts[0].bounds).toBeUndefined()
+  })
+})
+
+describe('live editor api detail inspection', () => {
+  it('pages stored clips in document order with a next cursor', () => {
+    const clips = Array.from({ length: 65 }, (_, index) =>
+      makeClip(`clip-${index}`),
+    )
+    const session = new EditorSession(createProject({ clips }))
+    const api = createLiveEditorApi({ session })
+
+    const first = detail<ClipsInspectionResult>(
+      api.inspectDetails({ kind: 'clips' }),
+    )
+    expect(first).toEqual({
+      kind: 'clips',
+      revision: 0,
+      fps: 24,
+      items: clips.slice(0, MAX_INSPECTION_PAGE_ROWS).map((clip) => ({
+        clipId: clip.id,
+        name: clip.name,
+        endFrame: clip.endFrame,
+        loop: clip.loop,
+        trackCount: 0,
+      })),
+      nextCursor: { revision: 0, offset: MAX_INSPECTION_PAGE_ROWS },
+    })
+
+    const second = detail<ClipsInspectionResult>(
+      api.inspectDetails({
+        kind: 'clips',
+        cursor: first.nextCursor!,
+      }),
+    )
+    expect(second.items).toHaveLength(1)
+    expect(second.items[0].clipId).toBe('clip-64')
+    expect(second.nextCursor).toBeNull()
+
+    const exact = new EditorSession(
+      createProject({ clips: clips.slice(0, MAX_INSPECTION_PAGE_ROWS) }),
+    )
+    const exactPage = detail<ClipsInspectionResult>(
+      createLiveEditorApi({
+        session: exact,
+      }).inspectDetails({ kind: 'clips' }),
+    )
+    expect(exactPage.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(exactPage.nextCursor).toBeNull()
+  })
+
+  it('rejects an empty cursor at the row count but serves an empty first page', () => {
+    const empty = new EditorSession(createProject({}))
+    const api = createLiveEditorApi({ session: empty })
+
+    expect(api.inspectDetails({ kind: 'clips' })).toMatchObject({
+      items: [],
+      nextCursor: null,
+    })
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'clips',
+          cursor: { revision: 0, offset: 1 },
+        }),
+      'invalid-arguments',
+    )
+
+    const clips = Array.from({ length: 65 }, (_, index) =>
+      makeClip(`clip-${index}`),
+    )
+    const paged = createLiveEditorApi({
+      session: new EditorSession(createProject({ clips })),
+    })
+    expectInspectionError(
+      () =>
+        paged.inspectDetails({
+          kind: 'clips',
+          cursor: { revision: 0, offset: 65 },
+        }),
+      'invalid-arguments',
+    )
+  })
+
+  it('rejects a clip cursor after an edit and again after undo', () => {
+    const clips = Array.from({ length: 65 }, (_, index) =>
+      makeClip(`clip-${index}`),
+    )
+    const session = new EditorSession(createProject({ clips }))
+    const api = createLiveEditorApi({ session })
+    const cursor = detail<ClipsInspectionResult>(
+      api.inspectDetails({ kind: 'clips' }),
+    ).nextCursor!
+    const query = { kind: 'clips' as const, cursor }
+
+    expect(
+      session.apply((document) => ({ ...document, name: 'Renamed' })),
+    ).toBe(true)
+    expectInspectionError(
+      () => api.inspectDetails(query),
+      'stale-revision',
+    )
+
+    expect(session.undo()).toBe(true)
+    expectInspectionError(
+      () => api.inspectDetails(query),
+      'stale-revision',
+    )
+  })
+
+  it('pages keys across tracks in stored order and ascending frame', () => {
+    const frames = (count: number) => Array.from({ length: count }, (_, i) => i)
+    const clip = makeClip('clip-a', [
+      ['part-sign', frames(40)],
+      ['part-wall', frames(30)],
+    ])
+    const document = { ...createSampleDocument(), clips: [clip] }
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const first = detail<KeysInspectionResult>(
+      api.inspectDetails({ kind: 'keys', clipId: 'clip-a' }),
+    )
+    expect(first).toMatchObject({
+      kind: 'keys',
+      revision: 0,
+      clipId: 'clip-a',
+      nextCursor: { revision: 0, offset: MAX_INSPECTION_PAGE_ROWS },
+    })
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(first.items.slice(0, 40).every((row) => row.nodeId === 'part-sign')).toBe(
+      true,
+    )
+    expect(first.items[40]).toEqual({
+      nodeId: 'part-wall',
+      frame: 0,
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+    })
+
+    const second = detail<KeysInspectionResult>(
+      api.inspectDetails({
+        kind: 'keys',
+        clipId: 'clip-a',
+        cursor: first.nextCursor!,
+      }),
+    )
+    expect(second.items).toHaveLength(6)
+    expect(second.items[0]).toMatchObject({ nodeId: 'part-wall', frame: 24 })
+    expect(second.nextCursor).toBeNull()
+  })
+
+  it('handles exact, empty and out-of-range key pages', () => {
+    const frames = Array.from(
+      { length: MAX_INSPECTION_PAGE_ROWS },
+      (_, index) => index,
+    )
+    const exact = createLiveEditorApi({
+      session: new EditorSession({
+        ...createSampleDocument(),
+        clips: [makeClip('clip-a', [['part-sign', frames]])],
+      }),
+    })
+    const page = detail<KeysInspectionResult>(
+      exact.inspectDetails({ kind: 'keys', clipId: 'clip-a' }),
+    )
+    expect(page.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(page.nextCursor).toBeNull()
+    expectInspectionError(
+      () =>
+        exact.inspectDetails({
+          kind: 'keys',
+          clipId: 'clip-a',
+          cursor: { revision: 0, offset: MAX_INSPECTION_PAGE_ROWS },
+        }),
+      'invalid-arguments',
+    )
+
+    const empty = createLiveEditorApi({
+      session: new EditorSession({
+        ...createSampleDocument(),
+        clips: [makeClip('clip-a')],
+      }),
+    })
+    expect(
+      detail<KeysInspectionResult>(
+        empty.inspectDetails({ kind: 'keys', clipId: 'clip-a' }),
+      ),
+    ).toMatchObject({ items: [], nextCursor: null })
+    expectInspectionError(
+      () =>
+        empty.inspectDetails({
+          kind: 'keys',
+          clipId: 'clip-a',
+          cursor: { revision: 0, offset: 1 },
+        }),
+      'invalid-arguments',
+    )
+  })
+
+  it('keeps key rows isolated from the stored pose records', () => {
+    const document = {
+      ...createSampleDocument(),
+      clips: [makeClip('clip-a', [['part-sign', [0]]])],
+    }
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const page = detail<KeysInspectionResult>(
+      api.inspectDetails({ kind: 'keys', clipId: 'clip-a' }),
+    )
+    page.items[0].position.x = 99
+    page.items[0].rotation.w = 0
+    page.items[0].frame = 12
+
+    const stored = session.document.clips[0].tracks[0].keys[0]
+    expect(stored.position.x).toBe(0)
+    expect(stored.rotation.w).toBe(1)
+    expect(stored.frame).toBe(0)
+  })
+
+  it('checks cursor staleness before resolving a missing clip', () => {
+    const session = new EditorSession(
+      createProject({ clips: [makeClip('clip-a')] }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'keys', clipId: 'missing' }),
+      'unknown-clip',
+    )
+
+    expect(
+      session.apply((document) => ({ ...document, name: 'Renamed' })),
+    ).toBe(true)
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'keys',
+          clipId: 'missing',
+          cursor: { revision: 0, offset: 1 },
+        }),
+      'stale-revision',
+    )
+  })
+
+  it('reports solid, legacy, atlas and imported face paint rows', () => {
+    const sample = createLiveEditorApi({
+      session: new EditorSession(createSampleDocument()),
+    })
+
+    expect(
+      sample.inspectDetails({ kind: 'face-paint', faceId: 'face-sign-front' }),
+    ).toEqual({
+      kind: 'face-paint',
+      revision: 0,
+      faceId: 'face-sign-front',
+      partId: 'part-sign',
+      texture: null,
+      paintBounds: null,
+    })
+    expect(
+      sample.inspectDetails({ kind: 'face-paint', faceId: 'face-wall-front' }),
+    ).toEqual({
+      kind: 'face-paint',
+      revision: 0,
+      faceId: 'face-wall-front',
+      partId: 'part-wall',
+      texture: {
+        textureId: 'texture-sign',
+        width: 2,
+        height: 2,
+        kind: 'legacy-slot',
+        slot: null,
+      },
+      paintBounds: { x: 0, y: 0, width: 2, height: 2 },
+    })
+
+    const atlas = createLiveEditorApi({
+      session: new EditorSession(clippingDocument().document),
+    })
+    expect(
+      atlas.inspectDetails({ kind: 'face-paint', faceId: 'face-a' }),
+    ).toEqual({
+      kind: 'face-paint',
+      revision: 0,
+      faceId: 'face-a',
+      partId: 'part-a',
+      texture: {
+        textureId: projectAtlasTextureId(0),
+        width: PAINT_PAGE_WIDTH,
+        height: PAINT_PAGE_HEIGHT,
+        kind: 'atlas',
+        slot: 3,
+      },
+      paintBounds: { x: 96, y: 0, width: 32, height: 20 },
+    })
+
+    const imported = importedDocument('face-import', [
+      { u: 0, v: 0 },
+      { u: 1, v: 0 },
+      { u: 0, v: 1 },
+    ])
+    const importedApi = createLiveEditorApi({
+      session: new EditorSession(imported.document),
+    })
+    expect(
+      importedApi.inspectDetails({
+        kind: 'face-paint',
+        faceId: 'face-import',
+      }),
+    ).toEqual({
+      kind: 'face-paint',
+      revision: 0,
+      faceId: 'face-import',
+      partId: 'part-a',
+      texture: {
+        textureId: imported.textureId,
+        width: 8,
+        height: 8,
+        kind: 'imported',
+        slot: null,
+      },
+      paintBounds: { x: 0, y: 0, width: 8, height: 8 },
+    })
+  })
+
+  it('reports unknown faces and a missing mapped texture', () => {
+    const real = createLiveEditorApi({
+      session: new EditorSession(createSampleDocument()),
+    })
+    expectInspectionError(
+      () => real.inspectDetails({ kind: 'face-paint', faceId: 'missing' }),
+      'unknown-face',
+    )
+
+    const broken = {
+      ...createSampleDocument(),
+      textures: [],
+    }
+    const stubSession = {
+      revision: 0,
+      committedDocument: broken,
+    } as unknown as EditorSession
+    const stub = createLiveEditorApi({ session: stubSession })
+    expectInspectionError(
+      () =>
+        stub.inspectDetails({
+          kind: 'face-paint',
+          faceId: 'face-wall-front',
+        }),
+      'missing-texture',
+    )
+  })
+
+  it('reads the committed snapshot and revision during an active preview', () => {
+    const previewClip = makeClip('clip-preview')
+    const document = {
+      ...createSampleDocument(),
+      clips: [makeClip('clip-a', [['part-sign', [0]]])],
+    }
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const inspectionBefore = api.inspect()
+    const clipsBefore = api.inspectDetails({ kind: 'clips' })
+
+    session.begin()
+    session.preview((staged) => ({
+      ...staged,
+      name: 'Preview name',
+      clips: [...staged.clips, previewClip],
+    }))
+
+    expect(session.document.clips).toHaveLength(2)
+    expect(api.inspect()).toEqual(inspectionBefore)
+    expect(api.inspectDetails({ kind: 'clips' })).toEqual(clipsBefore)
+
+    session.commit()
+    expect(api.inspect().revision).toBe(1)
+    expect(
+      detail<ClipsInspectionResult>(api.inspectDetails({ kind: 'clips' })).items.map(
+        (row) => row.clipId,
+      ),
+    ).toEqual(['clip-a', 'clip-preview'])
+  })
+
+  it('pairs the inspection snapshot and revision before selection runs', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => {
+        session.apply((document) => ({
+          ...document,
+          parts: document.parts.map((part) =>
+            part.id === 'part-sign'
+              ? { ...part, position: { ...part.position, x: 1 } }
+              : part,
+          ),
+        }))
+        return { partIds: [], groupIds: [], faceIds: [] }
+      },
+    })
+
+    const inspection = api.inspect()
+    expect(inspection.revision).toBe(0)
+    expect(
+      inspection.parts.find((part) => part.id === 'part-sign')?.position.x,
+    ).toBe(0)
+    expect(session.revision).toBe(1)
+    expect(findPart(session.document, 'part-sign').position.x).toBe(1)
+  })
+
+  it('rejects malformed queries with a generic renderer-safe message', () => {
+    const api = createLiveEditorApi({
+      session: new EditorSession(createSampleDocument()),
+    })
+    const hugeField = 'x'.repeat(200_000)
+    const error = expectInspectionError(
+      () => api.inspectDetails({ kind: 'clips', [hugeField]: true }),
+      'invalid-arguments',
+    )
+    expect(error.message).toBe('invalid inspection query')
+    expect(error.message).not.toContain(hugeField.slice(0, 32))
   })
 })
 

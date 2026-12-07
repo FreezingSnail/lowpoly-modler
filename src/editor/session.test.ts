@@ -140,6 +140,22 @@ describe('EditorSession', () => {
     )
   })
 
+  it('keeps the committed snapshot paired with the revision during a preview', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 0.5))
+
+    expect(session.document).not.toBe(start)
+    expect(session.document.parts[1].position.x).toBeCloseTo(0.5)
+    expect(session.committedDocument).toBe(start)
+
+    session.commit()
+    expect(session.committedDocument).toBe(session.document)
+    expect(session.committedDocument.parts[1].position.x).toBeCloseTo(0.5)
+  })
+
   it('applies a discrete edit as one undo step and ignores a no-op edit', () => {
     const start = createSampleDocument()
     const session = new EditorSession(start)

@@ -54,6 +54,15 @@ export class EditorSession {
   }
 
   /**
+   * The committed snapshot at the current revision. During an active gesture
+   * this is the transaction baseline, so reads stay paired with the revision
+   * even while the editor renders and previews a newer document.
+   */
+  get committedDocument(): ProjectDocument {
+    return this.active?.baseline ?? this.current
+  }
+
+  /**
    * Monotonically increasing identity of the open project revision. It starts
    * at zero, advances once per committed change, and also advances when the
    * project is replaced so a reopened project cannot reuse an old revision.

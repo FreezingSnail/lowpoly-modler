@@ -15,18 +15,34 @@
  */
 
 import type {
+  ClipsInspectionResult,
   EditBatchAffectedIds,
   EditBatchRequest,
   EditBatchResult,
   EditCommand,
   EditDslIssue,
   EditDslIssueCode,
+  FacePaintInspectionResult,
+  InspectionErrorCode,
+  KeysInspectionResult,
   SceneInspection,
+  SceneInspectionClip,
+  SceneInspectionCursor,
   SceneInspectionFace,
+  SceneInspectionKey,
   SceneInspectionNode,
+  SceneInspectionQuery,
+  SceneInspectionQueryResult,
   SceneInspectionSelection,
+  SceneInspectionTexture,
+  SceneInspectionTextureKind,
 } from './editDsl'
-import { validateEditBatch } from './editDsl'
+import {
+  InspectionError,
+  MAX_INSPECTION_PAGE_ROWS,
+  validateEditBatch,
+  validateInspectionQuery,
+} from './editDsl'
 import type {
   Face,
   GroupRecord,
@@ -38,6 +54,8 @@ import type {
   Transform,
   Vec3,
 } from '../editor/document'
+import { isImportedTexture } from '../editor/document'
+import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
   createPrimitivePart,
@@ -54,7 +72,7 @@ import {
   setKey,
 } from '../editor/animationEdits'
 import { normalizeQuaternion as normalizePoseQuaternion } from '../editor/animationPose'
-import { allocateUv, PaintAllocationError } from '../paint/allocateUv'
+import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
@@ -77,6 +95,11 @@ export interface LiveEditorApiOptions {
 export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
+  /**
+   * Read one clip, key or face-paint page at the committed revision. Invalid
+   * arguments and stale cursors throw a typed `InspectionError`.
+   */
+  inspectDetails(value: unknown): SceneInspectionQueryResult
   /** Validate, plan and apply one batch as a single undo step. */
   execute(value: unknown): EditBatchResult
 }
@@ -336,6 +359,193 @@ function inspectionFace(
     partId,
     baseColor: cloneRgba(face.baseColor),
     textureId: face.textureId,
+  }
+}
+
+/** Fail one inspection query with a renderer-safe typed error. */
+function failInspection(code: InspectionErrorCode, message: string): never {
+  throw new InspectionError(code, message)
+}
+
+/**
+ * A cursor from another revision cannot be resolved against this document.
+ * Reject it before looking up the selected clip or offset.
+ */
+function requireCursorRevision(
+  cursor: SceneInspectionCursor | undefined,
+  revision: number,
+): void {
+  if (cursor !== undefined && cursor.revision !== revision) {
+    failInspection('stale-revision', 'inspection cursor belongs to another revision')
+  }
+}
+
+/** Resolve a page offset, rejecting an offset outside the current row set. */
+function pageOffset(
+  cursor: SceneInspectionCursor | undefined,
+  rowCount: number,
+): number {
+  const offset = cursor?.offset ?? 0
+  if (cursor !== undefined && offset >= rowCount) {
+    failInspection(
+      'invalid-arguments',
+      'cursor offset is outside the current result set',
+    )
+  }
+  return offset
+}
+
+/** Stored clip page. Clip ordering is the document order. */
+function inspectClips(
+  document: ProjectDocument,
+  revision: number,
+  cursor: SceneInspectionCursor | undefined,
+): ClipsInspectionResult {
+  requireCursorRevision(cursor, revision)
+  const offset = pageOffset(cursor, document.clips.length)
+  const page = document.clips.slice(
+    offset,
+    offset + MAX_INSPECTION_PAGE_ROWS,
+  )
+  const items: SceneInspectionClip[] = page.map((clip) => ({
+    clipId: clip.id,
+    name: clip.name,
+    endFrame: clip.endFrame,
+    loop: clip.loop,
+    trackCount: clip.tracks.length,
+  }))
+  const nextOffset = offset + items.length
+
+  return {
+    kind: 'clips',
+    revision,
+    fps: ANIMATION_FPS,
+    items,
+    nextCursor:
+      nextOffset < document.clips.length
+        ? { revision, offset: nextOffset }
+        : null,
+  }
+}
+
+/**
+ * Stored track order, then ascending authored frame. Iteration stops after the
+ * requested page so one page does not flatten every key in the clip.
+ */
+function inspectKeys(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'keys' }>,
+): KeysInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+
+  const clip = findClip(document, query.clipId)
+  if (clip === undefined) {
+    failInspection('unknown-clip', 'unknown clip')
+  }
+
+  let rowCount = 0
+  for (const track of clip.tracks) {
+    rowCount += track.keys.length
+  }
+  const offset = pageOffset(query.cursor, rowCount)
+
+  const items: SceneInspectionKey[] = []
+  let row = 0
+  for (const track of clip.tracks) {
+    for (const key of track.keys) {
+      if (row < offset) {
+        row += 1
+        continue
+      }
+      if (items.length === MAX_INSPECTION_PAGE_ROWS) {
+        break
+      }
+      items.push({
+        nodeId: track.nodeId,
+        frame: key.frame,
+        position: cloneVec3(key.position),
+        rotation: cloneQuaternion(key.rotation),
+      })
+      row += 1
+    }
+    if (items.length === MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+  }
+
+  const nextOffset = offset + items.length
+  return {
+    kind: 'keys',
+    revision,
+    clipId: clip.id,
+    items,
+    nextCursor:
+      nextOffset < rowCount ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/** Texture identity and paint rectangle for one face, without buffers or UVs. */
+function inspectFacePaint(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'face-paint' }>,
+): FacePaintInspectionResult {
+  const located = locateFace(document, query.faceId)
+  if (located === null) {
+    failInspection('unknown-face', 'unknown face')
+  }
+
+  const face = located.face
+  const partId = document.parts[located.partIndex].id
+
+  if (face.textureId === null) {
+    return {
+      kind: 'face-paint',
+      revision,
+      faceId: face.id,
+      partId,
+      texture: null,
+      paintBounds: null,
+    }
+  }
+
+  const texture = document.textures.find(
+    (candidate) => candidate.id === face.textureId,
+  )
+  if (texture === undefined) {
+    failInspection('missing-texture', 'missing texture')
+  }
+
+  const kind: SceneInspectionTextureKind = isImportedTexture(texture)
+    ? 'imported'
+    : isProjectAtlasTexture(texture)
+      ? 'atlas'
+      : 'legacy-slot'
+  const textureResult: SceneInspectionTexture = {
+    textureId: texture.id,
+    width: texture.width,
+    height: texture.height,
+    kind,
+    slot: kind === 'atlas' ? face.slot : null,
+  }
+  const bounds = facePaintBounds(texture, face)
+
+  return {
+    kind: 'face-paint',
+    revision,
+    faceId: face.id,
+    partId,
+    texture: textureResult,
+    paintBounds:
+      bounds === null
+        ? null
+        : {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+          },
   }
 }
 
@@ -1229,11 +1439,14 @@ export function createLiveEditorApi(
 
   return {
     inspect(): SceneInspection {
-      const document = session.document
+      // Capture the committed pair before the live selection callback: that
+      // callback may itself commit an edit.
+      const revision = session.revision
+      const document = session.committedDocument
       const selection = getSelection?.() ?? EMPTY_SELECTION
 
       return {
-        revision: session.revision,
+        revision,
         selection: {
           partIds: [...selection.partIds],
           groupIds: [...selection.groupIds],
@@ -1244,6 +1457,27 @@ export function createLiveEditorApi(
         faces: document.parts.flatMap((part) =>
           part.mesh.faces.map((face) => inspectionFace(part.id, face)),
         ),
+      }
+    },
+
+    inspectDetails(value: unknown): SceneInspectionQueryResult {
+      // Validate unknown input before touching the document. The direct API
+      // message stays generic so an echoed field name cannot be forwarded.
+      if (validateInspectionQuery(value).length > 0) {
+        failInspection('invalid-arguments', 'invalid inspection query')
+      }
+
+      const query = value as SceneInspectionQuery
+      const revision = session.revision
+      const document = session.committedDocument
+
+      switch (query.kind) {
+        case 'clips':
+          return inspectClips(document, revision, query.cursor)
+        case 'keys':
+          return inspectKeys(document, revision, query)
+        case 'face-paint':
+          return inspectFacePaint(document, revision, query)
       }
     },
 
