@@ -1,0 +1,14 @@
+{
+  "inspect": {
+    "error": {
+      "code": "scene-too-large",
+      "message": "The scene exceeds the response bound."
+    }
+  },
+  "apply": {
+    "error": {
+      "code": "timeout",
+      "message": "The app did not reply before the deadline; an apply may have an unknown outcome."
+    }
+  }
+}

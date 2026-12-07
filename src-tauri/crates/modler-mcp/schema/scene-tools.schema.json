@@ -1,0 +1,202 @@
+{
+  "serverName": "lowpoly-modler",
+  "tools": [
+    {
+      "name": "inspect_scene",
+      "title": "Inspect open scene",
+      "description": "Read-only inspection of the project currently open in Modler. Returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours and texture ids. Initialize and tools/list work while Modler is closed; calling this tool without an approved connection returns a tool error such as app-unavailable or approval-required.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
+        "title": "InspectSceneInput",
+        "description": "inspect_scene accepts only an empty object.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "apply_edits",
+      "title": "Apply a versioned edit batch",
+      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable part and face ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Vectors are {x,y,z}; rotations are quaternion objects {x,y,z,w} with finite components and non-zero length; colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required position and optional rotation and positive scale. transform-part takes a partId plus at least one of position, rotation or scale. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, approval-required, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/apply-edits.json",
+        "title": "EditBatchRequest",
+        "description": "The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dslVersion", "baseRevision", "commands"],
+        "properties": {
+          "dslVersion": {
+            "const": 1
+          },
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "commands": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "oneOf": [
+                { "$ref": "#/$defs/addPart" },
+                { "$ref": "#/$defs/transformPart" },
+                { "$ref": "#/$defs/resizePart" },
+                { "$ref": "#/$defs/fillFace" }
+              ]
+            }
+          }
+        },
+        "$defs": {
+          "stableId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "vec3": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "z"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" }
+            }
+          },
+          "positiveScale": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "z"],
+            "properties": {
+              "x": { "type": "number", "exclusiveMinimum": 0 },
+              "y": { "type": "number", "exclusiveMinimum": 0 },
+              "z": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          },
+          "quaternion": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "z", "w"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" },
+              "w": { "type": "number" }
+            },
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["x", "y", "z", "w"],
+                  "properties": {
+                    "x": { "const": 0 },
+                    "y": { "const": 0 },
+                    "z": { "const": 0 },
+                    "w": { "const": 0 }
+                  }
+                }
+              }
+            ]
+          },
+          "color": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "addPart": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "primitive", "position"],
+            "properties": {
+              "type": { "const": "add-part" },
+              "primitive": {
+                "enum": [
+                  "box",
+                  "chamfered-box",
+                  "plane",
+                  "cylinder",
+                  "tube",
+                  "sphere",
+                  "wedge",
+                  "pyramid",
+                  "car-body"
+                ]
+              },
+              "position": { "$ref": "#/$defs/vec3" },
+              "rotation": { "$ref": "#/$defs/quaternion" },
+              "scale": { "$ref": "#/$defs/positiveScale" }
+            }
+          },
+          "transformPart": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "partId"],
+            "properties": {
+              "type": { "const": "transform-part" },
+              "partId": { "$ref": "#/$defs/stableId" },
+              "position": { "$ref": "#/$defs/vec3" },
+              "rotation": { "$ref": "#/$defs/quaternion" },
+              "scale": { "$ref": "#/$defs/positiveScale" }
+            },
+            "anyOf": [
+              { "required": ["position"] },
+              { "required": ["rotation"] },
+              { "required": ["scale"] }
+            ]
+          },
+          "resizePart": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "partId", "axis", "factor"],
+            "properties": {
+              "type": { "const": "resize-part" },
+              "partId": { "$ref": "#/$defs/stableId" },
+              "axis": { "enum": ["x", "y", "z"] },
+              "factor": {
+                "type": "number",
+                "minimum": 0.001,
+                "maximum": 1000
+              }
+            }
+          },
+          "fillFace": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "faceId", "color"],
+            "properties": {
+              "type": { "const": "fill-face" },
+              "faceId": { "$ref": "#/$defs/stableId" },
+              "color": { "$ref": "#/$defs/color" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

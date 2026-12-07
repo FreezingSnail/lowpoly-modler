@@ -1,0 +1,9 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": {
+    "error": {
+      "code": "busy",
+      "message": "The editor has an active human transaction."
+    }
+  }
+}

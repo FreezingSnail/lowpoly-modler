@@ -1,0 +1,305 @@
+//! Independent-process MCP client tests over the real `modler-mcp` stdin/stdout.
+//!
+//! Each test launches the built binary, speaks line-delimited MCP JSON-RPC and
+//! checks that stdout never carries diagnostics. Scene traffic uses the
+//! checked-in fixture transport, or the detached transport when no fixture is
+//! configured.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{json, Value};
+
+struct McpClient {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    next_id: u64,
+    lines: Vec<String>,
+}
+
+impl McpClient {
+    fn spawn(transport_fixture: Option<&str>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(name) = transport_fixture {
+            command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
+        }
+
+        let mut child = command.spawn().expect("modler-mcp should start");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let stderr = child.stderr.take().unwrap();
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            stderr: Some(stderr),
+            next_id: 1,
+            lines: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, message: &Value) {
+        let stdin = self.stdin.as_mut().expect("stdin remains open");
+        serde_json::to_writer(&mut *stdin, message).expect("JSON-RPC request serializes");
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        }));
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }));
+
+        loop {
+            let mut line = String::new();
+            let read = self.stdout.read_line(&mut line).unwrap();
+            assert!(read > 0, "stdout closed before response id {id}");
+            let trimmed = line.trim();
+            assert!(!trimmed.is_empty(), "stdout produced an empty line");
+            self.lines.push(trimmed.to_owned());
+            let value: Value = serde_json::from_str(trimmed).unwrap_or_else(|error| {
+                panic!("stdout is not protocol-only: {trimmed:?} ({error})")
+            });
+            assert_eq!(value["jsonrpc"], "2.0");
+            if value.get("id") == Some(&json!(id)) {
+                return value;
+            }
+            // Server notifications may precede the response.
+        }
+    }
+
+    fn initialize(&mut self) -> Value {
+        let response = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "modler-mcp-test", "version": "0.0.0" }
+            }),
+        );
+        self.notify("notifications/initialized", json!({}));
+        response
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )["result"]
+            .clone()
+    }
+
+    fn call_tool_without_arguments(&mut self, name: &str) -> Value {
+        self.request("tools/call", json!({ "name": name }))["result"].clone()
+    }
+
+    fn finish(mut self) -> String {
+        drop(self.stdin.take());
+
+        let mut remaining = String::new();
+        self.stdout.read_to_string(&mut remaining).unwrap();
+        self.lines.extend(
+            remaining
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned),
+        );
+
+        let status = self.child.wait().unwrap();
+        let mut stderr = String::new();
+        self.stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+
+        for line in &self.lines {
+            let value: Value = serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("stdout is not protocol-only: {line:?} ({error})"));
+            assert_eq!(value["jsonrpc"], "2.0");
+        }
+        assert!(
+            stderr.contains("modler-mcp"),
+            "expected diagnostics on stderr, got {stderr:?}"
+        );
+        assert!(
+            status.success(),
+            "modler-mcp exited with {status}: {stderr}"
+        );
+        stderr
+    }
+}
+
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+}
+
+fn fixture(name: &str) -> Value {
+    let path = fixture_dir().join(name);
+    let text = std::fs::read_to_string(&path).expect("fixture is checked in");
+    serde_json::from_str(&text).expect("fixture is valid JSON")
+}
+
+fn compact(value: &Value) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+fn all_four_command_batch() -> Value {
+    fixture("edit-batches.json")["valid"][0]["batch"].clone()
+}
+
+fn assert_text_matches_structured(result: &Value) {
+    assert_eq!(
+        result["content"][0]["text"],
+        compact(&result["structuredContent"]),
+        "text result must mirror structuredContent"
+    );
+}
+
+#[test]
+fn detached_server_initializes_and_lists_tools() {
+    let mut client = McpClient::spawn(None);
+    let initialized = client.initialize();
+
+    assert_eq!(
+        initialized["result"]["serverInfo"]["name"],
+        "lowpoly-modler"
+    );
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
+    assert!(
+        initialized["result"]["capabilities"]["tools"].is_object(),
+        "tools capability must be advertised"
+    );
+
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["inspect_scene", "apply_edits"]);
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[1]["annotations"]["readOnlyHint"], false);
+    assert!(tools[1]["description"]
+        .as_str()
+        .unwrap()
+        .contains("edit-outcome-unknown"));
+
+    let inspect = client.call_tool("inspect_scene", json!({}));
+    assert_eq!(inspect["isError"], true);
+    assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
+    assert_text_matches_structured(&inspect);
+
+    let omitted_arguments = client.call_tool_without_arguments("inspect_scene");
+    assert_eq!(omitted_arguments["isError"], true);
+    assert_eq!(
+        omitted_arguments["structuredContent"]["code"],
+        "app-unavailable"
+    );
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_exercises_both_tools_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-success.json"));
+    client.initialize();
+
+    let scene = fixture("scene-inspection.json");
+    let inspect = client.call_tool("inspect_scene", json!({}));
+    assert_eq!(inspect["isError"], false);
+    assert_eq!(inspect["structuredContent"], scene);
+    assert_text_matches_structured(&inspect);
+    assert_eq!(inspect["structuredContent"]["revision"], 7);
+    assert_eq!(
+        inspect["structuredContent"]["faces"][0]["id"],
+        "part-sign-face-front"
+    );
+
+    let batch = all_four_command_batch();
+    let applied = client.call_tool("apply_edits", batch);
+    let expected = fixture("apply-success-result.json");
+    assert_eq!(applied["isError"], false);
+    assert_eq!(applied["structuredContent"], expected);
+    assert_text_matches_structured(&applied);
+    assert_eq!(applied["structuredContent"]["revision"], 8);
+    assert_eq!(
+        applied["structuredContent"]["affected"]["partIds"][0],
+        "part-box-r7-0"
+    );
+
+    client.finish();
+}
+
+#[test]
+fn stale_and_invalid_batches_keep_the_canonical_result_shape() {
+    let mut stale = McpClient::spawn(Some("transport-stale.json"));
+    stale.initialize();
+    let stale_result = stale.call_tool("apply_edits", all_four_command_batch());
+    let stale_fixture = fixture("apply-stale-result.json");
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(stale_result["structuredContent"], stale_fixture);
+    assert_text_matches_structured(&stale_result);
+    assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
+    stale.finish();
+
+    let mut invalid = McpClient::spawn(Some("transport-invalid.json"));
+    invalid.initialize();
+    let invalid_result = invalid.call_tool("apply_edits", all_four_command_batch());
+    let invalid_fixture = fixture("apply-invalid-result.json");
+    assert_eq!(invalid_result["isError"], true);
+    assert_eq!(invalid_result["structuredContent"], invalid_fixture);
+    assert_text_matches_structured(&invalid_result);
+    assert_eq!(invalid_result["structuredContent"]["code"], "invalid-batch");
+    assert_eq!(
+        invalid_result["structuredContent"]["issues"][0]["path"],
+        "commands[0].speed"
+    );
+    invalid.finish();
+}
+
+#[test]
+fn busy_and_timeout_errors_are_outside_the_edit_result_shape() {
+    let mut busy = McpClient::spawn(Some("transport-busy.json"));
+    busy.initialize();
+    let busy_result = busy.call_tool("apply_edits", all_four_command_batch());
+    assert_eq!(busy_result["isError"], true);
+    assert_eq!(busy_result["structuredContent"]["code"], "busy");
+    assert!(busy_result["structuredContent"].get("ok").is_none());
+    assert!(busy_result["structuredContent"].get("revision").is_none());
+    assert_text_matches_structured(&busy_result);
+    busy.finish();
+
+    let mut timeout = McpClient::spawn(Some("transport-timeout.json"));
+    timeout.initialize();
+    let timed_out = timeout.call_tool("apply_edits", all_four_command_batch());
+    assert_eq!(timed_out["isError"], true);
+    assert_eq!(timed_out["structuredContent"]["code"], "timeout");
+    assert_text_matches_structured(&timed_out);
+
+    let oversized = timeout.call_tool("inspect_scene", json!({}));
+    assert_eq!(oversized["isError"], true);
+    assert_eq!(oversized["structuredContent"]["code"], "scene-too-large");
+    assert_text_matches_structured(&oversized);
+    timeout.finish();
+}

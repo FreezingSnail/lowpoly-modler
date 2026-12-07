@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "revision": 8,
+  "affected": {
+    "partIds": ["part-box-r7-0", "part-sign", "part-wall"],
+    "faceIds": ["part-wall-face-front"]
+  },
+  "label": "Warm the storefront sign"
+}

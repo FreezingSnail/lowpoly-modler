@@ -1,0 +1,308 @@
+{
+  "valid": [
+    {
+      "name": "all-four-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "add-part",
+            "primitive": "box",
+            "position": { "x": 1, "y": 0.5, "z": -2 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 2, "y": 1, "z": 0.5 }
+          },
+          {
+            "type": "transform-part",
+            "partId": "part-sign",
+            "position": { "x": 3, "y": 1, "z": 0 },
+            "rotation": {
+              "x": 0,
+              "y": 0.7071067811865476,
+              "z": 0,
+              "w": 0.7071067811865476
+            },
+            "scale": { "x": 2, "y": 1, "z": 0.5 }
+          },
+          {
+            "type": "resize-part",
+            "partId": "part-wall",
+            "axis": "y",
+            "factor": 1.5
+          },
+          {
+            "type": "fill-face",
+            "faceId": "part-wall-face-front",
+            "color": [12, 34, 56, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "docs-representative",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Warm the storefront sign",
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1.25
+          },
+          {
+            "type": "fill-face",
+            "faceId": "part-sign-face-front",
+            "color": [235, 180, 60, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "add-part-with-defaults",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "add-part",
+            "primitive": "car-body",
+            "position": { "x": 0, "y": 0, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-only-position",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Move the sign",
+        "commands": [
+          {
+            "type": "transform-part",
+            "partId": "part-sign",
+            "position": { "x": 0, "y": 2, "z": -2 }
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown-envelope-field",
+      "expectedCodes": ["unknown-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1
+          }
+        ],
+        "extra": true
+      }
+    },
+    {
+      "name": "unknown-command-field",
+      "expectedCodes": ["unknown-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1,
+            "speed": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsupported-version",
+      "expectedCodes": ["unsupported-version"],
+      "batch": {
+        "dslVersion": 2,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-batch",
+      "expectedCodes": ["empty-batch"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": []
+      }
+    },
+    {
+      "name": "invalid-revision",
+      "expectedCodes": ["invalid-revision"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 1.5,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "blank-label",
+      "expectedCodes": ["invalid-label"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "   ",
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-id",
+      "expectedCodes": ["invalid-id"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "-bad",
+            "axis": "y",
+            "factor": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-axis",
+      "expectedCodes": ["invalid-axis"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "w",
+            "factor": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-factor",
+      "expectedCodes": ["invalid-factor"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "resize-part",
+            "partId": "part-sign",
+            "axis": "y",
+            "factor": 0.0001
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-color",
+      "expectedCodes": ["invalid-color"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "fill-face",
+            "faceId": "part-sign-face-front",
+            "color": [0, 0, 0]
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-without-fields",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-part",
+            "partId": "part-sign"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zero-length-quaternion",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-part",
+            "partId": "part-sign",
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-primitive",
+      "expectedCodes": ["unknown-primitive"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "add-part",
+            "primitive": "torus",
+            "position": { "x": 0, "y": 0, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "add-part-missing-position",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "add-part",
+            "primitive": "box"
+          }
+        ]
+      }
+    }
+  ]
+}

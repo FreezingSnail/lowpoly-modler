@@ -1,0 +1,14 @@
+{
+  "ok": false,
+  "code": "invalid-batch",
+  "revision": 7,
+  "issues": [
+    {
+      "code": "unknown-field",
+      "path": "commands[0].speed",
+      "commandIndex": 0,
+      "field": "speed",
+      "message": "unknown field \"speed\""
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[package]
+name = "modler-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "Stdio MCP command and scene tool contract for Lowpoly Modler"
+publish = false
+
+[[bin]]
+name = "modler-mcp"
+path = "src/main.rs"
+
+[dependencies]
+modler-scene-ipc = { path = "../modler-scene-ipc" }
+rmcp = { version = "=3.12.1", default-features = false, features = ["base64", "server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }

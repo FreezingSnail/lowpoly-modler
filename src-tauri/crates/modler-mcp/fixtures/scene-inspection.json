@@ -1,0 +1,61 @@
+{
+  "revision": 7,
+  "selection": {
+    "partIds": ["part-sign"],
+    "groupIds": ["group-storefront"],
+    "faceIds": ["part-sign-face-front"]
+  },
+  "groups": [
+    {
+      "id": "group-storefront",
+      "name": "Storefront",
+      "parentGroupId": null,
+      "position": { "x": 0, "y": 0, "z": 0 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+      "scale": { "x": 1, "y": 1, "z": 1 },
+      "pivot": { "x": 0, "y": 0, "z": 0 }
+    }
+  ],
+  "parts": [
+    {
+      "id": "part-sign",
+      "name": "Sign",
+      "parentGroupId": "group-storefront",
+      "position": { "x": 0, "y": 1.5, "z": -2 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+      "scale": { "x": 2, "y": 1, "z": 0.2 },
+      "pivot": { "x": 0, "y": 0, "z": 0 },
+      "bounds": {
+        "min": { "x": -0.5, "y": -0.5, "z": -0.5 },
+        "max": { "x": 0.5, "y": 0.5, "z": 0.5 }
+      }
+    },
+    {
+      "id": "part-wall",
+      "name": "Wall",
+      "parentGroupId": null,
+      "position": { "x": 0, "y": 1, "z": 2 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+      "scale": { "x": 4, "y": 2, "z": 0.25 },
+      "pivot": { "x": 0, "y": 0, "z": 0 },
+      "bounds": {
+        "min": { "x": -0.5, "y": -0.5, "z": -0.5 },
+        "max": { "x": 0.5, "y": 0.5, "z": 0.5 }
+      }
+    }
+  ],
+  "faces": [
+    {
+      "id": "part-sign-face-front",
+      "partId": "part-sign",
+      "baseColor": [235, 180, 60, 255],
+      "textureId": "texture-sign"
+    },
+    {
+      "id": "part-wall-face-front",
+      "partId": "part-wall",
+      "baseColor": [200, 200, 200, 255],
+      "textureId": null
+    }
+  ]
+}
