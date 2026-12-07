@@ -25,16 +25,17 @@
  * a neighbouring slot.
  */
 
-import type {
-  Face,
-  MappedFace,
-  PartRecord,
-  ProjectDocument,
-  SolidFace,
-  TexturePageSize,
-  TextureRecord,
-  Uv,
-  Vec3,
+import {
+  isImportedTexture,
+  type Face,
+  type MappedFace,
+  type PartRecord,
+  type ProjectDocument,
+  type SolidFace,
+  type TexturePageSize,
+  type TextureRecord,
+  type Uv,
+  type Vec3,
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
 import {
@@ -176,7 +177,15 @@ export function projectAtlasPageIndex(texture: {
   id: string
   width: number
   height: number
+  kind?: 'slot' | 'imported'
 }): number | null {
+  // An explicit imported image keeps its bytes even when its saved id happens
+  // to match an atlas page. Only omitted/`slot` records may be treated as
+  // grid-backed pages.
+  if (isImportedTexture(texture)) {
+    return null
+  }
+
   if (paintPageCapacity(texture.width, texture.height) <= 0) {
     return null
   }
@@ -203,6 +212,7 @@ export function isProjectAtlasTexture(texture: {
   id: string
   width: number
   height: number
+  kind?: 'slot' | 'imported'
 }): boolean {
   return projectAtlasPageIndex(texture) !== null
 }

@@ -54,7 +54,10 @@ import {
   setKey,
 } from '../editor/animationEdits'
 import { normalizeQuaternion as normalizePoseQuaternion } from '../editor/animationPose'
-import { paintFacePixels } from '../paint/fillFace'
+import { allocateUv } from '../paint/allocateUv'
+import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
+import type { PixelPoint } from '../paint/pixelCoordinates'
+import { drawShapePixels } from '../paint/shapes'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
@@ -368,23 +371,6 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   return result
 }
 
-/** A pending command fails closed at its indexed top-level type field. */
-function rejectPendingCommand(
-  command: EditCommand,
-  index: number,
-): never {
-  const commandPath = `commands[${index}]`
-  fail(
-    issue(
-      'invalid-command',
-      `${commandPath}.type`,
-      index,
-      'type',
-      `command type "${command.type}" is not executable yet`,
-    ),
-  )
-}
-
 function applyAddPart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'add-part' }>,
@@ -528,40 +514,56 @@ function applyResizePart(
   }
 }
 
-function applyFillFace(
-  working: ProjectDocument,
-  command: Extract<EditCommand, { type: 'fill-face' }>,
-  index: number,
-  affected: MutableAffected,
-): ProjectDocument {
-  const commandPath = `commands[${index}]`
+interface LocatedFace {
+  partIndex: number
+  face: Face
+}
 
-  let partIndex = -1
-  let face: Face | undefined
-  for (let candidateIndex = 0; candidateIndex < working.parts.length; candidateIndex += 1) {
-    const candidate = working.parts[candidateIndex]
-    const match = candidate.mesh.faces.find(
-      (candidateFace) => candidateFace.id === command.faceId,
+/** Find one face by its globally unique id across every part. */
+function locateFace(
+  document: ProjectDocument,
+  faceId: string,
+): LocatedFace | null {
+  for (
+    let partIndex = 0;
+    partIndex < document.parts.length;
+    partIndex += 1
+  ) {
+    const face = document.parts[partIndex].mesh.faces.find(
+      (candidate) => candidate.id === faceId,
     )
-    if (match !== undefined) {
-      partIndex = candidateIndex
-      face = match
-      break
+    if (face !== undefined) {
+      return { partIndex, face }
     }
   }
+  return null
+}
 
-  if (face === undefined || partIndex === -1) {
+/**
+ * Resolve the mapped face and its texture index with the same checks shared by
+ * fill and shape drawing. Unknown, unmapped, invalid-region and missing-texture
+ * failures all report on the command's `faceId`.
+ */
+function requireMappedFaceTexture(
+  working: ProjectDocument,
+  faceId: string,
+  commandPath: string,
+  index: number,
+): { face: MappedFace; textureIndex: number } {
+  const located = locateFace(working, faceId)
+  if (located === null) {
     fail(
       issue(
         'unknown-face',
         `${commandPath}.faceId`,
         index,
         'faceId',
-        `unknown face "${command.faceId}"`,
+        `unknown face "${faceId}"`,
       ),
     )
   }
 
+  const face = located.face
   if (face.textureId === null || face.slot === null || face.uvs === null) {
     fail(
       issue(
@@ -569,7 +571,7 @@ function applyFillFace(
         `${commandPath}.faceId`,
         index,
         'faceId',
-        `face "${command.faceId}" has no mapped texture`,
+        `face "${faceId}" has no mapped texture`,
       ),
     )
   }
@@ -581,14 +583,13 @@ function applyFillFace(
         `${commandPath}.faceId`,
         index,
         'faceId',
-        `face "${command.faceId}" has an invalid paint region`,
+        `face "${faceId}" has an invalid paint region`,
       ),
     )
   }
 
-  const mappedFace: MappedFace = face
   const textureIndex = working.textures.findIndex(
-    (texture) => texture.id === mappedFace.textureId,
+    (texture) => texture.id === face.textureId,
   )
   if (textureIndex === -1) {
     fail(
@@ -597,18 +598,203 @@ function applyFillFace(
         `${commandPath}.faceId`,
         index,
         'faceId',
-        `face "${command.faceId}" references missing texture "${mappedFace.textureId}"`,
+        `face "${faceId}" references missing texture "${face.textureId}"`,
       ),
     )
   }
 
+  return { face: face as MappedFace, textureIndex }
+}
+
+function applyFillFace(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'fill-face' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { face, textureIndex } = requireMappedFaceTexture(
+    working,
+    command.faceId,
+    commandPath,
+    index,
+  )
   const texture = working.textures[textureIndex]
-  const painted = paintFacePixels(texture, mappedFace, command.color)
+  const painted = paintFacePixels(texture, face, command.color)
   if (!painted.changed) {
     return working
   }
 
-  recordAffected(affected, 'face', mappedFace.id)
+  recordAffected(affected, 'face', face.id)
+
+  return {
+    ...working,
+    textures: working.textures.map((candidate, candidateIndex) =>
+      candidateIndex === textureIndex
+        ? { ...candidate, pixels: painted.pixels }
+        : candidate,
+    ),
+  }
+}
+
+/**
+ * Allocate one solid face on the shared atlas. An existing mapping is a no-op,
+ * and an allocator failure becomes the structured paint-allocation-failed
+ * result on `faceId` without exposing internal messages.
+ */
+function applyMakeFacePaintable(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'make-face-paintable' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const located = locateFace(working, command.faceId)
+  if (located === null) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `unknown face "${command.faceId}"`,
+      ),
+    )
+  }
+
+  if (located.face.textureId !== null) {
+    return working
+  }
+
+  const part = working.parts[located.partIndex]
+  let allocated
+  try {
+    allocated = allocateUv(working, part.id, [located.face.id])
+  } catch {
+    fail(
+      issue(
+        'paint-allocation-failed',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `could not allocate a paint region for face "${command.faceId}"`,
+      ),
+    )
+  }
+
+  const allocation = allocated.allocations[0]
+  if (allocation === undefined) {
+    fail(
+      issue(
+        'paint-allocation-failed',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `could not allocate a paint region for face "${command.faceId}"`,
+      ),
+    )
+  }
+
+  recordAffected(affected, 'face', allocation.faceId)
+  recordAffected(affected, 'texture', allocation.textureId)
+  return allocated.document
+}
+
+/** Fail an image-space endpoint outside the actual candidate texture. */
+function requireImageEndpointInsideTexture(
+  point: PixelPoint,
+  field: 'start' | 'end',
+  texture: { width: number; height: number },
+  commandPath: string,
+  index: number,
+): void {
+  for (const axis of ['x', 'y'] as const) {
+    const limit = axis === 'x' ? texture.width : texture.height
+    const value = point[axis]
+    if (!Number.isSafeInteger(value) || value < 0 || value >= limit) {
+      fail(
+        issue(
+          'invalid-pixel-coordinate',
+          `${commandPath}.${field}.${axis}`,
+          index,
+          field,
+          `${field}.${axis} ${value} is outside the ${texture.width} x ${texture.height} texture`,
+        ),
+      )
+    }
+  }
+}
+
+/**
+ * Map a normalized face-space point into the resolved paint bounds. The origin
+ * plus rounded offset includes the far edge; a one-texel dimension therefore
+ * resolves to its sole texel.
+ */
+function mapFaceEndpoint(
+  point: PixelPoint,
+  bounds: { x: number; y: number; width: number; height: number },
+): PixelPoint {
+  return {
+    x: bounds.x + Math.round(point.x * (bounds.width - 1)),
+    y: bounds.y + Math.round(point.y * (bounds.height - 1)),
+  }
+}
+
+function applyDrawFaceShape(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'draw-face-shape' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { face, textureIndex } = requireMappedFaceTexture(
+    working,
+    command.faceId,
+    commandPath,
+    index,
+  )
+  const texture = working.textures[textureIndex]
+
+  let start: PixelPoint
+  let end: PixelPoint
+  if ((command.space ?? 'image') === 'image') {
+    requireImageEndpointInsideTexture(
+      command.start,
+      'start',
+      texture,
+      commandPath,
+      index,
+    )
+    requireImageEndpointInsideTexture(
+      command.end,
+      'end',
+      texture,
+      commandPath,
+      index,
+    )
+    start = { x: command.start.x, y: command.start.y }
+    end = { x: command.end.x, y: command.end.y }
+  } else {
+    const bounds = facePaintBounds(texture, face)
+    if (bounds === null) {
+      return working
+    }
+    start = mapFaceEndpoint(command.start, bounds)
+    end = mapFaceEndpoint(command.end, bounds)
+  }
+
+  const painted = drawShapePixels(texture, face, {
+    kind: command.kind,
+    start,
+    end,
+    color: command.color,
+  })
+  if (!painted.changed) {
+    return working
+  }
+
+  recordAffected(affected, 'face', face.id)
+  recordAffected(affected, 'texture', texture.id)
 
   return {
     ...working,
@@ -1010,8 +1196,11 @@ function planBatch(
         working = applyDeleteKey(working, command, index, affected)
         return
       case 'make-face-paintable':
+        working = applyMakeFacePaintable(working, command, index, affected)
+        return
       case 'draw-face-shape':
-        rejectPendingCommand(command, index)
+        working = applyDrawFaceShape(working, command, index, affected)
+        return
     }
   })
 

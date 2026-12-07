@@ -168,6 +168,75 @@ function setTexel(
   pixels[offset + 3] = color[3]
 }
 
+function hasColor(pixels: Uint8Array, color: Rgba): boolean {
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    if (
+      pixels[offset] === color[0] &&
+      pixels[offset + 1] === color[1] &&
+      pixels[offset + 2] === color[2] &&
+      pixels[offset + 3] === color[3]
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** One triangle mapped into an imported image with no slot-window clipping. */
+function importedDocument(
+  faceId: string,
+  uvs: Array<{ u: number; v: number }>,
+  width = 8,
+  height = 8,
+): { document: ProjectDocument; textureId: string } {
+  const textureId = 'imported-paint'
+  const texture: TextureRecord = {
+    id: textureId,
+    ownerPartId: 'part-a',
+    width,
+    height,
+    kind: 'imported',
+    source: {
+      name: 'Paint import',
+      uri: null,
+      mimeType: 'image/png',
+      width,
+      height,
+      wrap: 'clamp',
+    },
+    pixels: new Uint8Array(width * height * 4),
+  }
+  const face: MappedFace = {
+    id: faceId,
+    vertexIds: ['v0', 'v1', 'v2'],
+    baseColor: [1, 2, 3, 255],
+    textureId,
+    slot: 0,
+    uvs,
+  }
+  const part = createPart({
+    id: 'part-a',
+    name: 'Part A',
+    mesh: {
+      vertices: [
+        { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+        { id: 'v1', position: { x: 1, y: 0, z: 0 } },
+        { id: 'v2', position: { x: 0, y: 1, z: 0 } },
+      ],
+      faces: [face],
+    },
+  })
+  return {
+    document: createProject({
+      id: 'project-import',
+      name: 'Import',
+      parts: [part],
+      textures: [texture],
+    }),
+    textureId,
+  }
+}
+
 describe('live editor api revision and execution', () => {
   it('applies a mixed resize and fill batch as one undo step', () => {
     const start = createSampleDocument()
@@ -508,6 +577,457 @@ describe('live editor api fill-face clipping', () => {
     expect(face.baseColor).toEqual([1, 2, 3, 255])
     expect(session.document.parts).toBe(document.parts)
     expect(findTexture(session.document, 'unrelated')).toBe(unrelated)
+  })
+})
+
+const DRAW: Rgba = [90, 80, 70, 255]
+const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
+
+function mixedPaintCommands(): Array<Record<string, unknown>> {
+  return [
+    { type: 'create-clip', clipId: 'clip-paint', name: 'Paint' },
+    {
+      type: 'set-key',
+      clipId: 'clip-paint',
+      nodeId: 'part-sign',
+      frame: 0,
+      position: { x: 0, y: 0, z: 0 },
+      rotation: IDENTITY_POSE,
+    },
+    { type: 'make-face-paintable', faceId: 'face-sign-front' },
+    { type: 'fill-face', faceId: 'face-sign-front', color: FILL },
+    {
+      type: 'draw-face-shape',
+      faceId: 'face-sign-front',
+      kind: 'line' as const,
+      space: 'face' as const,
+      start: { x: 0, y: 0 },
+      end: { x: 1, y: 1 },
+      color: DRAW,
+    },
+  ]
+}
+
+describe('live editor api paint planner', () => {
+  it('commits animation, allocation, fill and face drawing as one undo step', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'paint the hinge',
+      commands: mixedPaintCommands(),
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-sign-front'],
+        clipIds: ['clip-paint'],
+        textureIds: ['project-atlas'],
+      },
+      label: 'paint the hinge',
+    })
+
+    const clip = session.document.clips[0]
+    expect(clip.id).toBe('clip-paint')
+    expect(clipFrames(session.document, 'clip-paint')).toEqual([0])
+
+    const face = findPart(session.document, 'part-sign').mesh
+      .faces[0] as MappedFace
+    expect(face.textureId).toBe('project-atlas')
+    expect(face.slot).toBe(0)
+    // Allocation keeps the solid face colour; only the mapping changes.
+    expect(face.baseColor).toEqual([240, 210, 80, 255])
+    expect(face.uvs).toHaveLength(face.vertexIds.length)
+
+    const atlas = findTexture(session.document, 'project-atlas')
+    expect(hasColor(atlas.pixels, FILL)).toBe(true)
+    expect(hasColor(atlas.pixels, DRAW)).toBe(true)
+    const committedPixels = Uint8Array.from(atlas.pixels)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(2)
+    expect(session.canUndo).toBe(false)
+    expect(session.document.clips).toEqual([])
+    expect(
+      (findPart(session.document, 'part-sign').mesh.faces[0] as MappedFace)
+        .textureId,
+    ).toBeNull()
+    expect(session.document.textures).toHaveLength(1)
+    expect(session.document.textures[0].pixels).not.toEqual(committedPixels)
+  })
+
+  it('rolls back a mixed paint batch whose final endpoint is off-image', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const commands = mixedPaintCommands()
+    commands[4] = {
+      type: 'draw-face-shape',
+      faceId: 'face-sign-front',
+      kind: 'line',
+      start: { x: 0, y: 0 },
+      end: { x: 256, y: 0 },
+      color: DRAW,
+    }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands,
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'invalid-pixel-coordinate',
+          path: 'commands[4].end.x',
+          commandIndex: 4,
+          field: 'end',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document.textures).toHaveLength(1)
+    expect(session.document.clips).toEqual([])
+  })
+
+  it('leaves an existing imported mapping alone for make-face-paintable', () => {
+    const { document, textureId } = importedDocument('face-imported', [
+      { u: 0, v: 0 },
+      { u: 1, v: 0 },
+      { u: 0, v: 1 },
+    ])
+    const imported = findTexture(document, textureId)
+    const pixels = imported.pixels
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'make-face-paintable', faceId: 'face-imported' }],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(document)
+    expect(findTexture(session.document, textureId).pixels).toBe(pixels)
+    const face = findPart(session.document, 'part-a').mesh.faces[0] as MappedFace
+    expect(face.textureId).toBe(textureId)
+    expect(face.slot).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('draws a rectangle in image space and clips it to the atlas slot', () => {
+    const { document, slot, textureId } = clippingDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-a',
+          kind: 'rectangle',
+          start: { x: 96, y: 0 },
+          end: { x: 127, y: 19 },
+          color: DRAW,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-a'],
+        textureIds: [textureId],
+      },
+      label: null,
+    })
+
+    const texture = findTexture(session.document, textureId)
+    const texel = (x: number, y: number) =>
+      Array.from(texture.pixels.slice((y * PAINT_PAGE_WIDTH + x) * 4, (y * PAINT_PAGE_WIDTH + x) * 4 + 4))
+    expect(texel(96, 0)).toEqual([...DRAW])
+    expect(texel(127, 19)).toEqual([...DRAW])
+    expect(texel(96, 19)).toEqual([...DRAW])
+    expect(texel(127, 0)).toEqual([...DRAW])
+    // The polygon spills into the next slot, but the slot window clips it.
+    expect(texel(128, 0)).toEqual([0, 0, 0, 0])
+    expect(texel(95, 0)).toEqual([0, 0, 0, 0])
+    const face = findPart(session.document, 'part-a').mesh.faces[0]
+    expect(face.baseColor).toEqual([1, 2, 3, 255])
+    expect(session.document.parts).toBe(document.parts)
+    expect(slot).toBe(3)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(document)
+    expect(findTexture(session.document, textureId).pixels).toBe(
+      findTexture(document, textureId).pixels,
+    )
+  })
+
+  it('projects face-space endpoints onto a nonzero atlas slot', () => {
+    const { document, textureId } = clippingDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-a',
+          kind: 'line',
+          space: 'face',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          color: FILL,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-a'],
+        textureIds: [textureId],
+      },
+      label: null,
+    })
+
+    const texture = findTexture(session.document, textureId)
+    const texel = (x: number, y: number) =>
+      Array.from(texture.pixels.slice((y * PAINT_PAGE_WIDTH + x) * 4, (y * PAINT_PAGE_WIDTH + x) * 4 + 4))
+    // The slot's paintBounds start at x = 96, y = 0 and are 32 x 20 texels.
+    expect(texel(96, 0)).toEqual([...FILL])
+    expect(texel(127, 19)).toEqual([...FILL])
+    expect(texel(128, 0)).toEqual([0, 0, 0, 0])
+  })
+
+  it('maps a one-texel face-space dimension to its sole texel', () => {
+    const { document, textureId } = importedDocument(
+      'face-tiny',
+      [
+        { u: 4.2 / 8, v: 4.2 / 8 },
+        { u: 4.8 / 8, v: 4.2 / 8 },
+        { u: 4.2 / 8, v: 4.8 / 8 },
+      ],
+      8,
+      8,
+    )
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'draw-face-shape',
+            faceId: 'face-tiny',
+            kind: 'rectangle',
+            space: 'face',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            color: DRAW,
+          },
+        ],
+      }),
+    ).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-tiny'],
+        textureIds: [textureId],
+      },
+      label: null,
+    })
+
+    const texture = findTexture(session.document, textureId)
+    const texel = (x: number, y: number) =>
+      Array.from(texture.pixels.slice((y * 8 + x) * 4, (y * 8 + x) * 4 + 4))
+    expect(texel(4, 4)).toEqual([...DRAW])
+    expect(texel(3, 4)).toEqual([0, 0, 0, 0])
+    expect(texel(5, 4)).toEqual([0, 0, 0, 0])
+  })
+
+  it('treats identical-colour and empty-intersection draws as no-ops', () => {
+    const { document } = clippingDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const same = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-a',
+          kind: 'line',
+          start: { x: 96, y: 0 },
+          end: { x: 96, y: 0 },
+          color: BG,
+        },
+      ],
+    })
+    expect(same).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(document)
+
+    const offImage = importedDocument('face-off', [
+      { u: 20.5 / 16, v: 20.5 / 16 },
+      { u: 24.5 / 16, v: 20.5 / 16 },
+      { u: 20.5 / 16, v: 24.5 / 16 },
+    ], 16, 16)
+    const offSession = new EditorSession(offImage.document)
+    const offApi = createLiveEditorApi({ session: offSession })
+
+    const empty = offApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-off',
+          kind: 'line',
+          space: 'face',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          color: DRAW,
+        },
+      ],
+    })
+    expect(empty).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(offSession.document).toBe(offImage.document)
+    expect(offSession.canUndo).toBe(false)
+  })
+
+  it('maps an allocation failure to paint-allocation-failed on the face', () => {
+    const flat = createProject({
+      id: 'project-flat',
+      name: 'Flat',
+      parts: [
+        createPart({
+          id: 'part-flat',
+          name: 'Flat',
+          mesh: {
+            vertices: [
+              { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+              { id: 'v1', position: { x: 1, y: 0, z: 0 } },
+              { id: 'v2', position: { x: 2, y: 0, z: 0 } },
+            ],
+            faces: [
+              {
+                id: 'face-flat',
+                vertexIds: ['v0', 'v1', 'v2'],
+                baseColor: [1, 2, 3, 255],
+                textureId: null,
+                slot: null,
+                uvs: null,
+              },
+            ],
+          },
+        }),
+      ],
+    })
+    const session = new EditorSession(flat)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'make-face-paintable', faceId: 'face-flat' }],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'paint-allocation-failed',
+          path: 'commands[0].faceId',
+          commandIndex: 0,
+          field: 'faceId',
+        }),
+      ],
+    })
+    if (!result.ok) {
+      expect(result.issues[0].message).not.toMatch(/degenerate/i)
+    }
+    expect(session.document).toBe(flat)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('reports a draw on an unmapped face target', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'draw-face-shape',
+            faceId: 'face-sign-front',
+            kind: 'line',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            color: DRAW,
+          },
+        ],
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      issues: [
+        expect.objectContaining({
+          code: 'unmapped-face',
+          path: 'commands[0].faceId',
+          field: 'faceId',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
   })
 })
 

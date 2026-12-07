@@ -184,18 +184,29 @@ export function facePaintCoverage(
     if (point.y > maxY) maxY = point.y
   }
 
-  const left = Math.floor(minX)
-  const top = Math.floor(minY)
-  const bounds = intersectPixelRects(
-    {
+  // Clamp each edge to the window before subtracting so a UV extent outside
+  // the finite image (or a product that overflowed to Infinity) cannot turn the
+  // rectangle width or height into NaN.
+  const rightEdge = window.x + window.width
+  const bottomEdge = window.y + window.height
+  const left = Math.max(window.x, Math.min(rightEdge, Math.floor(minX)))
+  const right = Math.max(window.x, Math.min(rightEdge, Math.ceil(maxX)))
+  const top = Math.max(window.y, Math.min(bottomEdge, Math.floor(minY)))
+  const bottom = Math.max(window.y, Math.min(bottomEdge, Math.ceil(maxY)))
+
+  if (right <= left || bottom <= top) {
+    return null
+  }
+
+  return {
+    bounds: {
       x: left,
       y: top,
-      width: Math.ceil(maxX) - left,
-      height: Math.ceil(maxY) - top,
+      width: right - left,
+      height: bottom - top,
     },
-    window,
-  )
-  return bounds === null ? null : { bounds, polygon }
+    polygon,
+  }
 }
 
 /**

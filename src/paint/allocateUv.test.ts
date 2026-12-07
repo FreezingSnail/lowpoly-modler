@@ -22,6 +22,8 @@ import {
   PROJECT_ATLAS_TEXTURE_ID,
   allocateUv,
   allocateUvEdit,
+  isProjectAtlasTexture,
+  projectAtlasPageIndex,
   projectAtlasTextureId,
   paintSlotLocation,
   type PaintRegionAllocation,
@@ -604,6 +606,60 @@ describe('allocateUv', () => {
     expect(Array.from(legacyPixels.slice(0, 8))).toEqual([
       11, 22, 33, 255, 44, 55, 66, 128,
     ])
+  })
+
+  it('keeps an explicit imported image with an atlas-like id as an image', () => {
+    const importedPixels = new Uint8Array(64 * 64 * 4)
+    importedPixels.fill(7)
+    importedPixels.set([1, 2, 3, 4], 0)
+    importedPixels.set([5, 6, 7, 8], importedPixels.length - 4)
+    const imported: TextureRecord = {
+      id: PROJECT_ATLAS_TEXTURE_ID,
+      ownerPartId: 'box',
+      width: 64,
+      height: 64,
+      kind: 'imported',
+      source: {
+        name: 'Atlas-looking import',
+        uri: null,
+        mimeType: 'image/png',
+        width: 64,
+        height: 64,
+        wrap: 'clamp',
+      },
+      pixels: importedPixels,
+    }
+    const base = boxDocument()
+    const start: ProjectDocument = { ...base, textures: [imported] }
+    const box = findPart(start, 'box')
+
+    const result = allocateUv(
+      start,
+      'box',
+      box.mesh.faces.map((face) => face.id),
+    )
+
+    assertValidProjectDocument(result.document)
+    expect(result.document.textures).toHaveLength(2)
+    // The imported record and its exact bytes are never reused or rewritten.
+    expect(result.document.textures[0]).toBe(imported)
+    expect(result.document.textures[0].pixels).toBe(importedPixels)
+    expect(Array.from(importedPixels.slice(0, 4))).toEqual([1, 2, 3, 4])
+    expect(Array.from(importedPixels.slice(-4))).toEqual([5, 6, 7, 8])
+
+    const pageId = projectAtlasTextureId(1)
+    expect(pageId).toBe(`${PROJECT_ATLAS_TEXTURE_ID}-page-2`)
+    expect(result.document.textures[1].id).toBe(pageId)
+    expect(projectAtlasPageIndex(imported)).toBeNull()
+    expect(isProjectAtlasTexture(imported)).toBe(false)
+    expect(result.allocations.map((allocation) => allocation.textureId)).toEqual(
+      new Array(6).fill(pageId),
+    )
+    expect(result.allocations.map((allocation) => allocation.slot)).toEqual([
+      64, 65, 66, 67, 68, 69,
+    ])
+    expect(result.allocations.every((allocation) => allocation.pageIndex === 1))
+      .toBe(true)
   })
 
   it('fills free slots without moving existing allocations', () => {

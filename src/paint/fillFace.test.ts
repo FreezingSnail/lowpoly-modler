@@ -556,6 +556,33 @@ describe('facePaintBounds', () => {
     expect(facePaintBounds(imported, collapsed)).toBeNull()
     expect(paint(imported, collapsed).changed).toBe(false)
   })
+
+  it('returns a finite image rectangle for huge finite legacy UV extents', () => {
+    const imported: TextureRecord = {
+      id: 'imported-extreme',
+      ownerPartId: 'part-paint',
+      width: 64,
+      height: 64,
+      kind: 'imported',
+      pixels: solidPixels(64, 64, SENTINEL),
+    }
+    const face = mappedFace({
+      textureId: imported.id,
+      slot: 0,
+      vertexIds: ['v0', 'v1', 'v2', 'v3'],
+      uvs: [
+        { u: -Number.MAX_VALUE, v: 0 },
+        { u: Number.MAX_VALUE, v: 0 },
+        { u: Number.MAX_VALUE, v: 1 },
+        { u: -Number.MAX_VALUE, v: 1 },
+      ],
+    })
+
+    const bounds = facePaintBounds(imported, face)
+    expect(bounds).toEqual({ x: 0, y: 0, width: 64, height: 64 })
+    expect(Number.isFinite(bounds!.width)).toBe(true)
+    expect(Number.isFinite(bounds!.height)).toBe(true)
+  })
 })
 
 describe('facePaintWindow imported classification', () => {

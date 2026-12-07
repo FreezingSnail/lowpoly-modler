@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { createSampleDocument } from '../editor/document.fixtures'
-import { EditorSession } from '../editor/session'
 import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
   EDIT_DSL_VERSION,
@@ -23,7 +21,6 @@ import {
   type EditCommand,
   type EditDslIssueCode,
 } from './editDsl'
-import { createLiveEditorApi } from './liveEditorApi'
 
 function resizeBatch(overrides: Partial<EditBatchRequest> = {}): EditBatchRequest {
   return {
@@ -1326,80 +1323,5 @@ describe('edit DSL inspection query validation', () => {
       )
       expect(validationError.message).toContain('faceId')
     }
-  })
-})
-
-describe('live editor api pending executors', () => {
-  const pendingCommands: EditCommand[] = [
-    { type: 'make-face-paintable', faceId: 'face-wall-front' },
-    drawShape({ faceId: 'face-wall-front' }),
-  ]
-
-  it('fails closed for each validated command until its planner lands', () => {
-    for (const command of pendingCommands) {
-      const start = createSampleDocument()
-      const session = new EditorSession(start)
-      const api = createLiveEditorApi({ session })
-
-      const result = api.execute({
-        dslVersion: 1,
-        baseRevision: 0,
-        commands: [command],
-      })
-
-      expect(result).toMatchObject({
-        ok: false,
-        code: 'invalid-batch',
-        revision: 0,
-        issues: [
-          expect.objectContaining({
-            code: 'invalid-command',
-            path: 'commands[0].type',
-            commandIndex: 0,
-            field: 'type',
-          }),
-        ],
-      })
-      expect(session.document).toBe(start)
-      expect(session.revision).toBe(0)
-      expect(session.canUndo).toBe(false)
-    }
-  })
-
-  it('rejects a mixed pending batch before committing earlier commands', () => {
-    const start = createSampleDocument()
-    const session = new EditorSession(start)
-    const api = createLiveEditorApi({ session })
-
-    const result = api.execute({
-      dslVersion: 1,
-      baseRevision: 0,
-      commands: [
-        {
-          type: 'resize-part',
-          partId: 'part-sign',
-          axis: 'y',
-          factor: 2,
-        },
-        { type: 'make-face-paintable', faceId: 'face-wall-front' },
-      ],
-    })
-
-    expect(result).toMatchObject({
-      ok: false,
-      code: 'invalid-batch',
-      revision: 0,
-      issues: [
-        expect.objectContaining({
-          code: 'invalid-command',
-          path: 'commands[1].type',
-          commandIndex: 1,
-          field: 'type',
-        }),
-      ],
-    })
-    expect(session.document).toBe(start)
-    expect(session.revision).toBe(0)
-    expect(session.canUndo).toBe(false)
   })
 })
