@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createPart,
   createProject,
@@ -14,6 +14,7 @@ import {
   PAINT_PAGE_HEIGHT,
   PAINT_PAGE_WIDTH,
   PAINT_SLOT_SIZE,
+  allocateUv,
   paintSlotLocation,
   projectAtlasTextureId,
 } from '../paint/allocateUv'
@@ -23,6 +24,13 @@ import {
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './liveEditorApi'
+
+// Delegate to the real allocator by default so tests can inject one unexpected
+// failure without replacing allocation behavior elsewhere.
+vi.mock('../paint/allocateUv', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../paint/allocateUv')>()
+  return { ...actual, allocateUv: vi.fn(actual.allocateUv) }
+})
 
 function findPart(document: ProjectDocument, partId: string): PartRecord {
   const part = document.parts.find((candidate) => candidate.id === partId)
@@ -991,6 +999,74 @@ describe('live editor api paint planner', () => {
       expect(result.issues[0].message).not.toMatch(/degenerate/i)
     }
     expect(session.document).toBe(flat)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('uses the generic edit-failed boundary for unexpected allocator errors', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    vi.mocked(allocateUv).mockImplementationOnce(() => {
+      throw new RangeError('internal projection exploded')
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'make-face-paintable', faceId: 'face-sign-front' }],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'edit-failed',
+          path: '$',
+          commandIndex: null,
+          field: '$',
+        }),
+      ],
+    })
+    if (!result.ok) {
+      expect(result.issues[0].message).not.toContain('internal projection')
+    }
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('uses the generic edit-failed boundary for a missing allocation result', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    vi.mocked(allocateUv).mockImplementationOnce(() => ({
+      document: start,
+      allocations: [],
+    }))
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'make-face-paintable', faceId: 'face-sign-front' }],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'edit-failed',
+          path: '$',
+          commandIndex: null,
+          field: '$',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
     expect(session.revision).toBe(0)
     expect(session.canUndo).toBe(false)
   })

@@ -72,6 +72,18 @@ const SLOT_CENTRE_SPAN = PAINT_SLOT_SIZE - 1
 
 const PROJECTION_EPSILON = 1e-9
 
+/**
+ * Expected allocation-domain failure: degenerate face geometry, an unusable
+ * face record, or a project page too small to hold paint slots. The message is
+ * user-facing and preserved by callers that surface allocation failures.
+ */
+export class PaintAllocationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PaintAllocationError'
+  }
+}
+
 /** Location of a slot in its page and the page grid. */
 export interface PaintSlotLocation {
   /** Zero-based page index. */
@@ -328,7 +340,7 @@ function faceNormal(corners: readonly Vec3[]): Vec3 {
 
   const normalLength = Math.hypot(x, y, z)
   if (normalLength < PROJECTION_EPSILON) {
-    throw new Error('Cannot map a degenerate face with no usable normal')
+    throw new PaintAllocationError('Cannot map a degenerate face with no usable normal')
   }
 
   return { x: x / normalLength, y: y / normalLength, z: z / normalLength }
@@ -358,7 +370,7 @@ function projectFace(
   for (const vertexId of face.vertexIds) {
     const position = positions.get(vertexId)
     if (position === undefined) {
-      throw new Error(
+      throw new PaintAllocationError(
         `Cannot allocate face "${face.id}": unknown corner vertex "${vertexId}"`,
       )
     }
@@ -366,7 +378,7 @@ function projectFace(
   }
 
   if (corners.length < 3) {
-    throw new Error(
+    throw new PaintAllocationError(
       `Cannot allocate face "${face.id}" with fewer than three corners`,
     )
   }
@@ -385,7 +397,7 @@ function projectFace(
   }
 
   if (tangent === null) {
-    throw new Error('Cannot map a degenerate face with no usable tangent')
+    throw new PaintAllocationError('Cannot map a degenerate face with no usable tangent')
   }
 
   // `cross(tangent, normal)` keeps the face's visual up direction at the top
@@ -401,10 +413,16 @@ function projectFace(
     }
   })
 
-  const minX = Math.min(...planePoints.map((point) => point.x))
-  const maxX = Math.max(...planePoints.map((point) => point.x))
-  const minY = Math.min(...planePoints.map((point) => point.y))
-  const maxY = Math.max(...planePoints.map((point) => point.y))
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const point of planePoints) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
   const width = maxX - minX
   const height = maxY - minY
 
@@ -412,7 +430,7 @@ function projectFace(
     width < PROJECTION_EPSILON ||
     height < PROJECTION_EPSILON
   ) {
-    throw new Error('Cannot map a degenerate face with no projected area')
+    throw new PaintAllocationError('Cannot map a degenerate face with no projected area')
   }
 
   const fit = Math.min(
@@ -542,7 +560,7 @@ export function allocateUv(
   const pageSize = projectTextureSize(document)
   const newPageCapacity = paintPageCapacity(pageSize.width, pageSize.height)
   if (newPageCapacity <= 0) {
-    throw new Error(
+    throw new PaintAllocationError(
       `Cannot allocate paint regions on a ${pageSize.width} x ${pageSize.height} project texture`,
     )
   }

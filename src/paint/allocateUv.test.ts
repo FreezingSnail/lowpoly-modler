@@ -456,6 +456,44 @@ describe('allocateUv', () => {
     expect(mapped[64].textureId).toBe(secondPage.id)
   })
 
+  it('projects a very large valid face without a spread stack overflow', () => {
+    const cornerCount = 140_000
+    const vertices = Array.from({ length: cornerCount }, (_, index) => {
+      const angle = (2 * Math.PI * index) / cornerCount
+      return {
+        id: `ring-${index}`,
+        position: { x: Math.cos(angle), y: Math.sin(angle), z: 0 },
+      }
+    })
+    const face: SolidFace = {
+      id: 'ring-face',
+      vertexIds: vertices.map((vertex) => vertex.id),
+      baseColor: NEUTRAL,
+      textureId: null,
+      slot: null,
+      uvs: null,
+    }
+    const part = createPart({
+      id: 'ring',
+      name: 'Ring',
+      mesh: { vertices, faces: [face] },
+    })
+    const start = createProject({
+      id: 'project-ring',
+      name: 'Ring',
+      parts: [part],
+    })
+
+    const result = allocateUv(start, 'ring', [face.id])
+
+    expect(result.allocations).toHaveLength(1)
+    expect(result.document.textures).toHaveLength(1)
+    const mapped = findFace(findPart(result.document, 'ring'), face.id) as MappedFace
+    expect(mapped.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(mapped.slot).toBe(0)
+    expect(mapped.uvs).toHaveLength(cornerCount)
+  })
+
   it('shares one atlas across parts without moving earlier mappings or pixels', () => {
     const partA = createPart({
       id: 'box-a',

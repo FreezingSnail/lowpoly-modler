@@ -54,7 +54,7 @@ import {
   setKey,
 } from '../editor/animationEdits'
 import { normalizeQuaternion as normalizePoseQuaternion } from '../editor/animationPose'
-import { allocateUv } from '../paint/allocateUv'
+import { allocateUv, PaintAllocationError } from '../paint/allocateUv'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
@@ -670,29 +670,24 @@ function applyMakeFacePaintable(
   let allocated
   try {
     allocated = allocateUv(working, part.id, [located.face.id])
-  } catch {
-    fail(
-      issue(
-        'paint-allocation-failed',
-        `${commandPath}.faceId`,
-        index,
-        'faceId',
-        `could not allocate a paint region for face "${command.faceId}"`,
-      ),
-    )
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          `could not allocate a paint region for face "${command.faceId}"`,
+        ),
+      )
+    }
+    throw error
   }
 
   const allocation = allocated.allocations[0]
   if (allocation === undefined) {
-    fail(
-      issue(
-        'paint-allocation-failed',
-        `${commandPath}.faceId`,
-        index,
-        'faceId',
-        `could not allocate a paint region for face "${command.faceId}"`,
-      ),
-    )
+    throw new Error('allocation returned no result for a single face')
   }
 
   recordAffected(affected, 'face', allocation.faceId)
