@@ -144,6 +144,7 @@ import Viewport, {
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
+import AgentSessionPanel from './ui/AgentSessionPanel'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   advanceProjectGeneration,
@@ -3305,7 +3306,10 @@ export default function App() {
               ))}
             </div>
             {desktopRuntime && desktopSceneClient !== null && (
-              <AgentAccessPanel client={desktopSceneClient} />
+              <>
+                <AgentAccessPanel client={desktopSceneClient} />
+                <AgentSessionPanel scene={desktopSceneClient} />
+              </>
             )}
             {!desktopRuntime && <BridgePanel api={liveApi} />}
             <p className="panel-hint">

@@ -1,0 +1,453 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  createDesktopAcpSession,
+  type AcpBinding,
+  type AcpEvent,
+  type AcpProfilesView,
+  type AcpSessionInfo,
+  type AgentProfileView,
+  type DesktopAcpService,
+  type PromptStarted,
+} from './desktopAcpClient'
+
+const BINDING: AcpBinding = {
+  registrationId: 'registration-1',
+  projectGeneration: 1,
+}
+
+function profile(overrides: Partial<AgentProfileView> = {}): AgentProfileView {
+  return {
+    id: 'opencode',
+    displayName: 'OpenCode',
+    executable: '/opt/opencode',
+    args: ['acp'],
+    available: true,
+    ...overrides,
+  }
+}
+
+function profileView(overrides: Partial<AcpProfilesView> = {}): AcpProfilesView {
+  return {
+    workspace: '/app/agent-workspace',
+    profiles: [profile()],
+    ...overrides,
+  }
+}
+
+function sessionInfo(overrides: Partial<AcpSessionInfo> = {}): AcpSessionInfo {
+  return {
+    sessionId: 'session-1',
+    profileId: 'opencode',
+    displayName: 'OpenCode',
+    workspace: '/app/agent-workspace',
+    ...overrides,
+  }
+}
+
+function promptStarted(overrides: Partial<PromptStarted> = {}): PromptStarted {
+  return { sessionId: 'session-1', turnId: 'turn-1', ...overrides }
+}
+
+function status(
+  value: AcpEvent extends infer _T ? 'starting' | 'ready' | 'prompting' | 'cancelling' | 'stopped' | 'failed' : never,
+  overrides: Record<string, unknown> = {},
+): AcpEvent {
+  return {
+    type: 'status',
+    seq: 1,
+    sessionId: 'session-1',
+    status: value,
+    ...overrides,
+  } as AcpEvent
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((next, fail) => {
+    resolve = next
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+function setup(options: { profiles?: AcpProfilesView } = {}) {
+  const handlers: Array<(event: AcpEvent) => void> = []
+  const calls: Array<{ command: string; args: unknown[] }> = []
+  const service = {
+    profiles: vi.fn(async () => options.profiles ?? profileView()),
+    chooseExecutable: vi.fn(async () => profile()),
+    subscribe: vi.fn(async (binding: AcpBinding, onEvent: (event: AcpEvent) => void) => {
+      calls.push({ command: 'subscribe', args: [binding] })
+      handlers.push(onEvent)
+      return { ...binding }
+    }),
+    start: vi.fn(async (binding: AcpBinding, profileId: string, workspace?: string) => {
+      calls.push({ command: 'start', args: [binding, profileId, workspace] })
+      return sessionInfo()
+    }),
+    prompt: vi.fn(async (binding: AcpBinding, sessionId: string, text: string) => {
+      calls.push({ command: 'prompt', args: [binding, sessionId, text] })
+      return promptStarted()
+    }),
+    cancel: vi.fn(async (binding: AcpBinding, sessionId: string, turnId: string) => {
+      calls.push({ command: 'cancel', args: [binding, sessionId, turnId] })
+    }),
+    permission: vi.fn(
+      async (
+        binding: AcpBinding,
+        sessionId: string,
+        turnId: string | null,
+        permissionId: string,
+        optionId: string | null,
+      ) => {
+        calls.push({
+          command: 'permission',
+          args: [binding, sessionId, turnId, permissionId, optionId],
+        })
+      },
+    ),
+    stop: vi.fn(async (binding: AcpBinding, sessionId: string) => {
+      calls.push({ command: 'stop', args: [binding, sessionId] })
+    }),
+  } satisfies DesktopAcpService
+  const client = createDesktopAcpSession({ service })
+  const emit = (event: AcpEvent, index = handlers.length - 1): void => {
+    handlers[index]?.(event)
+  }
+  return { client, service, emit, handlers, calls }
+}
+
+async function ready(
+  client: ReturnType<typeof setup>['client'],
+  emit: ReturnType<typeof setup>['emit'],
+) {
+  await client.setBinding(BINDING)
+  await client.refreshProfiles()
+  await client.start()
+  emit(status('ready'))
+  return client
+}
+
+describe('desktop ACP session adapter', () => {
+  it('retries a generation that races the scene controller once it settles', async () => {
+    const { client, service } = setup()
+    service.subscribe
+      .mockRejectedValueOnce({
+        code: 'stale_generation',
+        message: 'The project changed; reopen agent settings.',
+      })
+      .mockResolvedValueOnce({ ...BINDING })
+    await client.setBinding(BINDING)
+    expect(service.subscribe).toHaveBeenCalledTimes(2)
+    expect(client.getState().status).toBe('idle')
+    expect(client.getState().error).toBeNull()
+  })
+
+  it('subscribes once per registration and ignores a stale channel', async () => {
+    const { client, service, emit, handlers } = setup()
+    await client.setBinding(BINDING)
+    await client.setBinding(BINDING)
+    expect(service.subscribe).toHaveBeenCalledTimes(1)
+
+    await client.refreshProfiles()
+    expect(client.getState().workspace).toBe('/app/agent-workspace')
+    await client.start()
+    expect(client.getState().session?.sessionId).toBe('session-1')
+
+    const old = handlers[0]
+    await client.setBinding({ ...BINDING, projectGeneration: 2 })
+    expect(service.subscribe).toHaveBeenCalledTimes(2)
+    expect(service.stop).toHaveBeenCalledWith(BINDING, 'session-1')
+    expect(client.getState().session).toBeNull()
+
+    old({
+      type: 'message',
+      seq: 1,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'late',
+    })
+    emit({
+      type: 'message',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'stale session',
+    })
+    expect(client.getState().transcript).toHaveLength(0)
+  })
+
+  it('buffers start and prompt events until their typed result arrives', async () => {
+    const { client, service, emit } = setup()
+    const started = deferred<AcpSessionInfo>()
+    service.start.mockImplementationOnce(async () => started.promise)
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+
+    const starting = client.start()
+    emit(status('starting'))
+    emit(status('ready'))
+    expect(client.getState().status).toBe('starting')
+    started.resolve(sessionInfo())
+    await starting
+    expect(client.getState().status).toBe('ready')
+    expect(client.getState().session?.sessionId).toBe('session-1')
+
+    const prompted = deferred<PromptStarted>()
+    service.prompt.mockImplementationOnce(async () => prompted.promise)
+    const pending = client.prompt('Hello')
+    emit({
+      type: 'message',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'Hel',
+    })
+    emit({
+      type: 'message',
+      seq: 3,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'lo',
+    })
+    prompted.resolve(promptStarted())
+    await pending
+    expect(client.getState().turnId).toBe('turn-1')
+    expect(
+      client.getState().transcript.map((entry) => [entry.role, entry.text]),
+    ).toEqual([
+      ['user', 'Hello'],
+      ['agent', 'Hello'],
+    ])
+  })
+
+  it('merges streamed replies, tool status and exact permission IDs', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    await client.prompt('Hello')
+
+    emit({
+      type: 'message',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      messageId: 'msg-1',
+      role: 'agent',
+      text: 'Hel',
+    })
+    emit({
+      type: 'message',
+      seq: 3,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      messageId: 'msg-1',
+      role: 'agent',
+      text: 'lo',
+    })
+    emit({
+      type: 'toolCall',
+      seq: 4,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      toolCall: {
+        toolCallId: 'tool-1',
+        title: 'Echo input',
+        kind: 'read',
+        status: 'pending',
+      },
+    })
+    emit({
+      type: 'toolCall',
+      seq: 5,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      toolCall: {
+        toolCallId: 'tool-1',
+        title: 'Echo input',
+        kind: 'read',
+        status: 'completed',
+      },
+    })
+    emit({
+      type: 'permission',
+      seq: 6,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      permissionId: 'permission-1',
+      toolCallId: 'tool-1',
+      title: 'Echo input',
+      options: [
+        { optionId: 'allow-once', name: 'Allow once', kind: 'allowOnce' },
+        { optionId: 'reject-once', name: 'Reject once', kind: 'rejectOnce' },
+      ],
+    })
+
+    expect(client.getState().transcript.at(-1)?.text).toBe('Hello')
+    expect(client.getState().tools).toEqual([
+      {
+        toolCallId: 'tool-1',
+        title: 'Echo input',
+        kind: 'read',
+        status: 'completed',
+      },
+    ])
+    expect(client.getState().pendingPermission?.permissionId).toBe('permission-1')
+    expect(
+      client.getState().pendingPermission?.options.map((option) => option.optionId),
+    ).toEqual(['allow-once', 'reject-once'])
+
+    const first = client.permission('allow-once')
+    const duplicate = client.permission('reject-once')
+    await Promise.all([first, duplicate])
+    expect(service.permission).toHaveBeenCalledTimes(1)
+    expect(service.permission).toHaveBeenCalledWith(
+      BINDING,
+      'session-1',
+      'turn-1',
+      'permission-1',
+      'allow-once',
+    )
+    expect(client.getState().pendingPermission).toBeNull()
+  })
+
+  it('keeps partial replies on cancel and clears the pending permission', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    await client.prompt('Hello')
+    emit({
+      type: 'message',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'Partial',
+    })
+    emit({
+      type: 'permission',
+      seq: 3,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      permissionId: 'permission-1',
+      toolCallId: 'tool-1',
+      title: 'Echo input',
+      options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allowOnce' }],
+    })
+    await client.cancel()
+    expect(service.cancel).toHaveBeenCalledWith(BINDING, 'session-1', 'turn-1')
+    expect(client.getState().status).toBe('cancelling')
+    expect(client.getState().pendingPermission).toBeNull()
+    expect(
+      client.getState().transcript.find((entry) => entry.role === 'agent')?.text,
+    ).toBe('Partial')
+
+    emit({
+      type: 'turnEnded',
+      seq: 4,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      stopReason: 'cancelled',
+    })
+    expect(client.getState().status).toBe('ready')
+    expect(client.getState().turnId).toBeNull()
+  })
+
+  it('ignores a stale turn and ends the child on stop', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    await client.prompt('Hello')
+    emit({
+      type: 'message',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-old',
+      role: 'agent',
+      text: 'stale',
+    })
+    expect(client.getState().transcript.some((entry) => entry.text === 'stale')).toBe(
+      false,
+    )
+
+    await client.stop()
+    expect(service.stop).toHaveBeenCalledWith(BINDING, 'session-1')
+    expect(client.getState().status).toBe('stopped')
+    expect(client.getState().session).toBeNull()
+    emit({
+      type: 'message',
+      seq: 3,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'after stop',
+    })
+    expect(
+      client.getState().transcript.some((entry) => entry.text === 'after stop'),
+    ).toBe(false)
+  })
+
+  it('surfaces errors and deliberately restarts with clean display state', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    await client.prompt('Hello')
+    emit({
+      type: 'error',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      error: { code: 'agent_exited', message: 'OpenCode exited during the prompt.' },
+    })
+    emit(status('failed', { seq: 3, turnId: 'turn-1', error: { code: 'agent_exited', message: 'OpenCode exited during the prompt.' } }))
+    expect(client.getState().status).toBe('failed')
+    expect(client.getState().error).toContain('agent_exited')
+
+    await client.start()
+    expect(service.start).toHaveBeenCalledTimes(2)
+    expect(client.getState().status).toBe('starting')
+    expect(client.getState().error).toBeNull()
+    expect(client.getState().transcript).toHaveLength(0)
+  })
+
+  it('does not adopt events after a failed launch', async () => {
+    const { client, service, emit } = setup()
+    service.start.mockRejectedValueOnce({
+      code: 'missing_executable',
+      message: 'OpenCode was not found.',
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    await client.start()
+    expect(client.getState().status).toBe('failed')
+    expect(client.getState().error).toContain('missing_executable')
+    emit({
+      type: 'message',
+      seq: 1,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      role: 'agent',
+      text: 'late',
+    })
+    expect(client.getState().transcript).toHaveLength(0)
+  })
+
+  it('refreshes an unavailable profile after an explicit executable choice', async () => {
+    const unavailable = profile({
+      available: false,
+      problem: '/opt/opencode is not executable.',
+    })
+    const { client, service } = setup({
+      profiles: profileView({ profiles: [unavailable] }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().profiles[0].available).toBe(false)
+
+    service.profiles.mockResolvedValueOnce(profileView({ profiles: [profile()] }))
+    await client.chooseExecutable()
+    expect(service.chooseExecutable).toHaveBeenCalledWith('opencode')
+    expect(client.getState().profiles[0].available).toBe(true)
+  })
+})

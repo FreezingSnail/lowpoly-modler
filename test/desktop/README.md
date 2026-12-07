@@ -30,6 +30,23 @@ webview.
 
 Artifacts are written to `evidence/lowpoly-modler-300.6/wdio/`.
 
+## Local ACP session panel smoke
+
+`test/desktop/specs/acp-session.e2e.mjs` drives the visible agent-session panel
+in the packaged WKWebView. The test-only desktop binary reads
+`LOWPOLY_ACP_FIXTURE_EXECUTABLE` (feature-gated) and points the OpenCode profile
+at the scripted ACP v1 fixture. `normal` covers start, streamed reply, tool
+status, reject and allow, restart and project replacement while also approving
+and revoking a standalone MCP host. `cancel` covers a partial reply followed by
+turn cancel, then child stop.
+
+```sh
+npm run desktop:test:build
+npm run desktop:test:acp
+```
+
+Artifacts land under `evidence/lowpoly-modler-duv.2/`.
+
 ## Project access panel smoke
 
 `test/desktop/specs/agent-access.e2e.mjs` drives the installed project-access

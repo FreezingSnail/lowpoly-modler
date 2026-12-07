@@ -18,6 +18,9 @@
     "desktop:test:cancel": "LOWPOLY_WDIO_FILE_MODE=cancel wdio run wdio.tauri.conf.mjs",
     "desktop:test:fail": "LOWPOLY_WDIO_FILE_MODE=fail wdio run wdio.tauri.conf.mjs",
     "desktop:test:invalid": "LOWPOLY_WDIO_FILE_MODE=invalid LOWPOLY_WDIO_OPEN_PATH=\"$PWD/test/desktop/fixtures/invalid.lowpoly\" wdio run wdio.tauri.conf.mjs",
+    "desktop:test:acp": "npm run desktop:test:acp:normal && npm run desktop:test:acp:cancel",
+    "desktop:test:acp:normal": "mkdir -p -m 700 evidence/lowpoly-modler-duv.2/runtime && LOWPOLY_ACP_FIXTURE_MODE=normal LOWPOLY_ACP_FIXTURE_EXECUTABLE=\"$PWD/src-tauri/target/wdio/release/acp-fixture\" LOWPOLY_ACP_FIXTURE_LOG=\"$PWD/evidence/lowpoly-modler-duv.2/acp-normal-fixture.log\" LOWPOLY_ACP_EVIDENCE=\"$PWD/evidence/lowpoly-modler-duv.2/acp-normal.json\" MODLER_SCENE_SOCKET=\"$PWD/evidence/lowpoly-modler-duv.2/runtime/scene.sock\" wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/acp-session.e2e.mjs",
+    "desktop:test:acp:cancel": "mkdir -p -m 700 evidence/lowpoly-modler-duv.2/runtime && LOWPOLY_ACP_FIXTURE_MODE=cancel LOWPOLY_ACP_FIXTURE_EXECUTABLE=\"$PWD/src-tauri/target/wdio/release/acp-fixture\" LOWPOLY_ACP_FIXTURE_LOG=\"$PWD/evidence/lowpoly-modler-duv.2/acp-cancel-fixture.log\" LOWPOLY_ACP_EVIDENCE=\"$PWD/evidence/lowpoly-modler-duv.2/acp-cancel.json\" MODLER_SCENE_SOCKET=\"$PWD/evidence/lowpoly-modler-duv.2/runtime/scene.sock\" wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/acp-session.e2e.mjs",
     "cli": "node scripts/bridge/cli.mjs",
     "bridge": "node scripts/bridge/server.mjs",
     "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs"

@@ -1882,6 +1882,123 @@
   font-family: inherit;
 }
 
+.agent-session-panel {
+  gap: 8px;
+}
+
+.agent-session-profile,
+.agent-session-composer {
+  display: grid;
+  gap: 6px;
+}
+
+.agent-session-profile-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.agent-session-profile-label select {
+  max-width: 62%;
+}
+
+.agent-session-transcript {
+  display: grid;
+  gap: 5px;
+  max-height: 210px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--navy-line, #0b111b);
+  background: var(--navy, #222c3c);
+  color: var(--cream, #f3ead2);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.agent-session-message {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.agent-session-message--user {
+  color: var(--putty-dark, #9aa3b2);
+}
+
+.agent-session-message--thought {
+  color: var(--putty-dark, #9aa3b2);
+  font-style: italic;
+}
+
+.agent-session-role {
+  margin-right: 5px;
+  color: var(--putty-dark, #9aa3b2);
+  text-transform: uppercase;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.agent-session-tools {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-session-tools li {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.agent-session-permission {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--putty-dark, #6f6858);
+  background: var(--putty-0, #1b1f27);
+}
+
+.agent-session-permission p {
+  margin: 0;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.agent-session-composer label {
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.agent-session-composer textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+}
+
+.agent-session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agent-session-composer .agent-session-actions {
+  position: sticky;
+  bottom: 0;
+  padding-top: 2px;
+  background: var(--putty-1, #2c3340);
+}
+
 .panel-footer {
   position: sticky;
   bottom: 0;

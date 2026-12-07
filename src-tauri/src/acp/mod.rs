@@ -180,6 +180,43 @@ pub struct AcpManager {
     inner: Arc<ManagerInner>,
 }
 
+/// Test-only profile injection used by the packaged WebDriver smoke.
+///
+/// Production builds ignore `LOWPOLY_ACP_FIXTURE_EXECUTABLE`; the feature-gated
+/// test binary uses it to point the OpenCode profile at the scripted fixture.
+#[cfg(feature = "wdio-webdriver")]
+fn test_fixture_profiles() -> Option<ProfileConfig> {
+    let executable = std::env::var_os("LOWPOLY_ACP_FIXTURE_EXECUTABLE")?;
+    let executable = PathBuf::from(executable);
+    if !executable.is_absolute() {
+        return None;
+    }
+    let mut args = Vec::new();
+    if let Ok(mode) = std::env::var("LOWPOLY_ACP_FIXTURE_MODE") {
+        if !mode.is_empty() {
+            args.push("--mode".to_owned());
+            args.push(mode);
+        }
+    }
+    if let Ok(log) = std::env::var("LOWPOLY_ACP_FIXTURE_LOG") {
+        if !log.is_empty() {
+            args.push("--log".to_owned());
+            args.push(log);
+        }
+    }
+    Some(ProfileConfig::explicit(vec![AgentProfile {
+        id: OPENCODE_PROFILE_ID.to_owned(),
+        display_name: "OpenCode".to_owned(),
+        executable,
+        args,
+    }]))
+}
+
+#[cfg(not(feature = "wdio-webdriver"))]
+fn test_fixture_profiles() -> Option<ProfileConfig> {
+    None
+}
+
 impl AcpManager {
     /// Build the production manager from app config and local data directories.
     pub(crate) fn for_app(config_dir: &Path, data_dir: &Path) -> Self {
@@ -187,10 +224,9 @@ impl AcpManager {
         if let Err(error) = std::fs::create_dir_all(&workspace) {
             eprintln!("agent workspace unavailable: {error}");
         }
-        Self::new(
-            AcpConfig::new(workspace),
-            ProfileConfig::load_default(config_dir),
-        )
+        let profiles =
+            test_fixture_profiles().unwrap_or_else(|| ProfileConfig::load_default(config_dir));
+        Self::new(AcpConfig::new(workspace), profiles)
     }
 
     pub fn new(config: AcpConfig, profiles: ProfileConfig) -> Self {
