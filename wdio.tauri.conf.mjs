@@ -1,0 +1,63 @@
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url))
+const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-300.6', 'wdio')
+const APP = path.join(ROOT, 'src-tauri', 'target', 'wdio', 'release', 'lowpoly-modler')
+const FIXTURE = path.join(ROOT, 'test', 'desktop', 'fixtures', 'example-project.lowpoly')
+
+mkdirSync(EVIDENCE, { recursive: true })
+
+// The test-only native file branch reads these paths. Production builds ignore
+// them because the whole branch is behind the `wdio-webdriver` Cargo feature.
+process.env.LOWPOLY_WDIO_FILE_MODE ??= 'success'
+process.env.LOWPOLY_WDIO_OPEN_PATH ??= FIXTURE
+process.env.LOWPOLY_WDIO_SAVE_PATH ??= path.join(EVIDENCE, 'saved-project.lowpoly')
+process.env.LOWPOLY_WDIO_GLB_PATH ??= path.join(EVIDENCE, 'exported.glb')
+
+export const config = {
+  runner: 'local',
+  specs: [path.join(ROOT, 'test', 'desktop', 'specs', '*.e2e.mjs')],
+  maxInstances: 1,
+  capabilities: [
+    {
+      browserName: 'tauri',
+      'tauri:options': {
+        application: APP,
+      },
+    },
+  ],
+  services: [
+    [
+      '@wdio/tauri-service',
+      {
+        appBinaryPath: APP,
+        driverProvider: 'embedded',
+        embeddedPort: 4445,
+        autoInstallTauriDriver: false,
+        startTimeout: 120000,
+        commandTimeout: 60000,
+        logLevel: 'warn',
+      },
+    ],
+  ],
+  logLevel: 'warn',
+  bail: 0,
+  waitforTimeout: 20000,
+  connectionRetryTimeout: 120000,
+  connectionRetryCount: 1,
+  framework: 'mocha',
+  mochaOpts: {
+    ui: 'bdd',
+    timeout: 180000,
+  },
+  reporters: ['spec'],
+  beforeSession: () => {
+    if (!process.env.LOWPOLY_WDIO_FILE_MODE) {
+      process.env.LOWPOLY_WDIO_FILE_MODE = 'success'
+    }
+  },
+}
+
+export { APP, EVIDENCE, FIXTURE }

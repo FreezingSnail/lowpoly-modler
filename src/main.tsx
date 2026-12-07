@@ -9,8 +9,18 @@ if (!root) {
   throw new Error('Root element not found')
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+async function start(): Promise<void> {
+  // Test-only bridge for the embedded WebDriver harness. Normal production
+  // builds leave VITE_WDIO unset and do not ship the plugin import.
+  if (import.meta.env.VITE_WDIO === '1') {
+    await import('@wdio/tauri-plugin')
+  }
+
+  createRoot(root as HTMLElement).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+
+void start()

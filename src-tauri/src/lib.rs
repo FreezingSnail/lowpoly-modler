@@ -25,14 +25,21 @@ fn navigation_policy<R: Runtime>() -> TauriPlugin<R> {
 /// dialogs, and the matching byte reads/writes. Scene editing, document
 /// formats and rendering stay in the TypeScript app.
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(navigation_policy())
         .invoke_handler(tauri::generate_handler![
             files::open_project_file,
             files::save_project_file,
             files::save_glb_file
-        ])
+        ]);
+
+    #[cfg(feature = "wdio-webdriver")]
+    let builder = builder
+        .plugin(tauri_plugin_wdio::init())
+        .plugin(tauri_plugin_wdio_webdriver::init());
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running Lowpoly Modler");
 }

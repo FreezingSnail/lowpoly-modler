@@ -40,10 +40,21 @@ fn write_selected(path: &Path, bytes: &[u8]) -> Result<String, String> {
     Ok(display_name(path))
 }
 
-/// Pick and read one `.lowpoly` project. The dialog and read happen in the
-/// native command so the webview only receives the selected bytes.
-#[tauri::command]
-pub async fn open_project_file(app: tauri::AppHandle) -> Result<Option<PickedProjectFile>, String> {
+/// Test-only deterministic file outcomes for the embedded WebDriver smoke.
+/// These branches are compiled only with the `wdio-webdriver` feature.
+#[cfg(feature = "wdio-webdriver")]
+fn wdio_mode() -> String {
+    std::env::var("LOWPOLY_WDIO_FILE_MODE").unwrap_or_default()
+}
+
+#[cfg(feature = "wdio-webdriver")]
+fn wdio_path(variable: &str) -> Result<PathBuf, String> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("WDIO test path {variable} is not set"))
+}
+
+fn open_via_native_dialog(app: tauri::AppHandle) -> Result<Option<PickedProjectFile>, String> {
     let picked = app
         .dialog()
         .file()
@@ -60,6 +71,23 @@ pub async fn open_project_file(app: tauri::AppHandle) -> Result<Option<PickedPro
     read_project(&path).map(Some)
 }
 
+/// Pick and read one `.lowpoly` project. The dialog and read happen in the
+/// native command so the webview only receives the selected bytes.
+#[tauri::command]
+pub async fn open_project_file(app: tauri::AppHandle) -> Result<Option<PickedProjectFile>, String> {
+    #[cfg(feature = "wdio-webdriver")]
+    match wdio_mode().as_str() {
+        "cancel" => return Ok(None),
+        "fail" => return Err("Injected WDIO open failure".to_string()),
+        "success" | "invalid" => {
+            return read_project(&wdio_path("LOWPOLY_WDIO_OPEN_PATH")?).map(Some)
+        }
+        _ => {}
+    }
+
+    open_via_native_dialog(app)
+}
+
 async fn save_file(
     app: tauri::AppHandle,
     title: &str,
@@ -68,6 +96,21 @@ async fn save_file(
     suggested_name: &str,
     bytes: Vec<u8>,
 ) -> Result<Option<String>, String> {
+    #[cfg(feature = "wdio-webdriver")]
+    match wdio_mode().as_str() {
+        "cancel" => return Ok(None),
+        "fail" => return Err(format!("Injected WDIO {extension} save failure")),
+        "success" => {
+            let variable = if extension == GLB_EXTENSION {
+                "LOWPOLY_WDIO_GLB_PATH"
+            } else {
+                "LOWPOLY_WDIO_SAVE_PATH"
+            };
+            return write_selected(&wdio_path(variable)?, &bytes).map(Some);
+        }
+        _ => {}
+    }
+
     let picked = app
         .dialog()
         .file()
