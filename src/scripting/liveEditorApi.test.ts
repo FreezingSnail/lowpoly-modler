@@ -797,6 +797,715 @@ describe('live editor api empty-scene creation', () => {
   })
 })
 
+const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 }
+
+function clipFrames(document: ProjectDocument, clipId: string): number[] {
+  const clip = document.clips.find((candidate) => candidate.id === clipId)
+  const track = clip?.tracks.find((candidate) => candidate.nodeId === 'part-sign')
+  return track?.keys.map((key) => key.frame) ?? []
+}
+
+function seedAnimation(): {
+  session: EditorSession
+  api: ReturnType<typeof createLiveEditorApi>
+} {
+  const session = new EditorSession(createSampleDocument())
+  const api = createLiveEditorApi({ session })
+  const result = api.execute({
+    dslVersion: 1,
+    baseRevision: 0,
+    commands: [
+      { type: 'create-clip', clipId: 'clip-a', name: 'A', endFrame: 24 },
+      {
+        type: 'set-key',
+        clipId: 'clip-a',
+        nodeId: 'part-sign',
+        frame: 0,
+        position: { x: 1, y: 0, z: 0 },
+        rotation: IDENTITY_ROTATION,
+      },
+      {
+        type: 'set-key',
+        clipId: 'clip-a',
+        nodeId: 'part-sign',
+        frame: 12,
+        position: { x: 2, y: 0, z: 0 },
+        rotation: IDENTITY_ROTATION,
+      },
+      {
+        type: 'set-key',
+        clipId: 'clip-a',
+        nodeId: 'part-sign',
+        frame: 24,
+        position: { x: 3, y: 0, z: 0 },
+        rotation: IDENTITY_ROTATION,
+      },
+      {
+        type: 'set-key',
+        clipId: 'clip-a',
+        nodeId: 'group-building',
+        frame: 0,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: IDENTITY_ROTATION,
+      },
+    ],
+  })
+  if (!result.ok) {
+    throw new Error('expected the animation seed batch to succeed')
+  }
+  return { session, api }
+}
+
+describe('live editor api animation planner', () => {
+  it('creates a clip and keys parts and groups in one batch with defaults', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-wave', name: 'Wave' },
+        {
+          type: 'set-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          frame: 12,
+          position: { x: 1, y: 2, z: 3 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          frame: 24,
+          position: { x: 2, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-wave',
+          nodeId: 'group-building',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: [],
+        clipIds: ['clip-wave'],
+      },
+      label: null,
+    })
+
+    const clip = session.document.clips[0]
+    expect(clip).toMatchObject({
+      id: 'clip-wave',
+      name: 'Wave',
+      endFrame: 24,
+      loop: false,
+    })
+    expect(clip.tracks.map((track) => track.nodeId)).toEqual([
+      'part-sign',
+      'group-building',
+    ])
+    expect(clipFrames(session.document, 'clip-wave')).toEqual([0, 12, 24])
+    // Animation edits only change the clip, never the target's rest transform.
+    expect(findPart(session.document, 'part-sign').position).toEqual(
+      findPart(start, 'part-sign').position,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(2)
+  })
+
+  it('allows duplicate display names and dedups clip ids in first-touch order', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-b', name: 'Take' },
+        { type: 'create-clip', clipId: 'clip-a', name: 'Take' },
+        {
+          type: 'set-key',
+          clipId: 'clip-b',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 1, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-b',
+          nodeId: 'part-sign',
+          frame: 1,
+          position: { x: 2, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: [],
+        clipIds: ['clip-b', 'clip-a'],
+      },
+      label: null,
+    })
+    expect(session.document.clips.map((clip) => [clip.id, clip.name])).toEqual([
+      ['clip-b', 'Take'],
+      ['clip-a', 'Take'],
+    ])
+  })
+
+  it('runs replace, move, update and delete as one revision and one undo', () => {
+    const { session, api } = seedAnimation()
+    const afterSeed = session.document
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      label: 'retime the wave',
+      commands: [
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 12,
+          position: { x: 9, y: 1, z: 2 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 6,
+        },
+        {
+          type: 'update-clip',
+          clipId: 'clip-a',
+          name: 'Wave 2',
+          endFrame: 30,
+          loop: true,
+        },
+        {
+          type: 'delete-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 24,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 2,
+      affected: {
+        partIds: [],
+        faceIds: [],
+        clipIds: ['clip-a'],
+      },
+      label: 'retime the wave',
+    })
+
+    const clip = session.document.clips[0]
+    expect(clip).toMatchObject({ name: 'Wave 2', endFrame: 30, loop: true })
+    expect(clipFrames(session.document, 'clip-a')).toEqual([6, 12])
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(afterSeed)
+    expect(session.revision).toBe(3)
+    expect(session.document.clips[0]).toMatchObject({
+      name: 'A',
+      endFrame: 24,
+      loop: false,
+    })
+    expect(clipFrames(session.document, 'clip-a')).toEqual([0, 12, 24])
+  })
+
+  it('treats exact repeats, sign-equivalent poses and same-frame moves as no-ops', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session })
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'create-clip', clipId: 'clip-a', name: 'A' },
+          {
+            type: 'set-key',
+            clipId: 'clip-a',
+            nodeId: 'part-sign',
+            frame: 0,
+            position: { x: 1, y: 2, z: 3 },
+            // A raw scale is normalized to the identity rotation.
+            rotation: { x: 0, y: 0, z: 0, w: 2 },
+          },
+        ],
+      }).ok,
+    ).toBe(true)
+    const before = session.document
+    const storedRotation = session.document.clips[0].tracks[0].keys[0].rotation
+    expect(storedRotation).toEqual(IDENTITY_ROTATION)
+
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 1, y: 2, z: 3 },
+          // Sign-negated spelling of the stored identity pose.
+          rotation: { x: 0, y: 0, z: 0, w: -1 },
+        },
+        {
+          type: 'update-clip',
+          clipId: 'clip-a',
+          name: 'A',
+          endFrame: 24,
+          loop: false,
+        },
+        {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 0,
+        },
+      ],
+    })
+
+    expect(noop).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(1)
+    expect(session.document.clips[0].tracks[0].keys[0].rotation).toEqual(
+      IDENTITY_ROTATION,
+    )
+  })
+
+  it('returns the committed revision for a fully reverted batch', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-temp', name: 'Temp' },
+        { type: 'delete-clip', clipId: 'clip-temp' },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('maps every documented animation failure to its indexed field', () => {
+    const { session, api } = seedAnimation()
+    const before = session.document
+
+    const cases: Array<{
+      name: string
+      command: Record<string, unknown>
+      code: string
+      path: string
+      field: string
+      message?: RegExp
+    }> = [
+      {
+        name: 'duplicate clip',
+        command: { type: 'create-clip', clipId: 'clip-a', name: 'Again' },
+        code: 'duplicate-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'unknown update clip',
+        command: { type: 'update-clip', clipId: 'clip-missing', name: 'X' },
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'unknown delete clip',
+        command: { type: 'delete-clip', clipId: 'clip-missing' },
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'set-key unknown clip',
+        command: {
+          type: 'set-key',
+          clipId: 'clip-missing',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'set-key unknown node',
+        command: {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'node-missing',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        field: 'nodeId',
+      },
+      {
+        name: 'set-key frame out of range',
+        command: {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 25,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        code: 'frame-out-of-range',
+        path: 'commands[0].frame',
+        field: 'frame',
+      },
+      {
+        name: 'move unknown clip',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-missing',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 1,
+        },
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'move unknown node',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'node-missing',
+          fromFrame: 0,
+          toFrame: 1,
+        },
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        field: 'nodeId',
+      },
+      {
+        name: 'move source frame out of range',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 25,
+          toFrame: 0,
+        },
+        code: 'frame-out-of-range',
+        path: 'commands[0].fromFrame',
+        field: 'fromFrame',
+      },
+      {
+        name: 'move destination frame out of range',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 25,
+        },
+        code: 'frame-out-of-range',
+        path: 'commands[0].toFrame',
+        field: 'toFrame',
+      },
+      {
+        name: 'move missing key',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 5,
+          toFrame: 6,
+        },
+        code: 'missing-key',
+        path: 'commands[0].fromFrame',
+        field: 'fromFrame',
+      },
+      {
+        name: 'move onto occupied frame',
+        command: {
+          type: 'move-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 12,
+        },
+        code: 'key-collision',
+        path: 'commands[0].toFrame',
+        field: 'toFrame',
+      },
+      {
+        name: 'delete unknown clip',
+        command: {
+          type: 'delete-key',
+          clipId: 'clip-missing',
+          nodeId: 'part-sign',
+          frame: 0,
+        },
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      },
+      {
+        name: 'delete unknown node',
+        command: {
+          type: 'delete-key',
+          clipId: 'clip-a',
+          nodeId: 'node-missing',
+          frame: 0,
+        },
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        field: 'nodeId',
+      },
+      {
+        name: 'delete frame out of range',
+        command: {
+          type: 'delete-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 25,
+        },
+        code: 'frame-out-of-range',
+        path: 'commands[0].frame',
+        field: 'frame',
+      },
+      {
+        name: 'delete missing key',
+        command: {
+          type: 'delete-key',
+          clipId: 'clip-a',
+          nodeId: 'part-sign',
+          frame: 5,
+        },
+        code: 'missing-key',
+        path: 'commands[0].frame',
+        field: 'frame',
+      },
+      {
+        name: 'shorten past a surviving key',
+        command: {
+          type: 'update-clip',
+          clipId: 'clip-a',
+          endFrame: 10,
+        },
+        code: 'clip-truncates-keys',
+        path: 'commands[0].endFrame',
+        field: 'endFrame',
+        message: /part-sign.*frame 12/,
+      },
+    ]
+
+    for (const testCase of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 1,
+        commands: [testCase.command],
+      })
+
+      expect(result, testCase.name).toMatchObject({
+        ok: false,
+        code: 'invalid-batch',
+        revision: 1,
+        issues: [
+          expect.objectContaining({
+            code: testCase.code,
+            path: testCase.path,
+            commandIndex: 0,
+            field: testCase.field,
+          }),
+        ],
+      })
+      if (testCase.message !== undefined && !result.ok) {
+        expect(result.issues[0].message).toMatch(testCase.message)
+      }
+      // Invalid planning leaves the committed snapshot and history untouched.
+      expect(session.document, testCase.name).toBe(before)
+      expect(session.revision, testCase.name).toBe(1)
+    }
+  })
+
+  it('rolls back a batch that fails late on a key collision', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-late', name: 'Late' },
+        {
+          type: 'set-key',
+          clipId: 'clip-late',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-late',
+          nodeId: 'part-sign',
+          frame: 12,
+          position: { x: 1, y: 0, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+        {
+          type: 'move-key',
+          clipId: 'clip-late',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 12,
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'key-collision',
+          path: 'commands[3].toFrame',
+          commandIndex: 3,
+          field: 'toFrame',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('shortens after earlier commands remove the blocking keys', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session })
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'create-clip', clipId: 'clip-a', name: 'A' },
+          {
+            type: 'set-key',
+            clipId: 'clip-a',
+            nodeId: 'part-sign',
+            frame: 20,
+            position: { x: 1, y: 0, z: 0 },
+            rotation: IDENTITY_ROTATION,
+          },
+        ],
+      }).ok,
+    ).toBe(true)
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 1,
+        commands: [
+          {
+            type: 'move-key',
+            clipId: 'clip-a',
+            nodeId: 'part-sign',
+            fromFrame: 20,
+            toFrame: 16,
+          },
+          { type: 'update-clip', clipId: 'clip-a', endFrame: 16 },
+        ],
+      }).ok,
+    ).toBe(true)
+    expect(session.document.clips[0].endFrame).toBe(16)
+    expect(clipFrames(session.document, 'clip-a')).toEqual([16])
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 2,
+        commands: [
+          {
+            type: 'delete-key',
+            clipId: 'clip-a',
+            nodeId: 'part-sign',
+            frame: 16,
+          },
+          { type: 'update-clip', clipId: 'clip-a', endFrame: 8 },
+        ],
+      }).ok,
+    ).toBe(true)
+    expect(session.document.clips[0].endFrame).toBe(8)
+    expect(session.document.clips[0].tracks).toEqual([])
+  })
+})
+
 describe('live editor api installation', () => {
   it('publishes and cleans up the global property', () => {
     const host: Record<string, unknown> = {}

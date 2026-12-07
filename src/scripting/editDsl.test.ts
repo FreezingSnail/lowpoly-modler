@@ -1331,18 +1331,6 @@ describe('edit DSL inspection query validation', () => {
 
 describe('live editor api pending executors', () => {
   const pendingCommands: EditCommand[] = [
-    { type: 'create-clip', clipId: 'clip-a', name: 'Wave' },
-    { type: 'update-clip', clipId: 'clip-a', name: 'Wave 2' },
-    { type: 'delete-clip', clipId: 'clip-a' },
-    pose(),
-    {
-      type: 'move-key',
-      clipId: 'clip-a',
-      nodeId: 'part-a',
-      fromFrame: 0,
-      toFrame: 1,
-    },
-    { type: 'delete-key', clipId: 'clip-a', nodeId: 'part-a', frame: 0 },
     { type: 'make-face-paintable', faceId: 'face-wall-front' },
     drawShape({ faceId: 'face-wall-front' }),
   ]
@@ -1393,7 +1381,7 @@ describe('live editor api pending executors', () => {
           axis: 'y',
           factor: 2,
         },
-        { type: 'create-clip', clipId: 'clip-wave', name: 'Wave' },
+        { type: 'make-face-paintable', faceId: 'face-wall-front' },
       ],
     })
 

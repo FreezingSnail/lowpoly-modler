@@ -43,6 +43,16 @@ import {
   createPrimitivePart,
   type PrimitiveKind,
 } from '../editor/primitives'
+import {
+  createClip,
+  deleteClip,
+  deleteKey,
+  moveKey,
+  renameClip,
+  setClipLength,
+  setClipLoop,
+  setKey,
+} from '../editor/animationEdits'
 import { paintFacePixels } from '../paint/fillFace'
 
 /** Property name where the live API is published on a host object. */
@@ -101,10 +111,11 @@ interface MutableAffected {
 }
 
 /**
- * Commands whose execution branches land in later slices. Until then they are
- * validated by the wire contract but rejected explicitly by the planner.
+ * Every command family added by the animation and texturing epic. Unexpected
+ * planner or commit errors in a batch that uses one of these report a generic
+ * edit failure instead of leaking an internal message.
  */
-const PENDING_COMMAND_TYPES = new Set<EditCommand['type']>([
+const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-clip',
   'update-clip',
   'delete-clip',
@@ -211,6 +222,53 @@ function quaternionEqual(left: Quaternion, right: Quaternion): boolean {
     left.z === right.z &&
     left.w === right.w
   )
+}
+
+function negateQuaternion(value: Quaternion): Quaternion {
+  return { x: -value.x, y: -value.y, z: -value.z, w: -value.w }
+}
+
+function findClip(
+  document: ProjectDocument,
+  clipId: string,
+) {
+  return document.clips.find((clip) => clip.id === clipId)
+}
+
+function findNode(
+  document: ProjectDocument,
+  nodeId: string,
+): PartRecord | GroupRecord | undefined {
+  return (
+    document.parts.find((part) => part.id === nodeId) ??
+    document.groups.find((group) => group.id === nodeId)
+  )
+}
+
+/**
+ * Whether a supplied key is exactly the stored pose, or its sign-negated
+ * quaternion equivalent. Comparisons are component-exact and use the
+ * normalized rotation so a raw and a normalized spelling both count.
+ */
+function poseMatchesStoredKey(
+  stored: { position: Vec3; rotation: Quaternion },
+  command: { position: Vec3; rotation: Quaternion },
+): boolean {
+  if (!vec3Equal(stored.position, command.position)) {
+    return false
+  }
+
+  const normalized = normalizeQuaternion(command.rotation)
+  const storedRotations = [
+    stored.rotation,
+    negateQuaternion(stored.rotation),
+  ]
+  for (const candidate of [normalized, command.rotation]) {
+    if (storedRotations.some((rotation) => quaternionEqual(candidate, rotation))) {
+      return true
+    }
+  }
+  return false
 }
 
 /** Local-space bounds of a part mesh, or `null` when it has no vertices. */
@@ -560,6 +618,349 @@ function applyFillFace(
   }
 }
 
+function applyCreateClip(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-clip' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (working.clips.some((clip) => clip.id === command.clipId)) {
+    fail(
+      issue(
+        'duplicate-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `clip "${command.clipId}" already exists`,
+      ),
+    )
+  }
+
+  const next = createClip(working, {
+    id: command.clipId,
+    name: command.name,
+    ...(command.endFrame === undefined ? {} : { endFrame: command.endFrame }),
+    ...(command.loop === undefined ? {} : { loop: command.loop }),
+  })
+  recordAffected(affected, 'clip', command.clipId)
+  return next
+}
+
+function applyUpdateClip(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'update-clip' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  let next = working
+  let changed = false
+  const endFrame = command.endFrame
+
+  // Length first: a shrink must be blocked before any other metadata lands.
+  if (endFrame !== undefined && endFrame !== clip.endFrame) {
+    if (endFrame < clip.endFrame) {
+      for (const track of clip.tracks) {
+        const blocking = track.keys.find((key) => key.frame > endFrame)
+        if (blocking !== undefined) {
+          fail(
+            issue(
+              'clip-truncates-keys',
+              `${commandPath}.endFrame`,
+              index,
+              'endFrame',
+              `Cannot shorten clip "${clip.id}" to frame ${endFrame}: node "${track.nodeId}" has a key at frame ${blocking.frame}`,
+            ),
+          )
+        }
+      }
+    }
+    next = setClipLength(next, clip.id, endFrame)
+    changed = true
+  }
+
+  if (command.name !== undefined && command.name !== clip.name) {
+    next = renameClip(next, clip.id, command.name)
+    changed = true
+  }
+
+  if (command.loop !== undefined && command.loop !== clip.loop) {
+    next = setClipLoop(next, clip.id, command.loop)
+    changed = true
+  }
+
+  if (changed) {
+    recordAffected(affected, 'clip', clip.id)
+  }
+  return next
+}
+
+function applyDeleteClip(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-clip' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (!working.clips.some((clip) => clip.id === command.clipId)) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  recordAffected(affected, 'clip', command.clipId)
+  return deleteClip(working, command.clipId)
+}
+
+function applySetKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  if (findNode(working, command.nodeId) === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+
+  if (command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  const track = clip.tracks.find(
+    (candidate) => candidate.nodeId === command.nodeId,
+  )
+  const stored = track?.keys.find((key) => key.frame === command.frame)
+  if (stored !== undefined && poseMatchesStoredKey(stored, command)) {
+    return working
+  }
+
+  const next = setKey(working, clip.id, command.nodeId, {
+    frame: command.frame,
+    position: cloneVec3(command.position),
+    rotation: cloneQuaternion(command.rotation),
+  })
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+function applyMoveKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'move-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  if (findNode(working, command.nodeId) === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+
+  if (command.fromFrame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.fromFrame`,
+        index,
+        'fromFrame',
+        `source frame ${command.fromFrame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  if (command.toFrame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.toFrame`,
+        index,
+        'toFrame',
+        `destination frame ${command.toFrame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  const track = clip.tracks.find(
+    (candidate) => candidate.nodeId === command.nodeId,
+  )
+  const source = track?.keys.find((key) => key.frame === command.fromFrame)
+  if (track === undefined || source === undefined) {
+    fail(
+      issue(
+        'missing-key',
+        `${commandPath}.fromFrame`,
+        index,
+        'fromFrame',
+        `node "${command.nodeId}" has no key at frame ${command.fromFrame}`,
+      ),
+    )
+  }
+
+  if (command.fromFrame === command.toFrame) {
+    return working
+  }
+
+  if (track.keys.some((key) => key.frame === command.toFrame)) {
+    fail(
+      issue(
+        'key-collision',
+        `${commandPath}.toFrame`,
+        index,
+        'toFrame',
+        `node "${command.nodeId}" already has a key at frame ${command.toFrame}`,
+      ),
+    )
+  }
+
+  const next = moveKey(
+    working,
+    clip.id,
+    command.nodeId,
+    command.fromFrame,
+    command.toFrame,
+  )
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+function applyDeleteKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  if (findNode(working, command.nodeId) === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+
+  if (command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  const track = clip.tracks.find(
+    (candidate) => candidate.nodeId === command.nodeId,
+  )
+  if (!track?.keys.some((key) => key.frame === command.frame)) {
+    fail(
+      issue(
+        'missing-key',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `node "${command.nodeId}" has no key at frame ${command.frame}`,
+      ),
+    )
+  }
+
+  const next = deleteKey(
+    working,
+    clip.id,
+    command.nodeId,
+    command.frame,
+  )
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
 /** Plan the entire resulting document without touching the session. */
 function planBatch(
   document: ProjectDocument,
@@ -589,11 +990,23 @@ function planBatch(
         working = applyFillFace(working, command, index, affected)
         return
       case 'create-clip':
+        working = applyCreateClip(working, command, index, affected)
+        return
       case 'update-clip':
+        working = applyUpdateClip(working, command, index, affected)
+        return
       case 'delete-clip':
+        working = applyDeleteClip(working, command, index, affected)
+        return
       case 'set-key':
+        working = applySetKey(working, command, index, affected)
+        return
       case 'move-key':
+        working = applyMoveKey(working, command, index, affected)
+        return
       case 'delete-key':
+        working = applyDeleteKey(working, command, index, affected)
+        return
       case 'make-face-paintable':
       case 'draw-face-shape':
         rejectPendingCommand(command, index)
@@ -611,9 +1024,9 @@ function planBatch(
   }
 }
 
-/** Whether this batch asks for a command family not executable yet. */
-function usesPendingCommand(commands: readonly EditCommand[]): boolean {
-  return commands.some((command) => PENDING_COMMAND_TYPES.has(command.type))
+/** Whether this batch uses any command family added by the epic. */
+function usesNewCommand(commands: readonly EditCommand[]): boolean {
+  return commands.some((command) => NEW_COMMAND_TYPES.has(command.type))
 }
 
 /**
@@ -687,7 +1100,7 @@ export function createLiveEditorApi(
         }
       }
 
-      const pendingCommands = usesPendingCommand(batch.commands)
+      const newCommands = usesNewCommand(batch.commands)
       let planned: PlannedBatch
       try {
         planned = planBatch(
@@ -710,7 +1123,7 @@ export function createLiveEditorApi(
           code: 'invalid-batch',
           revision: session.revision,
           issues: [
-            pendingCommands
+            newCommands
               ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
               : issue(
                   'invalid-paint-region',
@@ -734,7 +1147,7 @@ export function createLiveEditorApi(
           code: 'invalid-batch',
           revision: session.revision,
           issues: [
-            pendingCommands
+            newCommands
               ? issue('edit-failed', '$', null, '$', 'failed to apply the edit batch')
               : issue(
                   'invalid-paint-region',
