@@ -261,6 +261,45 @@ describe('drawShapePixels', () => {
     expect(texel(result.pixels, texture.width, 121, 10)).toEqual([...SENTINEL])
   })
 
+  it('keeps a shape inside a triangle with a repeated imported UV corner', () => {
+    const texture: TextureRecord = {
+      id: 'imported-scan',
+      ownerPartId: 'part-paint',
+      width: 16,
+      height: 16,
+      kind: 'imported',
+      pixels: solidPixels(16, 16, SENTINEL),
+    }
+    const uv = (x: number, y: number): Uv => ({
+      u: x / texture.width,
+      v: y / texture.height,
+    })
+    const face: MappedFace = {
+      id: 'face-imported-triangle',
+      vertexIds: ['v0', 'v1', 'v2', 'v3'],
+      baseColor: [180, 170, 150, 255],
+      textureId: texture.id,
+      slot: 0,
+      uvs: [uv(2.5, 2.5), uv(2.5, 2.5), uv(13.5, 2.5), uv(2.5, 13.5)],
+    }
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        start: { x: 1.5, y: 8.5 },
+        end: { x: 14.5, y: 8.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    // At the y = 8 row centre, x + y <= 16 keeps x <= 7.
+    expect(texel(result.pixels, texture.width, 1, 8)).toEqual([...SENTINEL])
+    expect(texel(result.pixels, texture.width, 2, 8)).toEqual([...INK])
+    expect(texel(result.pixels, texture.width, 7, 8)).toEqual([...INK])
+    expect(texel(result.pixels, texture.width, 8, 8)).toEqual([...SENTINEL])
+    expect(texel(result.pixels, texture.width, 13, 8)).toEqual([...SENTINEL])
+  })
+
   it('clips to the face slot on an overflow atlas page', () => {
     const slot = 70
     const rect = slotPixelRect(slot)

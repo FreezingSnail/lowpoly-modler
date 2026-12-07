@@ -19,8 +19,7 @@ import type {
 import { isFacePaintable, type PartViewState } from '../editor/editability'
 import type { EditorSession } from '../editor/session'
 import {
-  facePaintWindow,
-  faceUvPolygonPixels,
+  facePaintCoverage,
   findMappedFace,
   pointInPolygon,
   type PaintFacePixelsResult,
@@ -99,19 +98,19 @@ export function drawShapePixels(
   face: MappedFace,
   request: Pick<ShapeDrawRequest, 'kind' | 'start' | 'end' | 'color'>,
 ): PaintFacePixelsResult {
-  const window = facePaintWindow(texture, face)
-  if (window === null) {
+  const coverage = facePaintCoverage(texture, face)
+  if (coverage === null) {
     return { pixels: texture.pixels, changed: false }
   }
 
-  const polygon = faceUvPolygonPixels(face, texture.width, texture.height)
+  const { bounds, polygon } = coverage
   const points = shapeOutlinePixels(request.kind, request.start, request.end)
   const pixels = texture.pixels.slice()
   const color = request.color
   let changed = false
 
   for (const point of points) {
-    if (!containsPixel(window, point)) {
+    if (!containsPixel(bounds, point)) {
       continue
     }
     if (!pointInPolygon({ x: point.x + 0.5, y: point.y + 0.5 }, polygon)) {

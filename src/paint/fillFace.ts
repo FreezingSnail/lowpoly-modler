@@ -15,11 +15,12 @@
  * editor session skip same-colour and empty fills without an undo step.
  */
 
-import type {
-  MappedFace,
-  ProjectDocument,
-  Rgba,
-  TextureRecord,
+import {
+  isImportedTexture,
+  type MappedFace,
+  type ProjectDocument,
+  type Rgba,
+  type TextureRecord,
 } from '../editor/document'
 import { isFacePaintable, type PartViewState } from '../editor/editability'
 import type { EditorSession } from '../editor/session'
@@ -59,6 +60,15 @@ export function pointOnSegment(
   }
 
   const lengthSquared = (b.x - a.x) ** 2 + (b.y - a.y) ** 2
+  if (a.x === b.x && a.y === b.y) {
+    // A repeated UV corner is a single point, not a segment through the whole
+    // paint window. Only that point matches, within the existing tolerance.
+    return (
+      Math.abs(point.x - a.x) <= epsilon &&
+      Math.abs(point.y - a.y) <= epsilon
+    )
+  }
+
   return dot <= lengthSquared + epsilon
 }
 
@@ -112,19 +122,93 @@ export function faceUvPolygonPixels(
   }))
 }
 
+/** Texture fields needed to classify a paint page. */
+type PaintTexture = Pick<TextureRecord, 'id' | 'width' | 'height' | 'kind'>
+
 /**
- * Valid paint window for one face. Atlas faces are clipped to their slot;
- * legacy mapped faces are clipped to the image page.
+ * Valid paint window for one face. Explicit imported images use the whole
+ * image even when their ID resembles a project atlas page. Atlas faces are
+ * clipped to their slot; legacy mapped faces are clipped to the image page.
  */
 export function facePaintWindow(
-  texture: Pick<TextureRecord, 'id' | 'width' | 'height'>,
+  texture: PaintTexture,
   face: MappedFace,
 ): PixelRect | null {
   const image = imagePixelRect(texture.width, texture.height)
+  if (isImportedTexture(texture)) {
+    return image
+  }
   const window = isProjectAtlasTexture(texture)
     ? slotPixelRect(face.slot, texture.width, texture.height)
     : image
   return intersectPixelRects(window, image)
+}
+
+/** One face's converted UV loop and its eligible paint rectangle. */
+export interface FacePaintCoverage {
+  /** Integer half-open bounding rectangle of the UV loop inside the window. */
+  bounds: PixelRect
+  /** Face UV loop in upper-left image pixels; the coverage mask. */
+  polygon: PixelPoint[]
+}
+
+/**
+ * Convert one face UV loop once for both bounding and containment. The bounds
+ * are the integer half-open rectangle of the loop clipped to the already
+ * image-clipped paint window; the polygon itself stays the coverage mask, so
+ * the rectangle may contain pixels outside the polygon. Returns `null` when
+ * the window or loop is empty.
+ */
+export function facePaintCoverage(
+  texture: PaintTexture,
+  face: MappedFace,
+): FacePaintCoverage | null {
+  const window = facePaintWindow(texture, face)
+  if (window === null) {
+    return null
+  }
+
+  const polygon = faceUvPolygonPixels(face, texture.width, texture.height)
+  if (polygon.length === 0) {
+    return null
+  }
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const point of polygon) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
+
+  const left = Math.floor(minX)
+  const top = Math.floor(minY)
+  const bounds = intersectPixelRects(
+    {
+      x: left,
+      y: top,
+      width: Math.ceil(maxX) - left,
+      height: Math.ceil(maxY) - top,
+    },
+    window,
+  )
+  return bounds === null ? null : { bounds, polygon }
+}
+
+/**
+ * Integer half-open bounding rectangle of the face UV loop, clipped to the
+ * face paint window, or `null` when the intersection is empty. The UV polygon
+ * itself stays the coverage mask, so this rectangle may contain pixels outside
+ * the polygon.
+ */
+export function facePaintBounds(
+  texture: PaintTexture,
+  face: MappedFace,
+): PixelRect | null {
+  return facePaintCoverage(texture, face)?.bounds ?? null
 }
 
 /**
@@ -136,12 +220,12 @@ export function paintFacePixels(
   face: MappedFace,
   color: Rgba,
 ): PaintFacePixelsResult {
-  const bounds = facePaintWindow(texture, face)
-  if (bounds === null) {
+  const coverage = facePaintCoverage(texture, face)
+  if (coverage === null) {
     return { pixels: texture.pixels, changed: false }
   }
 
-  const polygon = faceUvPolygonPixels(face, texture.width, texture.height)
+  const { bounds, polygon } = coverage
   const pixels = texture.pixels.slice()
   let changed = false
 
