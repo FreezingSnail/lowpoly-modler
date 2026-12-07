@@ -224,40 +224,17 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
     );
 
     let call_timeout = manager.config().call_timeout;
-    loop {
-        let Some(deadline) = manager.pending_deadline(&attachment_id) else {
-            break;
-        };
-        let state = manager.attachment_state(&attachment_id);
-        let pending = state == Some(modler_scene_ipc::AttachmentState::Pending);
+    let outcome = (|| -> Result<(), String> {
+        loop {
+            let Some(deadline) = manager.pending_deadline(&attachment_id) else {
+                break;
+            };
+            let state = manager.attachment_state(&attachment_id);
+            let pending = state == Some(modler_scene_ipc::AttachmentState::Pending);
 
-        if pending {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                manager.expire_attachment(&attachment_id);
-                send_error(
-                    &writer,
-                    None,
-                    modler_scene_ipc::codes::APPROVAL_REQUIRED,
-                    "The pending approval expired.",
-                );
-                return Ok(());
-            }
-            stream
-                .set_read_timeout(Some(remaining))
-                .map_err(|error| error.to_string())?;
-        } else {
-            stream
-                .set_read_timeout(None)
-                .map_err(|error| error.to_string())?;
-        }
-
-        let envelope = match read_envelope(&mut stream, MAX_REQUEST_BYTES) {
-            Ok(envelope) => envelope,
-            Err(modler_scene_ipc::FrameError::Io(error)) if read_timeout_error(&error) => {
-                if manager.attachment_state(&attachment_id)
-                    == Some(modler_scene_ipc::AttachmentState::Pending)
-                {
+            if pending {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     manager.expire_attachment(&attachment_id);
                     send_error(
                         &writer,
@@ -267,136 +244,162 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     );
                     return Ok(());
                 }
-                continue;
+                stream
+                    .set_read_timeout(Some(remaining))
+                    .map_err(|error| error.to_string())?;
+            } else {
+                stream
+                    .set_read_timeout(None)
+                    .map_err(|error| error.to_string())?;
             }
-            Err(modler_scene_ipc::FrameError::TooLarge { .. }) => {
-                send_error(
-                    &writer,
-                    None,
-                    modler_scene_ipc::codes::SCENE_TOO_LARGE,
-                    "The scene request exceeds the request bound.",
-                );
-                return Ok(());
-            }
-            Err(error) => return Err(error.to_string()),
-        };
 
-        let request = match envelope {
-            Envelope::Request(RequestFrame { id, action, batch }) => {
-                if id.is_empty() || id.len() > 256 {
-                    send_error(
-                        &writer,
-                        Some(id),
-                        modler_scene_ipc::codes::INCOMPATIBLE,
-                        "The request id is invalid.",
-                    );
-                    continue;
-                }
-                match action {
-                    RequestAction::Inspect if batch.is_some() => {
+            let envelope = match read_envelope(&mut stream, MAX_REQUEST_BYTES) {
+                Ok(envelope) => envelope,
+                Err(modler_scene_ipc::FrameError::Io(error)) if read_timeout_error(&error) => {
+                    if manager.attachment_state(&attachment_id)
+                        == Some(modler_scene_ipc::AttachmentState::Pending)
+                    {
+                        manager.expire_attachment(&attachment_id);
                         send_error(
                             &writer,
-                            Some(id),
-                            modler_scene_ipc::codes::INCOMPATIBLE,
-                            "inspect_scene does not accept a batch.",
+                            None,
+                            modler_scene_ipc::codes::APPROVAL_REQUIRED,
+                            "The pending approval expired.",
                         );
-                        continue;
-                    }
-                    RequestAction::Apply if batch.is_none() => {
-                        send_error(
-                            &writer,
-                            Some(id),
-                            modler_scene_ipc::codes::INCOMPATIBLE,
-                            "apply_edits requires an edit batch.",
-                        );
-                        continue;
-                    }
-                    _ => {}
-                }
-                (id, action, batch)
-            }
-            Envelope::Hello(_) => {
-                send_error(
-                    &writer,
-                    None,
-                    modler_scene_ipc::codes::INCOMPATIBLE,
-                    "A scene connection has only one hello.",
-                );
-                return Ok(());
-            }
-            _ => {
-                send_error(
-                    &writer,
-                    None,
-                    modler_scene_ipc::codes::INCOMPATIBLE,
-                    "Only scene request frames are accepted after hello.",
-                );
-                continue;
-            }
-        };
-
-        let (request_id, action, batch) = request;
-        let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
-        let receiver =
-            match manager.dispatch(&attachment_id, &request_id, action, batch, expires_at) {
-                Ok(receiver) => receiver,
-                Err(error) => {
-                    send_error(&writer, Some(request_id), error.code, error.message);
-                    if error.code == modler_scene_ipc::codes::SESSION_ENDED {
                         return Ok(());
                     }
                     continue;
                 }
+                Err(modler_scene_ipc::FrameError::TooLarge { .. }) => {
+                    send_error(
+                        &writer,
+                        None,
+                        modler_scene_ipc::codes::SCENE_TOO_LARGE,
+                        "The scene request exceeds the request bound.",
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(error.to_string()),
             };
 
-        match receiver.recv_timeout(call_timeout) {
-            Ok(super::ReplyOutcome::Result(data)) => {
-                let _ = write_value(
-                    &writer,
-                    &Envelope::Result(ResultFrame {
-                        id: request_id,
-                        data,
-                    }),
-                );
-            }
-            Ok(super::ReplyOutcome::Error { code, message }) => {
-                send_error(&writer, Some(request_id), &code, message);
-                if code == modler_scene_ipc::codes::SESSION_ENDED {
+            let request = match envelope {
+                Envelope::Request(RequestFrame { id, action, batch }) => {
+                    if id.is_empty() || id.len() > 256 {
+                        send_error(
+                            &writer,
+                            Some(id),
+                            modler_scene_ipc::codes::INCOMPATIBLE,
+                            "The request id is invalid.",
+                        );
+                        continue;
+                    }
+                    match action {
+                        RequestAction::Inspect if batch.is_some() => {
+                            send_error(
+                                &writer,
+                                Some(id),
+                                modler_scene_ipc::codes::INCOMPATIBLE,
+                                "inspect_scene does not accept a batch.",
+                            );
+                            continue;
+                        }
+                        RequestAction::Apply if batch.is_none() => {
+                            send_error(
+                                &writer,
+                                Some(id),
+                                modler_scene_ipc::codes::INCOMPATIBLE,
+                                "apply_edits requires an edit batch.",
+                            );
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    (id, action, batch)
+                }
+                Envelope::Hello(_) => {
+                    send_error(
+                        &writer,
+                        None,
+                        modler_scene_ipc::codes::INCOMPATIBLE,
+                        "A scene connection has only one hello.",
+                    );
+                    return Ok(());
+                }
+                _ => {
+                    send_error(
+                        &writer,
+                        None,
+                        modler_scene_ipc::codes::INCOMPATIBLE,
+                        "Only scene request frames are accepted after hello.",
+                    );
+                    continue;
+                }
+            };
+
+            let (request_id, action, batch) = request;
+            let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
+            let receiver =
+                match manager.dispatch(&attachment_id, &request_id, action, batch, expires_at) {
+                    Ok(receiver) => receiver,
+                    Err(error) => {
+                        send_error(&writer, Some(request_id), error.code, error.message);
+                        if error.code == modler_scene_ipc::codes::SESSION_ENDED {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                };
+
+            match receiver.recv_timeout(call_timeout) {
+                Ok(super::ReplyOutcome::Result(data)) => {
+                    let _ = write_value(
+                        &writer,
+                        &Envelope::Result(ResultFrame {
+                            id: request_id,
+                            data,
+                        }),
+                    );
+                }
+                Ok(super::ReplyOutcome::Error { code, message }) => {
+                    send_error(&writer, Some(request_id), &code, message);
+                    if code == modler_scene_ipc::codes::SESSION_ENDED {
+                        return Ok(());
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    manager.dispatch_timed_out(&attachment_id, &request_id);
+                    let code = if action == RequestAction::Apply {
+                        modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN
+                    } else {
+                        modler_scene_ipc::codes::TIMEOUT
+                    };
+                    send_error(
+                        &writer,
+                        Some(request_id),
+                        code,
+                        if action == RequestAction::Apply {
+                            "The edit may have committed, but the app did not return a result. Inspect before editing again."
+                        } else {
+                            "The app did not return a scene result before the deadline."
+                        },
+                    );
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    send_error(
+                        &writer,
+                        Some(request_id),
+                        modler_scene_ipc::codes::SESSION_ENDED,
+                        "The scene attachment ended before a result arrived.",
+                    );
                     return Ok(());
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                manager.dispatch_timed_out(&attachment_id, &request_id);
-                let code = if action == RequestAction::Apply {
-                    modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN
-                } else {
-                    modler_scene_ipc::codes::TIMEOUT
-                };
-                send_error(
-                    &writer,
-                    Some(request_id),
-                    code,
-                    if action == RequestAction::Apply {
-                        "The edit may have committed, but the app did not return a result. Inspect before editing again."
-                    } else {
-                        "The app did not return a scene result before the deadline."
-                    },
-                );
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                send_error(
-                    &writer,
-                    Some(request_id),
-                    modler_scene_ipc::codes::SESSION_ENDED,
-                    "The scene attachment ended before a result arrived.",
-                );
-                return Ok(());
-            }
         }
-    }
+        Ok(())
+    })();
 
     manager.attachment_closed(&attachment_id);
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]
@@ -561,6 +564,51 @@ mod tests {
         };
         assert_eq!(result.id, "request-1");
         assert_eq!(result.data["revision"], 7);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn host_disconnect_releases_the_approved_grant() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let initial = manager.register("main", 1, "Test".to_owned(), sink);
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        manager
+            .approval("main", &initial.registration_id, 1, &attachment_id, true)
+            .unwrap();
+        assert!(manager
+            .snapshot("main", &initial.registration_id)
+            .unwrap()
+            .active_grant
+            .is_some());
+
+        drop(stream);
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if manager
+                .snapshot("main", &initial.registration_id)
+                .unwrap()
+                .active_grant
+                .is_none()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "host disconnect left the grant active"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         manager.shutdown();
     }

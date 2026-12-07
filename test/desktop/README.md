@@ -55,6 +55,46 @@ the checkout after replacing its `Contents/MacOS/lowpoly-modler` and
 `modler-mcp` with the test build. Set `LOWPOLY_AGENT_ACCESS_SCREENSHOTS` to
 also save connected and disconnected screenshots.
 
+## Real OpenCode flow
+
+`test/desktop/specs/opencode-flow.e2e.mjs` spawns OpenCode v2.3.2 against a
+scratch project whose `opencode.json` launches the installed helper. The spec
+approves the pending attachment in the packaged WKWebView, verifies one real
+`inspect_scene` / `apply_edits` / `inspect_scene` flow, and checks that exactly
+one Undo restores the scene. It is skipped unless all paths are supplied:
+
+```sh
+LOWPOLY_WDIO_APP="$INSTALLED.app/Contents/MacOS/lowpoly-modler" \
+LOWPOLY_OPENCODE_HELPER="$INSTALLED.app/Contents/MacOS/modler-mcp" \
+LOWPOLY_OPENCODE_SCRATCH="$SCRATCH_PROJECT" \
+LOWPOLY_OPENCODE_EVIDENCE="$PWD/evidence/opencode-flow.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/opencode-flow.e2e.mjs
+```
+
+The model defaults to the disposable `opencode/deepseek-v4.1-flash-free`
+model; override it with `LOWPOLY_OPENCODE_MODEL`. Use an isolated OpenCode
+`XDG_*` setup and restart its service before the run so no stale MCP helper is
+reused.
+
+## Independent stdio client
+
+`test/desktop/specs/independent-client.e2e.mjs` launches the bundled helper as
+a separate native process with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. It covers
+`initialize`, `tools/list`, pre-approval denial for both scene tools, approval,
+a real edit, stale and invalid batches, one Undo, revoke, project replacement,
+host exit and a fresh grant.
+
+```sh
+LOWPOLY_WDIO_APP="$INSTALLED.app/Contents/MacOS/lowpoly-modler" \
+LOWPOLY_INDEPENDENT_HELPER="$INSTALLED.app/Contents/MacOS/modler-mcp" \
+LOWPOLY_INDEPENDENT_EVIDENCE="$PWD/evidence/independent-client.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-client.e2e.mjs
+```
+
+`evidence/lowpoly-modler-300.4/app-exit.mjs` is the companion installed-bundle
+probe for app exit and missing-app errors. It launches the app itself rather
+than a WebDriver session.
+
 ## Bundled MCP setup probe
 
 `test/desktop/specs/mcp-setup.e2e.mjs` invokes the real `mcp_setup_command`

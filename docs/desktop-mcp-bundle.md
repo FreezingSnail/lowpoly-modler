@@ -107,6 +107,10 @@ notarization. Signing credentials stay outside this repository.
 
 ## Verification
 
+The installed user workflow (OpenCode, approval, inspect/edit/inspect, Undo,
+disconnect and recovery) is documented in
+[desktop-mcp.md](./desktop-mcp.md).
+
 ```sh
 # Unit and workspace gates
 cd src-tauri && cargo fmt --all --check && cargo test --workspace

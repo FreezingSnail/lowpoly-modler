@@ -1,4 +1,10 @@
-# Local agent bridge
+# Local agent bridge (legacy browser developer flow)
+
+> **Legacy browser developer flow.** This page documents the browser/Vite
+> bridge used during development and by older browser-only workflows. It
+> requires Node, a companion process and a browser page. The installed desktop
+> app uses the bundled native stdio MCP helper instead; see
+> [desktop-mcp.md](./desktop-mcp.md) for the user workflow.
 
 The live editor API ([live-editor-api.md](./live-editor-api.md)) is available
 inside the browser page. A separate CLI process cannot reach it directly, so the

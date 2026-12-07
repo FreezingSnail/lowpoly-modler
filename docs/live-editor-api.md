@@ -43,7 +43,11 @@ the same API object but points inspection and execution at the new project.
 Because inspection clones transforms and arrays, callers may mutate the result
 without affecting the open project.
 
-## Optional local bridge
+## Legacy browser bridge
+
+The installed desktop app uses the bundled stdio MCP helper described in
+[desktop-mcp.md](./desktop-mcp.md). The older browser-only path below is kept
+for development and is not required by the desktop app.
 
 A browser page cannot accept inbound CLI connections, so the app can opt into
 an outbound loopback WebSocket to the Node companion described in
