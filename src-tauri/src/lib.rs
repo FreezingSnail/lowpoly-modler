@@ -1,6 +1,6 @@
 mod files;
-mod mcp_setup;
-mod scene;
+pub mod mcp_setup;
+pub mod scene;
 
 pub mod acp;
 
@@ -35,7 +35,7 @@ pub fn run() {
         .setup(|app| {
             let manager = scene::SceneManager::new(scene::SceneConfig::default());
             app.manage(manager.clone());
-            if let Err(error) = scene::start_server(manager) {
+            if let Err(error) = scene::start_server(manager.clone()) {
                 eprintln!("scene bridge unavailable: {error}");
             }
             let config_dir = app
@@ -43,7 +43,7 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| app.path().app_local_data_dir().unwrap_or_default());
             let data_dir = app.path().app_local_data_dir().unwrap_or_default();
-            app.manage(acp::AcpManager::for_app(&config_dir, &data_dir));
+            app.manage(acp::AcpManager::for_app(&config_dir, &data_dir, manager));
             Ok(())
         })
         .on_window_event(|window, event| {

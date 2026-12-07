@@ -195,33 +195,36 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
         );
         return Ok(());
     }
-    if hello.attach_ticket.is_some() {
-        send_error(
-            &writer,
-            None,
-            modler_scene_ipc::codes::INCOMPATIBLE,
-            "Ticket-based scene attachment is not supported yet.",
-        );
-        return Ok(());
-    }
-
     let control = Arc::new(SocketControl {
         writer: writer.clone(),
     });
-    let (attachment_id, state) = match manager.attach(hello.client_name, control) {
-        Ok(created) => created,
-        Err(error) => {
-            send_error(&writer, None, error.code, error.message);
-            return Ok(());
-        }
+    let (attachment_id, state) = match hello.attach_ticket {
+        Some(ticket) => match manager.attach_with_ticket(hello.client_name, control, &ticket) {
+            Ok(created) => created,
+            Err(error) => {
+                send_error(&writer, None, error.code, error.message);
+                return Ok(());
+            }
+        },
+        None => match manager.attach(hello.client_name, control) {
+            Ok(created) => created,
+            Err(error) => {
+                send_error(&writer, None, error.code, error.message);
+                return Ok(());
+            }
+        },
     };
-    send_attachment(
-        &writer,
-        attachment_id.clone(),
-        state,
-        Some(modler_scene_ipc::codes::APPROVAL_REQUIRED),
-        Some("Approve this MCP connection in the Modler project window."),
-    );
+    if state == modler_scene_ipc::AttachmentState::Pending {
+        send_attachment(
+            &writer,
+            attachment_id.clone(),
+            state,
+            Some(modler_scene_ipc::codes::APPROVAL_REQUIRED),
+            Some("Approve this MCP connection in the Modler project window."),
+        );
+    } else {
+        send_attachment(&writer, attachment_id.clone(), state, None, None);
+    }
 
     let call_timeout = manager.config().call_timeout;
     let outcome = (|| -> Result<(), String> {
@@ -469,6 +472,7 @@ mod tests {
             pending_timeout: Duration::from_secs(2),
             call_timeout: Duration::from_millis(200),
             max_pending: 8,
+            agent_ticket_timeout: Duration::from_secs(60),
         })
     }
 
@@ -481,12 +485,16 @@ mod tests {
     }
 
     fn hello(stream: &mut UnixStream, version: u32) -> Envelope {
+        hello_with_ticket(stream, version, None)
+    }
+
+    fn hello_with_ticket(stream: &mut UnixStream, version: u32, ticket: Option<&str>) -> Envelope {
         write_envelope(
             &mut *stream,
             &Envelope::Hello(HelloFrame {
                 version,
                 client_name: "modler-mcp-test".to_owned(),
-                attach_ticket: None,
+                attach_ticket: ticket.map(str::to_owned),
             }),
             MAX_REQUEST_BYTES,
         )
@@ -614,9 +622,11 @@ mod tests {
     }
 
     #[test]
-    fn hello_version_mismatch_and_unsupported_ticket_are_rejected() {
+    fn hello_version_mismatch_and_invalid_ticket_fail_closed() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let snapshot = manager.register("main", 1, "Test".to_owned(), sink.clone());
         start(manager.clone()).unwrap();
 
         let mut wrong = connect(&fixture.path);
@@ -625,21 +635,91 @@ mod tests {
         };
         assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
 
-        let mut ticket = connect(&fixture.path);
+        let mut invalid = connect(&fixture.path);
+        let Envelope::Error(error) =
+            hello_with_ticket(&mut invalid, PROTOCOL_VERSION, Some("not-a-ticket"))
+        else {
+            panic!("expected invalid ticket error");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::ACCESS_DENIED);
+        assert!(manager
+            .snapshot("main", &snapshot.registration_id)
+            .unwrap()
+            .active_grant
+            .is_none());
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn reserved_ticket_reports_starting_then_claims_over_the_socket() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let snapshot = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+        let ticket = manager
+            .reserve_agent_ticket("main", &snapshot.registration_id, 1, "acp-session-1")
+            .unwrap();
+
+        let mut early = connect(&fixture.path);
+        let Envelope::Error(error) = hello_with_ticket(&mut early, PROTOCOL_VERSION, Some(&ticket))
+        else {
+            panic!("expected agent-starting error");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::AGENT_STARTING);
+
+        manager.activate_agent_ticket("acp-session-1").unwrap();
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(attachment) =
+            hello_with_ticket(&mut stream, PROTOCOL_VERSION, Some(&ticket))
+        else {
+            panic!("expected approved attachment");
+        };
+        assert_eq!(
+            attachment.state,
+            modler_scene_ipc::AttachmentState::Approved
+        );
+
         write_envelope(
-            &mut ticket,
-            &Envelope::Hello(HelloFrame {
-                version: PROTOCOL_VERSION,
-                client_name: "acp".to_owned(),
-                attach_ticket: Some("ticket".to_owned()),
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "request-1".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
             }),
             MAX_REQUEST_BYTES,
         )
         .unwrap();
-        let Envelope::Error(error) = read_envelope(&mut ticket, MAX_RESPONSE_BYTES).unwrap() else {
-            panic!("expected unsupported ticket error");
+        let request = {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Some(request) = sink.requests.lock().unwrap().pop() {
+                    break request;
+                }
+                assert!(Instant::now() < deadline, "no request forwarded");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
-        assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                &request.request_id,
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(9),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = read_envelope(&mut stream, MAX_RESPONSE_BYTES).unwrap()
+        else {
+            panic!("expected result");
+        };
+        assert_eq!(result.data["revision"], 9);
 
         manager.shutdown();
     }

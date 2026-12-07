@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::McpServer;
+use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+
+use crate::mcp_setup::{McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME};
 
 pub use profile::{AgentProfile, AgentProfileView, ProfileConfig, OPENCODE_PROFILE_ID};
 pub use protocol::{
@@ -74,8 +76,8 @@ impl AcpEventSink for ChannelSink {
     }
 }
 
-/// Hook reserved for `.3` to populate the standard `mcpServers` field.
-pub type McpServersHook = Arc<dyn Fn(&AgentProfile, &Path) -> Vec<McpServer> + Send + Sync>;
+/// Resolves the exact packaged MCP command for a new in-app session.
+pub type McpSetupHook = Arc<dyn Fn() -> McpSetupResult + Send + Sync>;
 
 /// Lifecycle bounds and workspace defaults.
 #[derive(Clone)]
@@ -86,8 +88,11 @@ pub struct AcpConfig {
     pub cancel_timeout: Duration,
     pub permission_timeout: Duration,
     pub stderr_limit: usize,
-    /// Empty by default. `.3` may attach the local MCP grant server here.
-    pub mcp_servers_hook: McpServersHook,
+    /// Packaged scene MCP command. Production points this at
+    /// `mcp_setup_command`; tests can inject a verified fixture path.
+    pub mcp_setup: McpSetupHook,
+    /// Native attachment registry paired with these sessions.
+    pub scene: Option<crate::scene::SceneManager>,
 }
 
 impl AcpConfig {
@@ -98,8 +103,34 @@ impl AcpConfig {
             cancel_timeout: Duration::from_secs(5),
             permission_timeout: Duration::from_secs(120),
             stderr_limit: 8 * 1024,
-            mcp_servers_hook: Arc::new(|_, _| Vec::new()),
+            mcp_setup: Arc::new(|| McpSetupResult::Unavailable {
+                code: "mcp-sidecar-missing".to_owned(),
+                message: "The bundled MCP helper could not be resolved.".to_owned(),
+                development: false,
+            }),
+            scene: None,
         }
+    }
+}
+
+/// Build the standard `session/new` MCP entry for the packaged helper.
+///
+/// The ticket lives only in the child environment. The executable path and
+/// argv come from the same verified `mcp_setup_command` used by the standalone
+/// setup panel.
+fn mcp_servers_for(setup: McpSetupResult, ticket: &str) -> Result<Vec<McpServer>, AcpError> {
+    match setup {
+        McpSetupResult::Ready {
+            executable, args, ..
+        } => Ok(vec![McpServer::Stdio(
+            McpServerStdio::new(ACP_SERVER_NAME, executable)
+                .args(args)
+                .env(vec![EnvVariable::new(ACP_ATTACH_TICKET_ENV, ticket)]),
+        )]),
+        McpSetupResult::Unavailable { code, message, .. } => Err(AcpError::new(
+            "mcp_setup_unavailable",
+            format!("{code}: {message}"),
+        )),
     }
 }
 
@@ -157,6 +188,7 @@ struct Binding {
 }
 
 struct SessionRecord {
+    session_id: String,
     label: String,
     registration_id: String,
     generation: u64,
@@ -219,14 +251,21 @@ fn test_fixture_profiles() -> Option<ProfileConfig> {
 
 impl AcpManager {
     /// Build the production manager from app config and local data directories.
-    pub(crate) fn for_app(config_dir: &Path, data_dir: &Path) -> Self {
+    pub(crate) fn for_app(
+        config_dir: &Path,
+        data_dir: &Path,
+        scene: crate::scene::SceneManager,
+    ) -> Self {
         let workspace = data_dir.join("agent-workspace");
         if let Err(error) = std::fs::create_dir_all(&workspace) {
             eprintln!("agent workspace unavailable: {error}");
         }
         let profiles =
             test_fixture_profiles().unwrap_or_else(|| ProfileConfig::load_default(config_dir));
-        Self::new(AcpConfig::new(workspace), profiles)
+        let mut config = AcpConfig::new(workspace);
+        config.mcp_setup = Arc::new(crate::mcp_setup::mcp_setup_command);
+        config.scene = Some(scene);
+        Self::new(config, profiles)
     }
 
     pub fn new(config: AcpConfig, profiles: ProfileConfig) -> Self {
@@ -362,6 +401,7 @@ impl AcpManager {
         generation: u64,
         profile_id: &str,
         workspace: Option<&Path>,
+        consent: bool,
     ) -> Result<AcpSessionInfo, AcpError> {
         let (_, sink) = self.binding(label, registration_id, generation)?;
         let profile = self
@@ -371,6 +411,18 @@ impl AcpManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(profile_id)?;
         let workspace = self.resolve_workspace(workspace)?;
+        let scene = self.inner.config.scene.clone();
+        if scene.is_some() && !consent {
+            return Err(AcpError::new(
+                "consent_required",
+                "Confirm that this agent may access the exact open project before starting.",
+            ));
+        }
+        if let Some(scene) = &scene {
+            scene
+                .assert_agent_start_allowed(label, registration_id, generation)
+                .map_err(|message| AcpError::new("scene_conflict", message))?;
+        }
 
         self.stop_label(label);
 
@@ -378,6 +430,21 @@ impl AcpManager {
             "acp-session-{}",
             self.inner.next_session.fetch_add(1, Ordering::SeqCst) + 1
         );
+        let mcp_servers = if let Some(scene) = &scene {
+            let setup = (self.inner.config.mcp_setup)();
+            let ticket = scene
+                .reserve_agent_ticket(label, registration_id, generation, &session_id)
+                .map_err(|message| AcpError::new("ticket_unavailable", message))?;
+            match mcp_servers_for(setup, &ticket) {
+                Ok(servers) => servers,
+                Err(error) => {
+                    scene.release_agent_session(&session_id);
+                    return Err(error);
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let state = Arc::new(RuntimeState::new(
             session_id.clone(),
             profile.clone(),
@@ -388,15 +455,29 @@ impl AcpManager {
         let thread_state = state.clone();
         let config = self.inner.config.clone();
         let thread_workspace = workspace.clone();
-        let thread = std::thread::Builder::new()
+        let spawn = std::thread::Builder::new()
             .name(format!("acp-{session_id}"))
-            .spawn(move || worker::run(thread_state, thread_workspace, config, receiver))
-            .map_err(|error| {
-                AcpError::new(
+            .spawn(move || {
+                worker::run(
+                    thread_state,
+                    thread_workspace,
+                    config,
+                    receiver,
+                    mcp_servers,
+                )
+            });
+        let thread = match spawn {
+            Ok(thread) => thread,
+            Err(error) => {
+                if let Some(scene) = &scene {
+                    scene.release_agent_session(&session_id);
+                }
+                return Err(AcpError::new(
                     "spawn_failed",
                     format!("Could not start the agent worker: {error}"),
-                )
-            })?;
+                ));
+            }
+        };
 
         let info = AcpSessionInfo {
             session_id: session_id.clone(),
@@ -409,8 +490,9 @@ impl AcpManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(
-                session_id,
+                session_id.clone(),
                 SessionRecord {
+                    session_id,
                     label: label.to_owned(),
                     registration_id: registration_id.to_owned(),
                     generation,
@@ -675,6 +757,10 @@ impl AcpManager {
     }
 
     fn reap(&self, mut record: SessionRecord) {
+        // Close grants before the child can observe or issue another request.
+        if let Some(scene) = &self.inner.config.scene {
+            scene.release_agent_session(&record.session_id);
+        }
         let _ = record.sender.send(Command::Stop);
         if let Some(thread) = record.thread.take() {
             self.inner
@@ -767,6 +853,7 @@ pub fn acp_start(
     project_generation: u64,
     profile_id: String,
     workspace: Option<String>,
+    consent: bool,
 ) -> Result<AcpSessionInfo, AcpError> {
     let snapshot = scene
         .snapshot(webview.label(), &registration_id)
@@ -784,6 +871,7 @@ pub fn acp_start(
         project_generation,
         &profile_id,
         workspace.as_deref(),
+        consent,
     )
 }
 

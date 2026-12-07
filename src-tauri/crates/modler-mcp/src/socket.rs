@@ -26,6 +26,9 @@ const CLIENT_NAME: &str = "modler-mcp";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Environment variable supplied only to an ACP-hosted MCP child.
+pub const ATTACH_TICKET_ENV: &str = "MODLER_MCP_ATTACH_TICKET";
+
 struct Connection {
     stream: UnixStream,
     pending: bool,
@@ -41,6 +44,7 @@ struct ClientState {
 /// Socket-backed transport used by the production stdio command.
 pub struct SocketTransport {
     endpoint: PathBuf,
+    attach_ticket: Option<String>,
     hello_timeout: Duration,
     call_timeout: Duration,
     state: Mutex<ClientState>,
@@ -58,6 +62,7 @@ impl SocketTransport {
     ) -> Self {
         Self {
             endpoint: endpoint.into(),
+            attach_ticket: None,
             hello_timeout,
             call_timeout,
             state: Mutex::new(ClientState {
@@ -70,7 +75,18 @@ impl SocketTransport {
     }
 
     pub fn from_env() -> Self {
-        Self::new(resolve_socket_path())
+        let ticket = std::env::var(ATTACH_TICKET_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
+        let mut transport = Self::new(resolve_socket_path());
+        transport.attach_ticket = ticket;
+        transport
+    }
+
+    /// Ticket used only in the native hello frame.
+    pub fn with_attach_ticket(mut self, ticket: Option<String>) -> Self {
+        self.attach_ticket = ticket;
+        self
     }
 
     pub fn endpoint(&self) -> &Path {
@@ -116,7 +132,7 @@ impl SocketTransport {
         let hello = Envelope::Hello(HelloFrame {
             version: PROTOCOL_VERSION,
             client_name: CLIENT_NAME.to_owned(),
-            attach_ticket: None,
+            attach_ticket: self.attach_ticket.clone(),
         });
         write_envelope(&stream, &hello).map_err(io_error)?;
 
@@ -483,6 +499,66 @@ mod tests {
 
     fn transport(path: &Path) -> SocketTransport {
         SocketTransport::with_timeouts(path, Duration::from_millis(100), Duration::from_millis(200))
+    }
+
+    #[tokio::test]
+    async fn ticket_is_sent_only_in_the_hello_and_retries_after_starting() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let Envelope::Hello(hello) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected hello");
+            };
+            assert_eq!(hello.attach_ticket.as_deref(), Some("ticket-1"));
+            write_envelope(
+                &mut first,
+                &Envelope::Error(ErrorFrame {
+                    id: None,
+                    code: codes::AGENT_STARTING.to_owned(),
+                    message: "The in-app agent session is still starting.".to_owned(),
+                }),
+            )
+            .unwrap();
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            let Envelope::Hello(hello) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected hello");
+            };
+            assert_eq!(hello.attach_ticket.as_deref(), Some("ticket-1"));
+            write_envelope(
+                &mut second,
+                &Envelope::Attachment(AttachmentFrame {
+                    state: AttachmentState::Approved,
+                    attachment_id: "attachment-ticket".to_owned(),
+                    code: None,
+                    message: None,
+                }),
+            )
+            .unwrap();
+            let Envelope::Request(request) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected request");
+            };
+            write_envelope(
+                &mut second,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([("revision".to_owned(), Value::from(4))]),
+                }),
+            )
+            .unwrap();
+        });
+
+        let transport = transport(&fixture.path).with_attach_ticket(Some("ticket-1".to_owned()));
+        let error = transport.inspect().await.unwrap_err();
+        assert_eq!(error.code, codes::AGENT_STARTING);
+        let inspected = transport.inspect().await.unwrap();
+        assert_eq!(inspected["revision"], 4);
+        server.join().unwrap();
     }
 
     #[tokio::test]

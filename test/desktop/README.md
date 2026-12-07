@@ -47,6 +47,39 @@ npm run desktop:test:acp
 
 Artifacts land under `evidence/lowpoly-modler-duv.2/`.
 
+## ACP scene ticket smoke
+
+The packaged ACP panel smoke now requires the explicit project consent box
+before **Start session**. The independent ACP fixture also accepts
+`--scene <mode>` / `ACP_FIXTURE_SCENE`, receives the standard `session/new` MCP
+entry, presents the one-use ticket over the real scene socket, and inspects
+through the same handler as the standalone helper. Tickets are redacted from
+the fixture log.
+
+Rust coverage (`cargo test --test acp_scene_ticket`) covers lazy claim, a
+too-early `agent-starting` result, replay rejection, failed `session/new`
+cleanup and project replacement. The fixture entry name is `lowpoly-modler`,
+the command is the injected absolute helper path, args stay empty and the only
+environment variable is `MODLER_MCP_ATTACH_TICKET`.
+
+## Real OpenCode ACP smoke
+
+`test/desktop/specs/acp-opencode-flow.e2e.mjs` uses the real installed OpenCode
+profile (no `LOWPOLY_ACP_FIXTURE_EXECUTABLE`) in the packaged app. One prompt
+must `inspect_scene` → one `apply_edits` → `inspect_scene`; the spec records
+canonical revisions and stable ids, verifies one Undo restores the scene, stops
+the session and reopens the project to prove the old grant is gone. It is
+skipped unless `LOWPOLY_ACP_OPENCODE_EVIDENCE` is set.
+
+```sh
+LOWPOLY_WDIO_APP="$INSTALLED.app/Contents/MacOS/lowpoly-modler" \
+OPENCODE_CONFIG_CONTENT='{"model":"opencode-go/deepseek-v4.1-flash"}' \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/acp-opencode-flow.e2e.mjs
+```
+
+Use an app bundle outside the checkout whose binaries are the `.3` test build;
+the native file branch substitutes the deterministic fixture project.
+
 ## Project access panel smoke
 
 `test/desktop/specs/agent-access.e2e.mjs` drives the installed project-access

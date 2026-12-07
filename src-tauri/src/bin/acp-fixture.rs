@@ -11,11 +11,16 @@
 use std::env;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
+use std::os::unix::net::UnixStream;
 use std::process;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use modler_scene_ipc::{
+    read_envelope, write_envelope, AttachmentState, Envelope, HelloFrame, RequestAction,
+    RequestFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
+};
 use serde_json::{json, Value};
 
 const SESSION_ID: &str = "fixture-session";
@@ -34,10 +39,20 @@ struct State {
     permission_used: bool,
     /// Malformed mode: stdout is poisoned; stop responding to anything.
     muted: bool,
+    scene_scenario: Option<String>,
+    scene_endpoint: Option<String>,
+    scene_ticket: Option<String>,
+    scene_command: Option<String>,
+    scene_done: bool,
 }
 
 impl State {
-    fn new(mode: String, log_path: Option<String>) -> Self {
+    fn new(
+        mode: String,
+        log_path: Option<String>,
+        scene: Option<String>,
+        scene_endpoint: Option<String>,
+    ) -> Self {
         Self {
             mode,
             log_path,
@@ -46,6 +61,13 @@ impl State {
             awaiting_permission: false,
             permission_used: false,
             muted: false,
+            scene_scenario: scene
+                .or_else(|| env::var("ACP_FIXTURE_SCENE").ok())
+                .filter(|value| !value.is_empty()),
+            scene_endpoint,
+            scene_ticket: None,
+            scene_command: None,
+            scene_done: false,
         }
     }
 }
@@ -62,7 +84,12 @@ fn main() {
     }
 
     let log_path = log_arg.or_else(|| env::var("ACP_FIXTURE_LOG").ok().filter(|p| !p.is_empty()));
-    let mut state = State::new(mode.clone(), log_path);
+    let mut state = State::new(
+        mode.clone(),
+        log_path,
+        parse_arg("--scene"),
+        parse_arg("--scene-endpoint"),
+    );
     log_event(
         &state,
         "startup",
@@ -124,12 +151,16 @@ fn main() {
 }
 
 fn parse_log_arg() -> Option<String> {
+    parse_arg("--log")
+}
+
+fn parse_arg(name: &str) -> Option<String> {
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--log" {
-            if let Some(path) = args.get(i + 1) {
-                return Some(path.clone());
+        if args[i] == name {
+            if let Some(value) = args.get(i + 1) {
+                return Some(value.clone());
             }
         }
         i += 1;
@@ -176,7 +207,14 @@ fn handle_line(state: &mut State, out: &mut impl Write, line: &str) {
 
     match (method, id) {
         (Some(method), Some(id)) => {
-            log_event(state, "request", Some(&method), Some(&id), params);
+            let loggable = redact_params_for_log(&method, params);
+            log_event(
+                state,
+                "request",
+                Some(&method),
+                Some(&id),
+                loggable.as_ref(),
+            );
             handle_request(state, out, &method, &id, params);
         }
         (Some(method), None) => {
@@ -202,7 +240,7 @@ fn handle_request(
     out: &mut impl Write,
     method: &str,
     id: &Value,
-    _params: Option<&Value>,
+    params: Option<&Value>,
 ) {
     match method {
         "initialize" => {
@@ -229,6 +267,7 @@ fn handle_request(
             respond(state, out, id, Some(method), result);
         }
         "session/new" => {
+            capture_scene_registration(state, params);
             if state.mode == "auth-required" {
                 respond_error(
                     state,
@@ -238,7 +277,12 @@ fn handle_request(
                     -32000,
                     "Authentication required",
                 );
+            } else if state.mode == "session-fail" {
+                respond_error(state, out, id, Some(method), -32001, "session/new failed");
             } else {
+                if state.scene_scenario.as_deref() == Some("early") {
+                    early_scene_attempt(state);
+                }
                 respond(
                     state,
                     out,
@@ -254,6 +298,19 @@ fn handle_request(
 }
 
 fn handle_prompt(state: &mut State, out: &mut impl Write, id: &Value) {
+    if state.scene_scenario.is_some() && !state.scene_done {
+        state.scene_done = true;
+        let summary = run_scene_flow(state);
+        log_event(state, "scene", Some("fixture"), None, Some(&summary));
+        respond(
+            state,
+            out,
+            id,
+            Some("session/prompt"),
+            json!({ "stopReason": "end_turn" }),
+        );
+        return;
+    }
     if state.mode == "cancel" {
         state.pending_prompt = Some(id.clone());
         state.awaiting_cancel = true;
@@ -479,6 +536,176 @@ fn send(out: &mut impl Write, message: &Value) {
             let _ = out.write_all(b"\n");
         }
         let _ = out.flush();
+    }
+}
+
+fn capture_scene_registration(state: &mut State, params: Option<&Value>) {
+    let Some(servers) = params
+        .and_then(|params| params.get("mcpServers"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let Some(server) = servers
+        .iter()
+        .find(|server| server.get("name").and_then(Value::as_str) == Some("lowpoly-modler"))
+    else {
+        return;
+    };
+    state.scene_command = server
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let ticket = server
+        .get("env")
+        .and_then(Value::as_array)
+        .and_then(|env| {
+            env.iter().find(|entry| {
+                entry.get("name").and_then(Value::as_str) == Some("MODLER_MCP_ATTACH_TICKET")
+            })
+        })
+        .and_then(|entry| entry.get("value"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    state.scene_ticket = ticket.clone();
+    log_event(
+        state,
+        "scene-registration",
+        Some("session/new"),
+        None,
+        Some(&json!({
+            "name": "lowpoly-modler",
+            "command": state.scene_command.clone(),
+            "ticketPresent": ticket.is_some(),
+        })),
+    );
+}
+
+fn redact_params_for_log(method: &str, params: Option<&Value>) -> Option<Value> {
+    let mut value = params?.clone();
+    if method == "session/new" {
+        if let Some(servers) = value.get_mut("mcpServers").and_then(Value::as_array_mut) {
+            for server in servers {
+                if let Some(env) = server.get_mut("env").and_then(Value::as_array_mut) {
+                    for entry in env {
+                        if entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| name.to_ascii_lowercase().contains("ticket"))
+                        {
+                            entry["value"] = Value::String("[redacted]".to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    redact_ticket_keys(&mut value);
+    Some(value)
+}
+
+fn redact_ticket_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if key.to_ascii_lowercase().contains("ticket") {
+                    *entry = Value::String("[redacted]".to_owned());
+                } else {
+                    redact_ticket_keys(entry);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_ticket_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn early_scene_attempt(state: &mut State) {
+    let Some(ticket) = state.scene_ticket.clone() else {
+        return;
+    };
+    let summary = scene_hello(state, &ticket, false);
+    log_event(state, "scene-early", Some("hello"), None, Some(&summary));
+}
+
+fn run_scene_flow(state: &mut State) -> Value {
+    let Some(ticket) = state.scene_ticket.clone() else {
+        return json!({ "errorCode": "missing-ticket" });
+    };
+    let mut summary = scene_hello(state, &ticket, true);
+    if state.scene_scenario.as_deref() == Some("replay") {
+        let replay = scene_hello(state, &ticket, false);
+        summary["replayCode"] = replay
+            .get("errorCode")
+            .cloned()
+            .unwrap_or(Value::String("missing".to_owned()));
+    }
+    summary
+}
+
+fn scene_hello(state: &State, ticket: &str, inspect: bool) -> Value {
+    let Some(endpoint) = state.scene_endpoint.clone() else {
+        return json!({ "errorCode": "missing-endpoint" });
+    };
+    let mut stream = match UnixStream::connect(&endpoint) {
+        Ok(stream) => stream,
+        Err(error) => return json!({ "errorCode": "connect-failed", "message": error.to_string() }),
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let hello = Envelope::Hello(HelloFrame {
+        version: PROTOCOL_VERSION,
+        client_name: "acp-fixture-mcp".to_owned(),
+        attach_ticket: Some(ticket.to_owned()),
+    });
+    if let Err(error) = write_envelope(&mut stream, &hello, MAX_REQUEST_BYTES) {
+        return json!({ "errorCode": "hello-write-failed", "message": error.to_string() });
+    }
+    let reply = match read_envelope(&mut stream, MAX_RESPONSE_BYTES) {
+        Ok(reply) => reply,
+        Err(error) => {
+            return json!({ "errorCode": "hello-read-failed", "message": error.to_string() })
+        }
+    };
+    match reply {
+        Envelope::Attachment(attachment) => {
+            let approved = attachment.state == AttachmentState::Approved;
+            if !approved || !inspect {
+                if approved {
+                    // Keep the native attachment alive for the rest of the
+                    // fixture child, like a real MCP tool process would.
+                    std::mem::forget(stream);
+                }
+                return json!({ "state": format!("{:?}", attachment.state) });
+            }
+            let request = Envelope::Request(RequestFrame {
+                id: "acp-fixture-inspect-1".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+            });
+            if let Err(error) = write_envelope(&mut stream, &request, MAX_REQUEST_BYTES) {
+                return json!({ "state": "approved", "errorCode": "request-write-failed", "message": error.to_string() });
+            }
+            let summary = match read_envelope(&mut stream, MAX_RESPONSE_BYTES) {
+                Ok(Envelope::Result(result)) => {
+                    json!({ "state": "approved", "revision": result.data.get("revision").cloned() })
+                }
+                Ok(Envelope::Error(error)) => {
+                    json!({ "state": "approved", "errorCode": error.code, "message": error.message })
+                }
+                Ok(_) => json!({ "state": "approved", "errorCode": "unexpected-frame" }),
+                Err(error) => {
+                    json!({ "state": "approved", "errorCode": "result-read-failed", "message": error.to_string() })
+                }
+            };
+            std::mem::forget(stream);
+            summary
+        }
+        Envelope::Error(error) => json!({ "errorCode": error.code, "message": error.message }),
+        _ => json!({ "errorCode": "unexpected-hello-reply" }),
     }
 }
 

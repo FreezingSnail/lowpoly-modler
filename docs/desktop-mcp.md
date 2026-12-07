@@ -124,6 +124,63 @@ argv should use:
 Start the host from the project directory only if your host needs a project
 context. The helper itself does not read the current directory.
 
+## In-app agent sessions (ACP)
+
+The **Agent session** panel can host a local ACP harness (OpenCode) inside the
+app. It passes the same bundled `modler-mcp` executable to the harness through
+the standard ACP `session/new` `mcpServers` field, so the embedded session and
+the standalone setup above expose the same `inspect_scene` and `apply_edits`
+implementations.
+
+1. Open or create a project. The panel shows the selected harness executable.
+2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open
+   project, then press **Start session**. Consent is required once per project
+   generation and is cleared when the project or harness changes.
+3. The app reserves a one-use attachment ticket before `session/new`, marks it
+   live only after session creation succeeds, and supplies it only through the
+   MCP child environment
+   (`MODLER_MCP_ATTACH_TICKET`). It is not written to arguments, events,
+   configuration files or diagnostics.
+4. The MCP helper presents the ticket in its native hello. If the harness calls
+   a scene tool while the ACP session is still starting, the call returns the
+   actionable `agent-starting` error immediately; it is never queued. A retry
+   after the session is ready claims the ticket atomically. Harnesses that start
+   MCP lazily can keep the ticket unclaimed until the first tool call.
+5. No separate **Allow** click is needed for this live project. Replayed,
+   expired, wrong-project or invalid tickets fail closed with `access-denied`;
+   they never fall back to the standalone approval prompt.
+
+Use **Stop session** to end the in-app agent. The app closes the scene grant
+before stopping the child. **Disconnect** or **Stop session** is also required
+when the standalone host already holds a grant, or when an in-app session is
+already active; starting another session reports the conflict instead of
+silently sharing the project. Tickets and grants are cleared on failed startup,
+stop, revoke, project replacement, window close, and abnormal child exit.
+
+If the ACP host restarts the MCP subprocess after it stopped, start a fresh
+in-app agent session. The old ticket cannot be reused.
+
+### Verification for ACP sessions
+
+- `cargo test --manifest-path src-tauri/Cargo.toml --test acp_scene_ticket`
+  drives the independent ACP fixture through lazy claim, too-early
+  `agent-starting`, replay rejection, failed `session/new` cleanup and project
+  replacement. It asserts the exact standard MCP entry and that the fixture log
+  contains `[redacted]` instead of the ticket.
+- `npm run desktop:test:build` and `npm run desktop:test:acp` drive the visible
+  consent, start, permission and stop lifecycle in the packaged WKWebView
+  against the independent ACP fixture.
+- The standalone path remains covered by
+  [`test/desktop/specs/independent-client.e2e.mjs`](../test/desktop/specs/independent-client.e2e.mjs)
+  and the real OpenCode flow in
+  [`test/desktop/specs/opencode-flow.e2e.mjs`](../test/desktop/specs/opencode-flow.e2e.mjs).
+
+The ticket mechanism is scoped to one window registration plus project
+generation. It does not add a second tool vocabulary, request format or
+authorization path: an in-app attachment uses the same header, request ids,
+grant checks, result mapping and one-step Undo behavior as the standalone MCP
+workflow above.
+
 ## First tool call and approval
 
 Ask the host to call `inspect_scene` (for example: “Inspect the open Modler
@@ -164,6 +221,7 @@ Common results:
 | --- | --- | --- |
 | `approval-required` | The connection is still pending or expired. | Approve in the panel, then retry `inspect_scene`. |
 | `access-denied` | The user denied the request, or it was revoked. | Start a new connection and ask for approval again. |
+| `agent-starting` | An in-app ACP session reserved this ticket but is not live yet. | Retry the tool when the session panel shows **Ready**. |
 | `session-ended` | The app, project or host closed the connection. | Reopen the project and start a new MCP session. |
 | `app-unavailable` | The app is not running or its socket is gone. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene. | Call `inspect_scene`, then resend the batch with the new revision. |

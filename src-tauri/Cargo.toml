@@ -3,6 +3,7 @@ name = "lowpoly-modler"
 version = "0.1.0"
 description = "Lowpoly Modler desktop app"
 edition = "2021"
+default-run = "lowpoly-modler"
 rust-version = "1.77.2"
 
 [workspace]

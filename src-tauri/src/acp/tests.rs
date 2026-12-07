@@ -84,7 +84,7 @@ fn missing_executable_is_actionable_before_spawn() {
         Arc::new(Sink::default()),
     );
     let error = manager
-        .start("main", "registration-1", 1, OPENCODE_PROFILE_ID, None)
+        .start("main", "registration-1", 1, OPENCODE_PROFILE_ID, None, true)
         .unwrap_err();
     assert_eq!(error.code, "missing_executable");
     assert!(error.message.contains("OpenCode"));

@@ -251,6 +251,7 @@ fn config(path: &std::path::Path) -> SceneConfig {
         pending_timeout: Duration::from_secs(3),
         call_timeout: Duration::from_millis(300),
         max_pending: 8,
+        agent_ticket_timeout: Duration::from_secs(60),
     }
 }
 

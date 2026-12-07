@@ -149,7 +149,8 @@ export interface DesktopAcpService {
   start(
     binding: AcpBinding,
     profileId: string,
-    workspace?: string,
+    workspace: string | undefined,
+    consent: boolean,
   ): Promise<AcpSessionInfo>
   prompt(binding: AcpBinding, sessionId: string, text: string): Promise<PromptStarted>
   cancel(binding: AcpBinding, sessionId: string, turnId: string): Promise<void>
@@ -192,6 +193,8 @@ export interface DesktopAcpState {
   diagnostics: string[]
   error: string | null
   profilesLoading: boolean
+  /** Explicit permission for this harness to reach the current project. */
+  consent: boolean
 }
 
 export interface DesktopAcpSession {
@@ -200,6 +203,7 @@ export interface DesktopAcpSession {
   refreshProfiles(): Promise<void>
   chooseExecutable(profileId?: string): Promise<void>
   selectProfile(profileId: string): void
+  setConsent(consent: boolean): void
   setBinding(binding: AcpBinding | null): Promise<void>
   start(profileId?: string): Promise<void>
   prompt(text: string): Promise<void>
@@ -284,12 +288,13 @@ export function createDesktopAcpService(
         onEvent: channel,
       })) as AcpSnapshot
     },
-    start: async (binding, profileId, workspace) =>
+    start: async (binding, profileId, workspace, consent) =>
       (await invoke('acp_start', {
         registrationId: binding.registrationId,
         projectGeneration: binding.projectGeneration,
         profileId,
         workspace,
+        consent,
       })) as AcpSessionInfo,
     prompt: async (binding, sessionId, text) =>
       (await invoke('acp_prompt', {
@@ -349,6 +354,7 @@ function initialState(): DesktopAcpState {
     diagnostics: [],
     error: null,
     profilesLoading: false,
+    consent: false,
   }
 }
 
@@ -605,6 +611,7 @@ export function createDesktopAcpSession(
     try {
       const chosen = await service.chooseExecutable(id)
       if (chosen !== null) {
+        publish({ consent: false })
         await refreshProfiles()
       }
     } catch (cause) {
@@ -615,8 +622,18 @@ export function createDesktopAcpSession(
   }
 
   function selectProfile(profileId: string): void {
-    if (state.profiles.some((profile) => profile.id === profileId)) {
-      publish({ selectedProfileId: profileId })
+    if (
+      state.profiles.some((profile) => profile.id === profileId) &&
+      state.selectedProfileId !== profileId
+    ) {
+      // Consent is tied to one harness and project generation.
+      publish({ selectedProfileId: profileId, consent: false })
+    }
+  }
+
+  function setConsent(consent: boolean): void {
+    if (state.consent !== consent) {
+      publish({ consent })
     }
   }
 
@@ -632,6 +649,7 @@ export function createDesktopAcpSession(
     clearSession({
       status: 'idle',
       binding,
+      consent: false,
       transcript: [],
       tools: [],
       diagnostics: [],
@@ -705,6 +723,13 @@ export function createDesktopAcpSession(
       })
       return
     }
+    if (!state.consent) {
+      publish({
+        error:
+          'Confirm that this agent may access the open project before starting.',
+      })
+      return
+    }
 
     const token = ++startToken
     startBuffer = []
@@ -724,7 +749,12 @@ export function createDesktopAcpSession(
     })
 
     try {
-      const info = await service.start(binding, profile.id, state.workspace || undefined)
+      const info = await service.start(
+        binding,
+        profile.id,
+        state.workspace || undefined,
+        state.consent,
+      )
       if (disposed || token !== startToken || !sameBinding(state.binding, binding)) {
         void service.stop(binding, info.sessionId).catch(() => {
           // The project or window already moved on.
@@ -935,6 +965,7 @@ export function createDesktopAcpSession(
     refreshProfiles,
     chooseExecutable,
     selectProfile,
+    setConsent,
     setBinding,
     start,
     prompt,

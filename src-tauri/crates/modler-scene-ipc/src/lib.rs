@@ -51,7 +51,8 @@ pub enum Envelope {
 pub struct HelloFrame {
     pub version: u32,
     pub client_name: String,
-    /// Reserved for the later ACP epic.
+    /// One-use ticket reserved for an in-app ACP session. The value is only
+    /// supplied through the MCP child environment and is never logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach_ticket: Option<String>,
 }
@@ -117,6 +118,7 @@ pub struct ErrorFrame {
 /// Stable transport failure codes visible to the MCP host.
 pub mod codes {
     pub const APP_UNAVAILABLE: &str = "app-unavailable";
+    pub const AGENT_STARTING: &str = "agent-starting";
     pub const APPROVAL_REQUIRED: &str = "approval-required";
     pub const ACCESS_DENIED: &str = "access-denied";
     pub const SESSION_ENDED: &str = "session-ended";
@@ -483,6 +485,7 @@ mod tests {
     #[test]
     fn known_transport_codes_are_stable() {
         assert_eq!(codes::APP_UNAVAILABLE, "app-unavailable");
+        assert_eq!(codes::AGENT_STARTING, "agent-starting");
         assert_eq!(codes::APPROVAL_REQUIRED, "approval-required");
         assert_eq!(codes::ACCESS_DENIED, "access-denied");
         assert_eq!(codes::SESSION_ENDED, "session-ended");

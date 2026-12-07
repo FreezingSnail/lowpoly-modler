@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion as NeutralProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOption,
-    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, TextContent,
+    CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
+    PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionNotification, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, ErrorCode, LineDirection};
 use tokio::sync::{mpsc, oneshot};
@@ -353,6 +354,7 @@ pub(crate) fn run(
     workspace: PathBuf,
     config: AcpConfig,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    mcp_servers: Vec<McpServer>,
 ) {
     state.status(AcpStatus::Starting, None, None);
 
@@ -370,12 +372,19 @@ pub(crate) fn run(
         }
     };
 
+    let scene = config.scene.clone();
     let result = runtime.block_on(run_connection(
         state.clone(),
         workspace,
         config,
         &mut commands,
+        mcp_servers,
     ));
+
+    // The child is gone; no ticket or grant may outlive it.
+    if let Some(scene) = &scene {
+        scene.release_agent_session(&state.session_id);
+    }
 
     if let Err(error) = result {
         state.fail(error);
@@ -397,6 +406,7 @@ async fn run_connection(
     workspace: PathBuf,
     config: AcpConfig,
     commands: &mut mpsc::UnboundedReceiver<Command>,
+    mcp_servers: Vec<McpServer>,
 ) -> Result<(), AcpError> {
     let agent_config =
         AcpAgentConfig::new(state.profile.executable.clone()).args(state.profile.args.clone());
@@ -438,7 +448,7 @@ async fn run_connection(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async move |cx| {
-            match run_protocol(state.clone(), workspace, config, commands, cx).await {
+            match run_protocol(state.clone(), workspace, config, commands, mcp_servers, cx).await {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     state.fail(error);
@@ -457,6 +467,7 @@ async fn run_protocol(
     workspace: PathBuf,
     config: AcpConfig,
     commands: &mut mpsc::UnboundedReceiver<Command>,
+    mcp_servers: Vec<McpServer>,
     cx: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>,
 ) -> Result<(), AcpError> {
     let initialize = InitializeRequest::new(NeutralProtocolVersion::V1);
@@ -501,7 +512,7 @@ async fn run_protocol(
     }
 
     let mut session_request = NewSessionRequest::new(workspace.clone());
-    session_request.mcp_servers = (config.mcp_servers_hook)(&state.profile, &workspace);
+    session_request.mcp_servers = mcp_servers;
     let session_response = match tokio::time::timeout(
         config.startup_timeout,
         cx.send_request(session_request).block_task(),
@@ -522,6 +533,19 @@ async fn run_protocol(
     };
     let agent_session_id = session_response.session_id.0.to_string();
     state.set_agent_session(agent_session_id.clone());
+    if let Some(scene) = &config.scene {
+        scene
+            .activate_agent_ticket(&state.session_id)
+            .map_err(|message| {
+                AcpError::new(
+                    "ticket_activation_failed",
+                    format!(
+                        "{} was created, but its scene ticket is no longer valid: {message}",
+                        state.profile.display_name
+                    ),
+                )
+            })?;
+    }
     state.ready(&init_response.agent_capabilities);
 
     let mut active: Option<PromptRun> = None;

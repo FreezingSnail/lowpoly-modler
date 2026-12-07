@@ -154,6 +154,20 @@ async function sendPrompt(text) {
   await click('[data-agent-session-send]')
 }
 
+async function consentToProject() {
+  await waitFor(
+    () =>
+      document.querySelector('[data-agent-session-consent]') !== null &&
+      document.querySelector('[data-agent-session-consent]')?.checked === false,
+    'an unchecked project consent box',
+  )
+  await click('[data-agent-session-consent]')
+  await waitFor(
+    () => document.querySelector('[data-agent-session-consent]')?.checked === true,
+    'project consent',
+  )
+}
+
 async function startSession() {
   await waitFor(
     () => {
@@ -237,6 +251,7 @@ describe('installed ACP session panel', function () {
       }))
       throw new Error(`${error.message}\n${JSON.stringify(debug)}`)
     }
+    await consentToProject()
     await waitFor(
       () => {
         const button = document.querySelector('[data-agent-session-start]')

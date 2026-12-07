@@ -16,6 +16,12 @@ use serde::Serialize;
 /// Sidecar file name produced by Tauri from `binaries/modler-mcp-<triple>`.
 pub const MCP_EXECUTABLE_NAME: &str = "modler-mcp";
 
+/// MCP server entry name used by the in-app ACP session.
+pub const ACP_SERVER_NAME: &str = "lowpoly-modler";
+
+/// Environment variable that carries the one-use ACP attachment ticket.
+pub const ACP_ATTACH_TICKET_ENV: &str = "MODLER_MCP_ATTACH_TICKET";
+
 /// Result handed to the frontend for OpenCode configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]

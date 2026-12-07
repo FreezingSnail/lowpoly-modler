@@ -11,6 +11,7 @@ mod server;
 pub use server::start as start_server;
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,9 @@ pub struct SceneConfig {
     pub pending_timeout: Duration,
     pub call_timeout: Duration,
     pub max_pending: usize,
+    /// Hard safety bound for an unclaimed ACP attachment ticket. The normal
+    /// lifetime is the matching in-app agent session, which clears it earlier.
+    pub agent_ticket_timeout: Duration,
 }
 
 impl Default for SceneConfig {
@@ -41,6 +45,7 @@ impl Default for SceneConfig {
             pending_timeout: Duration::from_secs(120),
             call_timeout: Duration::from_secs(10),
             max_pending: 8,
+            agent_ticket_timeout: Duration::from_secs(24 * 60 * 60),
         }
     }
 }
@@ -178,8 +183,28 @@ struct AttachmentRecord {
     registration_id: Option<String>,
     generation: Option<u64>,
     grant_id: Option<String>,
+    /// Set when the attachment was claimed through an in-app ACP ticket.
+    acp_session_id: Option<String>,
     unknown_outcome: bool,
     in_flight: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentTicketState {
+    /// Reserved before session/new. A hello may report pending but cannot claim.
+    Reserved,
+    /// The ACP session was created. The next valid hello claims the ticket.
+    Live,
+}
+
+#[derive(Debug, Clone)]
+struct AgentTicket {
+    registration_id: String,
+    label: String,
+    generation: u64,
+    acp_session_id: String,
+    state: AgentTicketState,
+    expires_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +236,7 @@ struct Router {
     attachments: HashMap<String, AttachmentRecord>,
     grants: HashMap<String, GrantRecord>,
     dispatches: HashMap<DispatchKey, PendingDispatch>,
+    agent_tickets: HashMap<String, AgentTicket>,
     next_id: u64,
 }
 
@@ -305,6 +331,8 @@ impl Router {
 
     fn invalidate_registration(&mut self, registration_id: &str, reason: &'static str) {
         self.registrations.remove(registration_id);
+        self.agent_tickets
+            .retain(|_, ticket| ticket.registration_id != registration_id);
         let grants: Vec<_> = self
             .grants
             .iter()
@@ -367,6 +395,20 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// One-use unpredictable ticket from the OS entropy source.
+fn random_ticket() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("Could not read the system random source: {error}"))?;
+    let mut ticket = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(ticket, "{byte:02x}");
+    }
+    Ok(ticket)
 }
 
 struct ManagerInner {
@@ -505,6 +547,9 @@ impl SceneManager {
         };
 
         if generation != old_generation {
+            router
+                .agent_tickets
+                .retain(|_, ticket| ticket.registration_id != current_id);
             let grants: Vec<_> = router
                 .grants
                 .iter()
@@ -737,12 +782,235 @@ impl SceneManager {
                 registration_id: None,
                 generation: None,
                 grant_id: None,
+                acp_session_id: None,
                 unknown_outcome: false,
                 in_flight: false,
             },
         );
         router.broadcast_state();
         Ok((id, AttachmentState::Pending))
+    }
+
+    /// Reject an ACP start when this window already has a scene grant.
+    ///
+    /// The user must use the existing Disconnect or Stop action before a new
+    /// embedded or standalone session can bind this project generation.
+    pub fn assert_agent_start_allowed(
+        &self,
+        label: &str,
+        registration_id: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        self.sender_matches(registration_id, label)?;
+        let router = self.lock();
+        let registration = router
+            .registrations
+            .get(registration_id)
+            .ok_or_else(|| "This window is not registered for scene access.".to_owned())?;
+        if registration.generation != generation {
+            return Err("The project changed; reopen agent settings.".to_owned());
+        }
+        if router
+            .grants
+            .values()
+            .any(|grant| grant.registration_id == registration_id)
+        {
+            return Err(
+                "This project already has an active scene connection. Disconnect it or stop the current agent before starting another."
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Reserve a one-use attachment ticket before the ACP session/new request.
+    pub fn reserve_agent_ticket(
+        &self,
+        label: &str,
+        registration_id: &str,
+        generation: u64,
+        acp_session_id: &str,
+    ) -> Result<String, String> {
+        self.sender_matches(registration_id, label)?;
+        let mut router = self.lock();
+        let registration = router
+            .registrations
+            .get(registration_id)
+            .ok_or_else(|| "This window is not registered for scene access.".to_owned())?;
+        if registration.generation != generation {
+            return Err("The project changed; reopen agent settings.".to_owned());
+        }
+        if router
+            .grants
+            .values()
+            .any(|grant| grant.registration_id == registration_id)
+        {
+            return Err(
+                "This project already has an active scene connection. Disconnect it or stop the current agent before starting another."
+                    .to_owned(),
+            );
+        }
+        router.agent_tickets.retain(|_, ticket| {
+            ticket.registration_id != registration_id && ticket.acp_session_id != acp_session_id
+        });
+        let ticket = random_ticket()?;
+        let expires_at = Instant::now() + self.inner.config.agent_ticket_timeout;
+        router.agent_tickets.insert(
+            ticket.clone(),
+            AgentTicket {
+                registration_id: registration_id.to_owned(),
+                label: label.to_owned(),
+                generation,
+                acp_session_id: acp_session_id.to_owned(),
+                state: AgentTicketState::Reserved,
+                expires_at,
+            },
+        );
+        Ok(ticket)
+    }
+
+    /// Mark this agent session live after a successful ACP `session/new`.
+    pub fn activate_agent_ticket(&self, acp_session_id: &str) -> Result<(), String> {
+        let mut router = self.lock();
+        let mut found = false;
+        let now = Instant::now();
+        for ticket in router.agent_tickets.values_mut() {
+            if ticket.acp_session_id == acp_session_id {
+                if ticket.expires_at <= now {
+                    continue;
+                }
+                ticket.state = AgentTicketState::Live;
+                found = true;
+            }
+        }
+        router
+            .agent_tickets
+            .retain(|_, ticket| ticket.expires_at > now);
+        if found {
+            Ok(())
+        } else {
+            Err("The in-app agent ticket reservation is no longer active.".to_owned())
+        }
+    }
+
+    /// Claim a ticket from the original MCP connection.
+    ///
+    /// A reserved ticket reports `agent-starting` without being consumed, so a
+    /// harness that connects during startup can retry after the ACP session is
+    /// live. Live tickets are removed atomically before the grant is created.
+    pub fn attach_with_ticket(
+        &self,
+        client_name: String,
+        control: Arc<dyn AttachmentControl>,
+        ticket: &str,
+    ) -> Result<(String, AttachmentState), SceneFailure> {
+        if self.is_stopped() {
+            return Err(SceneFailure::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is closing.",
+            ));
+        }
+        let mut router = self.lock();
+        let Some(record) = router.agent_tickets.get(ticket) else {
+            return Err(SceneFailure::new(
+                codes::ACCESS_DENIED,
+                "That in-app agent ticket is invalid, stale or already used.",
+            ));
+        };
+        if record.expires_at <= Instant::now() {
+            router.agent_tickets.remove(ticket);
+            return Err(SceneFailure::new(
+                codes::ACCESS_DENIED,
+                "That in-app agent ticket expired. Start a fresh agent session in Modler.",
+            ));
+        }
+        if record.state == AgentTicketState::Reserved {
+            return Err(SceneFailure::new(
+                codes::AGENT_STARTING,
+                "The in-app agent session is still starting. Retry this tool when the session is ready.",
+            ));
+        }
+
+        let record = router.agent_tickets.remove(ticket).expect("checked above");
+        let registration = match router.registrations.get(&record.registration_id) {
+            Some(registration)
+                if registration.label == record.label
+                    && registration.generation == record.generation =>
+            {
+                registration
+            }
+            _ => {
+                return Err(SceneFailure::new(
+                    codes::ACCESS_DENIED,
+                    "That in-app agent ticket belongs to a stale project or window.",
+                ))
+            }
+        };
+        if router
+            .grants
+            .values()
+            .any(|grant| grant.registration_id == record.registration_id)
+        {
+            return Err(SceneFailure::new(
+                codes::ACCESS_DENIED,
+                "This project already has an active scene connection. Disconnect it first.",
+            ));
+        }
+        let _ = registration;
+
+        let attachment_id = router.id("attachment");
+        let grant_id = router.id("grant");
+        let now = Instant::now();
+        router.grants.insert(
+            grant_id.clone(),
+            GrantRecord {
+                id: grant_id.clone(),
+                attachment_id: attachment_id.clone(),
+                registration_id: record.registration_id.clone(),
+                generation: record.generation,
+            },
+        );
+        router.attachments.insert(
+            attachment_id.clone(),
+            AttachmentRecord {
+                id: attachment_id.clone(),
+                client_name,
+                state: AttachmentState::Approved,
+                expires_at: now + self.inner.config.agent_ticket_timeout,
+                control,
+                registration_id: Some(record.registration_id),
+                generation: Some(record.generation),
+                grant_id: Some(grant_id),
+                acp_session_id: Some(record.acp_session_id),
+                unknown_outcome: false,
+                in_flight: false,
+            },
+        );
+        router.broadcast_state();
+        Ok((attachment_id, AttachmentState::Approved))
+    }
+
+    /// Clear all tickets and grants owned by one in-app ACP session.
+    pub fn release_agent_session(&self, acp_session_id: &str) {
+        let mut router = self.lock();
+        router
+            .agent_tickets
+            .retain(|_, ticket| ticket.acp_session_id != acp_session_id);
+        let attachments: Vec<_> = router
+            .attachments
+            .iter()
+            .filter(|(_, attachment)| attachment.acp_session_id.as_deref() == Some(acp_session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for attachment_id in attachments {
+            router.close_attachment(&attachment_id, codes::SESSION_ENDED);
+        }
+        router.broadcast_state();
+    }
+
+    /// Number of reserved or live unclaimed ACP tickets (diagnostics/tests).
+    pub fn agent_ticket_count(&self) -> usize {
+        self.lock().agent_tickets.len()
     }
 
     pub fn attachment_state(&self, attachment_id: &str) -> Option<AttachmentState> {

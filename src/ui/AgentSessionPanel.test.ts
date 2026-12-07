@@ -32,6 +32,7 @@ function snapshot(overrides: Partial<DesktopAcpState> = {}): DesktopAcpState {
     diagnostics: [],
     error: null,
     profilesLoading: false,
+    consent: false,
     ...overrides,
   }
 }
@@ -45,9 +46,11 @@ function render(overrides: Partial<DesktopAcpState> = {}) {
     onStop: vi.fn(),
     onPermission: vi.fn(),
     onSelectProfile: vi.fn(),
+    onConsent: vi.fn(),
   }
   const props: AgentSessionPanelViewProps = {
     snapshot: snapshot(overrides),
+    projectName: 'Test project',
     ...callbacks,
   }
   const markup = renderToStaticMarkup(createElement(AgentSessionPanelView, props))
@@ -55,15 +58,24 @@ function render(overrides: Partial<DesktopAcpState> = {}) {
 }
 
 describe('agent session panel view', () => {
-  it('shows the configured harness, explicit start/configure actions and no scene promise', () => {
+  it('requires explicit project consent before enabling a start', () => {
     const { markup } = render()
     expect(markup).toContain('OpenCode')
     expect(markup).toContain('data-agent-session-start')
     expect(markup).toContain('data-agent-session-configure')
-    expect(markup).toContain('Scene tools are not available from this session yet.')
-    expect(markup).not.toContain('Start with access to this project')
+    expect(markup).toContain('data-agent-session-consent')
+    expect(markup).toContain('Allow OpenCode to inspect and edit Test project')
+    expect(markup).toContain('inspect_scene')
+    expect(markup).toContain('apply_edits')
+    const start = markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).toContain('disabled')
     expect(markup).toContain('role="status"')
     expect(markup).toContain('aria-live="polite"')
+
+    const consented = render({ consent: true })
+    const enabled =
+      consented.markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(enabled).not.toContain('disabled')
   })
 
   it('offers an executable recovery path when the harness is missing', () => {

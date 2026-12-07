@@ -46,6 +46,7 @@ fn manager() -> SceneManager {
         pending_timeout: Duration::from_secs(1),
         call_timeout: Duration::from_millis(50),
         max_pending: 8,
+        agent_ticket_timeout: Duration::from_secs(60),
     })
 }
 
@@ -493,6 +494,128 @@ fn pending_attachments_are_bounded_app_wide() {
         .attach("third".to_owned(), Arc::new(RecordingControl::default()))
         .unwrap_err();
     assert_eq!(error.code, codes::BUSY);
+}
+
+#[test]
+fn agent_ticket_stays_pending_until_live_then_claims_once() {
+    let manager = manager();
+    let (snapshot, _) = register(&manager, "main", 1);
+    let ticket = manager
+        .reserve_agent_ticket("main", &snapshot.registration_id, 1, "acp-session-1")
+        .unwrap();
+
+    let early = manager
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &ticket,
+        )
+        .unwrap_err();
+    assert_eq!(early.code, codes::AGENT_STARTING);
+    assert_eq!(manager.agent_ticket_count(), 1);
+
+    manager.activate_agent_ticket("acp-session-1").unwrap();
+    let control = Arc::new(RecordingControl::default());
+    let (attachment, state) = manager
+        .attach_with_ticket("modler-mcp".to_owned(), control.clone(), &ticket)
+        .unwrap();
+    assert_eq!(state, AttachmentState::Approved);
+    assert_eq!(manager.agent_ticket_count(), 0);
+    assert!(manager
+        .snapshot("main", &snapshot.registration_id)
+        .unwrap()
+        .active_grant
+        .is_some());
+
+    let replay = manager
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &ticket,
+        )
+        .unwrap_err();
+    assert_eq!(replay.code, codes::ACCESS_DENIED);
+
+    manager.release_agent_session("acp-session-1");
+    assert_eq!(control.closes.load(Ordering::SeqCst), 1);
+    assert!(manager
+        .snapshot("main", &snapshot.registration_id)
+        .unwrap()
+        .active_grant
+        .is_none());
+    assert!(manager
+        .dispatch(
+            &attachment,
+            "request-1",
+            RequestAction::Inspect,
+            None,
+            now_millis() + 1_000,
+        )
+        .is_err());
+}
+
+#[test]
+fn agent_ticket_rejects_stale_project_expiry_and_active_grant_conflicts() {
+    let base = manager();
+    let (snapshot, _) = register(&base, "main", 1);
+    assert!(base
+        .assert_agent_start_allowed("main", &snapshot.registration_id, 1)
+        .is_ok());
+    let ticket = base
+        .reserve_agent_ticket("main", &snapshot.registration_id, 1, "acp-session-2")
+        .unwrap();
+    base.activate_agent_ticket("acp-session-2").unwrap();
+
+    base.project_changed("main", &snapshot.registration_id, 2, "Next".to_owned())
+        .unwrap();
+    assert_eq!(base.agent_ticket_count(), 0);
+    let stale = base
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &ticket,
+        )
+        .unwrap_err();
+    assert_eq!(stale.code, codes::ACCESS_DENIED);
+
+    let short = SceneManager::new(SceneConfig {
+        agent_ticket_timeout: Duration::from_millis(5),
+        ..base.config().clone()
+    });
+    let (snapshot, _) = register(&short, "main", 1);
+    let expired = short
+        .reserve_agent_ticket("main", &snapshot.registration_id, 1, "acp-session-3")
+        .unwrap();
+    short.activate_agent_ticket("acp-session-3").unwrap();
+    std::thread::sleep(Duration::from_millis(12));
+    let error = short
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &expired,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, codes::ACCESS_DENIED);
+    assert_eq!(short.agent_ticket_count(), 0);
+
+    let (snapshot, _) = register(&base, "main", 3);
+    let attachment = attach(&base, Arc::new(RecordingControl::default()));
+    approve(&base, "main", &snapshot, &attachment);
+    assert!(base
+        .reserve_agent_ticket("main", &snapshot.registration_id, 3, "acp-session-4")
+        .is_err());
+}
+
+#[test]
+fn agent_start_conflict_is_reported_before_replacing_a_child() {
+    let manager = manager();
+    let (snapshot, _) = register(&manager, "main", 1);
+    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
+    approve(&manager, "main", &snapshot, &attachment);
+    let error = manager
+        .assert_agent_start_allowed("main", &snapshot.registration_id, 1)
+        .unwrap_err();
+    assert!(error.contains("Disconnect"));
 }
 
 #[test]

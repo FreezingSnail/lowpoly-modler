@@ -1,0 +1,539 @@
+//! In-app ACP sessions claim the same native scene attachment as standalone MCP.
+//!
+//! The independent ACP fixture receives the standard `session/new` MCP entry,
+//! presents its ticket over the real scene socket, and inspects through the
+//! same request path. Tickets are never written to the fixture log.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use lowpoly_modler_lib::acp::{
+    AcpConfig, AcpEvent, AcpEventSink, AcpManager, AcpStatus, AgentProfile, ProfileConfig,
+    OPENCODE_PROFILE_ID,
+};
+use lowpoly_modler_lib::mcp_setup::{McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME};
+use lowpoly_modler_lib::scene::{
+    start_server, SceneConfig, SceneEvent, SceneEventSink, SceneManager, SceneReplyPayload,
+    SceneRequestEvent,
+};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let id = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst),
+            label.replace('/', "-")
+        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("acp-scene-ticket-tests")
+            .join(id);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn log(&self) -> PathBuf {
+        self.0.join("fixture.log")
+    }
+
+    fn socket(&self) -> PathBuf {
+        // sockaddr_un is short on macOS; keep runtime sockets under /tmp.
+        Path::new("/tmp")
+            .join(format!(
+                "lowpoly-acp-ticket-{}",
+                self.0.file_name().unwrap().to_string_lossy()
+            ))
+            .join("scene-v1.sock")
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(parent) = self.socket().parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+}
+
+#[derive(Default)]
+struct SceneSink {
+    events: Mutex<Vec<SceneEvent>>,
+    changed: Condvar,
+}
+
+impl SceneSink {
+    fn wait_request(&self, timeout: Duration) -> Option<SceneRequestEvent> {
+        let deadline = Instant::now() + timeout;
+        let mut events = self.events.lock().unwrap();
+        loop {
+            if let Some(request) = events.iter().find_map(|event| match event {
+                SceneEvent::Request { request } => Some(request.clone()),
+                _ => None,
+            }) {
+                return Some(request);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(events, deadline.saturating_duration_since(now))
+                .unwrap();
+            events = next;
+        }
+    }
+}
+
+impl SceneEventSink for SceneSink {
+    fn send(&self, event: &SceneEvent) -> Result<(), String> {
+        self.events.lock().unwrap().push(event.clone());
+        self.changed.notify_all();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct AcpSink {
+    events: Mutex<Vec<AcpEvent>>,
+    changed: Condvar,
+}
+
+impl AcpSink {
+    fn wait_until<F>(&self, timeout: Duration, predicate: F) -> bool
+    where
+        F: Fn(&[AcpEvent]) -> bool,
+    {
+        let deadline = Instant::now() + timeout;
+        let mut events = self.events.lock().unwrap();
+        while !predicate(&events) {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(events, deadline.saturating_duration_since(now))
+                .unwrap();
+            events = next;
+        }
+        true
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                AcpEvent::Status {
+                    status: AcpStatus::Failed,
+                    error: Some(error),
+                    ..
+                } => Some(error.code.clone()),
+                _ => None,
+            })
+    }
+}
+
+impl AcpEventSink for AcpSink {
+    fn send(&self, event: &AcpEvent) -> Result<(), String> {
+        self.events.lock().unwrap().push(event.clone());
+        self.changed.notify_all();
+        Ok(())
+    }
+}
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_acp-fixture"))
+}
+
+fn scene_config(endpoint: &Path) -> SceneConfig {
+    SceneConfig {
+        endpoint: endpoint.to_path_buf(),
+        hello_timeout: Duration::from_secs(1),
+        pending_timeout: Duration::from_secs(2),
+        call_timeout: Duration::from_secs(5),
+        max_pending: 8,
+        agent_ticket_timeout: Duration::from_secs(60),
+    }
+}
+
+struct Harness {
+    manager: AcpManager,
+    scene: SceneManager,
+    scene_sink: Arc<SceneSink>,
+    sink: Arc<AcpSink>,
+    registration_id: String,
+    generation: u64,
+    session_id: String,
+}
+
+fn harness(dir: &TestDir, scenario: &str, mode: &str) -> Harness {
+    let scene = SceneManager::new(scene_config(&dir.socket()));
+    let scene_sink = Arc::new(SceneSink::default());
+    let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink.clone());
+    start_server(scene.clone()).unwrap();
+
+    let mut config = AcpConfig::new(dir.0.clone());
+    config.startup_timeout = Duration::from_secs(3);
+    config.cancel_timeout = Duration::from_secs(2);
+    config.permission_timeout = Duration::from_secs(2);
+    config.scene = Some(scene.clone());
+    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+        executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
+        args: Vec::new(),
+        development: false,
+    });
+    let manager = AcpManager::new(
+        config,
+        ProfileConfig::explicit(vec![AgentProfile {
+            id: OPENCODE_PROFILE_ID.to_owned(),
+            display_name: "OpenCode".to_owned(),
+            executable: fixture(),
+            args: vec![
+                "--mode".to_owned(),
+                mode.to_owned(),
+                "--log".to_owned(),
+                dir.log().to_string_lossy().into_owned(),
+                "--scene".to_owned(),
+                scenario.to_owned(),
+                "--scene-endpoint".to_owned(),
+                dir.socket().to_string_lossy().into_owned(),
+            ],
+        }]),
+    );
+    let sink = Arc::new(AcpSink::default());
+    manager.subscribe("main", snapshot.registration_id.clone(), 1, sink.clone());
+    let session_id = manager
+        .start(
+            "main",
+            &snapshot.registration_id,
+            1,
+            OPENCODE_PROFILE_ID,
+            None,
+            true,
+        )
+        .unwrap()
+        .session_id;
+    assert!(
+        sink.wait_until(Duration::from_secs(6), |events| events.iter().any(
+            |event| matches!(
+                event,
+                AcpEvent::Status {
+                    status: AcpStatus::Ready,
+                    ..
+                }
+            )
+        )),
+        "ACP session did not become ready"
+    );
+    Harness {
+        manager,
+        scene,
+        scene_sink,
+        sink,
+        registration_id: snapshot.registration_id,
+        generation: 1,
+        session_id,
+    }
+}
+
+fn prompt_and_answer(harness: &Harness, revision: u64) {
+    harness
+        .manager
+        .prompt(
+            "main",
+            &harness.registration_id,
+            harness.generation,
+            &harness.session_id,
+            "inspect the scratch scene".to_owned(),
+        )
+        .unwrap();
+    let request = harness
+        .scene_sink
+        .wait_request(Duration::from_secs(6))
+        .expect("fixture did not forward a scene request");
+    harness
+        .scene
+        .reply(
+            "main",
+            &harness.registration_id,
+            harness.generation,
+            &request.request_id,
+            SceneReplyPayload::Result {
+                data: serde_json::Map::from_iter([(
+                    "revision".to_owned(),
+                    serde_json::Value::from(revision),
+                )]),
+            },
+        )
+        .unwrap();
+    assert!(
+        harness
+            .sink
+            .wait_until(Duration::from_secs(6), |events| events
+                .iter()
+                .any(|event| matches!(event, AcpEvent::TurnEnded { .. }))),
+        "scene prompt did not finish"
+    );
+}
+
+fn logged_lines(dir: &TestDir) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn scene_event(lines: &[serde_json::Value], name: &str) -> serde_json::Value {
+    lines
+        .iter()
+        .find(|entry| entry["event"] == name)
+        .unwrap_or_else(|| panic!("missing {name} event in {lines:?}"))
+        .clone()
+}
+
+#[test]
+fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
+    let dir = TestDir::new("lazy");
+    let harness = harness(&dir, "lazy", "normal");
+
+    let lines = logged_lines(&dir);
+    let session_new = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .expect("session/new logged");
+    let server = &session_new["params"]["mcpServers"][0];
+    assert_eq!(server["name"], ACP_SERVER_NAME);
+    assert_eq!(
+        server["command"],
+        "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+    );
+    assert_eq!(server["args"], serde_json::json!([]));
+    assert_eq!(server["env"][0]["name"], ACP_ATTACH_TICKET_ENV);
+    assert_eq!(server["env"][0]["value"], "[redacted]");
+
+    prompt_and_answer(&harness, 7);
+    let scene = scene_event(&logged_lines(&dir), "scene");
+    assert_eq!(scene["params"]["state"], "approved");
+    assert_eq!(scene["params"]["revision"], 7);
+    assert_eq!(harness.scene.agent_ticket_count(), 0);
+
+    harness
+        .manager
+        .stop(
+            "main",
+            &harness.registration_id,
+            harness.generation,
+            &harness.session_id,
+        )
+        .unwrap();
+    assert!(harness
+        .scene
+        .snapshot("main", &harness.registration_id)
+        .unwrap()
+        .active_grant
+        .is_none());
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn early_ticket_reports_starting_and_claims_after_session_new() {
+    let dir = TestDir::new("early");
+    let harness = harness(&dir, "early", "normal");
+    let lines = logged_lines(&dir);
+    let early = scene_event(&lines, "scene-early");
+    assert_eq!(early["params"]["errorCode"], "agent-starting");
+    assert_eq!(harness.scene.agent_ticket_count(), 1);
+
+    prompt_and_answer(&harness, 8);
+    let scene = scene_event(&logged_lines(&dir), "scene");
+    assert_eq!(scene["params"]["state"], "approved");
+    assert_eq!(scene["params"]["revision"], 8);
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn replayed_ticket_fails_closed_after_the_first_claim() {
+    let dir = TestDir::new("replay");
+    let harness = harness(&dir, "replay", "normal");
+    prompt_and_answer(&harness, 9);
+    let scene = scene_event(&logged_lines(&dir), "scene");
+    assert_eq!(scene["params"]["state"], "approved");
+    assert_eq!(scene["params"]["replayCode"], "access-denied");
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn start_without_project_consent_reserves_nothing() {
+    let dir = TestDir::new("consent");
+    let scene = SceneManager::new(scene_config(&dir.socket()));
+    let scene_sink = Arc::new(SceneSink::default());
+    let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink);
+    start_server(scene.clone()).unwrap();
+    let mut config = AcpConfig::new(dir.0.clone());
+    config.scene = Some(scene.clone());
+    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+        executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
+        args: Vec::new(),
+        development: false,
+    });
+    let manager = AcpManager::new(
+        config,
+        ProfileConfig::explicit(vec![AgentProfile {
+            id: OPENCODE_PROFILE_ID.to_owned(),
+            display_name: "OpenCode".to_owned(),
+            executable: fixture(),
+            args: Vec::new(),
+        }]),
+    );
+    manager.subscribe(
+        "main",
+        snapshot.registration_id.clone(),
+        1,
+        Arc::new(AcpSink::default()),
+    );
+    let error = manager
+        .start(
+            "main",
+            &snapshot.registration_id,
+            1,
+            OPENCODE_PROFILE_ID,
+            None,
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "consent_required");
+    assert_eq!(scene.agent_ticket_count(), 0);
+    manager.shutdown();
+    scene.shutdown();
+}
+
+#[test]
+fn failed_session_new_releases_the_reserved_ticket() {
+    let dir = TestDir::new("failed-startup");
+    let scene = SceneManager::new(scene_config(&dir.socket()));
+    let scene_sink = Arc::new(SceneSink::default());
+    let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink);
+    start_server(scene.clone()).unwrap();
+
+    let mut config = AcpConfig::new(dir.0.clone());
+    config.startup_timeout = Duration::from_secs(3);
+    config.scene = Some(scene.clone());
+    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+        executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
+        args: Vec::new(),
+        development: false,
+    });
+    let manager = AcpManager::new(
+        config,
+        ProfileConfig::explicit(vec![AgentProfile {
+            id: OPENCODE_PROFILE_ID.to_owned(),
+            display_name: "OpenCode".to_owned(),
+            executable: fixture(),
+            args: vec![
+                "--mode".to_owned(),
+                "session-fail".to_owned(),
+                "--log".to_owned(),
+                dir.log().to_string_lossy().into_owned(),
+                "--scene".to_owned(),
+                "lazy".to_owned(),
+                "--scene-endpoint".to_owned(),
+                dir.socket().to_string_lossy().into_owned(),
+            ],
+        }]),
+    );
+    let sink = Arc::new(AcpSink::default());
+    manager.subscribe("main", snapshot.registration_id.clone(), 1, sink.clone());
+    manager
+        .start(
+            "main",
+            &snapshot.registration_id,
+            1,
+            OPENCODE_PROFILE_ID,
+            None,
+            true,
+        )
+        .unwrap();
+    assert!(
+        sink.wait_until(Duration::from_secs(6), |events| events.iter().any(
+            |event| matches!(
+                event,
+                AcpEvent::Status {
+                    status: AcpStatus::Failed,
+                    ..
+                }
+            )
+        ))
+    );
+    assert!(sink.failure().is_some());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while scene.agent_ticket_count() != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(scene.agent_ticket_count(), 0);
+    assert!(scene
+        .snapshot("main", &snapshot.registration_id)
+        .unwrap()
+        .active_grant
+        .is_none());
+    manager.shutdown();
+    scene.shutdown();
+}
+
+#[test]
+fn project_change_stops_the_agent_and_clears_its_grant() {
+    let dir = TestDir::new("project-change");
+    let harness = harness(&dir, "lazy", "normal");
+    prompt_and_answer(&harness, 10);
+    assert!(harness
+        .scene
+        .snapshot("main", &harness.registration_id)
+        .unwrap()
+        .active_grant
+        .is_some());
+
+    harness
+        .scene
+        .project_changed(
+            "main",
+            &harness.registration_id,
+            2,
+            "Replacement project".to_owned(),
+        )
+        .unwrap();
+    harness.manager.project_changed("main", 2);
+    assert!(harness.sink.wait_until(Duration::from_secs(6), |events| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                AcpEvent::Status {
+                    status: AcpStatus::Stopped,
+                    ..
+                }
+            )
+        })
+    }));
+    assert_eq!(harness.scene.agent_ticket_count(), 0);
+    assert!(harness
+        .scene
+        .snapshot("main", &harness.registration_id)
+        .unwrap()
+        .active_grant
+        .is_none());
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}

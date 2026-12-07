@@ -122,7 +122,14 @@ fn subscribe(manager: &AcpManager, label: &str, registration: &str, generation: 
 
 fn start(manager: &AcpManager, label: &str, registration: &str, generation: u64) -> String {
     manager
-        .start(label, registration, generation, OPENCODE_PROFILE_ID, None)
+        .start(
+            label,
+            registration,
+            generation,
+            OPENCODE_PROFILE_ID,
+            None,
+            true,
+        )
         .unwrap()
         .session_id
 }

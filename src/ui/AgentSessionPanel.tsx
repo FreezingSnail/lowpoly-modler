@@ -24,6 +24,7 @@ export interface SceneBindingSource {
 
 export interface AgentSessionPanelViewProps {
   snapshot: DesktopAcpState
+  projectName: string
   onConfigure: () => void
   onStart: () => void
   onPrompt: (text: string) => void
@@ -31,6 +32,7 @@ export interface AgentSessionPanelViewProps {
   onStop: () => void
   onPermission: (optionId: string | null) => void
   onSelectProfile: (profileId: string) => void
+  onConsent: (consent: boolean) => void
 }
 
 export function shouldStickToBottom(metrics: {
@@ -135,6 +137,7 @@ function PermissionCard({
 /** Pure view so tests can render every state without a Tauri runtime. */
 export function AgentSessionPanelView({
   snapshot,
+  projectName,
   onConfigure,
   onStart,
   onPrompt,
@@ -142,6 +145,7 @@ export function AgentSessionPanelView({
   onStop,
   onPermission,
   onSelectProfile,
+  onConsent,
 }: AgentSessionPanelViewProps) {
   const [draft, setDraft] = useState('')
   const transcriptRef = useRef<HTMLDivElement | null>(null)
@@ -152,6 +156,7 @@ export function AgentSessionPanelView({
     snapshot.binding !== null &&
     profile !== null &&
     profile.available &&
+    snapshot.consent &&
     snapshot.status !== 'starting' &&
     snapshot.status !== 'prompting' &&
     snapshot.status !== 'cancelling'
@@ -269,6 +274,21 @@ export function AgentSessionPanelView({
             )}
           </>
         )}
+        <label className="agent-session-consent">
+          <input
+            type="checkbox"
+            data-agent-session-consent=""
+            checked={snapshot.consent}
+            disabled={
+              snapshot.status === 'starting' ||
+              snapshot.status === 'prompting' ||
+              snapshot.status === 'cancelling'
+            }
+            onChange={(event) => onConsent(event.target.checked)}
+          />
+          Allow {profile?.displayName ?? 'this agent'} to inspect and edit{' '}
+          {projectName || 'the open project'}
+        </label>
         <div className="agent-session-actions">
           <button
             type="button"
@@ -297,8 +317,9 @@ export function AgentSessionPanelView({
       </div>
 
       <p className="panel-hint">
-        The agent runs in a local app-owned workspace. Scene tools are not
-        available from this session yet.
+        This session receives the same bundled <code>inspect_scene</code> and{' '}
+        <code>apply_edits</code> tools as the standalone MCP host. Its ticket
+        is delivered only through the MCP child environment.
       </p>
 
       {session !== null && (
@@ -485,6 +506,7 @@ export default function AgentSessionPanel({
   return (
     <AgentSessionPanelView
       snapshot={snapshot}
+      projectName={sceneState.projectName}
       onConfigure={() => {
         void client.chooseExecutable()
       }}
@@ -505,6 +527,9 @@ export default function AgentSessionPanel({
       }}
       onSelectProfile={(profileId) => {
         client.selectProfile(profileId)
+      }}
+      onConsent={(consent) => {
+        client.setConsent(consent)
       }}
     />
   )

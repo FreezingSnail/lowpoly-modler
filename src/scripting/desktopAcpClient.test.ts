@@ -82,10 +82,17 @@ function setup(options: { profiles?: AcpProfilesView } = {}) {
       handlers.push(onEvent)
       return { ...binding }
     }),
-    start: vi.fn(async (binding: AcpBinding, profileId: string, workspace?: string) => {
-      calls.push({ command: 'start', args: [binding, profileId, workspace] })
-      return sessionInfo()
-    }),
+    start: vi.fn(
+      async (
+        binding: AcpBinding,
+        profileId: string,
+        workspace: string | undefined,
+        consent: boolean,
+      ) => {
+        calls.push({ command: 'start', args: [binding, profileId, workspace, consent] })
+        return sessionInfo()
+      },
+    ),
     prompt: vi.fn(async (binding: AcpBinding, sessionId: string, text: string) => {
       calls.push({ command: 'prompt', args: [binding, sessionId, text] })
       return promptStarted()
@@ -124,6 +131,7 @@ async function ready(
 ) {
   await client.setBinding(BINDING)
   await client.refreshProfiles()
+  client.setConsent(true)
   await client.start()
   emit(status('ready'))
   return client
@@ -152,7 +160,14 @@ describe('desktop ACP session adapter', () => {
 
     await client.refreshProfiles()
     expect(client.getState().workspace).toBe('/app/agent-workspace')
+    client.setConsent(true)
     await client.start()
+    expect(service.start).toHaveBeenLastCalledWith(
+      BINDING,
+      'opencode',
+      '/app/agent-workspace',
+      true,
+    )
     expect(client.getState().session?.sessionId).toBe('session-1')
 
     const old = handlers[0]
@@ -186,6 +201,7 @@ describe('desktop ACP session adapter', () => {
     service.start.mockImplementationOnce(async () => started.promise)
     await client.setBinding(BINDING)
     await client.refreshProfiles()
+    client.setConsent(true)
 
     const starting = client.start()
     emit(status('starting'))
@@ -411,6 +427,47 @@ describe('desktop ACP session adapter', () => {
     expect(client.getState().transcript).toHaveLength(0)
   })
 
+  it('requires explicit consent before starting an agent', async () => {
+    const { client, service } = setup()
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    await client.start()
+    expect(service.start).not.toHaveBeenCalled()
+    expect(client.getState().status).toBe('idle')
+    expect(client.getState().error).toContain('Confirm that this agent')
+
+    client.setConsent(true)
+    expect(client.getState().consent).toBe(true)
+    await client.start()
+    expect(service.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears consent when the project generation or harness changes', async () => {
+    const { client, service } = setup({
+      profiles: profileView({
+        profiles: [
+          profile(),
+          profile({ id: 'other', displayName: 'Other harness' }),
+        ],
+      }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    client.setConsent(true)
+    await client.setBinding({ ...BINDING, projectGeneration: 2 })
+    expect(client.getState().consent).toBe(false)
+
+    client.setConsent(true)
+    client.selectProfile('other')
+    expect(client.getState().consent).toBe(false)
+
+    client.setConsent(true)
+    service.profiles.mockResolvedValueOnce(profileView({ profiles: [profile()] }))
+    service.chooseExecutable.mockResolvedValueOnce(profile())
+    await client.chooseExecutable()
+    expect(client.getState().consent).toBe(false)
+  })
+
   it('does not adopt events after a failed launch', async () => {
     const { client, service, emit } = setup()
     service.start.mockRejectedValueOnce({
@@ -419,6 +476,7 @@ describe('desktop ACP session adapter', () => {
     })
     await client.setBinding(BINDING)
     await client.refreshProfiles()
+    client.setConsent(true)
     await client.start()
     expect(client.getState().status).toBe('failed')
     expect(client.getState().error).toContain('missing_executable')

@@ -1905,6 +1905,19 @@
   max-width: 62%;
 }
 
+.agent-session-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.agent-session-consent input {
+  margin-top: 2px;
+}
+
 .agent-session-transcript {
   display: grid;
   gap: 5px;
