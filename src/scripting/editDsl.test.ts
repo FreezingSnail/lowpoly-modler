@@ -1,20 +1,29 @@
 import { describe, expect, it } from 'vitest'
+import { createSampleDocument } from '../editor/document.fixtures'
+import { EditorSession } from '../editor/session'
 import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
   EDIT_DSL_VERSION,
   EditBatchValidationError,
+  InspectionError,
+  InspectionQueryValidationError,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
+  MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
   MIN_RESIZE_FACTOR,
   parseEditBatch,
+  parseInspectionQuery,
   validateEditBatch,
+  validateInspectionQuery,
   type EditBatchRequest,
+  type EditCommand,
   type EditDslIssueCode,
 } from './editDsl'
+import { createLiveEditorApi } from './liveEditorApi'
 
 function resizeBatch(overrides: Partial<EditBatchRequest> = {}): EditBatchRequest {
   return {
@@ -351,6 +360,20 @@ describe('edit DSL fill-face command', () => {
         ]),
       )
     })
+  })
+
+  it('rejects sparse four-slot color arrays from the direct API', () => {
+    const sparse = new Array(4) as unknown[]
+    sparse[0] = 1
+    sparse[2] = 3
+    sparse[3] = 255
+
+    expect(codes(fillBatchWithColor(sparse))).toContain('invalid-color')
+    expect(codes(fillBatchWithColor([1, undefined, 3, 255]))).toContain(
+      'invalid-color',
+    )
+    // Parsed JSON is dense, so the legacy wire behavior is unchanged.
+    expect(codes(fillBatchWithColor(JSON.parse('[1,2,3,255]')))).toEqual([])
   })
 
   it('rejects unknown fill-face fields and missing fields', () => {
@@ -736,5 +759,659 @@ describe('edit DSL transform-part command', () => {
         field: 'scale',
       }),
     )
+  })
+})
+
+function commandBatch(...commands: unknown[]): EditBatchRequest {
+  return {
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: 0,
+    commands: commands as EditCommand[],
+  }
+}
+
+function commandCodes(...commands: unknown[]): EditDslIssueCode[] {
+  return validateEditBatch(commandBatch(...commands)).map((issue) => issue.code)
+}
+
+describe('edit DSL create-clip command', () => {
+  it('accepts explicit and defaulted clips and Unicode name boundaries', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-clip',
+          clipId: 'clip-wave',
+          name: 'Wave',
+          endFrame: 48,
+          loop: true,
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-clip',
+          clipId: 'clip-idle',
+          name: `  ${'😀'.repeat(MAX_CLIP_NAME_LENGTH - 2)}`,
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires the new-id grammar only for the chosen clip id', () => {
+    for (const clipId of [
+      '',
+      '  ',
+      'clip wave',
+      'clip/wave',
+      'ümlaut',
+      'x'.repeat(MAX_STABLE_ID_LENGTH + 1),
+      null,
+      42,
+    ]) {
+      expect(
+        commandCodes({ type: 'create-clip', clipId, name: 'Wave' }),
+      ).toContain('invalid-id')
+    }
+  })
+
+  it('rejects blank and oversized names while preserving inner whitespace', () => {
+    for (const name of ['', '   ', '😀'.repeat(MAX_CLIP_NAME_LENGTH + 1), null, 42]) {
+      expect(
+        commandCodes({ type: 'create-clip', clipId: 'clip-a', name }),
+      ).toContain('invalid-name')
+    }
+
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-clip',
+          clipId: 'clip-a',
+          name: '  Two  Words  ',
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('rejects malformed end frames and loop flags', () => {
+    for (const endFrame of [0, -1, 1.5, NaN, Infinity, '24']) {
+      expect(
+        commandCodes({
+          type: 'create-clip',
+          clipId: 'clip-a',
+          name: 'Wave',
+          endFrame,
+        }),
+      ).toContain('invalid-frame')
+    }
+
+    for (const loop of ['true', 1, null]) {
+      expect(
+        commandCodes({
+          type: 'create-clip',
+          clipId: 'clip-a',
+          name: 'Wave',
+          loop,
+        }),
+      ).toContain('invalid-loop')
+    }
+  })
+
+  it('rejects unknown fields and missing required fields', () => {
+    const unknown = validateEditBatch({
+      ...commandBatch(),
+      commands: [
+        {
+          type: 'create-clip',
+          clipId: 'clip-a',
+          name: 'Wave',
+          fps: 24,
+        },
+      ],
+    })
+    expect(unknown).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].fps',
+        commandIndex: 0,
+        field: 'fps',
+      }),
+    )
+
+    const missing = validateEditBatch({
+      ...commandBatch(),
+      commands: [{ type: 'create-clip' }],
+    })
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'missing-field',
+          path: 'commands[0].clipId',
+          field: 'clipId',
+        }),
+        expect.objectContaining({
+          code: 'missing-field',
+          path: 'commands[0].name',
+          field: 'name',
+        }),
+      ]),
+    )
+  })
+})
+
+describe('edit DSL update-clip and delete-clip commands', () => {
+  it('accepts each metadata field and stored ids with spaces', () => {
+    expect(
+      validateEditBatch(
+        commandBatch(
+          { type: 'update-clip', clipId: 'clip wave', name: 'Wave 2' },
+          { type: 'update-clip', clipId: 'clip wave', endFrame: 96 },
+          { type: 'update-clip', clipId: 'clip wave', loop: false },
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires at least one metadata field at the command type', () => {
+    expect(
+      validateEditBatch(commandBatch({ type: 'update-clip', clipId: 'clip-a' })),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-clip-update',
+        path: 'commands[0].type',
+        commandIndex: 0,
+        field: 'type',
+      }),
+    )
+  })
+
+  it('rejects invalid metadata values and unknown fields', () => {
+    expect(
+      commandCodes({ type: 'update-clip', clipId: 'clip-a', name: '  ' }),
+    ).toContain('invalid-name')
+    expect(
+      commandCodes({ type: 'update-clip', clipId: 'clip-a', endFrame: 0 }),
+    ).toContain('invalid-frame')
+    expect(
+      commandCodes({ type: 'update-clip', clipId: 'clip-a', loop: 'yes' }),
+    ).toContain('invalid-loop')
+
+    expect(
+      validateEditBatch({
+        ...commandBatch(),
+        commands: [
+          { type: 'update-clip', clipId: 'clip-a', name: 'Wave', speed: 2 },
+        ],
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].speed',
+        field: 'speed',
+      }),
+    )
+  })
+
+  it('accepts stored delete ids and rejects blank ones', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({ type: 'delete-clip', clipId: 'clip wave' }),
+      ),
+    ).toEqual([])
+    expect(
+      commandCodes({ type: 'delete-clip', clipId: '   ' }),
+    ).toContain('invalid-id')
+  })
+})
+
+function pose(
+  overrides: Record<string, unknown> = {},
+): EditCommand {
+  return {
+    type: 'set-key',
+    clipId: 'clip-a',
+    nodeId: 'part-a',
+    frame: 0,
+    position: { x: 0, y: 1, z: 2 },
+    rotation: { x: 0, y: 0, z: 0, w: 2 },
+    ...overrides,
+  } as EditCommand
+}
+
+describe('edit DSL set-key command', () => {
+  it('accepts frame zero, stored ids with spaces and any nonzero quaternion', () => {
+    expect(
+      validateEditBatch(
+        commandBatch(
+          pose({ nodeId: 'part with space', frame: 0 }),
+          pose({ frame: 24, rotation: { x: 0, y: 0, z: 0, w: 0.5 } }),
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  it('rejects malformed frames and unsafe integers', () => {
+    for (const frame of [-1, 1.5, NaN, Infinity, '0', Number.MAX_SAFE_INTEGER + 1]) {
+      expect(commandCodes(pose({ frame }))).toContain('invalid-frame')
+    }
+  })
+
+  it('rejects unknown nested position and rotation members', () => {
+    const positionIssue = validateEditBatch(
+      commandBatch(pose({ position: { x: 0, y: 0, z: 0, q: 1 } })),
+    )
+    expect(positionIssue).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].position.q',
+        commandIndex: 0,
+        field: 'position',
+      }),
+    )
+
+    const rotationIssue = validateEditBatch(
+      commandBatch(pose({ rotation: { x: 0, y: 0, z: 0, w: 1, a: 1 } })),
+    )
+    expect(rotationIssue).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].rotation.a',
+        commandIndex: 0,
+        field: 'rotation',
+      }),
+    )
+  })
+
+  it('rejects zero, nonfinite and overflowing rotations', () => {
+    for (const rotation of [
+      { x: 0, y: 0, z: 0, w: 0 },
+      { x: 0, y: NaN, z: 0, w: 1 },
+      { x: 0, y: Infinity, z: 0, w: 1 },
+      { x: 1e308, y: 1e308, z: 1e308, w: 1e308 },
+      { x: 0, y: 0, z: 0 },
+    ]) {
+      expect(commandCodes(pose({ rotation }))).toContain('invalid-transform')
+    }
+  })
+
+  it('rejects nonfinite positions and missing pose members', () => {
+    expect(
+      commandCodes(pose({ position: { x: 0, y: Infinity, z: 0 } })),
+    ).toContain('invalid-transform')
+
+    const missing = validateEditBatch({
+      ...commandBatch(),
+      commands: [
+        {
+          type: 'set-key',
+          clipId: 'clip-a',
+          nodeId: 'part-a',
+          frame: 0,
+        },
+      ],
+    })
+    expect(missing).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'missing-field', field: 'position' }),
+        expect.objectContaining({ code: 'missing-field', field: 'rotation' }),
+      ]),
+    )
+  })
+
+  it('rejects blank node ids while accepting legacy spaces', () => {
+    expect(commandCodes(pose({ nodeId: '   ' }))).toContain('invalid-id')
+    expect(commandCodes(pose({ nodeId: 'part with space' }))).not.toContain(
+      'invalid-id',
+    )
+  })
+})
+
+describe('edit DSL move-key and delete-key commands', () => {
+  it('accepts explicit frames including zero', () => {
+    expect(
+      validateEditBatch(
+        commandBatch(
+          {
+            type: 'move-key',
+            clipId: 'clip-a',
+            nodeId: 'part-a',
+            fromFrame: 0,
+            toFrame: 12,
+          },
+          {
+            type: 'delete-key',
+            clipId: 'clip-a',
+            nodeId: 'part-a',
+            frame: 12,
+          },
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  it('rejects negative and noninteger frames', () => {
+    expect(
+      commandCodes({
+        type: 'move-key',
+        clipId: 'clip-a',
+        nodeId: 'part-a',
+        fromFrame: -1,
+        toFrame: 2,
+      }),
+    ).toContain('invalid-frame')
+    expect(
+      commandCodes({
+        type: 'move-key',
+        clipId: 'clip-a',
+        nodeId: 'part-a',
+        fromFrame: 1,
+        toFrame: 1.5,
+      }),
+    ).toContain('invalid-frame')
+    expect(
+      commandCodes({
+        type: 'delete-key',
+        clipId: 'clip-a',
+        nodeId: 'part-a',
+        frame: -2,
+      }),
+    ).toContain('invalid-frame')
+  })
+})
+
+describe('edit DSL make-face-paintable command', () => {
+  it('accepts stored face ids with spaces and rejects blank ids', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({ type: 'make-face-paintable', faceId: 'face with space' }),
+      ),
+    ).toEqual([])
+    expect(
+      commandCodes({ type: 'make-face-paintable', faceId: '   ' }),
+    ).toContain('invalid-id')
+  })
+})
+
+function drawShape(
+  overrides: Record<string, unknown> = {},
+): EditCommand {
+  return {
+    type: 'draw-face-shape',
+    faceId: 'face-a',
+    kind: 'line',
+    start: { x: 0, y: 0 },
+    end: { x: 10, y: 10 },
+    color: [1, 2, 3, 255],
+    ...overrides,
+  } as EditCommand
+}
+
+describe('edit DSL draw-face-shape command', () => {
+  it('accepts image space by default and explicit face space', () => {
+    expect(validateEditBatch(commandBatch(drawShape()))).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch(
+          drawShape({ kind: 'rectangle', space: 'image' }),
+          drawShape({
+            kind: 'rectangle',
+            space: 'face',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 0.5 },
+          }),
+        ),
+      ),
+    ).toEqual([])
+  })
+
+  it('rejects unknown shapes and coordinate spaces', () => {
+    expect(commandCodes(drawShape({ kind: 'arrow' }))).toContain('invalid-shape')
+    expect(commandCodes(drawShape({ space: 'uv' }))).toContain(
+      'invalid-coordinate-space',
+    )
+  })
+
+  it('rejects image endpoints that are negative, fractional or unsafe', () => {
+    const cases: Array<[EditCommand, string]> = [
+      [drawShape({ start: { x: -1, y: 0 } }), 'start.x'],
+      [drawShape({ end: { x: 1.5, y: 0 } }), 'end.x'],
+      [
+        drawShape({ end: { x: Number.MAX_SAFE_INTEGER + 1, y: 0 } }),
+        'end.x',
+      ],
+    ]
+
+    for (const [command, path] of cases) {
+      const issues = validateEditBatch(commandBatch(command))
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-pixel-coordinate',
+          path: `commands[0].${path}`,
+          commandIndex: 0,
+          field: path.split('.')[0],
+        }),
+      )
+    }
+  })
+
+  it('rejects face endpoints outside 0..1 and image points under default space', () => {
+    expect(
+      commandCodes(
+        drawShape({ space: 'face', start: { x: 1.5, y: 0 } }),
+      ),
+    ).toContain('invalid-pixel-coordinate')
+    expect(
+      commandCodes(
+        drawShape({ space: 'face', end: { x: 0.5, y: NaN } }),
+      ),
+    ).toContain('invalid-pixel-coordinate')
+    expect(
+      commandCodes(drawShape({ start: { x: 0.5, y: 0 } })),
+    ).toContain('invalid-pixel-coordinate')
+  })
+
+  it('rejects unknown point members and missing required fields', () => {
+    expect(
+      validateEditBatch(commandBatch(drawShape({ start: { x: 0, y: 0, z: 1 } }))),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].start.z',
+        commandIndex: 0,
+        field: 'start',
+      }),
+    )
+
+    const missing = validateEditBatch({
+      ...commandBatch(),
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-a',
+          kind: 'line',
+          end: { x: 1, y: 1 },
+          color: [1, 2, 3, 255],
+        },
+      ],
+    })
+    expect(missing).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].start',
+        field: 'start',
+      }),
+    )
+  })
+
+  it('rejects malformed colours and unknown top-level fields', () => {
+    expect(commandCodes(drawShape({ color: [1, 2, 3] }))).toContain(
+      'invalid-color',
+    )
+    expect(commandCodes(drawShape({ width: 2 }))).toContain('unknown-field')
+  })
+})
+
+describe('edit DSL inspection query validation', () => {
+  it('accepts the three strict query shapes and cursors', () => {
+    const queries = [
+      { kind: 'clips' },
+      { kind: 'clips', cursor: { revision: 0, offset: 1 } },
+      { kind: 'keys', clipId: 'clip with space' },
+      {
+        kind: 'keys',
+        clipId: 'clip-a',
+        cursor: { revision: 7, offset: 64 },
+      },
+      { kind: 'face-paint', faceId: 'face with space' },
+    ]
+
+    for (const query of queries) {
+      expect(validateInspectionQuery(query)).toEqual([])
+      expect(parseInspectionQuery(query)).toBe(query)
+    }
+  })
+
+  it('rejects malformed envelopes, kinds and unknown fields', () => {
+    for (const query of [
+      null,
+      [],
+      {},
+      { kind: 3 },
+      { kind: 'frames' },
+      { kind: 'clips', clipId: 'clip-a' },
+      { kind: 'keys' },
+      { kind: 'face-paint' },
+      { kind: 'face-paint', faceId: 'face-a', cursor: { revision: 0, offset: 1 } },
+    ]) {
+      const issues = validateInspectionQuery(query)
+      expect(issues.length).toBeGreaterThan(0)
+      expect(issues.every((issue) => issue.code === 'invalid-arguments')).toBe(
+        true,
+      )
+    }
+  })
+
+  it('rejects blank references and malformed cursors', () => {
+    const queries = [
+      { kind: 'keys', clipId: '   ' },
+      { kind: 'face-paint', faceId: '  ' },
+      { kind: 'clips', cursor: null },
+      { kind: 'clips', cursor: {} },
+      { kind: 'clips', cursor: { revision: 0, offset: 0 } },
+      { kind: 'clips', cursor: { revision: 0, offset: 1.5 } },
+      { kind: 'clips', cursor: { revision: -1, offset: 1 } },
+      { kind: 'clips', cursor: { revision: 0.5, offset: 1 } },
+      {
+        kind: 'clips',
+        cursor: { revision: 0, offset: 1, selector: 'clips' },
+      },
+    ]
+
+    for (const query of queries) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+    }
+  })
+
+  it('throws a typed invalid-arguments error from the parser', () => {
+    try {
+      parseInspectionQuery({ kind: 'face-paint' })
+      throw new Error('expected parseInspectionQuery to throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(InspectionQueryValidationError)
+      expect(error).toBeInstanceOf(InspectionError)
+      const validationError = error as InspectionQueryValidationError
+      expect(validationError.code).toBe('invalid-arguments')
+      expect(validationError.issues).toContainEqual(
+        expect.objectContaining({ code: 'invalid-arguments', field: 'faceId' }),
+      )
+      expect(validationError.message).toContain('faceId')
+    }
+  })
+})
+
+describe('live editor api pending executors', () => {
+  const pendingCommands: EditCommand[] = [
+    { type: 'create-clip', clipId: 'clip-a', name: 'Wave' },
+    { type: 'update-clip', clipId: 'clip-a', name: 'Wave 2' },
+    { type: 'delete-clip', clipId: 'clip-a' },
+    pose(),
+    {
+      type: 'move-key',
+      clipId: 'clip-a',
+      nodeId: 'part-a',
+      fromFrame: 0,
+      toFrame: 1,
+    },
+    { type: 'delete-key', clipId: 'clip-a', nodeId: 'part-a', frame: 0 },
+    { type: 'make-face-paintable', faceId: 'face-wall-front' },
+    drawShape({ faceId: 'face-wall-front' }),
+  ]
+
+  it('fails closed for each validated command until its planner lands', () => {
+    for (const command of pendingCommands) {
+      const start = createSampleDocument()
+      const session = new EditorSession(start)
+      const api = createLiveEditorApi({ session })
+
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command],
+      })
+
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'invalid-batch',
+        revision: 0,
+        issues: [
+          expect.objectContaining({
+            code: 'invalid-command',
+            path: 'commands[0].type',
+            commandIndex: 0,
+            field: 'type',
+          }),
+        ],
+      })
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
+  it('rejects a mixed pending batch before committing earlier commands', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'resize-part',
+          partId: 'part-sign',
+          axis: 'y',
+          factor: 2,
+        },
+        { type: 'create-clip', clipId: 'clip-wave', name: 'Wave' },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'invalid-command',
+          path: 'commands[1].type',
+          commandIndex: 1,
+          field: 'type',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })

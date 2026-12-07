@@ -15,6 +15,7 @@
  */
 
 import type {
+  EditBatchAffectedIds,
   EditBatchRequest,
   EditBatchResult,
   EditCommand,
@@ -88,18 +89,31 @@ class EditPlanError extends Error {
 
 interface PlannedBatch {
   document: ProjectDocument
-  affected: {
-    partIds: string[]
-    faceIds: string[]
-  }
+  affected: Required<EditBatchAffectedIds>
 }
 
+/** Insertion-ordered ID sets accumulated while planning one batch. */
 interface MutableAffected {
-  partIds: string[]
-  faceIds: string[]
-  seenPartIds: Set<string>
-  seenFaceIds: Set<string>
+  partIds: Set<string>
+  faceIds: Set<string>
+  clipIds: Set<string>
+  textureIds: Set<string>
 }
+
+/**
+ * Commands whose execution branches land in later slices. Until then they are
+ * validated by the wire contract but rejected explicitly by the planner.
+ */
+const PENDING_COMMAND_TYPES = new Set<EditCommand['type']>([
+  'create-clip',
+  'update-clip',
+  'delete-clip',
+  'set-key',
+  'move-key',
+  'delete-key',
+  'make-face-paintable',
+  'draw-face-shape',
+])
 
 function issue(
   code: EditDslIssueCode,
@@ -262,19 +276,53 @@ function inspectionFace(
   }
 }
 
-function recordAffected(affected: MutableAffected, kind: 'part' | 'face', id: string): void {
-  if (kind === 'part') {
-    if (!affected.seenPartIds.has(id)) {
-      affected.seenPartIds.add(id)
-      affected.partIds.push(id)
-    }
-    return
-  }
+type AffectedKind = 'part' | 'face' | 'clip' | 'texture'
 
-  if (!affected.seenFaceIds.has(id)) {
-    affected.seenFaceIds.add(id)
-    affected.faceIds.push(id)
+const AFFECTED_SET_BY_KIND: Record<AffectedKind, keyof MutableAffected> = {
+  part: 'partIds',
+  face: 'faceIds',
+  clip: 'clipIds',
+  texture: 'textureIds',
+}
+
+function recordAffected(
+  affected: MutableAffected,
+  kind: AffectedKind,
+  id: string,
+): void {
+  affected[AFFECTED_SET_BY_KIND[kind]].add(id)
+}
+
+/** Emit optional ID families only when the commit changed at least one. */
+function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffectedIds {
+  const result: EditBatchAffectedIds = {
+    partIds: affected.partIds,
+    faceIds: affected.faceIds,
   }
+  if (affected.clipIds.length > 0) {
+    result.clipIds = affected.clipIds
+  }
+  if (affected.textureIds.length > 0) {
+    result.textureIds = affected.textureIds
+  }
+  return result
+}
+
+/** A pending command fails closed at its indexed top-level type field. */
+function rejectPendingCommand(
+  command: EditCommand,
+  index: number,
+): never {
+  const commandPath = `commands[${index}]`
+  fail(
+    issue(
+      'invalid-command',
+      `${commandPath}.type`,
+      index,
+      'type',
+      `command type "${command.type}" is not executable yet`,
+    ),
+  )
 }
 
 function applyAddPart(
@@ -519,10 +567,10 @@ function planBatch(
   baseRevision: number,
 ): PlannedBatch {
   const affected: MutableAffected = {
-    partIds: [],
-    faceIds: [],
-    seenPartIds: new Set<string>(),
-    seenFaceIds: new Set<string>(),
+    partIds: new Set<string>(),
+    faceIds: new Set<string>(),
+    clipIds: new Set<string>(),
+    textureIds: new Set<string>(),
   }
 
   let working = document
@@ -540,16 +588,32 @@ function planBatch(
       case 'fill-face':
         working = applyFillFace(working, command, index, affected)
         return
+      case 'create-clip':
+      case 'update-clip':
+      case 'delete-clip':
+      case 'set-key':
+      case 'move-key':
+      case 'delete-key':
+      case 'make-face-paintable':
+      case 'draw-face-shape':
+        rejectPendingCommand(command, index)
     }
   })
 
   return {
     document: working,
     affected: {
-      partIds: affected.partIds,
-      faceIds: affected.faceIds,
+      partIds: [...affected.partIds],
+      faceIds: [...affected.faceIds],
+      clipIds: [...affected.clipIds],
+      textureIds: [...affected.textureIds],
     },
   }
+}
+
+/** Whether this batch asks for a command family not executable yet. */
+function usesPendingCommand(commands: readonly EditCommand[]): boolean {
+  return commands.some((command) => PENDING_COMMAND_TYPES.has(command.type))
 }
 
 /**
@@ -623,6 +687,7 @@ export function createLiveEditorApi(
         }
       }
 
+      const pendingCommands = usesPendingCommand(batch.commands)
       let planned: PlannedBatch
       try {
         planned = planBatch(
@@ -645,15 +710,17 @@ export function createLiveEditorApi(
           code: 'invalid-batch',
           revision: session.revision,
           issues: [
-            issue(
-              'invalid-paint-region',
-              '$',
-              null,
-              '$',
-              error instanceof Error
-                ? error.message
-                : 'failed to plan the edit batch',
-            ),
+            pendingCommands
+              ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
+              : issue(
+                  'invalid-paint-region',
+                  '$',
+                  null,
+                  '$',
+                  error instanceof Error
+                    ? error.message
+                    : 'failed to plan the edit batch',
+                ),
           ],
         }
       }
@@ -667,15 +734,17 @@ export function createLiveEditorApi(
           code: 'invalid-batch',
           revision: session.revision,
           issues: [
-            issue(
-              'invalid-paint-region',
-              '$',
-              null,
-              '$',
-              error instanceof Error
-                ? error.message
-                : 'failed to apply the edit batch',
-            ),
+            pendingCommands
+              ? issue('edit-failed', '$', null, '$', 'failed to apply the edit batch')
+              : issue(
+                  'invalid-paint-region',
+                  '$',
+                  null,
+                  '$',
+                  error instanceof Error
+                    ? error.message
+                    : 'failed to apply the edit batch',
+                ),
           ],
         }
       }
@@ -684,10 +753,7 @@ export function createLiveEditorApi(
         ok: true,
         revision: session.revision,
         affected: applied
-          ? {
-              partIds: planned.affected.partIds,
-              faceIds: planned.affected.faceIds,
-            }
+          ? affectedIds(planned.affected)
           : { partIds: [], faceIds: [] },
         label: batch.label ?? null,
       }

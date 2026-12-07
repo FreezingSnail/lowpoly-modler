@@ -14,12 +14,21 @@
  * - `resize-part` scales one local axis of a part by a positive factor.
  * - `fill-face` paints the mapped texture pixels covered by one face's UV
  *   polygon, leaving its `baseColor` and unrelated texels untouched.
+ * - `create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
+ *   `delete-key` author rigid-part animation on existing nodes.
+ * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
+ *   rasterizes a line or rectangle through the resolved face paint window.
+ *
+ * This slice defines and validates the full v1 wire contract. Animation and
+ * paint execution land in later slices; until then the live API rejects those
+ * commands explicitly rather than treating them as no-ops.
  *
  * Unknown versions, command names and fields are rejected. Errors are
  * structured so callers can report both the command index and the field.
  */
 
 import type { Quaternion, Rgba, Vec3 } from '../editor/document'
+import { ANIMATION_FPS } from '../editor/animationTypes'
 import { PRIMITIVE_KINDS, type PrimitiveKind } from '../editor/primitives'
 
 /** The only DSL version accepted by this validator. */
@@ -34,6 +43,18 @@ export const MAX_BATCH_LABEL_LENGTH = 120
 
 /** Maximum number of characters in a stable part or face id. */
 export const MAX_STABLE_ID_LENGTH = 128
+
+/** Maximum number of Unicode code points in a clip display name. */
+export const MAX_CLIP_NAME_LENGTH = 120
+
+/** Default final frame for a clip created without an explicit endFrame. */
+export const DEFAULT_CLIP_END_FRAME = ANIMATION_FPS
+
+/** Default loop flag for a clip created without an explicit loop. */
+export const DEFAULT_CLIP_LOOP = false
+
+/** Maximum number of rows in one clip or key inspection page. */
+export const MAX_INSPECTION_PAGE_ROWS = 64
 
 /**
  * Accepted local resize factors. Factors outside this range are rejected as
@@ -117,12 +138,140 @@ export interface TransformPartCommand {
   scale?: Vec3
 }
 
+/** Raster shape kinds accepted by `draw-face-shape`. */
+export type DrawFaceShapeKind = 'line' | 'rectangle'
+const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] = [
+  'line',
+  'rectangle',
+]
+
+/** Coordinate space for `draw-face-shape` endpoints. */
+export type EditCoordinateSpace = 'image' | 'face'
+const EDIT_COORDINATE_SPACES: readonly EditCoordinateSpace[] = ['image', 'face']
+
+/** One `draw-face-shape` endpoint carrying exactly x and y. */
+export interface EditPoint {
+  x: number
+  y: number
+}
+
+/**
+ * Append an empty animation clip.
+ *
+ * The caller chooses a fresh stable `clipId` so later commands in the same
+ * batch can reference it. `endFrame` defaults to 24 and `loop` to false.
+ */
+export interface CreateClipCommand {
+  type: 'create-clip'
+  /** New stable clip id, unique within the project. */
+  clipId: string
+  /** Nonblank display name of at most 120 Unicode code points. */
+  name: string
+  /** Positive final frame; defaults to DEFAULT_CLIP_END_FRAME. */
+  endFrame?: number
+  /** Playback loop flag; defaults to DEFAULT_CLIP_LOOP. */
+  loop?: boolean
+}
+
+/** Replace metadata on an existing clip; omitted fields keep their value. */
+export interface UpdateClipCommand {
+  type: 'update-clip'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  /** Replacement display name. */
+  name?: string
+  /** Replacement positive final frame. */
+  endFrame?: number
+  /** Replacement playback loop flag. */
+  loop?: boolean
+}
+
+/** Remove an existing clip and all of its tracks. */
+export interface DeleteClipCommand {
+  type: 'delete-clip'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+}
+
+/**
+ * Upsert one absolute pose key at an authored frame.
+ *
+ * `position` is the absolute parent-space pivot location and `rotation` is the
+ * absolute parent-local XYZW quaternion, normalized before storage.
+ */
+export interface SetKeyCommand {
+  type: 'set-key'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Nonnegative authored frame within the clip's endFrame. */
+  frame: number
+  position: Vec3
+  rotation: Quaternion
+}
+
+/** Move an existing key to another frame without changing its pose. */
+export interface MoveKeyCommand {
+  type: 'move-key'
+  clipId: string
+  nodeId: string
+  /** Existing source frame. */
+  fromFrame: number
+  /** Nonnegative destination frame within the clip. */
+  toFrame: number
+}
+
+/** Remove one authored pose key. */
+export interface DeleteKeyCommand {
+  type: 'delete-key'
+  clipId: string
+  nodeId: string
+  /** Existing authored frame. */
+  frame: number
+}
+
+/** Allocate the shared atlas slot for one face using its base colour. */
+export interface MakeFacePaintableCommand {
+  type: 'make-face-paintable'
+  /** Exact stored id of a globally unique face. */
+  faceId: string
+}
+
+/**
+ * Rasterize a line or rectangle outline into one face's paint window.
+ *
+ * Endpoints are inclusive texel indices in image space by default, or finite
+ * 0..1 face-relative coordinates when `space` is `face`.
+ */
+export interface DrawFaceShapeCommand {
+  type: 'draw-face-shape'
+  /** Exact stored id of a globally unique face. */
+  faceId: string
+  /** Line or one-texel rectangle outline. */
+  kind: DrawFaceShapeKind
+  start: EditPoint
+  end: EditPoint
+  /** Integer sRGB paint colour with alpha, each channel 0-255. */
+  color: Rgba
+  /** Endpoint space; defaults to image. */
+  space?: EditCoordinateSpace
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
   | TransformPartCommand
   | ResizePartCommand
   | FillFaceCommand
+  | CreateClipCommand
+  | UpdateClipCommand
+  | DeleteClipCommand
+  | SetKeyCommand
+  | MoveKeyCommand
+  | DeleteKeyCommand
+  | MakeFacePaintableCommand
+  | DrawFaceShapeCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -145,6 +294,10 @@ export type ProjectRevision = number
 export interface EditBatchAffectedIds {
   partIds: string[]
   faceIds: string[]
+  /** Clip ids touched by an animation command, omitted when none changed. */
+  clipIds?: string[]
+  /** Texture ids changed by a paint command, omitted when none changed. */
+  textureIds?: string[]
 }
 
 /** Machine-readable result of applying a valid, current batch. */
@@ -213,6 +366,158 @@ export interface SceneInspection {
   faces: SceneInspectionFace[]
 }
 
+/** One clip row returned by a clips inspection query. */
+export interface SceneInspectionClip {
+  clipId: string
+  name: string
+  endFrame: number
+  loop: boolean
+  trackCount: number
+}
+
+/** One authored key row returned by a keys inspection query. */
+export interface SceneInspectionKey {
+  nodeId: string
+  frame: number
+  position: Vec3
+  rotation: Quaternion
+}
+
+/** Stateless offset cursor referencing one committed revision. */
+export interface SceneInspectionCursor {
+  revision: ProjectRevision
+  /** Positive row offset in the current result set. */
+  offset: number
+}
+
+/** Where one face's texture lives. */
+export type SceneInspectionTextureKind = 'atlas' | 'legacy-slot' | 'imported'
+
+/** Texture identity for one face-paint inspection row. */
+export interface SceneInspectionTexture {
+  textureId: string
+  width: number
+  height: number
+  kind: SceneInspectionTextureKind
+  /** Stored atlas slot for atlas textures, null otherwise. */
+  slot: number | null
+}
+
+/** Integer half-open image-space rectangle bounding a face's paint region. */
+export interface SceneInspectionBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** List clips with an optional next-page cursor. */
+export interface ClipsInspectionQuery {
+  kind: 'clips'
+  cursor?: SceneInspectionCursor
+}
+
+/** List authored keys for one clip with an optional next-page cursor. */
+export interface KeysInspectionQuery {
+  kind: 'keys'
+  clipId: string
+  cursor?: SceneInspectionCursor
+}
+
+/** Resolve the texture and paint bounds for one face. */
+export interface FacePaintInspectionQuery {
+  kind: 'face-paint'
+  faceId: string
+}
+
+/** Discriminated union of every accepted inspection query. */
+export type SceneInspectionQuery =
+  | ClipsInspectionQuery
+  | KeysInspectionQuery
+  | FacePaintInspectionQuery
+
+/** Result of a clips inspection query. */
+export interface ClipsInspectionResult {
+  kind: 'clips'
+  revision: ProjectRevision
+  fps: typeof ANIMATION_FPS
+  items: SceneInspectionClip[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a keys inspection query. */
+export interface KeysInspectionResult {
+  kind: 'keys'
+  revision: ProjectRevision
+  clipId: string
+  items: SceneInspectionKey[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a face-paint inspection query. */
+export interface FacePaintInspectionResult {
+  kind: 'face-paint'
+  revision: ProjectRevision
+  faceId: string
+  partId: string
+  texture: SceneInspectionTexture | null
+  paintBounds: SceneInspectionBounds | null
+}
+
+/** Result of any inspection query. */
+export type SceneInspectionQueryResult =
+  | ClipsInspectionResult
+  | KeysInspectionResult
+  | FacePaintInspectionResult
+
+/** Stable machine-readable inspection failure categories. */
+export type InspectionErrorCode =
+  | 'invalid-arguments'
+  | 'unknown-clip'
+  | 'unknown-face'
+  | 'missing-texture'
+  | 'stale-revision'
+
+/** Machine-readable inspection failure payload. */
+export interface InspectionFailure {
+  code: InspectionErrorCode
+  message: string
+}
+
+/** Typed direct-API inspection failure. */
+export class InspectionError extends Error {
+  readonly code: InspectionErrorCode
+
+  constructor(code: InspectionErrorCode, message: string) {
+    super(message)
+    this.name = 'InspectionError'
+    this.code = code
+  }
+}
+
+/** One problem in an inspection query argument. */
+export interface InspectionQueryIssue {
+  code: 'invalid-arguments'
+  /** Full path from the query root, such as `cursor.offset`. */
+  path: string
+  /** Offending query field, such as `cursor` or `kind`. */
+  field: string
+  message: string
+}
+
+/** Typed invalid-arguments failure raised by `parseInspectionQuery`. */
+export class InspectionQueryValidationError extends InspectionError {
+  declare readonly code: 'invalid-arguments'
+  readonly issues: InspectionQueryIssue[]
+
+  constructor(issues: InspectionQueryIssue[]) {
+    const details = issues.map((issue) => `- ${issue.path}: ${issue.message}`)
+    super('invalid-arguments', `Invalid inspection query:\n${details.join('\n')}`)
+    this.name = 'InspectionQueryValidationError'
+    this.issues = issues
+  }
+}
+
 /** Stable machine-readable validation error categories. */
 export type EditDslIssueCode =
   | 'invalid-envelope'
@@ -230,6 +535,13 @@ export type EditDslIssueCode =
   | 'invalid-factor'
   | 'invalid-color'
   | 'invalid-transform'
+  | 'invalid-name'
+  | 'invalid-frame'
+  | 'invalid-loop'
+  | 'invalid-clip-update'
+  | 'invalid-shape'
+  | 'invalid-coordinate-space'
+  | 'invalid-pixel-coordinate'
   | 'unknown-primitive'
   | 'unknown-part'
   | 'unknown-face'
@@ -237,6 +549,15 @@ export type EditDslIssueCode =
   | 'missing-texture'
   | 'editor-busy'
   | 'invalid-paint-region'
+  | 'duplicate-clip'
+  | 'unknown-clip'
+  | 'unknown-node'
+  | 'frame-out-of-range'
+  | 'missing-key'
+  | 'key-collision'
+  | 'clip-truncates-keys'
+  | 'paint-allocation-failed'
+  | 'edit-failed'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -280,6 +601,47 @@ const TRANSFORM_PART_FIELDS = [
 ] as const
 const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
 const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
+const CREATE_CLIP_FIELDS = [
+  'type',
+  'clipId',
+  'name',
+  'endFrame',
+  'loop',
+] as const
+const UPDATE_CLIP_FIELDS = [
+  'type',
+  'clipId',
+  'name',
+  'endFrame',
+  'loop',
+] as const
+const DELETE_CLIP_FIELDS = ['type', 'clipId'] as const
+const SET_KEY_FIELDS = [
+  'type',
+  'clipId',
+  'nodeId',
+  'frame',
+  'position',
+  'rotation',
+] as const
+const MOVE_KEY_FIELDS = [
+  'type',
+  'clipId',
+  'nodeId',
+  'fromFrame',
+  'toFrame',
+] as const
+const DELETE_KEY_FIELDS = ['type', 'clipId', 'nodeId', 'frame'] as const
+const MAKE_FACE_PAINTABLE_FIELDS = ['type', 'faceId'] as const
+const DRAW_FACE_SHAPE_FIELDS = [
+  'type',
+  'faceId',
+  'kind',
+  'start',
+  'end',
+  'color',
+  'space',
+] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -363,6 +725,336 @@ function validateStableId(
   }
 }
 
+/**
+ * Reference ids are exact stored values copied from inspection. They are not
+ * held to the new-id grammar and are never trimmed; only blank values fail.
+ */
+function validateReferenceId(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (
+    typeof value !== 'string' ||
+    value.trim().length === 0
+  ) {
+    issues.push(
+      issue(
+        'invalid-id',
+        path,
+        commandIndex,
+        field,
+        'expected a nonblank stored id string',
+      ),
+    )
+  }
+}
+
+/** Require one exact stored reference-id field on a command. */
+function validateRequiredReferenceId(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!(field in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        `missing ${field}`,
+      ),
+    )
+  } else {
+    validateReferenceId(
+      command[field],
+      `${path}.${field}`,
+      commandIndex,
+      field,
+      issues,
+    )
+  }
+}
+
+/** Number of Unicode code points, independent of UTF-16 surrogate pairs. */
+function codePointLength(value: string): number {
+  return Array.from(value).length
+}
+
+/** Clip display names are nonblank, at most 120 code points, stored as-is. */
+function validateName(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (typeof value !== 'string') {
+    issues.push(
+      issue('invalid-name', path, commandIndex, 'name', 'expected a name string'),
+    )
+    return
+  }
+
+  if (value.trim().length === 0) {
+    issues.push(
+      issue(
+        'invalid-name',
+        path,
+        commandIndex,
+        'name',
+        'expected a name containing a non-whitespace character',
+      ),
+    )
+    return
+  }
+
+  if (codePointLength(value) > MAX_CLIP_NAME_LENGTH) {
+    issues.push(
+      issue(
+        'invalid-name',
+        path,
+        commandIndex,
+        'name',
+        `expected a name of at most ${MAX_CLIP_NAME_LENGTH} Unicode code points`,
+      ),
+    )
+  }
+}
+
+function validateFrameValue(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  positive: boolean,
+  issues: EditDslIssue[],
+): void {
+  const valid =
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    (positive ? value > 0 : value >= 0)
+
+  if (!valid) {
+    issues.push(
+      issue(
+        'invalid-frame',
+        path,
+        commandIndex,
+        field,
+        positive
+          ? 'expected a positive safe integer frame'
+          : 'expected a nonnegative safe integer frame',
+      ),
+    )
+  }
+}
+
+function validateLoop(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (typeof value !== 'boolean') {
+    issues.push(
+      issue('invalid-loop', path, commandIndex, 'loop', 'expected a boolean loop'),
+    )
+  }
+}
+
+/** Strict Vec3 for the new pose records: exact x/y/z members only. */
+function validateStrictVec3(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        field,
+        `expected a { x, y, z } ${field} object`,
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          field,
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          field,
+          `expected ${field}.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+}
+
+/**
+ * Strict quaternion for new pose records: exact x/y/z/w members, finite
+ * components and a finite Math.hypot norm above the minimum.
+ */
+function validateStrictQuaternion(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        field,
+        `expected a { x, y, z, w } ${field} object`,
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z', 'w'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          field,
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  let allFinite = true
+  for (const axis of ['x', 'y', 'z', 'w'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      allFinite = false
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          field,
+          `expected ${field}.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+
+  if (!allFinite) {
+    return
+  }
+
+  const length = Math.hypot(
+    value.x as number,
+    value.y as number,
+    value.z as number,
+    value.w as number,
+  )
+  if (!Number.isFinite(length) || length <= MIN_QUATERNION_LENGTH) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        field,
+        `expected a ${field} quaternion with finite norm greater than ${MIN_QUATERNION_LENGTH}`,
+      ),
+    )
+  }
+}
+
+/** Exact {x,y} point validated in the resolved coordinate space. */
+function validatePoint(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  space: EditCoordinateSpace,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-pixel-coordinate',
+        path,
+        commandIndex,
+        field,
+        `expected a { x, y } ${field} point object`,
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          field,
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  for (const axis of ['x', 'y'] as const) {
+    const component = value[axis]
+    const valid =
+      space === 'image'
+        ? typeof component === 'number' &&
+          Number.isSafeInteger(component) &&
+          component >= 0
+        : isFiniteNumber(component) && component >= 0 && component <= 1
+
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-pixel-coordinate',
+          `${path}.${axis}`,
+          commandIndex,
+          field,
+          space === 'image'
+            ? `expected ${field}.${axis} to be a nonnegative safe-integer texel index`
+            : `expected ${field}.${axis} to be a finite number in the inclusive 0..1 range`,
+        ),
+      )
+    }
+  }
+}
+
 function validateColor(
   value: unknown,
   path: string,
@@ -382,7 +1074,9 @@ function validateColor(
     return
   }
 
-  value.forEach((channel, index) => {
+  // Index explicitly so a sparse array hole is validated as undefined.
+  for (let index = 0; index < value.length; index += 1) {
+    const channel = value[index]
     if (
       !Number.isInteger(channel) ||
       (channel as number) < MIN_COLOR_CHANNEL ||
@@ -398,7 +1092,7 @@ function validateColor(
         ),
       )
     }
-  })
+  }
 }
 
 function validatePosition(
@@ -698,6 +1392,340 @@ function validateFillFace(
   }
 }
 
+function validateCreateClip(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_CLIP_FIELDS, path, commandIndex, issues)
+
+  if (!('clipId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.clipId`,
+        commandIndex,
+        'clipId',
+        'missing clipId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.clipId,
+      `${path}.clipId`,
+      commandIndex,
+      'clipId',
+      issues,
+    )
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if ('endFrame' in command) {
+    validateFrameValue(
+      command.endFrame,
+      `${path}.endFrame`,
+      commandIndex,
+      'endFrame',
+      true,
+      issues,
+    )
+  }
+
+  if ('loop' in command) {
+    validateLoop(command.loop, `${path}.loop`, commandIndex, issues)
+  }
+}
+
+function validateUpdateClip(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, UPDATE_CLIP_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+
+  let hasMetadataField = false
+  if ('name' in command) {
+    hasMetadataField = true
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('endFrame' in command) {
+    hasMetadataField = true
+    validateFrameValue(
+      command.endFrame,
+      `${path}.endFrame`,
+      commandIndex,
+      'endFrame',
+      true,
+      issues,
+    )
+  }
+  if ('loop' in command) {
+    hasMetadataField = true
+    validateLoop(command.loop, `${path}.loop`, commandIndex, issues)
+  }
+
+  if (!hasMetadataField) {
+    issues.push(
+      issue(
+        'invalid-clip-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one of name, endFrame or loop',
+      ),
+    )
+  }
+}
+
+function validateDeleteClip(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_CLIP_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+}
+
+function validateSetKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_KEY_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('frame' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'),
+    )
+  } else {
+    validateFrameValue(
+      command.frame,
+      `${path}.frame`,
+      commandIndex,
+      'frame',
+      false,
+      issues,
+    )
+  }
+
+  if (!('position' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.position`,
+        commandIndex,
+        'position',
+        'missing position',
+      ),
+    )
+  } else {
+    validateStrictVec3(
+      command.position,
+      `${path}.position`,
+      commandIndex,
+      'position',
+      issues,
+    )
+  }
+
+  if (!('rotation' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.rotation`,
+        commandIndex,
+        'rotation',
+        'missing rotation',
+      ),
+    )
+  } else {
+    validateStrictQuaternion(
+      command.rotation,
+      `${path}.rotation`,
+      commandIndex,
+      'rotation',
+      issues,
+    )
+  }
+}
+
+function validateMoveKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MOVE_KEY_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  for (const field of ['fromFrame', 'toFrame'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validateFrameValue(
+        command[field],
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        false,
+        issues,
+      )
+    }
+  }
+}
+
+function validateDeleteKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_KEY_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('frame' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'),
+    )
+  } else {
+    validateFrameValue(
+      command.frame,
+      `${path}.frame`,
+      commandIndex,
+      'frame',
+      false,
+      issues,
+    )
+  }
+}
+
+function validateMakeFacePaintable(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    MAKE_FACE_PAINTABLE_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+}
+
+function validateDrawFaceShape(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DRAW_FACE_SHAPE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  if (!('kind' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.kind`, commandIndex, 'kind', 'missing kind'),
+    )
+  } else if (
+    typeof command.kind !== 'string' ||
+    !DRAW_FACE_SHAPE_KINDS.includes(command.kind as DrawFaceShapeKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-shape',
+        `${path}.kind`,
+        commandIndex,
+        'kind',
+        'expected "line" or "rectangle"',
+      ),
+    )
+  }
+
+  let space: EditCoordinateSpace = 'image'
+  if ('space' in command) {
+    if (
+      typeof command.space === 'string' &&
+      EDIT_COORDINATE_SPACES.includes(command.space as EditCoordinateSpace)
+    ) {
+      space = command.space as EditCoordinateSpace
+    } else {
+      issues.push(
+        issue(
+          'invalid-coordinate-space',
+          `${path}.space`,
+          commandIndex,
+          'space',
+          'expected "image" or "face"',
+        ),
+      )
+    }
+  }
+
+  for (const field of ['start', 'end'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validatePoint(
+        command[field],
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        space,
+        issues,
+      )
+    }
+  }
+
+  if (!('color' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.color`, commandIndex, 'color', 'missing color'),
+    )
+  } else {
+    validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -738,6 +1766,30 @@ function validateCommand(
       return
     case 'fill-face':
       validateFillFace(value, path, index, issues)
+      return
+    case 'create-clip':
+      validateCreateClip(value, path, index, issues)
+      return
+    case 'update-clip':
+      validateUpdateClip(value, path, index, issues)
+      return
+    case 'delete-clip':
+      validateDeleteClip(value, path, index, issues)
+      return
+    case 'set-key':
+      validateSetKey(value, path, index, issues)
+      return
+    case 'move-key':
+      validateMoveKey(value, path, index, issues)
+      return
+    case 'delete-key':
+      validateDeleteKey(value, path, index, issues)
+      return
+    case 'make-face-paintable':
+      validateMakeFacePaintable(value, path, index, issues)
+      return
+    case 'draw-face-shape':
+      validateDrawFaceShape(value, path, index, issues)
       return
     default:
       issues.push(
@@ -877,4 +1929,200 @@ export function parseEditBatch(value: unknown): EditBatchRequest {
   }
 
   return value as EditBatchRequest
+}
+
+function inspectionQueryIssue(
+  path: string,
+  field: string,
+  message: string,
+): InspectionQueryIssue {
+  return { code: 'invalid-arguments', path, field, message }
+}
+
+function validateInspectionCursor(
+  value: unknown,
+  path: string,
+  issues: InspectionQueryIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      inspectionQueryIssue(
+        path,
+        'cursor',
+        'expected a { revision, offset } cursor object',
+      ),
+    )
+    return
+  }
+
+  for (const field of Object.keys(value)) {
+    if (!['revision', 'offset'].includes(field)) {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.${field}`,
+          field,
+          `unknown cursor field "${field}"`,
+        ),
+      )
+    }
+  }
+
+  if (!('revision' in value) || !isRevision(value.revision)) {
+    issues.push(
+      inspectionQueryIssue(
+        `${path}.revision`,
+        'cursor',
+        'expected a nonnegative safe integer revision',
+      ),
+    )
+  }
+
+  if (
+    !('offset' in value) ||
+    typeof value.offset !== 'number' ||
+    !Number.isSafeInteger(value.offset) ||
+    value.offset <= 0
+  ) {
+    issues.push(
+      inspectionQueryIssue(
+        `${path}.offset`,
+        'cursor',
+        'expected a positive safe integer offset',
+      ),
+    )
+  }
+}
+
+function validateInspectionReference(
+  value: unknown,
+  path: string,
+  field: string,
+  issues: InspectionQueryIssue[],
+): void {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    issues.push(
+      inspectionQueryIssue(path, field, 'expected a nonblank stored id string'),
+    )
+  }
+}
+
+/**
+ * Validate one inspection query. Returns every invalid-arguments problem and
+ * an empty array for a valid `SceneInspectionQuery`. Revision and offset
+ * lookup against the current document belongs to the inspection slice.
+ */
+export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] {
+  const issues: InspectionQueryIssue[] = []
+
+  if (!isRecord(value)) {
+    issues.push(
+      inspectionQueryIssue('$', '$', 'expected an inspection query object'),
+    )
+    return issues
+  }
+
+  if (!('kind' in value)) {
+    issues.push(
+      inspectionQueryIssue('kind', 'kind', 'missing query kind'),
+    )
+    return issues
+  }
+
+  if (typeof value.kind !== 'string') {
+    issues.push(
+      inspectionQueryIssue('kind', 'kind', 'expected a query kind string'),
+    )
+    return issues
+  }
+
+  switch (value.kind) {
+    case 'clips': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'keys': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('clipId' in value)) {
+        issues.push(
+          inspectionQueryIssue(
+            'clipId',
+            'clipId',
+            'missing clipId',
+          ),
+        )
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'face-paint': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'faceId'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('faceId' in value)) {
+        issues.push(
+          inspectionQueryIssue('faceId', 'faceId', 'missing faceId'),
+        )
+      } else {
+        validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      }
+      return issues
+    }
+    default:
+      issues.push(
+        inspectionQueryIssue(
+          'kind',
+          'kind',
+          `unknown query kind "${value.kind}"`,
+        ),
+      )
+      return issues
+  }
+}
+
+/**
+ * Validate an unknown value and return it as a `SceneInspectionQuery`. Throws
+ * an `InspectionQueryValidationError` carrying every invalid-arguments issue.
+ */
+export function parseInspectionQuery(value: unknown): SceneInspectionQuery {
+  const issues = validateInspectionQuery(value)
+  if (issues.length > 0) {
+    throw new InspectionQueryValidationError(issues)
+  }
+
+  return value as SceneInspectionQuery
 }
