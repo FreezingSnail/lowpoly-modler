@@ -221,6 +221,18 @@ fn detached_server_initializes_and_lists_tools() {
         "app-unavailable"
     );
 
+    // Outer MCP validation runs before the transport, so invalid arguments
+    // report invalid-arguments even while the app is closed.
+    for arguments in [
+        json!({ "query": { "kind": "clips" }, "extra": true }),
+        json!({ "query": null }),
+    ] {
+        let invalid = client.call_tool("inspect_scene", arguments);
+        assert_eq!(invalid["isError"], true);
+        assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
+        assert_text_matches_structured(&invalid);
+    }
+
     client.finish();
 }
 
@@ -239,6 +251,14 @@ fn fixture_transport_exercises_both_tools_over_stdio() {
         inspect["structuredContent"]["faces"][0]["id"],
         "part-sign-face-front"
     );
+
+    // An explicit inspection query is accepted and forwarded through MCP. The
+    // fixture transport answers with the checked-in scene snapshot; the real
+    // approval smoke covers full query parity against the desktop renderer.
+    let detail = client.call_tool("inspect_scene", json!({ "query": { "kind": "clips" } }));
+    assert_eq!(detail["isError"], false);
+    assert_eq!(detail["structuredContent"], scene);
+    assert_text_matches_structured(&detail);
 
     let batch = all_four_command_batch();
     let applied = client.call_tool("apply_edits", batch);

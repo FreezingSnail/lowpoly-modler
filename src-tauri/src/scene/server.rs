@@ -79,6 +79,49 @@ fn send_attachment(
     );
 }
 
+/// Outcome of writing one renderer-originated reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyWrite {
+    /// The packed reply fit the bound and was written to the socket.
+    Written,
+    /// The packed reply exceeded the bound; a small correlated error was sent.
+    TooLarge,
+    /// Encoding or writing failed; no recovery may be claimed.
+    Failed,
+}
+
+/// Encode and write one renderer reply under the response bound.
+///
+/// Both `Result` and `Error` replies share this path so an oversized error
+/// cannot be silently dropped. An oversized reply becomes a small correlated
+/// `scene-too-large` error and the connection remains usable.
+fn write_reply(writer: &Arc<Mutex<UnixStream>>, request_id: &str, reply: &Envelope) -> ReplyWrite {
+    match encode_frame(reply, MAX_RESPONSE_BYTES) {
+        Ok(frame) => match write_frame(writer, &frame) {
+            Ok(()) => ReplyWrite::Written,
+            Err(_) => ReplyWrite::Failed,
+        },
+        Err(FrameError::TooLarge { .. }) => {
+            send_error(
+                writer,
+                Some(request_id.to_owned()),
+                modler_scene_ipc::codes::SCENE_TOO_LARGE,
+                "The scene response exceeds the response bound.",
+            );
+            ReplyWrite::TooLarge
+        }
+        Err(error) => {
+            send_error(
+                writer,
+                Some(request_id.to_owned()),
+                modler_scene_ipc::codes::INCOMPATIBLE,
+                format!("The scene response could not be encoded: {error}"),
+            );
+            ReplyWrite::Failed
+        }
+    }
+}
+
 fn read_timeout_error(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -406,35 +449,23 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         id: request_id.clone(),
                         data,
                     });
-                    match encode_frame(&envelope, MAX_RESPONSE_BYTES) {
-                        Ok(frame) => {
-                            if write_frame(&writer, &frame).is_ok() && full_inspect {
-                                manager.confirm_full_inspect(&attachment_id);
-                            }
-                        }
-                        Err(FrameError::TooLarge { .. }) => {
-                            // The packed response is over the bound. Replace it
-                            // with a small correlated error and keep the socket.
-                            send_error(
-                                &writer,
-                                Some(request_id),
-                                modler_scene_ipc::codes::SCENE_TOO_LARGE,
-                                "The scene response exceeds the response bound.",
-                            );
-                        }
-                        Err(error) => {
-                            send_error(
-                                &writer,
-                                Some(request_id),
-                                modler_scene_ipc::codes::INCOMPATIBLE,
-                                format!("The scene response could not be encoded: {error}"),
-                            );
-                        }
+                    if write_reply(&writer, &request_id, &envelope) == ReplyWrite::Written
+                        && full_inspect
+                    {
+                        // Only a written full, query-free success releases the
+                        // unknown edit barrier. Detail or oversized replies do not.
+                        manager.confirm_full_inspect(&attachment_id);
                     }
                 }
                 Ok(super::ReplyOutcome::Error { code, message }) => {
-                    send_error(&writer, Some(request_id), &code, message);
-                    if code == modler_scene_ipc::codes::SESSION_ENDED {
+                    let session_ended = code == modler_scene_ipc::codes::SESSION_ENDED;
+                    let envelope = Envelope::Error(ErrorFrame {
+                        id: Some(request_id.clone()),
+                        code,
+                        message,
+                    });
+                    let _ = write_reply(&writer, &request_id, &envelope);
+                    if session_ended {
                         return Ok(());
                     }
                 }
@@ -1104,6 +1135,38 @@ mod tests {
             panic!("expected scene-too-large error");
         };
         assert_eq!(error.id.as_deref(), Some("inspect-huge"));
+        assert_eq!(error.code, modler_scene_ipc::codes::SCENE_TOO_LARGE);
+
+        // An oversized renderer Error reply must take the same bounded path and
+        // must not recover the lost edit either.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-huge-error".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let _ = next_request(&sink);
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "inspect-huge-error",
+                super::super::SceneReplyPayload::Error {
+                    code: modler_scene_ipc::codes::INCOMPATIBLE.to_owned(),
+                    message: "x".repeat(MAX_RESPONSE_BYTES + 128),
+                },
+            )
+            .unwrap();
+        let Envelope::Error(error) = receive(&mut stream) else {
+            panic!("expected scene-too-large error for an oversized error reply");
+        };
+        assert_eq!(error.id.as_deref(), Some("inspect-huge-error"));
         assert_eq!(error.code, modler_scene_ipc::codes::SCENE_TOO_LARGE);
 
         // The barrier holds: the next apply is rejected without forwarding.

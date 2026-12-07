@@ -265,4 +265,40 @@ describe('desktop scene client', () => {
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
     expect(JSON.stringify(reply?.args.result)).not.toContain('clip-a')
   })
+
+  it('returns a generic incompatible error for an unexpected detail failure', async () => {
+    const { client, inspectDetails, emit, calls } = setup()
+    inspectDetails.mockImplementationOnce(() => {
+      throw new Error('internal stack /secret/path')
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent({ query: { kind: 'clips' } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'incompatible',
+      message: 'The renderer could not answer the scene request.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('internal stack')
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('keeps the full inspect fallback message intact', async () => {
+    const { client, inspect, emit, calls } = setup()
+    inspect.mockImplementationOnce(() => {
+      throw new Error('full inspect failed')
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent())
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'incompatible',
+      message: 'full inspect failed',
+    })
+  })
 })

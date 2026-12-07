@@ -259,6 +259,8 @@ export function createDesktopSceneClient(
         }
       }
     } catch (cause) {
+      const detailInspect =
+        request.action === 'inspect' && request.query !== undefined
       if (cause instanceof InspectionError) {
         // Typed read failures keep their stable code but never echo the
         // exception text or the raw query back to the MCP caller.
@@ -266,6 +268,14 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: cause.code,
           message: 'The inspection query was rejected.',
+        }
+      } else if (detailInspect) {
+        // An unexpected detail failure is not the full-inspect or apply
+        // fallback; keep the reply generic and never echo the exception.
+        result = {
+          kind: 'error',
+          code: 'incompatible',
+          message: 'The renderer could not answer the scene request.',
         }
       } else {
         result = {
