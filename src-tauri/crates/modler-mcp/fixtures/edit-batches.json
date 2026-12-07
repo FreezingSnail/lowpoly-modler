@@ -88,6 +88,84 @@
           }
         ]
       }
+    },
+    {
+      "name": "animation-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Author a short animation",
+        "commands": [
+          {
+            "type": "create-clip",
+            "clipId": "clip-idle",
+            "name": "Idle"
+          },
+          {
+            "type": "update-clip",
+            "clipId": "clip-idle",
+            "name": "Idle loop",
+            "endFrame": 48,
+            "loop": true
+          },
+          {
+            "type": "set-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+          },
+          {
+            "type": "move-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "fromFrame": 0,
+            "toFrame": 24
+          },
+          {
+            "type": "delete-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "frame": 24
+          },
+          {
+            "type": "delete-clip",
+            "clipId": "clip-old"
+          }
+        ]
+      }
+    },
+    {
+      "name": "paint-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Paint a hinge",
+        "commands": [
+          {
+            "type": "make-face-paintable",
+            "faceId": "part-sign-face-front"
+          },
+          {
+            "type": "draw-face-shape",
+            "faceId": "part-sign-face-front",
+            "kind": "line",
+            "start": { "x": 0, "y": 0 },
+            "end": { "x": 7, "y": 3 },
+            "color": [12, 34, 56, 255]
+          },
+          {
+            "type": "draw-face-shape",
+            "faceId": "part-sign-face-front",
+            "kind": "rectangle",
+            "start": { "x": 0.25, "y": 0.25 },
+            "end": { "x": 0.75, "y": 0.75 },
+            "color": [200, 100, 50, 255],
+            "space": "face"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -300,6 +378,110 @@
           {
             "type": "add-part",
             "primitive": "box"
+          }
+        ]
+      }
+    },
+    {
+      "name": "update-clip-without-metadata",
+      "expectedCodes": ["invalid-clip-update"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "update-clip",
+            "clipId": "clip-idle"
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-key-zero-rotation",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "draw-face-shape-invalid-kind",
+      "expectedCodes": ["invalid-shape"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "draw-face-shape",
+            "faceId": "part-sign-face-front",
+            "kind": "triangle",
+            "start": { "x": 0, "y": 0 },
+            "end": { "x": 1, "y": 1 },
+            "color": [0, 0, 0, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "draw-face-shape-negative-pixel",
+      "expectedCodes": ["invalid-pixel-coordinate"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "draw-face-shape",
+            "faceId": "part-sign-face-front",
+            "kind": "line",
+            "start": { "x": -1, "y": 0 },
+            "end": { "x": 1, "y": 1 },
+            "color": [0, 0, 0, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "draw-face-shape-invalid-space",
+      "expectedCodes": ["invalid-coordinate-space"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "draw-face-shape",
+            "faceId": "part-sign-face-front",
+            "kind": "line",
+            "start": { "x": 0, "y": 0 },
+            "end": { "x": 1, "y": 1 },
+            "color": [0, 0, 0, 255],
+            "space": "atlas"
+          }
+        ]
+      }
+    },
+    {
+      "name": "animation-invalid-frame",
+      "expectedCodes": ["invalid-frame"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "move-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "fromFrame": -1,
+            "toFrame": 2
           }
         ]
       }

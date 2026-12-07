@@ -4,6 +4,7 @@ import applyInvalid from '../../src-tauri/crates/modler-mcp/fixtures/apply-inval
 import applyStale from '../../src-tauri/crates/modler-mcp/fixtures/apply-stale-result.json'
 import applySuccess from '../../src-tauri/crates/modler-mcp/fixtures/apply-success-result.json'
 import editBatchFixtures from '../../src-tauri/crates/modler-mcp/fixtures/edit-batches.json'
+import inspectionQueryFixtures from '../../src-tauri/crates/modler-mcp/fixtures/inspection-queries.json'
 import sceneInspection from '../../src-tauri/crates/modler-mcp/fixtures/scene-inspection.json'
 import sceneToolCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
 import { PRIMITIVE_KINDS } from '../editor/primitives'
@@ -11,10 +12,14 @@ import {
   EDIT_DSL_VERSION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
+  MAX_CLIP_NAME_LENGTH,
+  MAX_INSPECTION_PAGE_ROWS,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
+  MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
   validateEditBatch,
+  validateInspectionQuery,
   type EditDslIssueCode,
 } from './editDsl'
 
@@ -54,8 +59,23 @@ interface BatchFixtureFile {
   invalid: InvalidBatchFixture[]
 }
 
+interface QueryFixture {
+  name: string
+  query: unknown
+}
+
+interface InvalidQueryFixture extends QueryFixture {
+  expectedCodes: string[]
+}
+
+interface QueryFixtureFile {
+  valid: QueryFixture[]
+  invalid: InvalidQueryFixture[]
+}
+
 const catalog = sceneToolCatalog as unknown as ToolCatalog
 const fixtures = editBatchFixtures as unknown as BatchFixtureFile
+const queryFixtures = inspectionQueryFixtures as unknown as QueryFixtureFile
 
 function object(value: unknown, label = 'value'): JsonObject {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -105,12 +125,38 @@ describe('MCP scene tool schema', () => {
     ])
   })
 
-  it('keeps inspect_scene empty-parameter and read-only', () => {
+  it('publishes inspect_scene as empty or exactly one query object', () => {
     const inspect = tool('inspect_scene')
     expect(inspect.annotations.readOnlyHint).toBe(true)
     expect(inspect.inputSchema.type).toBe('object')
-    expect(object(inspect.inputSchema.properties)).toEqual({})
+    expect(inspect.inputSchema.required).toBeUndefined()
     expect(inspect.inputSchema.additionalProperties).toBe(false)
+    const properties = object(inspect.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual(['query'])
+    const query = object(properties.query)
+    expect((query.oneOf as JsonObject[]).map((entry) => entry.$ref)).toEqual([
+      '#/$defs/clipsQuery',
+      '#/$defs/keysQuery',
+      '#/$defs/facePaintQuery',
+    ])
+
+    const definitions = object(inspect.inputSchema.$defs)
+    expect(object(definitions.clipsQuery).required).toEqual(['kind'])
+    expect(object(definitions.keysQuery).required).toEqual(['kind', 'clipId'])
+    expect(object(definitions.facePaintQuery).required).toEqual([
+      'kind',
+      'faceId',
+    ])
+    const cursor = object(definitions.inspectionCursor)
+    expect(cursor.required).toEqual(['revision', 'offset'])
+    expect(object(cursor.properties).offset).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    const referenceId = object(definitions.referenceId)
+    expect(referenceId.minLength).toBe(1)
+    expect(referenceId.pattern).toBe('\\S')
   })
 
   it('mirrors the canonical envelope limits', () => {
@@ -135,12 +181,20 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all four V1 commands with canonical kinds and limits', () => {
+  it('documents all twelve commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
       'resizePart',
       'fillFace',
+      'createClip',
+      'updateClip',
+      'deleteClip',
+      'setKey',
+      'moveKey',
+      'deleteKey',
+      'makeFacePaintable',
+      'drawFaceShape',
     ])
 
     const definitions = schemaDefinitions()
@@ -181,6 +235,14 @@ describe('MCP scene tool schema', () => {
     expect(stableId.maxLength).toBe(MAX_STABLE_ID_LENGTH)
     expect(stableId.pattern).toBe('^[A-Za-z0-9][A-Za-z0-9._-]*$')
 
+    const referenceId = object(definitions.referenceId)
+    expect(referenceId.minLength).toBe(1)
+    expect(referenceId.pattern).toBe('\\S')
+
+    const clipName = object(definitions.clipName)
+    expect(clipName.maxLength).toBe(MAX_CLIP_NAME_LENGTH)
+    expect(clipName.pattern).toBe('\\S')
+
     const color = object(definitions.color)
     expect(color.minItems).toBe(4)
     expect(color.maxItems).toBe(4)
@@ -188,6 +250,91 @@ describe('MCP scene tool schema', () => {
     expect(channel.type).toBe('integer')
     expect(channel.minimum).toBe(0)
     expect(channel.maximum).toBe(255)
+
+    const createClip = object(definitions.createClip)
+    expect(createClip.required).toEqual(['type', 'clipId', 'name'])
+    expect(object(object(createClip.properties).type).const).toBe('create-clip')
+    expect(object(object(createClip.properties).endFrame)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(object(createClip.properties).loop).type).toBe('boolean')
+
+    const updateClip = object(definitions.updateClip)
+    expect(updateClip.required).toEqual(['type', 'clipId'])
+    expect((updateClip.anyOf as JsonObject[]).map((entry) => entry.required)).toEqual([
+      ['name'],
+      ['endFrame'],
+      ['loop'],
+    ])
+
+    const deleteClip = object(definitions.deleteClip)
+    expect(deleteClip.required).toEqual(['type', 'clipId'])
+
+    const setKey = object(definitions.setKey)
+    expect(setKey.required).toEqual([
+      'type',
+      'clipId',
+      'nodeId',
+      'frame',
+      'position',
+      'rotation',
+    ])
+    expect(object(object(setKey.properties).rotation).$ref).toBe(
+      '#/$defs/poseRotation',
+    )
+    expect(object(object(setKey.properties).frame)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    const poseRotation = object(definitions.poseRotation)
+    expect(poseRotation.required).toEqual(['x', 'y', 'z', 'w'])
+    expect(poseRotation.description).toContain('greater than')
+
+    const moveKey = object(definitions.moveKey)
+    expect(moveKey.required).toEqual([
+      'type',
+      'clipId',
+      'nodeId',
+      'fromFrame',
+      'toFrame',
+    ])
+    const deleteKey = object(definitions.deleteKey)
+    expect(deleteKey.required).toEqual(['type', 'clipId', 'nodeId', 'frame'])
+
+    const makeFacePaintable = object(definitions.makeFacePaintable)
+    expect(makeFacePaintable.required).toEqual(['type', 'faceId'])
+    expect(object(object(makeFacePaintable.properties).faceId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+
+    const drawFaceShape = object(definitions.drawFaceShape)
+    const variants = drawFaceShape.oneOf as JsonObject[]
+    expect(variants).toHaveLength(2)
+    expect(object(object(variants[0].properties).start).$ref).toBe(
+      '#/$defs/imagePoint',
+    )
+    expect(object(object(variants[0].properties).space).const).toBe('image')
+    expect(variants[0].required).not.toContain('space')
+    expect(object(object(variants[1].properties).start).$ref).toBe(
+      '#/$defs/facePoint',
+    )
+    expect(object(object(variants[1].properties).space).const).toBe('face')
+    expect(variants[1].required).toContain('space')
+
+    const imagePoint = object(definitions.imagePoint)
+    const imageX = object(object(imagePoint.properties).x)
+    expect(imageX.type).toBe('integer')
+    expect(imageX.minimum).toBe(0)
+    const facePoint = object(definitions.facePoint)
+    const faceX = object(object(facePoint.properties).x)
+    expect(faceX.minimum).toBe(0)
+    expect(faceX.maximum).toBe(1)
+
+    expect(MIN_QUATERNION_LENGTH).toBeGreaterThan(0)
+    expect(MAX_INSPECTION_PAGE_ROWS).toBe(64)
 
     for (const value of Object.values(definitions)) {
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -212,10 +359,31 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'create-clip',
+      'delete-clip',
+      'delete-key',
+      'draw-face-shape',
       'fill-face',
+      'make-face-paintable',
+      'move-key',
       'resize-part',
+      'set-key',
       'transform-part',
+      'update-clip',
     ])
+  })
+
+  it('validates every inspection query fixture with the TypeScript contract', () => {
+    for (const fixture of queryFixtures.valid) {
+      expect(validateInspectionQuery(fixture.query), fixture.name).toEqual([])
+    }
+    for (const fixture of queryFixtures.invalid) {
+      const issues = validateInspectionQuery(fixture.query)
+      expect(issues.length, fixture.name).toBeGreaterThan(0)
+      for (const expected of fixture.expectedCodes) {
+        expect(issues.map((issue) => issue.code), fixture.name).toContain(expected)
+      }
+    }
   })
 
   it('rejects every invalid fixture with its documented issue codes', () => {

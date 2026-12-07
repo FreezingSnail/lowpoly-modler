@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { InspectionError } from './editDsl'
 import type { LiveEditorApi } from './liveEditorApi'
 import {
   createDesktopSceneClient,
@@ -55,13 +56,20 @@ function setup(options: { generation?: () => number } = {}) {
     return snapshot({ activeGrant: null })
   })
   const inspect = vi.fn(() => ({ revision: 7, parts: [], groups: [], faces: [] }))
+  const inspectDetails = vi.fn((_query: unknown) => ({
+    kind: 'clips',
+    revision: 7,
+    fps: 24,
+    items: [],
+    nextCursor: null,
+  }))
   const execute = vi.fn((): unknown => ({
     ok: true,
     revision: 8,
     affected: { partIds: [], faceIds: [] },
     label: null,
   }))
-  const api = { inspect, execute } as unknown as LiveEditorApi
+  const api = { inspect, inspectDetails, execute } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
     getGeneration: options.generation ?? (() => 1),
@@ -75,7 +83,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, execute, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, emit, calls }
 }
 
 function requestEvent(
@@ -214,5 +222,47 @@ describe('desktop scene client', () => {
       kind: 'result',
       data: { ok: false, code: 'stale-revision', revision: 9, issues: [] },
     })
+  })
+
+  it('routes an explicit inspection query to inspectDetails', async () => {
+    const { client, inspect, inspectDetails, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const query = { kind: 'face-paint', faceId: 'part-sign-face-front' }
+    emit(requestEvent({ query }))
+    await flush()
+
+    expect(inspect).not.toHaveBeenCalled()
+    expect(inspectDetails).toHaveBeenCalledTimes(1)
+    expect(inspectDetails).toHaveBeenCalledWith(query)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        kind: 'clips',
+        revision: 7,
+        fps: 24,
+        items: [],
+        nextCursor: null,
+      },
+    })
+  })
+
+  it('maps a typed detail failure without leaking the query or message', async () => {
+    const { client, inspectDetails, emit, calls } = setup()
+    inspectDetails.mockImplementationOnce(() => {
+      throw new InspectionError('unknown-clip', 'raw /secret/path clip-a')
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent({ query: { kind: 'keys', clipId: 'clip-a' } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'unknown-clip',
+      message: 'The inspection query was rejected.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+    expect(JSON.stringify(reply?.args.result)).not.toContain('clip-a')
   })
 })

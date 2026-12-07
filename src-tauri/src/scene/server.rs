@@ -11,8 +11,9 @@ use modler_scene_ipc::endpoint::{
     set_socket_owner_only, EndpointLock,
 };
 use modler_scene_ipc::{
-    encode_frame, read_envelope, AttachmentFrame, Envelope, ErrorFrame, RequestAction,
-    RequestFrame, ResultFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
+    encode_frame, read_envelope, AttachmentFrame, Envelope, ErrorFrame, FrameError, RequestAction,
+    RequestFrame, RequestPayload, ResultFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+    PROTOCOL_VERSION,
 };
 
 use super::{AttachmentControl, SceneManager};
@@ -29,15 +30,19 @@ impl AttachmentControl for SocketControl {
     }
 }
 
+fn write_frame(writer: &Arc<Mutex<UnixStream>>, frame: &[u8]) -> io::Result<()> {
+    let mut writer = writer
+        .lock()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "scene writer poisoned"))?;
+    writer.write_all(frame)?;
+    writer.flush()
+}
+
 fn write_value(writer: &Arc<Mutex<UnixStream>>, envelope: &Envelope) -> io::Result<()> {
     let frame = encode_frame(envelope, MAX_RESPONSE_BYTES).map_err(|error| {
         io::Error::new(io::ErrorKind::InvalidData, format!("scene frame: {error}"))
     })?;
-    let mut writer = writer
-        .lock()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "scene writer poisoned"))?;
-    writer.write_all(&frame)?;
-    writer.flush()
+    write_frame(writer, &frame)
 }
 
 fn send_error(
@@ -286,7 +291,12 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
             };
 
             let request = match envelope {
-                Envelope::Request(RequestFrame { id, action, batch }) => {
+                Envelope::Request(RequestFrame {
+                    id,
+                    action,
+                    batch,
+                    query,
+                }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
                             &writer,
@@ -296,28 +306,59 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         );
                         continue;
                     }
-                    match action {
-                        RequestAction::Inspect if batch.is_some() => {
-                            send_error(
-                                &writer,
-                                Some(id),
-                                modler_scene_ipc::codes::INCOMPATIBLE,
-                                "inspect_scene does not accept a batch.",
-                            );
-                            continue;
+                    let (batch, query, full_inspect) = match action {
+                        RequestAction::Inspect => {
+                            if batch.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept a batch.",
+                                );
+                                continue;
+                            }
+                            let query = match query {
+                                None => None,
+                                Some(RequestPayload::Object(query)) => Some(query),
+                                Some(RequestPayload::Null) => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "The inspection query must be an object.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            let full_inspect = query.is_none();
+                            (None, query, full_inspect)
                         }
-                        RequestAction::Apply if batch.is_none() => {
-                            send_error(
-                                &writer,
-                                Some(id),
-                                modler_scene_ipc::codes::INCOMPATIBLE,
-                                "apply_edits requires an edit batch.",
-                            );
-                            continue;
+                        RequestAction::Apply => {
+                            if query.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept an inspection query.",
+                                );
+                                continue;
+                            }
+                            let batch = match batch {
+                                Some(RequestPayload::Object(batch)) => batch,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "apply_edits requires an edit batch.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            (Some(batch), None, false)
                         }
-                        _ => {}
-                    }
-                    (id, action, batch)
+                    };
+                    (id, action, batch, query, full_inspect)
                 }
                 Envelope::Hello(_) => {
                     send_error(
@@ -339,29 +380,57 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             };
 
-            let (request_id, action, batch) = request;
+            let (request_id, action, batch, query, full_inspect) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
-            let receiver =
-                match manager.dispatch(&attachment_id, &request_id, action, batch, expires_at) {
-                    Ok(receiver) => receiver,
-                    Err(error) => {
-                        send_error(&writer, Some(request_id), error.code, error.message);
-                        if error.code == modler_scene_ipc::codes::SESSION_ENDED {
-                            return Ok(());
-                        }
-                        continue;
+            let receiver = match manager.dispatch(
+                &attachment_id,
+                &request_id,
+                action,
+                batch,
+                query,
+                expires_at,
+            ) {
+                Ok(receiver) => receiver,
+                Err(error) => {
+                    send_error(&writer, Some(request_id), error.code, error.message);
+                    if error.code == modler_scene_ipc::codes::SESSION_ENDED {
+                        return Ok(());
                     }
-                };
+                    continue;
+                }
+            };
 
             match receiver.recv_timeout(call_timeout) {
                 Ok(super::ReplyOutcome::Result(data)) => {
-                    let _ = write_value(
-                        &writer,
-                        &Envelope::Result(ResultFrame {
-                            id: request_id,
-                            data,
-                        }),
-                    );
+                    let envelope = Envelope::Result(ResultFrame {
+                        id: request_id.clone(),
+                        data,
+                    });
+                    match encode_frame(&envelope, MAX_RESPONSE_BYTES) {
+                        Ok(frame) => {
+                            if write_frame(&writer, &frame).is_ok() && full_inspect {
+                                manager.confirm_full_inspect(&attachment_id);
+                            }
+                        }
+                        Err(FrameError::TooLarge { .. }) => {
+                            // The packed response is over the bound. Replace it
+                            // with a small correlated error and keep the socket.
+                            send_error(
+                                &writer,
+                                Some(request_id),
+                                modler_scene_ipc::codes::SCENE_TOO_LARGE,
+                                "The scene response exceeds the response bound.",
+                            );
+                        }
+                        Err(error) => {
+                            send_error(
+                                &writer,
+                                Some(request_id),
+                                modler_scene_ipc::codes::INCOMPATIBLE,
+                                format!("The scene response could not be encoded: {error}"),
+                            );
+                        }
+                    }
                 }
                 Ok(super::ReplyOutcome::Error { code, message }) => {
                     send_error(&writer, Some(request_id), &code, message);
@@ -534,6 +603,7 @@ mod tests {
                 id: "request-1".to_owned(),
                 action: RequestAction::Inspect,
                 batch: None,
+                query: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -687,6 +757,7 @@ mod tests {
                 id: "request-1".to_owned(),
                 action: RequestAction::Inspect,
                 batch: None,
+                query: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -776,7 +847,8 @@ mod tests {
             &Envelope::Request(RequestFrame {
                 id: "apply-1".to_owned(),
                 action: RequestAction::Apply,
-                batch: Some(batch),
+                batch: Some(RequestPayload::Object(batch)),
+                query: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -810,5 +882,318 @@ mod tests {
             );
         }
         assert!(!fixture.path.exists());
+    }
+
+    fn next_request(sink: &Sink) -> super::super::SceneRequestEvent {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Some(request) = sink.requests.lock().unwrap().pop() {
+                return request;
+            }
+            assert!(Instant::now() < deadline, "no request forwarded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn receive(stream: &mut UnixStream) -> Envelope {
+        read_envelope(stream, MAX_RESPONSE_BYTES).unwrap()
+    }
+
+    #[test]
+    fn inspect_and_apply_payload_pairing_rejects_explicit_nulls_before_dispatch() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let snapshot = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        manager
+            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
+            .unwrap();
+
+        // Inspect forbids a batch, including an explicit null payload.
+        for batch in [Some(RequestPayload::Null)] {
+            write_envelope(
+                &mut stream,
+                &Envelope::Request(RequestFrame {
+                    id: "inspect-batch".to_owned(),
+                    action: RequestAction::Inspect,
+                    batch,
+                    query: None,
+                }),
+                MAX_REQUEST_BYTES,
+            )
+            .unwrap();
+            let Envelope::Error(error) = receive(&mut stream) else {
+                panic!("expected incompatible error");
+            };
+            assert_eq!(error.id.as_deref(), Some("inspect-batch"));
+            assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
+        }
+
+        // Apply requires an object batch and forbids a query.
+        for (id, batch, query) in [
+            ("apply-null-batch", Some(RequestPayload::Null), None),
+            (
+                "apply-query",
+                Some(RequestPayload::Object(serde_json::Map::new())),
+                Some(RequestPayload::Object(serde_json::Map::from_iter([(
+                    "kind".to_owned(),
+                    serde_json::Value::String("clips".to_owned()),
+                )]))),
+            ),
+        ] {
+            write_envelope(
+                &mut stream,
+                &Envelope::Request(RequestFrame {
+                    id: id.to_owned(),
+                    action: RequestAction::Apply,
+                    batch,
+                    query,
+                }),
+                MAX_REQUEST_BYTES,
+            )
+            .unwrap();
+            let Envelope::Error(error) = receive(&mut stream) else {
+                panic!("expected incompatible error");
+            };
+            assert_eq!(error.id.as_deref(), Some(id));
+            assert_eq!(error.code, modler_scene_ipc::codes::INCOMPATIBLE);
+        }
+
+        // Inspect accepts exactly one query object and forwards it unchanged.
+        let query = serde_json::Map::from_iter([
+            (
+                "kind".to_owned(),
+                serde_json::Value::String("keys".to_owned()),
+            ),
+            (
+                "clipId".to_owned(),
+                serde_json::Value::String("clip-a".to_owned()),
+            ),
+        ]);
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-query".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: Some(RequestPayload::Object(query.clone())),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let forwarded = next_request(&sink);
+        assert_eq!(forwarded.request_id, "inspect-query");
+        assert_eq!(forwarded.action, RequestAction::Inspect);
+        assert!(forwarded.batch.is_none());
+        assert_eq!(forwarded.query, Some(query));
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "inspect-query",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(11),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = receive(&mut stream) else {
+            panic!("expected detail result");
+        };
+        assert_eq!(result.data["revision"], 11);
+
+        // An explicit null query is not an object.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-null-query".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: Some(RequestPayload::Null),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let Envelope::Error(error) = receive(&mut stream) else {
+            panic!("expected incompatible error");
+        };
+        assert_eq!(error.id.as_deref(), Some("inspect-null-query"));
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn oversized_full_inspect_reply_returns_scene_too_large_and_keeps_the_barrier() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let snapshot = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        manager
+            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
+            .unwrap();
+
+        // Lose one apply result so the attachment starts unknown.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "apply-lost".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(RequestPayload::Object(serde_json::Map::from_iter([(
+                    "dslVersion".to_owned(),
+                    serde_json::Value::from(1),
+                )]))),
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let _ = next_request(&sink);
+        let Envelope::Error(error) = receive(&mut stream) else {
+            panic!("expected lost edit");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN);
+
+        // A full inspect whose packed reply exceeds the bound becomes a small
+        // correlated error and must not recover the lost edit.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-huge".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let _ = next_request(&sink);
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "inspect-huge",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "blob".to_owned(),
+                        serde_json::Value::String("x".repeat(MAX_RESPONSE_BYTES + 128)),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Error(error) = receive(&mut stream) else {
+            panic!("expected scene-too-large error");
+        };
+        assert_eq!(error.id.as_deref(), Some("inspect-huge"));
+        assert_eq!(error.code, modler_scene_ipc::codes::SCENE_TOO_LARGE);
+
+        // The barrier holds: the next apply is rejected without forwarding.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "apply-blocked".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(RequestPayload::Object(serde_json::Map::from_iter([(
+                    "dslVersion".to_owned(),
+                    serde_json::Value::from(1),
+                )]))),
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let Envelope::Error(error) = receive(&mut stream) else {
+            panic!("expected unknown outcome");
+        };
+        assert_eq!(error.id.as_deref(), Some("apply-blocked"));
+        assert_eq!(error.code, modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN);
+
+        // A small full inspection recovers, and the socket stays usable.
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-small".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let _ = next_request(&sink);
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "inspect-small",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(12),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = receive(&mut stream) else {
+            panic!("expected recovery result");
+        };
+        assert_eq!(result.data["revision"], 12);
+
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "apply-recovered".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(RequestPayload::Object(serde_json::Map::from_iter([(
+                    "dslVersion".to_owned(),
+                    serde_json::Value::from(1),
+                )]))),
+                query: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let forwarded = next_request(&sink);
+        assert_eq!(forwarded.request_id, "apply-recovered");
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                "apply-recovered",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "ok".to_owned(),
+                        serde_json::Value::Bool(true),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = receive(&mut stream) else {
+            panic!("expected apply result");
+        };
+        assert_eq!(result.data["ok"], true);
+
+        manager.shutdown();
     }
 }

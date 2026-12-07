@@ -99,6 +99,9 @@ pub struct SceneRequestEvent {
     pub action: RequestAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch: Option<Map<String, Value>>,
+    /// Optional opaque inspection selector forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -725,16 +728,15 @@ impl SceneManager {
 
         if let Some(attachment) = router.attachments.get_mut(&dispatch.attachment_id) {
             attachment.in_flight = false;
-            match (&dispatch.action, &payload) {
-                (RequestAction::Inspect, SceneReplyPayload::Result { .. }) => {
-                    attachment.unknown_outcome = false;
-                }
-                (RequestAction::Apply, SceneReplyPayload::Error { code, .. })
-                    if code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN =>
-                {
+            // A successful full inspection only clears the unknown-outcome
+            // barrier after its reply frame was written; `confirm_full_inspect`
+            // owns that transition so an oversized result cannot recover.
+            if let (RequestAction::Apply, SceneReplyPayload::Error { code, .. }) =
+                (&dispatch.action, &payload)
+            {
+                if code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN {
                     attachment.unknown_outcome = true;
                 }
-                _ => {}
             }
         }
 
@@ -744,6 +746,16 @@ impl SceneManager {
         };
         let _ = dispatch.reply.send(outcome);
         Ok(())
+    }
+
+    /// Acknowledge a full, query-free inspection only after its result frame was
+    /// successfully written to the socket. Detail inspections and oversized
+    /// results never reach this method, so they cannot recover a lost edit.
+    pub fn confirm_full_inspect(&self, attachment_id: &str) {
+        let mut router = self.lock();
+        if let Some(attachment) = router.attachments.get_mut(attachment_id) {
+            attachment.unknown_outcome = false;
+        }
     }
 
     /// Create the pending attachment for one valid hello.
@@ -1047,9 +1059,31 @@ impl SceneManager {
         request_id: &str,
         action: RequestAction,
         batch: Option<Map<String, Value>>,
+        query: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
+        match action {
+            RequestAction::Inspect if batch.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "inspect_scene does not accept a batch.",
+                ))
+            }
+            RequestAction::Apply if batch.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "apply_edits requires an edit batch.",
+                ))
+            }
+            RequestAction::Apply if query.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "apply_edits does not accept an inspection query.",
+                ))
+            }
+            _ => {}
+        }
         let attachment = router
             .attachments
             .get(attachment_id)
@@ -1133,6 +1167,7 @@ impl SceneManager {
                 grant_id,
                 action,
                 batch,
+                query,
                 expires_at: expires_at.max(now_millis()),
             },
         };

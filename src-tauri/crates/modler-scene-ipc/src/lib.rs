@@ -87,14 +87,116 @@ pub enum RequestAction {
     Apply,
 }
 
-/// One scene request. `batch` is opaque canonical JSON owned by the editor.
+/// One optional request payload.
+///
+/// An absent field is represented by `None` on [`RequestFrame`]; this type only
+/// distinguishes an explicit JSON `null` (`Some(RequestPayload::Null)`) from a
+/// JSON object. Keeping that distinction lets the router reject an explicit
+/// payload for the wrong action instead of treating it as omitted.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestPayload {
+    /// An opaque JSON object forwarded unchanged.
+    Object(Map<String, Value>),
+    /// An explicit JSON `null`, which is never a valid object payload.
+    Null,
+}
+
+impl RequestPayload {
+    pub fn object(payload: Map<String, Value>) -> Self {
+        Self::Object(payload)
+    }
+
+    pub fn as_object(&self) -> Option<&Map<String, Value>> {
+        match self {
+            Self::Object(payload) => Some(payload),
+            Self::Null => None,
+        }
+    }
+
+    pub fn into_object(self) -> Option<Map<String, Value>> {
+        match self {
+            Self::Object(payload) => Some(payload),
+            Self::Null => None,
+        }
+    }
+}
+
+impl From<Map<String, Value>> for RequestPayload {
+    fn from(payload: Map<String, Value>) -> Self {
+        Self::Object(payload)
+    }
+}
+
+impl Serialize for RequestPayload {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Object(payload) => payload.serialize(serializer),
+            Self::Null => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestPayload {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match Value::deserialize(deserializer)? {
+            Value::Object(payload) => Ok(Self::Object(payload)),
+            Value::Null => Ok(Self::Null),
+            other => Err(serde::de::Error::custom(format!(
+                "request payload must be an object or null, got {}",
+                json_kind(&other)
+            ))),
+        }
+    }
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Deserialize a present request payload. `serde` maps a bare `Option<T>` null
+/// to `None`, which would lose the explicit-null distinction, so the field
+/// uses this hook and only an absent key reaches the `default`.
+fn deserialize_request_payload<'de, D>(deserializer: D) -> Result<Option<RequestPayload>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(RequestPayload::deserialize(deserializer)?))
+}
+
+/// One scene request. `batch` is opaque canonical JSON owned by the editor and
+/// `query` is the optional opaque inspection selector. Both omit from
+/// serialization when absent; an explicit `null` is preserved so the router can
+/// reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestFrame {
     pub id: String,
     pub action: RequestAction,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch: Option<Map<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub batch: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub query: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -295,7 +397,8 @@ mod tests {
         Envelope::Request(RequestFrame {
             id: "request-1".to_owned(),
             action: RequestAction::Apply,
-            batch: Some(batch),
+            batch: Some(RequestPayload::Object(batch)),
+            query: None,
         })
     }
 
@@ -359,11 +462,61 @@ mod tests {
         let Envelope::Request(request) = decoded else {
             panic!("expected request envelope");
         };
-        let batch = request.batch.unwrap();
+        let batch = request.batch.unwrap().into_object().unwrap();
         assert_eq!(
             batch.get("unknownForwardedField"),
             Some(&Value::String("must survive".to_owned()))
         );
+    }
+
+    #[test]
+    fn request_frame_distinguishes_omitted_null_and_query_payloads() {
+        let omitted: RequestFrame =
+            serde_json::from_str(r#"{"id":"r","action":"inspect"}"#).unwrap();
+        assert!(omitted.batch.is_none());
+        assert!(omitted.query.is_none());
+
+        let explicit_null: RequestFrame =
+            serde_json::from_str(r#"{"id":"r","action":"inspect","batch":null}"#).unwrap();
+        assert_eq!(explicit_null.batch, Some(RequestPayload::Null));
+        assert!(explicit_null.query.is_none());
+
+        let queried: RequestFrame =
+            serde_json::from_str(r#"{"id":"r","action":"inspect","query":{"kind":"clips"}}"#)
+                .unwrap();
+        assert!(queried.batch.is_none());
+        assert_eq!(
+            queried.query,
+            Some(RequestPayload::Object(Map::from_iter([(
+                "kind".to_owned(),
+                Value::String("clips".to_owned())
+            )])))
+        );
+
+        let omitted_json = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_json.get("batch").is_none());
+        assert!(omitted_json.get("query").is_none());
+
+        let null_json = serde_json::to_value(&explicit_null).unwrap();
+        assert_eq!(null_json["batch"], Value::Null);
+
+        let queried_json = serde_json::to_value(&queried).unwrap();
+        assert_eq!(queried_json["query"]["kind"], "clips");
+    }
+
+    #[test]
+    fn encoded_response_cap_uses_packed_utf8_bytes() {
+        // Five characters, ten UTF-8 bytes. The cap is the packed encoded
+        // payload, not the decoded character count.
+        let value = Value::String("é".repeat(5));
+        let packed = serde_json::to_vec(&value).unwrap();
+        assert!(packed.len() > 10);
+
+        assert!(matches!(
+            encode_frame(&value, packed.len() - 1).unwrap_err(),
+            FrameError::TooLarge { .. }
+        ));
+        assert!(encode_frame(&value, packed.len()).is_ok());
     }
 
     #[test]

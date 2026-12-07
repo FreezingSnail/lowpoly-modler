@@ -22,7 +22,7 @@ use rmcp::service::RequestContext;
 use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 pub use modler_scene_ipc::codes;
 
@@ -74,12 +74,16 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Native scene transport consumed by the MCP server.
 ///
-/// `inspect` must return the canonical `SceneInspection` object.
+/// `inspect` must return the canonical `SceneInspection` object or, when a
+/// query object is supplied, one canonical inspection query result.
 /// `apply` receives the unmodified `EditBatchRequest` object and must return the
 /// canonical `EditBatchResult` object. The transport never validates or rewrites
 /// those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
-    fn inspect(&self) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn inspect(
+        &self,
+        query: Option<Map<String, Value>>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
 }
 
@@ -88,7 +92,10 @@ pub trait SceneTransport: Send + Sync + 'static {
 pub struct DetachedTransport;
 
 impl SceneTransport for DetachedTransport {
-    fn inspect(&self) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+    fn inspect(
+        &self,
+        _query: Option<Map<String, Value>>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async {
             Err(SceneTransportError::new(
                 codes::APP_UNAVAILABLE,
@@ -189,7 +196,10 @@ impl FixtureTransport {
 }
 
 impl SceneTransport for FixtureTransport {
-    fn inspect(&self) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+    fn inspect(
+        &self,
+        _query: Option<Map<String, Value>>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move { self.inspect.call() })
     }
 
@@ -291,14 +301,12 @@ impl SceneServer {
     }
 
     async fn inspect_value(&self, arguments: JsonObject) -> CallToolResult {
-        if !arguments.is_empty() {
-            return tool_error(
-                "invalid-arguments",
-                "inspect_scene accepts only an empty object",
-            );
-        }
+        let query = match inspect_query(&arguments) {
+            Ok(query) => query,
+            Err(message) => return tool_error("invalid-arguments", message),
+        };
 
-        match self.transport.inspect().await {
+        match self.transport.inspect(query).await {
             Ok(value) => tool_result(value, false),
             Err(error) => transport_error_result(error),
         }
@@ -315,6 +323,26 @@ impl SceneServer {
 
 fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).expect("serde_json::Value must serialize")
+}
+
+/// Validate the outer `inspect_scene` arguments before any transport call.
+///
+/// An empty object requests the full committed inspection. Otherwise exactly
+/// one `query` object is accepted; every other key, and a non-object query, is
+/// rejected as `invalid-arguments`.
+fn inspect_query(
+    arguments: &Map<String, Value>,
+) -> Result<Option<Map<String, Value>>, &'static str> {
+    if arguments.is_empty() {
+        return Ok(None);
+    }
+    if arguments.len() != 1 || !arguments.contains_key("query") {
+        return Err("inspect_scene accepts only an empty object or exactly { query }");
+    }
+    match arguments.get("query") {
+        Some(Value::Object(query)) => Ok(Some(query.clone())),
+        _ => Err("inspect_scene.query must be an inspection query object"),
+    }
 }
 
 fn tool_result(value: Value, is_error: bool) -> CallToolResult {
@@ -416,12 +444,19 @@ mod tests {
     #[derive(Default)]
     struct RecordingTransport {
         batch: Mutex<Option<Value>>,
+        query: Mutex<Option<Option<Value>>>,
         reply: Mutex<Option<Value>>,
     }
 
     impl SceneTransport for RecordingTransport {
-        fn inspect(&self) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
-            Box::pin(async { Ok(json_of(SCENE)) })
+        fn inspect(
+            &self,
+            query: Option<Map<String, Value>>,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.query.lock().unwrap() = Some(query.map(Value::Object));
+                Ok(json_of(SCENE))
+            })
         }
 
         fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
@@ -456,7 +491,7 @@ mod tests {
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
         assert_eq!(inspect["inputSchema"]["type"], "object");
-        assert_eq!(inspect["inputSchema"]["properties"], json!({}));
+        assert!(inspect["inputSchema"]["properties"]["query"]["oneOf"].is_array());
         assert_eq!(inspect["inputSchema"]["additionalProperties"], false);
         let apply = &tools[1];
         assert_eq!(apply["name"], APPLY_EDITS);
@@ -527,13 +562,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inspect_rejects_non_empty_arguments_without_transport_call() {
+    async fn inspect_forwards_exactly_one_query_object() {
         let transport = Arc::new(RecordingTransport::default());
-        let server = SceneServer::new(transport);
-        let mut arguments = Map::new();
-        arguments.insert("extra".to_owned(), json!(true));
-        let result = server.inspect_value(arguments).await;
-        assert_eq!(structured(&result)["code"], "invalid-arguments");
+        let server = SceneServer::new(transport.clone());
+
+        let full = server.inspect_value(Map::new()).await;
+        assert_eq!(full.is_error, Some(false));
+        assert_eq!(*transport.query.lock().unwrap(), Some(None));
+
+        let query = Map::from_iter([
+            ("kind".to_owned(), json!("keys")),
+            ("clipId".to_owned(), json!("clip-a")),
+        ]);
+        let arguments = Map::from_iter([("query".to_owned(), Value::Object(query.clone()))]);
+        let detail = server.inspect_value(arguments).await;
+        assert_eq!(detail.is_error, Some(false));
+        assert_eq!(
+            *transport.query.lock().unwrap(),
+            Some(Some(Value::Object(query)))
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_rejects_extra_or_non_object_arguments_without_transport_call() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::from_iter([("extra".to_owned(), json!(true))]),
+            Map::from_iter([
+                ("query".to_owned(), json!({ "kind": "clips" })),
+                ("extra".to_owned(), json!(true)),
+            ]),
+            Map::from_iter([("query".to_owned(), Value::Null)]),
+            Map::from_iter([("query".to_owned(), json!(1))]),
+        ] {
+            let result = server.inspect_value(arguments).await;
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert_eq!(result.is_error, Some(true));
+        }
+        assert!(transport.query.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -548,7 +616,7 @@ mod tests {
     async fn fixture_transport_serves_each_checked_in_mode() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let success = FixtureTransport::from_fixtures_dir(&dir, "transport-success.json").unwrap();
-        let inspected = success.inspect().await.unwrap();
+        let inspected = success.inspect(None).await.unwrap();
         assert_eq!(inspected, json_of(SCENE));
         assert_eq!(success.apply(json!({})).await.unwrap(), json_of(SUCCESS));
 
@@ -564,7 +632,7 @@ mod tests {
 
         let timeout = FixtureTransport::from_fixtures_dir(&dir, "transport-timeout.json").unwrap();
         assert_eq!(
-            timeout.inspect().await.unwrap_err().code,
+            timeout.inspect(None).await.unwrap_err().code,
             codes::SCENE_TOO_LARGE
         );
         assert_eq!(

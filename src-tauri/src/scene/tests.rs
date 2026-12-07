@@ -95,6 +95,7 @@ fn dispatch_inspect(
             request_id,
             RequestAction::Inspect,
             None,
+            None,
             now_millis() + 5_000,
         )
         .unwrap()
@@ -111,6 +112,7 @@ fn pending_attachment_rejects_calls_without_forwarding() {
             &attachment,
             "request-1",
             RequestAction::Inspect,
+            None,
             None,
             now_millis() + 5_000,
         )
@@ -174,6 +176,7 @@ fn denial_closes_the_attachment_and_rejects_later_calls() {
             &attachment,
             "request-1",
             RequestAction::Inspect,
+            None,
             None,
             now_millis() + 1_000,
         )
@@ -269,6 +272,7 @@ fn one_outstanding_request_and_exactly_once_reply() {
             &attachment,
             "request-2",
             RequestAction::Inspect,
+            None,
             None,
             now_millis() + 1_000,
         )
@@ -416,6 +420,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             "apply-1",
             RequestAction::Apply,
             Some(Map::new()),
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -427,6 +432,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             "apply-2",
             RequestAction::Apply,
             Some(Map::new()),
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
@@ -453,6 +459,45 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
                 "apply-3",
                 RequestAction::Apply,
                 Some(Map::new()),
+                None,
+                now_millis() + 1_000,
+            )
+            .unwrap_err()
+            .code,
+        codes::EDIT_OUTCOME_UNKNOWN
+    );
+
+    // A successful detail read is read-only and does not clear the barrier.
+    let _detail = manager
+        .dispatch(
+            &attachment,
+            "inspect-detail",
+            RequestAction::Inspect,
+            None,
+            Some(Map::from_iter([(
+                "kind".to_owned(),
+                Value::String("clips".to_owned()),
+            )])),
+            now_millis() + 1_000,
+        )
+        .unwrap();
+    manager
+        .reply(
+            "main",
+            &snapshot.registration_id,
+            1,
+            "inspect-detail",
+            SceneReplyPayload::Result { data: Map::new() },
+        )
+        .unwrap();
+    assert_eq!(
+        manager
+            .dispatch(
+                &attachment,
+                "apply-detail",
+                RequestAction::Apply,
+                Some(Map::new()),
+                None,
                 now_millis() + 1_000,
             )
             .unwrap_err()
@@ -470,12 +515,30 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             SceneReplyPayload::Result { data: Map::new() },
         )
         .unwrap();
+    // The router does not clear on the reply alone; the socket thread confirms
+    // only after the full result frame was written.
+    assert_eq!(
+        manager
+            .dispatch(
+                &attachment,
+                "apply-unconfirmed",
+                RequestAction::Apply,
+                Some(Map::new()),
+                None,
+                now_millis() + 1_000,
+            )
+            .unwrap_err()
+            .code,
+        codes::EDIT_OUTCOME_UNKNOWN
+    );
+    manager.confirm_full_inspect(&attachment);
     assert!(manager
         .dispatch(
             &attachment,
             "apply-4",
             RequestAction::Apply,
             Some(Map::new()),
+            None,
             now_millis() + 1_000,
         )
         .is_ok());
@@ -548,6 +611,7 @@ fn agent_ticket_stays_pending_until_live_then_claims_once() {
             &attachment,
             "request-1",
             RequestAction::Inspect,
+            None,
             None,
             now_millis() + 1_000,
         )
@@ -634,6 +698,7 @@ fn late_request_after_revoke_cannot_reach_the_editor() {
             &attachment,
             "late",
             RequestAction::Inspect,
+            None,
             None,
             now_millis() + 1_000,
         )

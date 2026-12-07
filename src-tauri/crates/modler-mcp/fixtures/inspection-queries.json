@@ -1,0 +1,74 @@
+{
+  "valid": [
+    {
+      "name": "clips-first-page",
+      "query": { "kind": "clips" }
+    },
+    {
+      "name": "clips-next-page",
+      "query": {
+        "kind": "clips",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "keys-for-one-clip",
+      "query": { "kind": "keys", "clipId": "clip-idle" }
+    },
+    {
+      "name": "keys-next-page",
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "face-paint-mapping",
+      "query": { "kind": "face-paint", "faceId": "part-sign-face-front" }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown-kind",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "tracks" }
+    },
+    {
+      "name": "clips-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "clips", "faceId": "part-sign-face-front" }
+    },
+    {
+      "name": "keys-missing-clip",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "keys" }
+    },
+    {
+      "name": "keys-blank-clip",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "keys", "clipId": "   " }
+    },
+    {
+      "name": "cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "clips",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "cursor-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "clips",
+        "cursor": { "revision": 7, "offset": 1, "selector": "clips" }
+      }
+    },
+    {
+      "name": "face-paint-missing-face",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "face-paint" }
+    }
+  ]
+}

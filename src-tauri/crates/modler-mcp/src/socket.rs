@@ -14,8 +14,8 @@ use std::time::Duration;
 use modler_scene_ipc::endpoint::{require_same_user, resolve_socket_path};
 use modler_scene_ipc::{
     codes, encode_frame, read_envelope, AttachmentState, Envelope, ErrorFrame, HelloFrame,
-    RequestAction, RequestFrame, ResultFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
-    PROTOCOL_VERSION,
+    RequestAction, RequestFrame, RequestPayload, ResultFrame, MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
@@ -195,6 +195,7 @@ impl SocketTransport {
         state: &mut ClientState,
         action: RequestAction,
         batch: Option<Map<String, Value>>,
+        query: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -204,12 +205,15 @@ impl SocketTransport {
         }
         self.connect(state)?;
 
+        let full_inspect = action == RequestAction::Inspect && query.is_none();
+
         state.next_request += 1;
         let request_id = format!("modler-mcp-{}", state.next_request);
         let request = Envelope::Request(RequestFrame {
             id: request_id.clone(),
             action,
-            batch,
+            batch: batch.map(RequestPayload::Object),
+            query: query.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -267,7 +271,7 @@ impl SocketTransport {
                         continue;
                     }
                     state.connection = Some(connection);
-                    if action == RequestAction::Inspect {
+                    if full_inspect {
                         state.unknown_outcome = false;
                     }
                     return Ok(Value::Object(data));
@@ -330,10 +334,13 @@ impl SocketTransport {
 }
 
 impl SceneTransport for SocketTransport {
-    fn inspect(&self) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+    fn inspect(
+        &self,
+        query: Option<Map<String, Value>>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Inspect, None)
+            self.call(&mut state, RequestAction::Inspect, None, query)
         })
     }
 
@@ -352,7 +359,7 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Apply, Some(batch))
+            self.call(&mut state, RequestAction::Apply, Some(batch), None)
         })
     }
 }
@@ -554,9 +561,9 @@ mod tests {
         });
 
         let transport = transport(&fixture.path).with_attach_ticket(Some("ticket-1".to_owned()));
-        let error = transport.inspect().await.unwrap_err();
+        let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::AGENT_STARTING);
-        let inspected = transport.inspect().await.unwrap();
+        let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 4);
         server.join().unwrap();
     }
@@ -565,7 +572,7 @@ mod tests {
     async fn absent_app_reports_app_unavailable_and_can_retry_later() {
         let fixture = EndpointFixture::new();
         let transport = transport(&fixture.path);
-        let error = transport.inspect().await.unwrap_err();
+        let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::APP_UNAVAILABLE);
 
         let listener = listener(&fixture.path);
@@ -580,7 +587,7 @@ mod tests {
             .unwrap();
             false
         });
-        let inspected = transport.inspect().await.unwrap();
+        let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 3);
         server.join().unwrap();
     }
@@ -617,10 +624,10 @@ mod tests {
         });
 
         let transport = transport(&fixture.path);
-        let error = transport.inspect().await.unwrap_err();
+        let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::APPROVAL_REQUIRED);
         assert_eq!(seen.lock().unwrap().len(), 1);
-        let inspected = transport.inspect().await.unwrap();
+        let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 7);
         assert_eq!(seen.lock().unwrap().len(), 2);
         server.join().unwrap();
@@ -649,11 +656,11 @@ mod tests {
 
         let transport = transport(&fixture.path);
         assert_eq!(
-            transport.inspect().await.unwrap_err().code,
+            transport.inspect(None).await.unwrap_err().code,
             codes::INCOMPATIBLE
         );
         assert_eq!(
-            transport.inspect().await.unwrap_err().code,
+            transport.inspect(None).await.unwrap_err().code,
             codes::INCOMPATIBLE
         );
         std::thread::sleep(Duration::from_millis(30));
@@ -710,8 +717,92 @@ mod tests {
         assert_eq!(applies.load(Ordering::SeqCst), 1);
 
         std::thread::sleep(Duration::from_millis(100));
-        let inspected = transport.inspect().await.unwrap();
+        let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 8);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn detail_inspection_is_forwarded_but_cannot_clear_an_unknown_edit() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let applies = Arc::new(AtomicU64::new(0));
+        let applies_by_server = applies.clone();
+        let server = spawn_server(listener, move |stream, request| match request.action {
+            RequestAction::Apply => {
+                assert!(request.query.is_none(), "apply must omit the query");
+                assert!(matches!(request.batch, Some(RequestPayload::Object(_))));
+                let count = applies_by_server.fetch_add(1, Ordering::SeqCst);
+                if count == 0 {
+                    std::thread::sleep(Duration::from_millis(300));
+                    return true;
+                }
+                write_envelope(
+                    stream,
+                    &Envelope::Result(ResultFrame {
+                        id: request.id,
+                        data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),
+                    }),
+                )
+                .unwrap();
+                false
+            }
+            RequestAction::Inspect => {
+                if let Some(RequestPayload::Object(query)) = request.query {
+                    assert_eq!(query["kind"], "keys");
+                    assert_eq!(query["clipId"], "clip-a");
+                }
+                write_envelope(
+                    stream,
+                    &Envelope::Result(ResultFrame {
+                        id: request.id,
+                        data: Map::from_iter([("revision".to_owned(), Value::from(8))]),
+                    }),
+                )
+                .unwrap();
+                true
+            }
+        });
+
+        let transport = SocketTransport::with_timeouts(
+            &fixture.path,
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+        );
+        let mut batch = Map::new();
+        batch.insert("dslVersion".to_owned(), Value::from(1));
+
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch.clone()))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+
+        let query = Map::from_iter([
+            ("kind".to_owned(), Value::String("keys".to_owned())),
+            ("clipId".to_owned(), Value::String("clip-a".to_owned())),
+        ]);
+        let detail = transport.inspect(Some(query)).await.unwrap();
+        assert_eq!(detail["revision"], 8);
+
+        // A successful detail read is read-only and does not release the barrier.
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch.clone()))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+        assert_eq!(applies.load(Ordering::SeqCst), 1);
+
+        transport.inspect(None).await.unwrap();
+        let applied = transport.apply(Value::Object(batch)).await.unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applies.load(Ordering::SeqCst), 2);
         server.join().unwrap();
     }
 
@@ -739,9 +830,9 @@ mod tests {
         });
 
         let transport = transport(&fixture.path);
-        let error = transport.inspect().await.unwrap_err();
+        let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::SESSION_ENDED);
-        let second = transport.inspect().await.unwrap_err();
+        let second = transport.inspect(None).await.unwrap_err();
         assert_eq!(second.code, error.code);
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
@@ -764,7 +855,7 @@ mod tests {
             false
         });
         let transport = transport(&fixture.path);
-        let error = transport.inspect().await.unwrap_err();
+        let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::SCENE_TOO_LARGE);
         server.join().unwrap();
     }

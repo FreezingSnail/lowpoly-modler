@@ -9,7 +9,12 @@
  */
 
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core'
-import type { EditBatchResult, SceneInspection } from './editDsl'
+import { InspectionError } from './editDsl'
+import type {
+  EditBatchResult,
+  SceneInspection,
+  SceneInspectionQueryResult,
+} from './editDsl'
 import type { LiveEditorApi } from './liveEditorApi'
 
 export interface ScenePendingAttachment {
@@ -39,6 +44,8 @@ export interface SceneRequestEvent {
   grantId: string
   action: 'inspect' | 'apply'
   batch?: Record<string, unknown>
+  /** Optional opaque inspection selector, omitted for full inspection. */
+  query?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -232,7 +239,10 @@ export function createDesktopSceneClient(
     let result: SceneReplyPayload
     try {
       if (request.action === 'inspect') {
-        const inspection: SceneInspection = api.inspect()
+        const inspection: SceneInspection | SceneInspectionQueryResult =
+          request.query === undefined
+            ? api.inspect()
+            : api.inspectDetails(request.query)
         result = {
           kind: 'result',
           data: asRecord(inspection),
@@ -249,10 +259,20 @@ export function createDesktopSceneClient(
         }
       }
     } catch (cause) {
-      result = {
-        kind: 'error',
-        code: 'incompatible',
-        message: errorMessage(cause, 'The renderer could not answer the scene request.'),
+      if (cause instanceof InspectionError) {
+        // Typed read failures keep their stable code but never echo the
+        // exception text or the raw query back to the MCP caller.
+        result = {
+          kind: 'error',
+          code: cause.code,
+          message: 'The inspection query was rejected.',
+        }
+      } else {
+        result = {
+          kind: 'error',
+          code: 'incompatible',
+          message: errorMessage(cause, 'The renderer could not answer the scene request.'),
+        }
       }
     }
 
