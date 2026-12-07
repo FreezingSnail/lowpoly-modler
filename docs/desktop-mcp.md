@@ -260,9 +260,9 @@ A face-paint page returns the face's owning part and either `texture: null` or
 `null`. Texture bytes and UV arrays stay out of the response.
 
 Pages contain at most 64 rows. A cursor is exactly
-`{ "revision": n, "offset": m }` with safe integers and a positive offset;
-reuse the same selector and clip id that produced it. A cursor from another
-revision is `stale-revision`; an offset outside the result set is
+`{ "revision": n, "offset": m }` with safe integers and a positive offset.
+Reuse the same selector and clip id that produced it. A cursor from another
+revision is `stale-revision`. An offset outside the result set is
 `invalid-arguments`. An empty page is valid and returns `nextCursor: null`.
 
 Full and detail reads both use the committed snapshot at the returned
@@ -332,6 +332,12 @@ face, submit `add-part`, inspect the generated part and face ids, then send
 revision. See [edit-dsl.md](./edit-dsl.md) for every field, default and issue
 code.
 
+Replaying the exact example against its old `baseRevision` is `stale-revision`
+because the first commit advanced the revision. Refreshing the revision and
+replaying the same `clip-hinge-smoke` id is `duplicate-clip` because that clip
+already exists. Use a fresh clip id or delete the earlier clip before
+rerunning.
+
 Common results:
 
 | Result | Meaning | What to do |
@@ -346,7 +352,7 @@ Common results:
 | `invalid-arguments` | A detail query or cursor offset is malformed or outside the result set. | Send one of the three query objects with a positive safe offset. |
 | `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
-| `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent; do not invent a texture id. |
+| `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | One request is already outstanding on this attachment. | Wait for it to finish, then retry. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |
 | `timeout` | The app did not answer in time. | Inspect before editing again. |
@@ -437,7 +443,7 @@ npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-client.e2
 Use the matching test-only app build from `npm run desktop:test:build`, or
 point `LOWPOLY_WDIO_APP` at an installed bundle whose app and helper are both
 that build. The helper child receives the same `MODLER_SCENE_SOCKET` value as
-the app; without the variable both use the production default.
+the app. Without the variable both use the production default.
 
 The historical ticket evidence lives in
 [`evidence/lowpoly-modler-300.4/`](../evidence/lowpoly-modler-300.4/):

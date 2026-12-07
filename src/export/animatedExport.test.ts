@@ -713,28 +713,10 @@ describe('animated GLB adapter', () => {
       }),
     )
     const api = createLiveEditorApi({ session })
-
-    const setup = api.execute({
-      dslVersion: 1,
-      baseRevision: 0,
-      label: 'Add a solid face for paint',
-      commands: [
-        {
-          type: 'add-part',
-          primitive: 'box',
-          position: { x: 0, y: 0.5, z: 0 },
-        },
-      ],
-    })
-    if (!setup.ok) throw new Error('expected the DSL setup batch to succeed')
-    expect(setup.affected.partIds).toHaveLength(1)
-    const addedPartId = setup.affected.partIds[0]
     const inspected = api.inspect()
-    const addedFace = inspected.faces.find(
-      (face) => face.partId === addedPartId,
-    )
-    expect(addedFace).toBeDefined()
-    const addedFaceId = addedFace!.id
+    const doorFace = inspected.faces.find((face) => face.partId === door.id)
+    expect(doorFace).toBeDefined()
+    const doorFaceId = doorFace!.id
 
     const half = Math.PI / 8
     const authoredRotation = {
@@ -782,11 +764,11 @@ describe('animated GLB adapter', () => {
           position: hingePosition,
           rotation: { x: 0, y: 0, z: 0, w: 1 },
         },
-        { type: 'make-face-paintable', faceId: addedFaceId },
-        { type: 'fill-face', faceId: addedFaceId, color: fill },
+        { type: 'make-face-paintable', faceId: doorFaceId },
+        { type: 'fill-face', faceId: doorFaceId, color: fill },
         {
           type: 'draw-face-shape',
-          faceId: addedFaceId,
+          faceId: doorFaceId,
           kind: 'line',
           space: 'face',
           start: { x: 0, y: 0 },
@@ -797,10 +779,10 @@ describe('animated GLB adapter', () => {
     })
     expect(painted).toEqual({
       ok: true,
-      revision: 2,
+      revision: 1,
       affected: {
         partIds: [],
-        faceIds: [addedFaceId],
+        faceIds: [doorFaceId],
         clipIds: ['clip-dsl-hinge'],
         textureIds: ['project-atlas'],
       },
@@ -809,8 +791,8 @@ describe('animated GLB adapter', () => {
 
     const authored = session.document
     const mappedFace = authored.parts
-      .find((part) => part.id === addedPartId)!
-      .mesh.faces.find((face) => face.id === addedFaceId)!
+      .find((part) => part.id === door.id)!
+      .mesh.faces.find((face) => face.id === doorFaceId)!
     expect(mappedFace.textureId).toBe('project-atlas')
     const authoredAtlas = authored.textures.find(
       (texture) => texture.id === 'project-atlas',
@@ -822,8 +804,8 @@ describe('animated GLB adapter', () => {
     const decoded = decodeProjectArchive(encodeProjectArchive(authored))
     expect(decoded.clips).toEqual(authored.clips)
     const decodedFace = decoded.parts
-      .find((part) => part.id === addedPartId)!
-      .mesh.faces.find((face) => face.id === addedFaceId)!
+      .find((part) => part.id === door.id)!
+      .mesh.faces.find((face) => face.id === doorFaceId)!
     expect(decodedFace.textureId).toBe('project-atlas')
     const decodedAtlas = decoded.textures.find(
       (texture) => texture.id === 'project-atlas',
@@ -865,6 +847,25 @@ describe('animated GLB adapter', () => {
       true,
     )
 
+    const doorObject = gltf.scene.getObjectByName('Door_body') as THREE.Object3D
+    expect(doorObject).toBeDefined()
+    expect(
+      meshesUnder(doorObject).some(
+        (mesh) =>
+          (mesh.material as THREE.MeshStandardMaterial).map !== null,
+      ),
+    ).toBe(true)
+    const restDoorWorld = new THREE.Vector3().setFromMatrixPosition(
+      doorObject.matrixWorld,
+    )
+
+    const workspace = new AnimationWorkspaceController()
+    workspace.syncDocument(authored, session.revision)
+    workspace.setActive(true)
+    workspace.setFrame(6)
+    const expectedMidPose = workspace.poseForNode(hinge.id)
+    expect(expectedMidPose).not.toBeNull()
+
     const mixer = new THREE.AnimationMixer(gltf.scene)
     const action = mixer.clipAction(clip!)
     action.setLoop(THREE.LoopOnce, 1)
@@ -892,6 +893,34 @@ describe('animated GLB adapter', () => {
     expect(hingeWorldRotation.angleTo(expectedRotation)).toBeLessThan(
       THREE.MathUtils.degToRad(0.1),
     )
+
+    // Frame 6 is genuinely between authored keys and must match the editor's
+    // own sampler, not a stored pose.
+    mixer.setTime(0.25)
+    gltf.scene.updateMatrixWorld(true)
+    const midHingeWorld = new THREE.Vector3().setFromMatrixPosition(
+      hingeObject.matrixWorld,
+    )
+    expect(midHingeWorld.x).toBeCloseTo(expectedMidPose!.position.x, 6)
+    expect(midHingeWorld.y).toBeCloseTo(expectedMidPose!.position.y, 6)
+    expect(midHingeWorld.z).toBeCloseTo(expectedMidPose!.position.z, 6)
+    const midHingeRotation = new THREE.Quaternion().setFromRotationMatrix(
+      hingeObject.matrixWorld,
+    )
+    const expectedMidRotation = new THREE.Quaternion(
+      expectedMidPose!.rotation.x,
+      expectedMidPose!.rotation.y,
+      expectedMidPose!.rotation.z,
+      expectedMidPose!.rotation.w,
+    ).normalize()
+    expect(midHingeRotation.angleTo(expectedMidRotation)).toBeLessThan(
+      THREE.MathUtils.degToRad(0.1),
+    )
+    const midDoorWorld = new THREE.Vector3().setFromMatrixPosition(
+      doorObject.matrixWorld,
+    )
+    expect(midDoorWorld.distanceTo(restDoorWorld)).toBeGreaterThan(0.1)
+
     mixer.stopAllAction()
     mixer.uncacheRoot(gltf.scene)
   })

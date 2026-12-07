@@ -34,6 +34,13 @@ async function inspect() {
   return browser.execute(() => window.lowpolyEditorApi.inspect())
 }
 
+async function inspectDetails(query) {
+  return browser.execute(
+    (value) => window.lowpolyEditorApi.inspectDetails(value),
+    query,
+  )
+}
+
 async function clickButton(label) {
   const buttons = await $$('button')
   for (const button of buttons) {
@@ -435,12 +442,15 @@ describe('independent installed MCP client', function () {
     const setupPartId = resultValue(setup).affected.partIds[0]
     expect(typeof setupPartId).toBe('string')
     const afterSetup = await inspect()
+    const setupPart = afterSetup.parts.find((entry) => entry.id === setupPartId)
+    expect(setupPart).toBeDefined()
     const addedFace = afterSetup.faces.find(
       (face) => face.partId === setupPartId,
     )
     expect(addedFace).toBeDefined()
     const addedFaceId = addedFace.id
     evidence.paint.setupPartId = setupPartId
+    evidence.paint.setupPosition = setupPart.position
     evidence.paint.addedFaceId = addedFaceId
 
     const clipsBefore = resultValue(
@@ -458,12 +468,29 @@ describe('independent installed MCP client', function () {
         query: { kind: 'face-paint', faceId: addedFaceId },
       }),
     )
+    const browserClipsBefore = await inspectDetails({ kind: 'clips' })
+    const browserKeysBefore = await inspectDetails({
+      kind: 'keys',
+      clipId: clipsBefore.items[0].clipId,
+    })
+    const browserFaceBefore = await inspectDetails({
+      kind: 'face-paint',
+      faceId: addedFaceId,
+    })
     evidence.paint.preBatch = {
       revision: afterSetup.revision,
       clips: clipsBefore,
       keys: keysBefore,
       face: faceBefore,
+      browserParity: {
+        clips: stableJson(browserClipsBefore) === stableJson(clipsBefore),
+        keys: stableJson(browserKeysBefore) === stableJson(keysBefore),
+        face: stableJson(browserFaceBefore) === stableJson(faceBefore),
+      },
     }
+    expect(browserClipsBefore).toEqual(clipsBefore)
+    expect(browserKeysBefore).toEqual(keysBefore)
+    expect(browserFaceBefore).toEqual(faceBefore)
     expect(faceBefore.texture).toBeNull()
 
     const fillColor = [18, 52, 86, 255]
@@ -482,25 +509,25 @@ describe('independent installed MCP client', function () {
         {
           type: 'set-key',
           clipId: 'clip-smoke-paint',
-          nodeId: part.id,
+          nodeId: setupPartId,
           frame: 0,
-          position: part.position,
+          position: setupPart.position,
           rotation: { x: 0, y: 0, z: 0, w: 1 },
         },
         {
           type: 'set-key',
           clipId: 'clip-smoke-paint',
-          nodeId: part.id,
+          nodeId: setupPartId,
           frame: 12,
-          position: { ...part.position, x: part.position.x + 0.75 },
+          position: { ...setupPart.position, x: setupPart.position.x + 0.75 },
           rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
         },
         {
           type: 'set-key',
           clipId: 'clip-smoke-paint',
-          nodeId: part.id,
+          nodeId: setupPartId,
           frame: 24,
-          position: part.position,
+          position: setupPart.position,
           rotation: { x: 0, y: 0, z: 0, w: 1 },
         },
         { type: 'make-face-paintable', faceId: addedFaceId },
@@ -549,12 +576,29 @@ describe('independent installed MCP client', function () {
         query: { kind: 'face-paint', faceId: addedFaceId },
       }),
     )
+    const browserClipsAfter = await inspectDetails({ kind: 'clips' })
+    const browserKeysAfter = await inspectDetails({
+      kind: 'keys',
+      clipId: 'clip-smoke-paint',
+    })
+    const browserFaceAfter = await inspectDetails({
+      kind: 'face-paint',
+      faceId: addedFaceId,
+    })
     evidence.paint.after = {
       revision: afterPaint.revision,
       clips: clipsAfter,
       keys: keysAfter,
       face: faceAfter,
+      browserParity: {
+        clips: stableJson(browserClipsAfter) === stableJson(clipsAfter),
+        keys: stableJson(browserKeysAfter) === stableJson(keysAfter),
+        face: stableJson(browserFaceAfter) === stableJson(faceAfter),
+      },
     }
+    expect(browserClipsAfter).toEqual(clipsAfter)
+    expect(browserKeysAfter).toEqual(keysAfter)
+    expect(browserFaceAfter).toEqual(faceAfter)
     expect(smokeClip).toMatchObject({
       clipId: 'clip-smoke-paint',
       name: 'Smoke Paint',
@@ -563,7 +607,9 @@ describe('independent installed MCP client', function () {
       trackCount: 1,
     })
     expect(keysAfter.items.map((item) => item.frame)).toEqual([0, 12, 24])
-    expect(keysAfter.items.every((item) => item.nodeId === part.id)).toBe(true)
+    expect(keysAfter.items.every((item) => item.nodeId === setupPartId)).toBe(
+      true,
+    )
     expect(faceAfter).toMatchObject({
       kind: 'face-paint',
       revision: afterPaint.revision,
@@ -596,7 +642,7 @@ describe('independent installed MCP client', function () {
         {
           type: 'move-key',
           clipId: 'clip-smoke-paint',
-          nodeId: part.id,
+          nodeId: setupPartId,
           fromFrame: 0,
           toFrame: 12,
         },
@@ -628,12 +674,23 @@ describe('independent installed MCP client', function () {
       }),
     )
     const latePixels = await textureHash()
+    const browserClipsLate = await inspectDetails({ kind: 'clips' })
+    const browserFaceLate = await inspectDetails({
+      kind: 'face-paint',
+      faceId: addedFaceId,
+    })
     evidence.paint.late = {
       revision: afterLate.revision,
       clips: clipsLate,
       face: faceLate,
       pixels: latePixels,
+      browserParity: {
+        clips: stableJson(browserClipsLate) === stableJson(clipsLate),
+        face: stableJson(browserFaceLate) === stableJson(faceLate),
+      },
     }
+    expect(browserClipsLate).toEqual(clipsLate)
+    expect(browserFaceLate).toEqual(faceLate)
     expect(afterLate.revision).toBe(afterPaint.revision)
     expect(stableJson(afterLate.parts)).toBe(stableJson(afterPaint.parts))
     expect(clipsLate.items).toEqual(clipsAfter.items)
@@ -691,6 +748,11 @@ describe('independent installed MCP client', function () {
       },
       { label: 'restored atlas bytes' },
     )
+    const browserClipsUndone = await inspectDetails({ kind: 'clips' })
+    const browserFaceUndone = await inspectDetails({
+      kind: 'face-paint',
+      faceId: addedFaceId,
+    })
     evidence.paint.undo = {
       revision: afterPaintUndo.revision,
       clips: clipsUndone,
@@ -698,7 +760,13 @@ describe('independent installed MCP client', function () {
       pixels: undonePixels,
       partsRestored:
         stableJson(afterPaintUndo.parts) === stableJson(afterSetup.parts),
+      browserParity: {
+        clips: stableJson(browserClipsUndone) === stableJson(clipsUndone),
+        face: stableJson(browserFaceUndone) === stableJson(faceUndone),
+      },
     }
+    expect(browserClipsUndone).toEqual(clipsUndone)
+    expect(browserFaceUndone).toEqual(faceUndone)
     expect(afterPaintUndo.revision).toBe(afterPaint.revision + 1)
     expect(evidence.paint.undo.partsRestored).toBe(true)
     expect(clipsUndone.items).toEqual(clipsBefore.items)

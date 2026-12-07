@@ -97,7 +97,7 @@ Rows use stored document order. `fps` is always the animation frame base,
 ```
 
 Rows use stored track order, then ascending authored frame within each track.
-No synthesized boundary keys are included; only keys authored on disk are
+No synthesized boundary keys are included. Only keys authored on disk are
 returned.
 
 ### face-paint
@@ -134,7 +134,7 @@ zero. A cursor is exactly:
 { "revision": 7, "offset": 64 }
 ```
 
-Both fields are safe integers; `offset` is positive. The cursor is a
+Both fields are safe integers. `offset` is positive. The cursor is a
 stateless offset, so the caller must reuse the same query selector and
 `clipId` that produced the earlier page. Return `nextCursor` for the next
 offset, or `null` at the end. A valid empty clip or project returns an empty
@@ -142,7 +142,7 @@ page with `nextCursor: null`.
 
 - A cursor from another revision is `stale-revision`.
 - An offset outside the current result set is `invalid-arguments`.
-- Keys are sliced or iterated per page; the whole key list is not copied.
+- Keys are sliced or iterated per page. The whole key list is not copied.
 
 ### Detail errors
 
@@ -177,7 +177,7 @@ order:
 3. Active human transaction (`session.isEditing`) → `invalid-batch` with an
    `editor-busy` issue, no mutation.
 4. Plans the whole resulting document against the preceding candidate. Schema
-   validation can report several issues; planning returns the first failed
+   validation can report several issues. Planning returns the first failed
    command. Every referenced part, face, paint mapping, texture, clip, node and
    key must resolve before anything changes.
 5. Commits the planned document once through `session.apply`, then returns
@@ -186,8 +186,8 @@ order:
 
 Any expected failure during planning or validation leaves the document, undo
 history and revision untouched. An unexpected planner or commit failure on the
-new animation/paint command path reports a generic `edit-failed` at `$` instead
-of leaking an internal message. Legacy error results are unchanged.
+new animation/paint command path reports a generic `edit-failed` at `$` and
+does not leak an internal message. Legacy error results are unchanged.
 
 A successful batch is one undo step regardless of how many commands it
 contains. A successful no-op or fully reverted batch returns the same revision
@@ -212,7 +212,7 @@ Any supplied rotation is normalized to a unit quaternion. The new part is
 appended to `parts`. New faces are solid and unmapped until allocated. Its
 local-space bounds appear in the next `inspect()` response, and its stable part
 id is listed in the result's affected `partIds`. An unknown primitive is
-`unknown-primitive`; malformed position, rotation or scale fields are
+`unknown-primitive`. Malformed position, rotation or scale fields are
 `invalid-transform`.
 
 ### `transform-part`
@@ -220,14 +220,14 @@ id is listed in the result's affected `partIds`. An unknown primitive is
 Finds an existing part and replaces only the supplied local `position`,
 `rotation` or `scale` fields. The mesh, pivot, name and any omitted transform
 field stay unchanged. At least one transform field is required. An unknown part
-is `unknown-part`; invalid values are `invalid-transform`. A transform whose
+is `unknown-part`. Invalid values are `invalid-transform`. A transform whose
 supplied values equal the current values contributes no affected id.
 
 ### `resize-part`
 
 Multiplies the part's local `scale[axis]` by `factor`. The replacement part
 preserves every other field. A non-finite result is rejected as
-`invalid-factor`; an unknown part is `unknown-part`.
+`invalid-factor`. An unknown part is `unknown-part`.
 
 ### `fill-face`
 
@@ -263,7 +263,7 @@ source and destination occupancy.
   a no-op that preserves the stored quaternion.
 - `move-key` keeps the existing pose and rejects an occupied destination.
 - `delete-key` removes the track when it was the last key and retains the clip.
-- Animation changes the clip, not the rest node, so it reports `clipIds` only.
+- Animation changes the clip, so it reports `clipIds` only.
 
 The live app's existing session subscription and animation workspace sync keep
 the active clip, scrub range and staged-pose preview valid after a batch.
@@ -334,7 +334,7 @@ so a step reverted later in a committed mixed batch may still appear.
 ## Ambiguous apply recovery
 
 The desktop MCP path can lose an apply result after dispatch. That result is
-reported as `edit-outcome-unknown`; it is not safe to resend the batch. Call
+reported as `edit-outcome-unknown`. It is not safe to resend the batch. Call
 full `inspect_scene({})` successfully and read the revision before deciding
 whether to retry. A detail query does not acknowledge an unknown edit outcome.
 
@@ -347,8 +347,8 @@ for development and is not required by the desktop app.
 A browser page cannot accept inbound CLI connections, so the app can opt into
 an outbound loopback WebSocket to the Node companion described in
 [local-bridge.md](./local-bridge.md). The bridge forwards the same `inspect`
-and `execute` semantics; its `apply` forwards the extended command batches
+and `execute` semantics. Its `apply` forwards the extended command batches
 unchanged. Its `inspect` remains the full scene snapshot and has no detail
 query. Without the companion, `window.lowpolyEditorApi` remains usable directly
 from the browser console. Use the supported `npm run cli -- inspect` / `apply`
-client for a paired live edit; see [local-bridge.md](./local-bridge.md#cli).
+client for a paired live edit. See [local-bridge.md](./local-bridge.md#cli).

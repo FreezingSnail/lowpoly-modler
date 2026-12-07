@@ -132,8 +132,8 @@ Browser-bound wrapper:
 The legacy bridge forwards apply batches unchanged, so the animation and paint
 commands (`create-clip`, `set-key`, `make-face-paintable`, `draw-face-shape`,
 and the rest) work through the existing `apply` request and CLI with no new
-arguments or messages. `inspect` remains the full `SceneInspection` snapshot;
-the revision-bound clip, key and face-paint detail queries are available only
+arguments or messages. `inspect` remains the full `SceneInspection` snapshot.
+The revision-bound clip, key and face-paint detail queries are available only
 through the direct `window.lowpolyEditorApi.inspectDetails` method and the
 desktop MCP `inspect_scene({ query })` tool. Read the full inspection before an
 apply and inspect again after any ambiguous result.

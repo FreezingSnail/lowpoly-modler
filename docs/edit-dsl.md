@@ -3,7 +3,7 @@
 The editing DSL lets an external agent inspect an open project and submit one
 validated batch of document edits. This schema is pure TypeScript: it imports
 only plain document types, never React, Three.js objects, or browser globals.
-Applying a batch to the live session is a separate layer; see
+Applying a batch to the live session is a separate layer. See
 [live-editor-api.md](./live-editor-api.md) for the browser-side inspection and
 execution API published as `window.lowpolyEditorApi`.
 
@@ -25,7 +25,7 @@ Every request is a JSON object with exactly these fields:
 | `commands` | yes | Array of 1-64 commands. |
 
 Unknown envelope fields are rejected. A request is valid only when
-`validateEditBatch` returns an empty issue list; `parseEditBatch` returns a
+`validateEditBatch` returns an empty issue list. `parseEditBatch` returns a
 typed request or throws `EditBatchValidationError`.
 
 ## Shared value rules
@@ -40,7 +40,7 @@ typed request or throws `EditBatchValidationError`.
   applied to saved legacy IDs.
 - New display names are nonblank, at most 120 Unicode code points, and stored
   as supplied. Duplicate display names are valid.
-- A frame is a JavaScript safe integer. `endFrame` is positive; every key
+- A frame is a JavaScript safe integer. `endFrame` is positive. Every key
   frame is nonnegative.
 - A vector is an exact `{ x, y, z }` record of finite numbers.
 - A rotation is an exact `{ x, y, z, w }` record of finite numbers with a
@@ -150,8 +150,8 @@ in the same batch can reference it.
 | --- | --- |
 | `clipId` | New stable id, unique within the project. A duplicate is `duplicate-clip`. |
 | `name` | Nonblank display name of at most 120 Unicode code points. |
-| `endFrame` | Optional positive frame; defaults to `24`. |
-| `loop` | Optional JSON boolean; defaults to `false`. |
+| `endFrame` | Optional positive frame. Defaults to `24`. |
+| `loop` | Optional JSON boolean. Defaults to `false`. |
 
 ### `update-clip`
 
@@ -167,7 +167,7 @@ Omitted properties retain their values.
 | (at least one) | Omitting all three is `invalid-clip-update` on `type`. |
 
 Apply order is length, then name, then loop. A length reduction fails with
-`clip-truncates-keys` when a surviving key exceeds the new `endFrame`; earlier
+`clip-truncates-keys` when a surviving key exceeds the new `endFrame`. Earlier
 commands in the same batch can move or delete those keys first. The message
 includes the blocking node and frame. A field equal to its current value
 contributes no affected id.
@@ -207,7 +207,7 @@ The command preserves existing rest transforms, scale and pivot. Keys are
 inserted in ascending order, and a track is created when needed. An exact
 repeat of the stored pose, or of its normalized equivalent up to quaternion
 sign, is a no-op and preserves the stored quaternion. Animation changes the
-clip rather than the rest node, so it reports `clipIds` only.
+clip, so it reports `clipIds` only.
 
 ### `move-key`
 
@@ -218,7 +218,7 @@ Move one existing key without changing its pose.
 | `clipId` | Existing clip. |
 | `nodeId` | Existing part or group. |
 | `fromFrame` | Existing source frame. A missing key is `missing-key`. |
-| `toFrame` | Destination within the clip. A destination beyond `endFrame` is `frame-out-of-range`; an occupied destination is `key-collision`. |
+| `toFrame` | Destination within the clip. A destination beyond `endFrame` is `frame-out-of-range`. An occupied destination is `key-collision`. |
 
 Moving to the same frame is a no-op. Clip, node and frame bounds are resolved
 before source and destination occupancy.
@@ -259,7 +259,7 @@ the assignment in the same batch because planning runs against the candidate.
 ### `fill-face`
 
 Paint the existing mapped texture pixels covered by one face. The write is
-clipped to the face's UV polygon within its texture slot; the face's
+clipped to the face's UV polygon within its texture slot. The face's
 `baseColor` and texels outside the polygon are left untouched.
 
 ```json
@@ -273,10 +273,10 @@ clipped to the face's UV polygon within its texture slot; the face's
 | Field | Contract |
 | --- | --- |
 | `faceId` | Exact stored id of a globally unique face. |
-| `color` | `[r, g, b, a]` paint colour; each channel an integer in `0`-`255`. |
+| `color` | `[r, g, b, a]` paint colour. Each channel is an integer in `0`-`255`. |
 
-This keeps its original command and result shape. It reports the painted face;
-the texture is reachable through that face. A fill that changes no texel is a
+This keeps its original command and result shape. It reports the painted face.
+The texture is reachable through that face. A fill that changes no texel is a
 no-op.
 
 ### `draw-face-shape`
@@ -298,10 +298,10 @@ Rasterize a line or a one-texel rectangle outline into one face's paint window.
 | Field | Contract |
 | --- | --- |
 | `faceId` | Exact stored id of a globally unique face. |
-| `kind` | `line` or `rectangle`; rectangle means a one-texel outline. Any other value is `invalid-shape`. |
+| `kind` | `line` or `rectangle`. Rectangle means a one-texel outline. Any other value is `invalid-shape`. |
 | `start`, `end` | Exact `{ x, y }` points. |
 | `color` | Integer RGBA channels in `0..255`. |
-| `space` | `image` or `face`; defaults to `image`. Any other value is `invalid-coordinate-space`. |
+| `space` | `image` or `face`. Defaults to `image`. Any other value is `invalid-coordinate-space`. |
 
 Image space: both endpoints are nonnegative safe-integer texel indices inside
 the mapped texture. A component outside the texture is
@@ -326,7 +326,7 @@ texel is painted only when its centre lies inside that polygon.
 - Legacy per-part pages and imported images use the image as the window.
 - Imported images may be shared. Overlapping UVs may therefore show the same
   changed texels through more than one face.
-- Repeated adjacent UV corners count as coverage; a zero-length boundary
+- Repeated adjacent UV corners count as coverage. A zero-length boundary
   segment cannot mark the whole window as covered.
 - The common fill and shape masks agree.
 - A valid mapping with empty bounds or no covered texels is a no-op.
@@ -400,9 +400,10 @@ the already-mapped front face, and draws a face-relative diagonal:
 }
 ```
 
-Replaying this exact batch against the same revision a second time adds no
-second clip because `clip-hinge-smoke` would already exist. Use a fresh clip id
-or inspect and delete the earlier clip first.
+Replaying the exact batch against the old revision is `stale-revision` because
+the first commit advanced the revision. Refreshing the revision and replaying
+the same clip id is `duplicate-clip` because `clip-hinge-smoke` already exists.
+Use a fresh clip id or delete the earlier clip before rerunning.
 
 To paint a new primitive, split allocation from the mixed batch:
 
@@ -496,8 +497,8 @@ the envelope and legacy command codes above.
   outside the texture.
 
 An unexpected planner or commit failure on the new command path reports a
-generic `edit-failed` at `$`; it is not classified as a paint failure and does
-not leak an internal message. Legacy error results are unchanged.
+generic `edit-failed` at `$` and does not leak an internal message. Legacy
+error results are unchanged.
 
 ## Result and inspection types
 
@@ -565,5 +566,5 @@ apply result.
 
 Future commands extend the discriminated union by adding a new `type` string
 and a strict field list in the same validator. Unknown names and fields stay
-rejected, so a future grammar is unambiguous; breaking envelope or command
+rejected, so a future grammar is unambiguous. Breaking envelope or command
 semantics requires a new `dslVersion`.
