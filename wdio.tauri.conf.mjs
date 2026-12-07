@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-300.6', 'wdio')
-const APP = path.join(ROOT, 'src-tauri', 'target', 'wdio', 'release', 'lowpoly-modler')
+const APP = process.env.LOWPOLY_WDIO_APP
+  ? path.resolve(process.env.LOWPOLY_WDIO_APP)
+  : path.join(ROOT, 'src-tauri', 'target', 'wdio', 'release', 'lowpoly-modler')
 const FIXTURE = path.join(ROOT, 'test', 'desktop', 'fixtures', 'example-project.lowpoly')
 
 mkdirSync(EVIDENCE, { recursive: true })

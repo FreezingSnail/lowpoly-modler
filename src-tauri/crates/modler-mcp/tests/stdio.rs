@@ -23,13 +23,17 @@ struct McpClient {
 impl McpClient {
     fn spawn(transport_fixture: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        if let Some(name) = transport_fixture {
+            command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
+        }
+        Self::start(command)
+    }
+
+    fn start(mut command: Command) -> Self {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(name) = transport_fixture {
-            command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
-        }
 
         let mut child = command.spawn().expect("modler-mcp should start");
         let stdin = child.stdin.take().unwrap();
@@ -276,6 +280,42 @@ fn stale_and_invalid_batches_keep_the_canonical_result_shape() {
         "commands[0].speed"
     );
     invalid.finish();
+}
+
+#[test]
+fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
+    let Some(path) = std::env::var_os("MODLER_MCP_BUNDLED_PATH") else {
+        eprintln!("skipping bundled helper check: MODLER_MCP_BUNDLED_PATH is not set");
+        return;
+    };
+    let path = PathBuf::from(path);
+    assert!(path.is_absolute(), "bundled helper path must be absolute");
+    assert!(
+        path.to_string_lossy().contains(' '),
+        "the packaged-path check expects a moved install with spaces: {}",
+        path.display()
+    );
+
+    let mut command = Command::new(&path);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default());
+    let mut client = McpClient::start(command);
+    client.initialize();
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["inspect_scene", "apply_edits"]);
+    let stderr = client.finish();
+    assert!(
+        !stderr.to_ascii_lowercase().contains("npm"),
+        "the bundled helper must not invoke npm: {stderr}"
+    );
 }
 
 #[test]

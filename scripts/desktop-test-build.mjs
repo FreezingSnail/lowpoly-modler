@@ -44,6 +44,8 @@ run('npm', ['run', 'build'], {
   VITE_WDIO: '1',
 })
 
+run('node', ['scripts/stage-mcp-sidecar.mjs', '--profile', 'release'], process.env)
+
 run(
   'cargo',
   [

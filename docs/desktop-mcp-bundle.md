@@ -1,0 +1,125 @@
+# Desktop MCP helper bundle
+
+The macOS app contains the editor and the native stdio MCP helper. Users
+install one `Lowpoly Modler.app`; OpenCode launches the helper from inside that
+bundle.
+
+## Bundle layout
+
+```
+Lowpoly Modler.app/
+  Contents/
+    MacOS/
+      Lowpoly Modler      # Tauri app executable
+      modler-mcp          # stdio MCP sidecar
+    Resources/
+```
+
+Tauri's `externalBin` copies the staged helper next to the app executable.
+`mcp_setup_command` resolves that sibling from `std::env::current_exe()`, so a
+moved app keeps working without consulting the repository, the current
+directory, `PATH` or a guessed `/Applications` path.
+
+`mcp_setup_command` returns either:
+
+```json
+{
+  "status": "ready",
+  "executable": "$HOME/Applications/Moved Modler.app/Contents/MacOS/modler-mcp",
+  "args": [],
+  "development": false
+}
+```
+
+or an unavailable result with a `code`, `message` and the same `development`
+flag when the sibling is missing or not executable. `args` is an argv array;
+callers never build a shell string.
+
+## Build
+
+```sh
+npm ci
+npm run desktop:build
+```
+
+Tauri runs `beforeBuildCommand`, which:
+
+1. runs `npm run desktop:stage-mcp -- --profile release`;
+2. builds the Cargo package `modler-mcp` for the host target triple;
+3. copies `src-tauri/target/<triple>/release/modler-mcp` to the
+   target-suffixed Tauri input `src-tauri/binaries/modler-mcp-<triple>`;
+4. builds the editor and bundles the app, with `build.rs` copying the sidecar
+   to `src-tauri/target/release/modler-mcp` and the bundler placing it in
+   `Contents/MacOS/modler-mcp`.
+
+Both `src-tauri/binaries/` and Cargo's `target/` are generated and ignored by
+git. A clean checkout creates them on demand; staging or copy failures stop the
+build with a non-zero exit.
+
+The first macOS target is `aarch64-apple-darwin`, which is also Apple Silicon's
+`rustc` host triple. For an explicit target:
+
+```sh
+npm run desktop:stage-mcp -- --profile release --target aarch64-apple-darwin
+npm run desktop:build -- --target aarch64-apple-darwin
+```
+
+`--profile debug` stages the development helper.
+
+## Development
+
+```sh
+npm run desktop:dev
+```
+
+`beforeDevCommand` stages the debug helper into the same target-suffixed input
+before starting Vite and Cargo. Tauri's build script copies it to
+`src-tauri/target/debug/modler-mcp`, next to the debug app executable, so
+`mcp_setup_command` follows the same sibling rule. If the helper is not
+staged, the command returns the development unavailable state instead of
+inventing a path.
+
+## Install, move and uninstall
+
+Local install:
+
+```sh
+cp -R "src-tauri/target/release/bundle/macos/Lowpoly Modler.app" "$HOME/Applications/"
+open "$HOME/Applications/Lowpoly Modler.app"
+```
+
+The same bundle works after moving it to another directory, including paths
+with spaces. The helper path is recomputed at runtime; an OpenCode config
+written for the old location must be recopied. macOS may also require resetting
+the quarantine attribute for locally copied builds.
+
+Uninstall by removing the app bundle. Runtime scene state lives in
+`/tmp/lowpoly-modler-<uid>/` and is removed on app exit when possible; a stale
+socket directory can be deleted after the app is closed.
+
+## Signing status
+
+`npm run desktop:build` produces a local ad-hoc-signed app. That is enough to
+launch and validate the local bundle, but it is not a notarized public release.
+A public distribution requires a Developer ID Application certificate,
+hardened runtime, `codesign` of the app and embedded `modler-mcp`, and Apple
+notarization. Signing credentials stay outside this repository.
+
+## Verification
+
+```sh
+# Unit and workspace gates
+cd src-tauri && cargo fmt --all --check && cargo test --workspace
+npm run typecheck && npm test
+
+# Inspect the emitted sidecar
+file "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/Lowpoly Modler"
+file "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+
+# Drive the moved helper as a generic stdio MCP client without Node on PATH
+MODLER_MCP_BUNDLED_PATH="$MOVED_APP/Contents/MacOS/modler-mcp" \
+  cargo test -p modler-mcp --test stdio bundled_helper_discovery_and_clean_exit_without_node_on_path
+```
+
+The packaged WebDriver smoke can additionally invoke `mcp_setup_command` from
+the real WKWebView; see `test/desktop/README.md`.

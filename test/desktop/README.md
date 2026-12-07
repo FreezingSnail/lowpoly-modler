@@ -29,3 +29,20 @@ The native picker selection itself is not automated because it is outside the
 webview.
 
 Artifacts are written to `evidence/lowpoly-modler-300.6/wdio/`.
+
+## Bundled MCP setup probe
+
+`test/desktop/specs/mcp-setup.e2e.mjs` invokes the real `mcp_setup_command`
+inside the packaged WKWebView. It is skipped unless an evidence path is set, so
+the normal `desktop:test` suite is unchanged. To probe a moved install:
+
+```sh
+npm run desktop:test:build
+cp src-tauri/target/wdio/release/lowpoly-modler "$MOVED.app/Contents/MacOS/Lowpoly Modler"
+cp src-tauri/target/wdio/release/modler-mcp "$MOVED.app/Contents/MacOS/modler-mcp"
+
+LOWPOLY_WDIO_APP="$MOVED.app/Contents/MacOS/Lowpoly Modler" \
+LOWPOLY_MCP_EXPECTED_APP="$MOVED.app/Contents/MacOS/Lowpoly Modler" \
+LOWPOLY_MCP_SETUP_EVIDENCE="$PWD/evidence/mcp-setup.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/mcp-setup.e2e.mjs
+```
