@@ -30,6 +30,31 @@ webview.
 
 Artifacts are written to `evidence/lowpoly-modler-300.6/wdio/`.
 
+## Project access panel smoke
+
+`test/desktop/specs/agent-access.e2e.mjs` drives the installed project-access
+panel through a real Unix-socket MCP hello. It is skipped unless both
+`LOWPOLY_AGENT_ACCESS_EVIDENCE` and `MODLER_SCENE_SOCKET` are set, so the
+normal `desktop:test` suite is unchanged. The socket parent must be an
+owner-only directory. The smoke checks that the legacy browser bridge is not
+mounted, two pending hosts are listed, keyboard Deny removes only its request,
+keyboard Allow grants the selected attachment, repeated inspect calls succeed,
+Disconnect returns to disconnected, and opening another project drops the
+grant.
+
+```sh
+npm run desktop:test:build
+mkdir -p -m 700 evidence/lowpoly-modler-300.3/runtime
+MODLER_SCENE_SOCKET="$PWD/evidence/lowpoly-modler-300.3/runtime/scene.sock" \
+LOWPOLY_AGENT_ACCESS_EVIDENCE="$PWD/evidence/lowpoly-modler-300.3/ui-smoke.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/agent-access.e2e.mjs
+```
+
+For an installed-app run, point `LOWPOLY_WDIO_APP` at a bundle copied outside
+the checkout after replacing its `Contents/MacOS/lowpoly-modler` and
+`modler-mcp` with the test build. Set `LOWPOLY_AGENT_ACCESS_SCREENSHOTS` to
+also save connected and disconnected screenshots.
+
 ## Bundled MCP setup probe
 
 `test/desktop/specs/mcp-setup.e2e.mjs` invokes the real `mcp_setup_command`

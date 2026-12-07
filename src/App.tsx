@@ -143,6 +143,7 @@ import Viewport, {
 } from './viewport/Viewport'
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
+import AgentAccessPanel from './ui/AgentAccessPanel'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   advanceProjectGeneration,
@@ -373,6 +374,8 @@ export default function App() {
     faceIds: [],
   })
   const desktopSceneRef = useRef<DesktopSceneClient | null>(null)
+  const [desktopSceneClient, setDesktopSceneClient] =
+    useState<DesktopSceneClient | null>(null)
   const projectGenerationRef = useRef(0)
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
@@ -470,11 +473,13 @@ export default function App() {
       getGeneration: () => projectGenerationRef.current,
     })
     desktopSceneRef.current = client
+    setDesktopSceneClient(client)
     void client.subscribeScene(session.document.name).catch(() => {
       // Offline or incompatible desktop shell: browser editing stays usable.
     })
     return () => {
       desktopSceneRef.current = null
+      setDesktopSceneClient(null)
       void client.unsubscribeScene()
     }
   }, [desktopRuntime, liveApi, session])
@@ -3299,6 +3304,9 @@ export default function App() {
                 </button>
               ))}
             </div>
+            {desktopRuntime && desktopSceneClient !== null && (
+              <AgentAccessPanel client={desktopSceneClient} />
+            )}
             {!desktopRuntime && <BridgePanel api={liveApi} />}
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
