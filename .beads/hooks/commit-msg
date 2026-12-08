@@ -11,8 +11,8 @@
 # Bypass (discouraged): git commit --no-verify
 set -u
 
-# Case-insensitive "maintainer" / "maintainer" / "maintainer" /
-# "maintainer" / "maintainer".
+# Case-insensitive variants of the maintainer's handle (space, dot,
+# underscore, hyphen, concatenated); see test.sh for examples.
 pattern='connor[[:space:]_.-]*franc'
 export LC_ALL=C
 
