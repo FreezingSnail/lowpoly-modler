@@ -1028,13 +1028,9 @@ mod tests {
             json_of(include_str!("../fixtures/render-result.json"))
         );
 
-        let export =
-            FixtureTransport::from_fixtures_dir(&dir, "transport-export.json").unwrap();
+        let export = FixtureTransport::from_fixtures_dir(&dir, "transport-export.json").unwrap();
         assert_eq!(
-            export
-                .export(json!({ "baseRevision": 7 }))
-                .await
-                .unwrap(),
+            export.export(json!({ "baseRevision": 7 })).await.unwrap(),
             json_of(include_str!("../fixtures/export-result.json"))
         );
 

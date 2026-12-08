@@ -214,7 +214,12 @@ fn detached_server_initializes_and_lists_tools() {
         .collect();
     assert_eq!(
         names,
-        ["inspect_scene", "apply_edits", "render_scene", "export_scene"]
+        [
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "export_scene"
+        ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], false);
@@ -337,12 +342,11 @@ fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
     let total = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
     assert_eq!(total as usize, bytes.len());
 
-    let json_length =
-        u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json_length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let json_type = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
     assert_eq!(json_type, 0x4e4f534a, "first GLB chunk must be JSON");
-    let document: Value = serde_json::from_slice(&bytes[20..20 + json_length])
-        .expect("GLB JSON chunk parses");
+    let document: Value =
+        serde_json::from_slice(&bytes[20..20 + json_length]).expect("GLB JSON chunk parses");
     assert_eq!(document["asset"]["version"], "2.0");
     assert_eq!(document["scenes"][0]["name"], "Self Contained");
     assert!(!document["meshes"].as_array().unwrap().is_empty());
@@ -491,7 +495,12 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
         .collect();
     assert_eq!(
         names,
-        ["inspect_scene", "apply_edits", "render_scene", "export_scene"]
+        [
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "export_scene"
+        ]
     );
     let stderr = client.finish();
     assert!(

@@ -577,6 +577,15 @@ through the live API, parses the GLB chunks, and checks names, group transforms,
 position accessors, the embedded PNG and committed clip names while asserting
 the revision, selection and Undo state stay unchanged. It also covers stale
 revision, empty scene and the bounded oversize failure.
+
+`test/desktop/specs/independent-weevil.e2e.mjs` is the packaged weevil workflow:
+a fresh 32-face solid body from one `add-part` and one `set-part` recolour with
+no new mapped faces, nested groups, mirrored limbs, a replaced snout, pivots,
+a gait clip, atlas spots, stale/late-failure atomicity, one Undo, and
+revision-pinned PNG views plus a parsed, sampled GLB. Its evidence lands in
+`evidence/lowpoly-modler-43b.9/independent-weevil.json`. The separate
+`src/scripting/weevilWorkflow.test.ts` drives the same workflow through the live
+API with real world-vertex pivot checks and real GLB accessor decoding.
 `src-tauri/crates/modler-mcp/tests/stdio.rs` drives the real stdio helper with a
 checked-in GLB fixture and parses the returned embedded blob.
 

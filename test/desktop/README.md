@@ -223,6 +223,33 @@ npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-client.e2
 probe for app exit and missing-app errors. It launches the app itself rather
 than a WebDriver session.
 
+## Independent weevil workflow
+
+`test/desktop/specs/independent-weevil.e2e.mjs` is the packaged counterpart of
+the weevil acceptance flow. It starts from a freshly opened fixture and covers
+`inspect_scene`/`apply_edits`/`render_scene`/`export_scene` through the real
+stdio helper: one-command solid 32-face body creation and one-command
+recolouring with no new mapped faces, nested body/leg/antennae groups, mirrored
+limbs, a replaced snout, working pivots, one gait clip with sampled GLB times,
+atlas spots, stale and late-failing batch atomicity, one Undo restoring a
+successful mixed batch, and consumable revision-pinned PNG/GLB artifacts.
+
+```sh
+MODLER_SCENE_SOCKET="$PWD/evidence/lowpoly-modler-43b.9/runtime/scene.sock" \
+LOWPOLY_WDIO_FILE_MODE=success \
+LOWPOLY_INDEPENDENT_HELPER="$PWD/src-tauri/target/wdio/release/modler-mcp" \
+LOWPOLY_INDEPENDENT_EVIDENCE="$PWD/evidence/lowpoly-modler-43b.9/independent-weevil.json" \
+npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-weevil.e2e.mjs
+```
+
+A passing run writes the actual outcome and every stage snapshot to the evidence
+path. In this packaged WKWebView environment a *fresh helper attach after a UI
+revoke* in the older `independent-client.e2e.mjs` can defer the state and
+request channel events beyond the 10-second scene deadline; the first call
+reports `timeout`, then the grant appears on the next WebDriver drive. That
+reconnect path is filed as a follow-up and is not part of the weevil acceptance.
+The weevil spec starts from a fresh app session and does not depend on it.
+
 ## Bundled MCP setup probe
 
 `test/desktop/specs/mcp-setup.e2e.mjs` invokes the real `mcp_setup_command`

@@ -436,9 +436,7 @@ mod tests {
     }
 
     fn request_with_export() -> Envelope {
-        let export = Map::from_iter([
-            ("baseRevision".to_owned(), Value::from(7)),
-        ]);
+        let export = Map::from_iter([("baseRevision".to_owned(), Value::from(7))]);
         Envelope::Request(RequestFrame {
             id: "request-export".to_owned(),
             action: RequestAction::Export,

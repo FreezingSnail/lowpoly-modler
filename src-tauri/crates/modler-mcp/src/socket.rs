@@ -363,7 +363,14 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Apply, Some(batch), None, None, None)
+            self.call(
+                &mut state,
+                RequestAction::Apply,
+                Some(batch),
+                None,
+                None,
+                None,
+            )
         })
     }
 
@@ -382,7 +389,14 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Render, None, None, Some(render), None)
+            self.call(
+                &mut state,
+                RequestAction::Render,
+                None,
+                None,
+                Some(render),
+                None,
+            )
         })
     }
 
@@ -401,7 +415,14 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Export, None, None, None, Some(export))
+            self.call(
+                &mut state,
+                RequestAction::Export,
+                None,
+                None,
+                None,
+                Some(export),
+            )
         })
     }
 }
