@@ -101,6 +101,7 @@
         "required": ["dslVersion", "baseRevision", "commands"],
         "properties": {
           "dslVersion": {
+            "type": "integer",
             "const": 1
           },
           "baseRevision": {

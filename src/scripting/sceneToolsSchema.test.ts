@@ -234,6 +234,7 @@ describe('MCP scene tool schema', () => {
     const schema = applyEditsSchema()
     const properties = object(schema.properties)
     expect(schema.additionalProperties).toBe(false)
+    expect(object(properties.dslVersion).type).toBe('integer')
     expect(object(properties.dslVersion).const).toBe(EDIT_DSL_VERSION)
 
     const revision = object(properties.baseRevision)

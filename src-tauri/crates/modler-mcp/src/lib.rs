@@ -713,6 +713,10 @@ mod tests {
         assert_eq!(inspect["inputSchema"]["additionalProperties"], false);
         let apply = &tools[1];
         assert_eq!(apply["name"], APPLY_EDITS);
+        assert_eq!(
+            apply["inputSchema"]["properties"]["dslVersion"]["type"],
+            "integer"
+        );
         assert_eq!(apply["inputSchema"]["properties"]["dslVersion"]["const"], 1);
         assert_eq!(
             apply["inputSchema"]["properties"]["commands"]["maxItems"],
