@@ -75,6 +75,29 @@
       }
     },
     {
+      "name": "add-part-named-coloured-in-group",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Build a weevil thorax",
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-body",
+            "name": "Body"
+          },
+          {
+            "type": "add-part",
+            "primitive": "sphere",
+            "position": { "x": 0, "y": 1, "z": -2 },
+            "name": "Thorax",
+            "baseColor": [18, 52, 86, 255],
+            "parentGroupId": "group-body"
+          }
+        ]
+      }
+    },
+    {
       "name": "transform-only-position",
       "batch": {
         "dslVersion": 1,

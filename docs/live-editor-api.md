@@ -201,7 +201,13 @@ The four original commands keep their contracts.
 
 Builds one part with the existing `createPrimitivePart` helper. The command
 supplies the primitive kind and an explicit local position, with optional
-rotation and scale. The part name, pivot and generated ids are deterministic:
+rotation and scale. Optional `name`, `baseColor` and `parentGroupId` use the
+same rules as `set-part` and `create-group`: a supplied name replaces the
+primitive title, one solid RGBA base colour initializes every new unmapped
+face without allocating a texture, and an existing parent group receives the
+part. Omitted or `null` parent means the scene root. Position, rotation and
+scale are parent-local. The part name, pivot and generated ids are
+deterministic when those optional fields are omitted:
 
 - Part id: `part-<primitive>-r<baseRevision>-<commandIndex>`.
 - If that node id already exists, append `-1`, `-2`, and so on.
@@ -209,11 +215,15 @@ rotation and scale. The part name, pivot and generated ids are deterministic:
   they stay stable across a save/reopen round trip.
 
 Any supplied rotation is normalized to a unit quaternion. The new part is
-appended to `parts`. New faces are solid and unmapped until allocated. Its
-local-space bounds appear in the next `inspect()` response, and its stable part
-id is listed in the result's affected `partIds`. An unknown primitive is
-`unknown-primitive`. Malformed position, rotation or scale fields are
-`invalid-transform`.
+appended to `parts`. New faces are solid and unmapped until allocated, and
+`baseColor` does not create a texture record. A group created earlier in the
+same batch may be the parent. Its local-space bounds appear in the next
+`inspect()` response, and its stable part id is listed in the result's affected
+`partIds`; an existing parent is also listed in `groupIds`. An unknown primitive
+is `unknown-primitive`, malformed position, rotation or scale fields are
+`invalid-transform`, and an unknown or wrong-kind parent fails at
+`parentGroupId` as `unknown-group` or `invalid-parent` with the batch rolled
+back.
 
 ### `transform-part`
 

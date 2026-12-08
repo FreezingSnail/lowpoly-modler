@@ -367,11 +367,13 @@ front face `part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front`, and the
 
 A successful apply returns the new revision, `clipIds` for the clip/key
 changes, and `textureIds: ["project-atlas"]` for the paint. One **Undo** in the
-app restores the clip list, mapping and exact texture bytes. For a new solid
-face, submit `add-part`, inspect the generated part and face ids, then send
-`make-face-paintable`, `fill-face`, and `draw-face-shape` based on the current
-revision. See [edit-dsl.md](./edit-dsl.md) for every field, default and issue
-code.
+app restores the clip list, mapping and exact texture bytes. `add-part` can
+create a named, solid-colour primitive directly in an existing or same-batch
+group with `name`, `baseColor` and `parentGroupId`; this allocates no texture.
+For later paint on that primitive, inspect the generated part and face ids, then
+send `make-face-paintable`, `fill-face`, and `draw-face-shape` based on the
+current revision. See [edit-dsl.md](./edit-dsl.md) for every field, default and
+issue code.
 
 Replaying the exact example against its old `baseRevision` is `stale-revision`
 because the first commit advanced the revision. Refreshing the revision and

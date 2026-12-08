@@ -56,7 +56,9 @@ typed request or throws `EditBatchValidationError`.
 
 Create one primitive from the editor's Add menu at an explicit local transform.
 The editor generates a deterministic stable part id and derives every vertex and
-face id from it with the existing `createPrimitivePart` helper.
+face id from it with the existing `createPrimitivePart` helper. Optional
+`name`, `baseColor` and `parentGroupId` select a display name, a solid colour
+for every unmapped face and an existing parent group in the same command.
 
 ```json
 {
@@ -64,7 +66,10 @@ face id from it with the existing `createPrimitivePart` helper.
   "primitive": "box",
   "position": { "x": 1, "y": 0.5, "z": -2 },
   "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-  "scale": { "x": 2, "y": 1, "z": 0.5 }
+  "scale": { "x": 2, "y": 1, "z": 0.5 },
+  "name": "Crate",
+  "baseColor": [235, 180, 60, 255],
+  "parentGroupId": "group-cargo"
 }
 ```
 
@@ -74,15 +79,25 @@ face id from it with the existing `createPrimitivePart` helper.
 | `position` | Required local pivot position `{ x, y, z }` with finite components. |
 | `rotation` | Optional `{ x, y, z, w }` quaternion with finite components and non-zero length. Defaults to identity. Non-unit input is normalized deterministically. |
 | `scale` | Optional positive local `{ x, y, z }` scale. Defaults to `{ x: 1, y: 1, z: 1 }`. |
+| `name` | Optional display name using the same nonblank, 120-code-point rule as `set-part`. Defaults to a title of the primitive kind. |
+| `baseColor` | Optional `[r, g, b, a]` base colour, each channel an integer in `0`-`255`. Every new face starts solid. Defaults to the primitive's existing grey. |
+| `parentGroupId` | Optional exact stored group id; `null` or omitted means the scene root. An unknown id is `unknown-group`; a part id is `invalid-parent`. |
+
+Position, rotation and scale are parent-local. The parent lookup matches
+`create-group`, so a group created earlier in the same batch can be used. A
+missing or wrong-kind parent fails at `parentGroupId` and rolls back the whole
+batch.
 
 The generated id is `part-<primitive>-r<baseRevision>-<commandIndex>`. For
 example, the first command in a batch based on revision `0` is
 `part-box-r0-0`. If that id already exists as a group or part, a deterministic
 numeric suffix is appended: `part-box-r0-0-1`, `part-box-r0-0-2`, and so on.
 Replaying the same inspected document and batch therefore produces the same
-ids. The part name is a deterministic title of the primitive kind, such as
-`Box` or `Chamfered Box`. Faces created this way are solid and unmapped until
-`make-face-paintable` allocates them.
+ids. The part name defaults to a deterministic title of the primitive kind,
+such as `Box` or `Chamfered Box`. Faces created this way are solid and unmapped
+until `make-face-paintable` allocates them; supplying `baseColor` changes no
+texture or texture record. Adding to an existing group lists that parent in
+affected `groupIds`.
 
 ### `transform-part`
 

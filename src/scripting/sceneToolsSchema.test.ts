@@ -208,6 +208,16 @@ describe('MCP scene tool schema', () => {
       ...PRIMITIVE_KINDS,
     ])
     expect(object(object(addPart.properties).type).const).toBe('add-part')
+    expect(object(object(addPart.properties).name).$ref).toBe(
+      '#/$defs/clipName',
+    )
+    expect(object(object(addPart.properties).baseColor).$ref).toBe(
+      '#/$defs/color',
+    )
+    expect(object(object(addPart.properties).parentGroupId).oneOf).toEqual([
+      { $ref: '#/$defs/referenceId' },
+      { type: 'null' },
+    ])
 
     const transformPart = object(definitions.transformPart)
     expect(transformPart.required).toEqual(['type', 'partId'])

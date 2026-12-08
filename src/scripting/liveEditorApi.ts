@@ -600,6 +600,35 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   return result
 }
 
+/** Resolve an optional parent group reference, or fail at its command field. */
+function resolveParentGroupId(
+  document: ProjectDocument,
+  parentGroupId: string | null | undefined,
+  commandPath: string,
+  index: number,
+): string | null {
+  if (parentGroupId === undefined || parentGroupId === null) {
+    return null
+  }
+
+  const parent = document.groups.find((group) => group.id === parentGroupId)
+  if (parent === undefined) {
+    const wrongKind = document.parts.some((part) => part.id === parentGroupId)
+    fail(
+      issue(
+        wrongKind ? 'invalid-parent' : 'unknown-group',
+        `${commandPath}.parentGroupId`,
+        index,
+        'parentGroupId',
+        wrongKind
+          ? `"${parentGroupId}" is a part, not a parent group`
+          : `unknown parent group "${parentGroupId}"`,
+      ),
+    )
+  }
+  return parent.id
+}
+
 function applyAddPart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'add-part' }>,
@@ -607,7 +636,14 @@ function applyAddPart(
   baseRevision: number,
   affected: MutableAffected,
 ): ProjectDocument {
+  const commandPath = `commands[${index}]`
   const id = generatePartId(working, command.primitive, baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
   const transform: Transform = {
     position: cloneVec3(command.position),
     rotation: command.rotation
@@ -619,12 +655,17 @@ function applyAddPart(
 
   const part = createPrimitivePart({
     id,
-    name: primitiveDisplayName(command.primitive),
+    name: command.name ?? primitiveDisplayName(command.primitive),
     kind: command.primitive,
+    parentGroupId,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
   })
 
   recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
 
   return {
     ...working,
@@ -711,26 +752,12 @@ function applyCreateGroup(
 
   let parentGroupId: string | null = null
   if (command.parentGroupId !== undefined && command.parentGroupId !== null) {
-    const parent = working.groups.find(
-      (group) => group.id === command.parentGroupId,
+    parentGroupId = resolveParentGroupId(
+      working,
+      command.parentGroupId,
+      commandPath,
+      index,
     )
-    if (parent === undefined) {
-      const wrongKind = working.parts.some(
-        (part) => part.id === command.parentGroupId,
-      )
-      fail(
-        issue(
-          wrongKind ? 'invalid-parent' : 'unknown-group',
-          `${commandPath}.parentGroupId`,
-          index,
-          'parentGroupId',
-          wrongKind
-            ? `"${command.parentGroupId}" is a part, not a parent group`
-            : `unknown parent group "${command.parentGroupId}"`,
-        ),
-      )
-    }
-    parentGroupId = parent.id
   }
 
   const group = createGroup({

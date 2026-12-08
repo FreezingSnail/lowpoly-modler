@@ -1895,6 +1895,7 @@ describe('live editor api empty-scene creation', () => {
     })
     expect(created.mesh.vertices).toHaveLength(8)
     expect(created.mesh.faces).toHaveLength(6)
+    expect(created.mesh.faces[0].baseColor).toEqual([200, 200, 200, 255])
     expect(created.mesh.vertices[0].id).toBe('part-box-r0-0-vertex-0')
     expect(created.mesh.faces[0].id).toBe('part-box-r0-0-face-bottom')
 
@@ -1919,6 +1920,138 @@ describe('live editor api empty-scene creation', () => {
     ).toBe(true)
     expect(session.revision).toBe(3)
     expect(session.document.name).toBe('Started again')
+  })
+
+  it('creates a named coloured primitive inside a same-batch group', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Build a weevil thorax',
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+        {
+          type: 'add-part',
+          primitive: 'sphere',
+          position: { x: 0, y: 1, z: -2 },
+          rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+          scale: { x: 2, y: 1, z: 0.5 },
+          name: 'Thorax',
+          baseColor: [18, 52, 86, 255],
+          parentGroupId: 'group-body',
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: ['part-sphere-r0-1'],
+        faceIds: [],
+        groupIds: ['group-body'],
+      },
+      label: 'Build a weevil thorax',
+    })
+
+    const created = findPart(session.document, 'part-sphere-r0-1')
+    expect(created).toMatchObject({
+      name: 'Thorax',
+      parentGroupId: 'group-body',
+      position: { x: 0, y: 1, z: -2 },
+      rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+      scale: { x: 2, y: 1, z: 0.5 },
+      pivot: { x: 0, y: 0, z: 0 },
+    })
+    expect(created.mesh.faces.length).toBeGreaterThan(0)
+    for (const face of created.mesh.faces) {
+      expect(face).toMatchObject({
+        baseColor: [18, 52, 86, 255],
+        textureId: null,
+        slot: null,
+        uvs: null,
+      })
+    }
+    expect(session.document.textures).toEqual([])
+
+    const inspected = api.inspect()
+    expect(inspected.parts).toContainEqual(
+      expect.objectContaining({
+        id: 'part-sphere-r0-1',
+        name: 'Thorax',
+        parentGroupId: 'group-body',
+      }),
+    )
+    expect(inspected.faces).toContainEqual(
+      expect.objectContaining({
+        partId: 'part-sphere-r0-1',
+        baseColor: [18, 52, 86, 255],
+        textureId: null,
+      }),
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects unknown and wrong-kind add-part parents atomically', () => {
+    const start = createProject({
+      id: 'project-parents',
+      name: 'Parents',
+      parts: [createPart({ id: 'part-parent', name: 'Parent' })],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+          parentGroupId: 'group-missing',
+        },
+      ],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-group',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+        field: 'parentGroupId',
+      }),
+    )
+
+    const wrongKind = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+          parentGroupId: 'part-parent',
+        },
+      ],
+    })
+    expect(wrongKind.ok ? [] : wrongKind.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-parent',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+        field: 'parentGroupId',
+      }),
+    )
+
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 
   it('resolves deterministic generated ids around existing nodes', () => {

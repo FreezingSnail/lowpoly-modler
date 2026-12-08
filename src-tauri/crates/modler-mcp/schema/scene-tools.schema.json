@@ -271,7 +271,16 @@
               },
               "position": { "$ref": "#/$defs/vec3" },
               "rotation": { "$ref": "#/$defs/quaternion" },
-              "scale": { "$ref": "#/$defs/positiveScale" }
+              "scale": { "$ref": "#/$defs/positiveScale" },
+              "name": { "$ref": "#/$defs/clipName" },
+              "baseColor": { "$ref": "#/$defs/color" },
+              "parentGroupId": {
+                "oneOf": [
+                  { "$ref": "#/$defs/referenceId" },
+                  { "type": "null" }
+                ],
+                "description": "Optional parent group id; null or omitted means the scene root."
+              }
             }
           },
           "transformPart": {

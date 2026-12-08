@@ -749,13 +749,100 @@ describe('edit DSL add-part command', () => {
     }
   })
 
+  it('accepts optional name, baseColor and parentGroupId', () => {
+    expect(
+      validateEditBatch(
+        addBatch({
+          name: 'Weevil thorax',
+          baseColor: [18, 52, 86, 255],
+          parentGroupId: 'group-body',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(addBatch({ parentGroupId: null })),
+    ).toEqual([])
+  })
+
+  it('rejects malformed names, colours and parent references', () => {
+    const cases: Array<{ fields: Record<string, unknown>; expected: object }> = [
+      {
+        fields: { name: '' },
+        expected: expect.objectContaining({
+          code: 'invalid-name',
+          path: 'commands[0].name',
+          commandIndex: 0,
+          field: 'name',
+        }),
+      },
+      {
+        fields: { name: '   ' },
+        expected: expect.objectContaining({
+          code: 'invalid-name',
+          path: 'commands[0].name',
+          commandIndex: 0,
+          field: 'name',
+        }),
+      },
+      {
+        fields: { name: 'x'.repeat(MAX_CLIP_NAME_LENGTH + 1) },
+        expected: expect.objectContaining({
+          code: 'invalid-name',
+          path: 'commands[0].name',
+          commandIndex: 0,
+          field: 'name',
+        }),
+      },
+      {
+        fields: { baseColor: [0, 0, 0] },
+        expected: expect.objectContaining({
+          code: 'invalid-color',
+          path: 'commands[0].baseColor',
+          commandIndex: 0,
+          field: 'baseColor',
+        }),
+      },
+      {
+        fields: { baseColor: [0, 0, 0, 1.5] },
+        expected: expect.objectContaining({
+          code: 'invalid-color',
+          path: 'commands[0].baseColor[3]',
+          commandIndex: 0,
+          field: 'baseColor',
+        }),
+      },
+      {
+        fields: { parentGroupId: '' },
+        expected: expect.objectContaining({
+          code: 'invalid-id',
+          path: 'commands[0].parentGroupId',
+          commandIndex: 0,
+          field: 'parentGroupId',
+        }),
+      },
+      {
+        fields: { parentGroupId: 7 },
+        expected: expect.objectContaining({
+          code: 'invalid-id',
+          path: 'commands[0].parentGroupId',
+          commandIndex: 0,
+          field: 'parentGroupId',
+        }),
+      },
+    ]
+
+    for (const { fields, expected } of cases) {
+      expect(validateEditBatch(addBatch(fields))).toContainEqual(expected)
+    }
+  })
+
   it('rejects unknown add-part fields', () => {
-    expect(validateEditBatch(addBatch({ name: 'Crate' }))).toContainEqual(
+    expect(validateEditBatch(addBatch({ speed: 2 }))).toContainEqual(
       expect.objectContaining({
         code: 'unknown-field',
-        path: 'commands[0].name',
+        path: 'commands[0].speed',
         commandIndex: 0,
-        field: 'name',
+        field: 'speed',
       }),
     )
   })

@@ -8,7 +8,8 @@
  *
  * V1 commands:
  * - `add-part` creates one primitive from the editor's createPrimitivePart
- *   kinds at an explicit local transform with a deterministic stable id.
+ *   kinds at an explicit local transform with a deterministic stable id,
+ *   optionally named, solid-coloured and parented to an existing group.
  * - `transform-part` replaces explicit position, rotation or scale fields on
  *   an existing part.
  * - `create-group`, `reparent-node` and `transform-group` expose the node
@@ -112,7 +113,9 @@ export interface FillFaceCommand {
  * The new part receives a deterministic stable id derived from the batch
  * `baseRevision`, the command index and the primitive kind. `position` is
  * required and is the part's local pivot location; `rotation` defaults to the
- * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`.
+ * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`. The optional
+ * `name`, `baseColor` and `parentGroupId` create a named, solid-colour part
+ * inside an existing group without a follow-up command.
  */
 export interface AddPartCommand {
   type: 'add-part'
@@ -124,6 +127,12 @@ export interface AddPartCommand {
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
   scale?: Vec3
+  /** Optional display name; defaults to a title of the primitive kind. */
+  name?: string
+  /** Optional solid RGBA base colour for every unmapped face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
 }
 
 /**
@@ -679,6 +688,9 @@ const ADD_PART_FIELDS = [
   'position',
   'rotation',
   'scale',
+  'name',
+  'baseColor',
+  'parentGroupId',
 ] as const
 const TRANSFORM_PART_FIELDS = [
   'type',
@@ -1393,6 +1405,30 @@ function validateAddPart(
 
   if ('scale' in command) {
     validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if ('baseColor' in command) {
+    validateColor(
+      command.baseColor,
+      `${path}.baseColor`,
+      commandIndex,
+      issues,
+      'baseColor',
+    )
+  }
+
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
   }
 }
 
