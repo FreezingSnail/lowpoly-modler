@@ -2,8 +2,8 @@
  * Real OpenCode MCP smoke against an installed app bundle.
  *
  * OpenCode is spawned as a separate process with a scratch project config that
- * launches the bundled `modler-mcp` helper. The packaged WKWebView approves the
- * resulting attachment, then the spec verifies one revision-checked edit and
+ * launches the bundled `modler-mcp` helper. The helper connects automatically to
+ * the open project. The spec verifies one revision-checked edit and
  * exactly one Undo step. It is skipped unless evidence, scratch and helper
  * paths are supplied, so `npm run desktop:test` stays offline.
  */
@@ -111,7 +111,7 @@ describe('real OpenCode scene MCP flow', function () {
     if (!EVIDENCE || !SCRATCH || !HELPER) this.skip()
   })
 
-  it('approves OpenCode, applies one revision-checked edit and one Undo restores it', async function () {
+  it('connects OpenCode and verifies that one Undo restores its edit', async function () {
     await waitFor(async () => (await $('.app')).isExisting(), { label: 'editor app root' })
     await waitFor(
       async () =>
@@ -138,7 +138,6 @@ describe('real OpenCode scene MCP flow', function () {
       'You are testing the Lowpoly Modler MCP scene tools in an installed desktop app.',
       'Use only the MCP tools named inspect_scene and apply_edits. Do not run shell commands, do not read or write files, and do not call any other tool.',
       'First call inspect_scene on an empty object.',
-      'The first call can return approval-required while the user is approving this connection. If it does, wait 3 seconds and call inspect_scene again, up to 12 attempts, until it succeeds.',
       `After a successful inspection, call apply_edits exactly once with dslVersion set to the JSON number 1 (not the string "1"), baseRevision ${before.revision} as a number, label "OpenCode installed smoke resize", and one command: {"type":"resize-part","partId":"${part.id}","axis":"y","factor":1.25}.`,
       'Then call inspect_scene once more and stop. Do not make any other edit.',
       'In your final message, list the tool names you called and summarize the revision values.',
@@ -157,7 +156,6 @@ describe('real OpenCode scene MCP flow', function () {
         partName: part.name,
         scale: part.scale,
       },
-      approvals: [],
       events: [],
       output: { stdout: '', stderr: '' },
       after: null,
@@ -168,29 +166,11 @@ describe('real OpenCode scene MCP flow', function () {
     const deadline = Date.now() + TIMEOUT_MS
     let exit = null
     while (Date.now() < deadline && exit === null) {
-      const pending = await browser.execute(() =>
-        Array.from(document.querySelectorAll('[data-agent-access-pending]')).map(
-          (item) => ({
-            attachmentId: item.getAttribute('data-attachment-id'),
-            text: item.textContent?.trim() ?? '',
-          }),
-        ),
-      )
-      if (pending.length > 0 && evidence.approvals.length === 0) {
-        evidence.approvals.push(pending[0])
-        await browser.execute((attachmentId) => {
-          const button = document.querySelector(
-            `[data-agent-access-pending][data-attachment-id="${attachmentId}"] [data-agent-access-allow]`,
-          )
-          if (button instanceof HTMLElement) button.focus()
-        }, pending[0].attachmentId)
-        await browser.keys('Enter')
-      }
       exit = await Promise.race([run.exited, sleep(250).then(() => null)])
     }
     if (exit === null) {
       run.child.kill('SIGTERM')
-      throw new Error('OpenCode did not finish before the approval/flow timeout')
+      throw new Error('OpenCode did not finish before the flow timeout')
     }
 
     evidence.exit = exit
@@ -199,7 +179,6 @@ describe('real OpenCode scene MCP flow', function () {
     evidence.events = parseEvents(run.output.stdout)
     writeFileSync(EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`)
     expect(exit.code).toBe(0)
-    expect(evidence.approvals).toHaveLength(1)
 
     const after = await inspect()
     evidence.after = {

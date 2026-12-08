@@ -162,10 +162,8 @@ import {
   spriteSheetFileName,
 } from './ui/spriteSheetFile'
 import {
-  agentAttentionCount,
   agentAttentionLabel,
   resolveSidebarTabKey,
-  type AgentAttention,
   type SidebarTab,
 } from './ui/sidebarTabs'
 import {
@@ -417,24 +415,8 @@ export default function App() {
     parts: null,
     agent: null,
   })
-  /** Live requests owned by the two Agent panels, surfaced on the tab strip. */
-  const [agentAttention, setAgentAttention] = useState<AgentAttention>({
-    permission: false,
-    access: false,
-  })
-  const agentPendingCount = agentAttentionCount(agentAttention)
-  const setAcpAttention = useCallback((permission: boolean) => {
-    setAgentAttention((current) =>
-      current.permission === permission
-        ? current
-        : { ...current, permission },
-    )
-  }, [])
-  const setAccessAttention = useCallback((access: boolean) => {
-    setAgentAttention((current) =>
-      current.access === access ? current : { ...current, access },
-    )
-  }, [])
+  const [acpPermissionPending, setAcpAttention] = useState(false)
+  const agentPendingCount = acpPermissionPending ? 1 : 0
   const [partsSearch, setPartsSearch] = useState('')
   /** Empty means every group is open, matching the original Parts tree. */
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<
@@ -2057,7 +2039,7 @@ export default function App() {
     }
     const handle = requestAnimationFrame(() => {
       const card = window.document.querySelector(
-        '[data-sidebar-panel="agent"] [data-agent-session-permission], [data-sidebar-panel="agent"] [data-agent-access-pending]',
+        '[data-sidebar-panel="agent"] [data-agent-session-permission]',
       )
       if (card instanceof HTMLElement) {
         card.scrollIntoView({ block: 'nearest' })
@@ -4190,10 +4172,7 @@ export default function App() {
             >
               {desktopSceneClient !== null ? (
                 <>
-                  <AgentAccessPanel
-                    client={desktopSceneClient}
-                    onAttentionChange={setAccessAttention}
-                  />
+                  <AgentAccessPanel client={desktopSceneClient} />
                   <AgentSessionPanel
                     scene={desktopSceneClient}
                     onAttentionChange={setAcpAttention}

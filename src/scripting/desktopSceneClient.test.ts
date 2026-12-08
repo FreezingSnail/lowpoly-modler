@@ -14,7 +14,6 @@ function snapshot(overrides: Partial<SceneStateSnapshot> = {}): SceneStateSnapsh
     registrationId: 'registration-1',
     projectGeneration: 1,
     projectName: 'Project',
-    pending: [],
     activeGrant: {
       grantId: 'grant-1',
       attachmentId: 'attachment-1',
@@ -69,7 +68,19 @@ function setup(options: { generation?: () => number } = {}) {
     affected: { partIds: [], faceIds: [] },
     label: null,
   }))
-  const api = { inspect, inspectDetails, execute } as unknown as LiveEditorApi
+  const renderScene = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    revision: 7,
+    width: 32,
+    height: 24,
+    png: 'iVBORw0KGgo=',
+  }))
+  const api = {
+    inspect,
+    inspectDetails,
+    execute,
+    renderScene,
+  } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
     getGeneration: options.generation ?? (() => 1),
@@ -83,7 +94,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, renderScene, emit, calls }
 }
 
 function requestEvent(
@@ -103,6 +114,21 @@ function requestEvent(
 }
 
 describe('desktop scene client', () => {
+  it('keeps an automatic connection announced before subscribe returns', async () => {
+    const { client, emit, inspect, invoke } = setup()
+    const registration = deferred<SceneStateSnapshot>()
+    invoke.mockImplementationOnce(() => registration.promise)
+
+    const subscribing = client.subscribeScene('Project')
+    emit({ type: 'state', state: snapshot({ activeGrant: null }) })
+    emit({ type: 'state', state: snapshot() })
+    registration.resolve(snapshot({ activeGrant: null }))
+    await subscribing
+
+    emit(requestEvent())
+    expect(inspect).toHaveBeenCalledTimes(1)
+  })
+
   it('dispatches one valid request once and replies exactly once', async () => {
     const { client, invoke, inspect, emit, calls } = setup()
     await client.subscribeScene('Project')
@@ -247,8 +273,113 @@ describe('desktop scene client', () => {
     })
   })
 
-  it('maps a typed detail failure without leaking the query or message', async () => {
-    const { client, inspectDetails, emit, calls } = setup()
+  it('routes a pinned render request and returns its structured result', async () => {
+    const { client, renderScene, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const render = {
+      baseRevision: 7,
+      width: 32,
+      height: 24,
+      yawDegrees: 45,
+      tiltDegrees: -20,
+    }
+    emit(requestEvent({ action: 'render', render }))
+    await flush()
+
+    expect(renderScene).toHaveBeenCalledTimes(1)
+    expect(renderScene).toHaveBeenCalledWith(render)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        revision: 7,
+        width: 32,
+        height: 24,
+        png: 'iVBORw0KGgo=',
+      },
+    })
+  })
+
+  it('preserves stable render failure codes', async () => {
+    const { client, renderScene, emit, calls } = setup()
+    renderScene.mockResolvedValueOnce({
+      ok: false,
+      code: 'stale-revision',
+      message: 'Inspect the scene and retry with the current revision.',
+    })
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'render',
+        render: { baseRevision: 7, width: 32, height: 24 },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: false,
+        code: 'stale-revision',
+        message: 'Inspect the scene and retry with the current revision.',
+      },
+    })
+  })
+
+  it('discards a pending render result when the grant is revoked', async () => {
+    const pending = deferred<unknown>()
+    const { client, renderScene, invoke, emit } = setup()
+    renderScene.mockReturnValueOnce(pending.promise)
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'render',
+        render: { baseRevision: 7, width: 32, height: 24 },
+      }),
+    )
+    await flush()
+    expect(renderScene).toHaveBeenCalledTimes(1)
+
+    await client.revoke('grant-1')
+    pending.resolve({
+      ok: true,
+      revision: 7,
+      width: 32,
+      height: 24,
+      png: 'iVBORw0KGgo=',
+    })
+    await flush()
+
+    const replies = invoke.mock.calls.filter(
+      (call) => call[0] === 'scene_reply',
+    )
+    expect(replies).toHaveLength(0)
+  })
+
+  it('maps an unexpected render throw without leaking internals', async () => {
+    const { client, renderScene, emit, calls } = setup()
+    renderScene.mockRejectedValueOnce(new Error('WebGL /secret/path failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'render',
+        render: { baseRevision: 7, width: 32, height: 24 },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'render-failed',
+      message: 'The renderer could not produce a PNG.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('maps a typed detail failure without leaking the query or message', async () => {    const { client, inspectDetails, emit, calls } = setup()
     inspectDetails.mockImplementationOnce(() => {
       throw new InspectionError('unknown-clip', 'raw /secret/path clip-a')
     })

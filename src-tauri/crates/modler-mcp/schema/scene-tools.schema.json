@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours and texture ids. With exactly one {query} object it returns one committed inspection page from liveApi.inspectDetails(): clips, authored keys for one clip, or one face-paint mapping and paint bounds. Initialize and tools/list work while Modler is closed; calling this tool without an approved connection returns a tool error such as app-unavailable or approval-required.",
+      "description": "Read-only inspection of the project currently open in Modler. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours and texture ids. With exactly one {query} object it returns one committed inspection page from liveApi.inspectDetails(): clips, authored keys for one clip, or one face-paint mapping and paint bounds. Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -84,7 +84,7 @@
     {
       "name": "apply_edits",
       "title": "Apply a versioned edit batch",
-      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required position and optional rotation and positive scale. transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line or one-texel rectangle; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, approval-required, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
+      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required parent-local position and optional rotation, positive scale, name, solid RGBA baseColor and parentGroupId (null or omitted means root). transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line or one-texel rectangle; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -574,6 +574,55 @@
                 }
               }
             ]
+          }
+        }
+      }
+    },
+    {
+      "name": "render_scene",
+      "title": "Render a revision-pinned PNG",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Rendering does not change the revision, selection, viewport or Undo history. A stale baseRevision, empty scene, invalid size or angle and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/render-scene.json",
+        "title": "RenderSceneInput",
+        "description": "render_scene pins baseRevision and optionally selects a bounded width/height and finite yaw/tilt angles. Omitted fields use the documented defaults.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024,
+            "default": 512
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024,
+            "default": 512
+          },
+          "yawDegrees": {
+            "type": "number",
+            "default": 0,
+            "description": "Rotation around world +Y in degrees. 0 is the front view; 90 or -90 is a side view."
+          },
+          "tiltDegrees": {
+            "type": "number",
+            "default": -20,
+            "description": "Fixed camera pitch in degrees; negative values look slightly down from above."
           }
         }
       }

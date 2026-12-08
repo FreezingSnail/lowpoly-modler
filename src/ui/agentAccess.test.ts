@@ -1,17 +1,12 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type {
-  DesktopSceneClientState,
-  SceneApprovalDecision,
-} from '../scripting/desktopSceneClient'
+import type { DesktopSceneClientState } from '../scripting/desktopSceneClient'
 import {
   createAgentAccessController,
   normalizeMcpSetup,
   openCodeConfig,
   serializeOpenCodeConfig,
-  shortId,
-  visiblePending,
   type AgentAccessSnapshot,
   type SceneAccessClient,
 } from './agentAccess'
@@ -28,19 +23,10 @@ function sceneState(
     registrationId: 'registration-abcdef123456',
     projectGeneration: 3,
     projectName: 'Forest cabin',
-    pending: [],
     activeGrant: null,
     error: null,
     ...overrides,
   }
-}
-
-function pending(
-  attachmentId: string,
-  clientName = 'modler-mcp',
-  expiresAt = 10_000,
-) {
-  return { attachmentId, clientName, expiresAt }
 }
 
 function setup(options: {
@@ -48,26 +34,10 @@ function setup(options: {
   setupValue?: unknown
   setupError?: unknown
   clipboard?: { writeText: (text: string) => Promise<void> } | null
-  now?: () => number
-  approval?: (
-    attachmentId: string,
-    decision: SceneApprovalDecision,
-  ) => Promise<unknown>
   revoke?: (grantId: string) => Promise<unknown>
 } = {}) {
   let state = options.state ?? sceneState()
   const listeners = new Set<(next: DesktopSceneClientState) => void>()
-  const approval =
-    options.approval ??
-    (async (attachmentId: string) => {
-      state = sceneState({
-        pending: state.pending.filter(
-          (attachment) => attachment.attachmentId !== attachmentId,
-        ),
-      })
-      emit()
-      return {}
-    })
   const revoke =
     options.revoke ??
     (async () => {
@@ -75,7 +45,6 @@ function setup(options: {
       emit()
       return {}
     })
-  const approvalSpy = vi.fn(approval)
   const revokeSpy = vi.fn(revoke)
   const client: SceneAccessClient = {
     getState: () => state,
@@ -83,7 +52,6 @@ function setup(options: {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    approval: approvalSpy as SceneAccessClient['approval'],
     revoke: revokeSpy as SceneAccessClient['revoke'],
   }
   function emit(): void {
@@ -108,12 +76,10 @@ function setup(options: {
     client,
     loadSetup,
     clipboard: options.clipboard ?? null,
-    now: options.now ?? (() => 1_000),
   })
   return {
     controller,
     client,
-    approvalSpy,
     revokeSpy,
     loadSetup,
     emit,
@@ -131,8 +97,6 @@ function view(
   return renderToStaticMarkup(
     createElement(AgentAccessPanelView, {
       snapshot,
-      onAllow: () => {},
-      onDeny: () => {},
       onDisconnect: () => {},
       onCopy: () => {},
       ...overrides,
@@ -208,11 +172,10 @@ describe('openCode setup', () => {
 })
 
 describe('project access panel state', () => {
-  it('has no automatic approval and renders one copyable setup for a disconnected project', async () => {
-    const { controller, approvalSpy } = setup()
+  it('renders one copyable setup for a disconnected project', async () => {
+    const { controller } = setup()
     await controller.refreshSetup()
     const markup = view(controller.getState())
-    expect(approvalSpy).not.toHaveBeenCalled()
     expect(markup).toContain('data-agent-access-config')
     expect(markup).toContain('Copy setup')
     expect(markup).toContain('inspect_scene')
@@ -223,10 +186,8 @@ describe('project access panel state', () => {
     expect(markup).not.toContain('<input')
   })
 
-  it('keeps setup collapsed by default while copy and pending requests stay reachable', async () => {
-    const { controller } = setup({
-      state: sceneState({ pending: [pending('attachment-aaa111')] }),
-    })
+  it('keeps setup collapsed by default and the copy button reachable', async () => {
+    const { controller } = setup()
     await controller.refreshSetup()
     const markup = view(controller.getState())
     const disclosure =
@@ -234,7 +195,6 @@ describe('project access panel state', () => {
       ''
     expect(disclosure).not.toContain('open')
     expect(markup).toContain('data-agent-access-copy')
-    expect(markup).toContain('data-agent-access-pending')
     expect(markup).toContain('Configuration JSON')
     expect(markup).toContain('Manual setup fields')
     expect(markup).toContain('data-agent-access-config')
@@ -272,92 +232,6 @@ describe('project access panel state', () => {
     expect(absent.controller.getState().error).toContain(
       'Clipboard is unavailable',
     )
-  })
-
-  it('shows two competing pending clients with exact ids and native keyboard buttons', () => {
-    const snapshot: AgentAccessSnapshot = {
-      scene: sceneState({
-        pending: [pending('attachment-aaa111'), pending('attachment-bbb222', 'other-host')],
-      }),
-      setup: { status: 'loading' },
-      deciding: [],
-      disconnecting: false,
-      copied: false,
-      error: null,
-      now: 1_000,
-    }
-    const markup = view(snapshot)
-    expect(markup).toContain('data-attachment-id="attachment-aaa111"')
-    expect(markup).toContain('data-attachment-id="attachment-bbb222"')
-    expect(markup).toContain(shortId('attachment-aaa111'))
-    expect(markup).toContain(shortId('attachment-bbb222'))
-    expect(markup).toContain('other-host')
-    expect(markup).toContain('generation 3')
-    expect(markup).toContain('window 123456')
-    // Native buttons are keyboard-focusable and activate with Enter/Space.
-    expect(markup).toContain('<button type="button" data-agent-access-allow="">Allow</button>')
-    expect(markup).toContain('<button type="button" data-agent-access-deny="">Deny</button>')
-    expect(markup).not.toContain('data-agent-access-grant')
-  })
-
-  it('denies only the selected attachment and leaves the other pending request', async () => {
-    const initial = sceneState({
-      pending: [
-        pending('attachment-aaa111'),
-        pending('attachment-bbb222', 'other-host'),
-      ],
-    })
-    const { controller, approvalSpy } = setup({ state: initial })
-    await controller.deny('attachment-aaa111')
-    expect(approvalSpy).toHaveBeenCalledWith('attachment-aaa111', 'deny')
-    const state = controller.getState()
-    expect(state.scene.pending.map((item) => item.attachmentId)).toEqual([
-      'attachment-bbb222',
-    ])
-    expect(view(state)).toContain('data-attachment-id="attachment-bbb222"')
-    expect(view(state)).not.toContain('data-attachment-id="attachment-aaa111"')
-  })
-
-  it('disables both decision buttons while one decision completes', async () => {
-    let resolve!: () => void
-    const approvalDone = new Promise<void>((done) => {
-      resolve = done
-    })
-    const { controller } = setup({
-      state: sceneState({ pending: [pending('attachment-aaa111')] }),
-      approval: async () => {
-        await approvalDone
-        return {}
-      },
-    })
-    const running = controller.approve('attachment-aaa111')
-    expect(controller.getState().deciding).toEqual(['attachment-aaa111'])
-    expect(view(controller.getState())).toContain(
-      '<button type="button" data-agent-access-allow="" disabled="">Allow</button>',
-    )
-    expect(view(controller.getState())).toContain('Finishing this decision')
-    resolve()
-    await running
-    expect(controller.getState().deciding).toEqual([])
-  })
-
-  it('removes an expired request without touching local UI state', () => {
-    const snapshot: AgentAccessSnapshot = {
-      scene: sceneState({
-        pending: [pending('attachment-expired', 'modler-mcp', 1_000)],
-      }),
-      setup: { status: 'loading' },
-      deciding: [],
-      disconnecting: false,
-      copied: false,
-      error: null,
-      now: 1_000,
-    }
-    expect(visiblePending(snapshot.scene.pending, snapshot.now)).toHaveLength(0)
-    const markup = view(snapshot)
-    expect(markup).not.toContain('data-agent-access-pending')
-    expect(markup).not.toContain('data-agent-access-allow')
-    expect(markup).toContain('data-agent-access-status="disconnected"')
   })
 
   it('shows the connected grant, exposed project and disconnects by grant id', async () => {

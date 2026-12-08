@@ -16,6 +16,7 @@ import {
   type DesktopAcpSession,
   type DesktopAcpState,
 } from '../scripting/desktopAcpClient'
+import AgentTranscriptMessage from './AgentTranscriptMessage'
 
 export interface SceneBindingSource {
   getState(): DesktopSceneClientState
@@ -223,6 +224,37 @@ export function AgentSessionPanelView({
         </span>
       </div>
 
+      {session !== null && model && (
+        <label
+          className="agent-session-profile-label agent-session-model"
+          data-agent-session-model=""
+        >
+          Model
+          <select
+            aria-label="Model"
+            value={model.currentValue}
+            disabled={snapshot.status !== 'ready' || snapshot.configSubmitting}
+            onChange={(event) => onSelectModel(model.id, event.target.value)}
+          >
+            {model.options.map((option) =>
+              'options' in option ? (
+                <optgroup key={option.name} label={option.name}>
+                  {option.options.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                <option key={option.value} value={option.value}>
+                  {option.name}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+      )}
+
       <div className="agent-session-controls" data-agent-session-controls="">
       {snapshot.error !== null && (
         <p
@@ -324,37 +356,6 @@ export function AgentSessionPanelView({
         </div>
       </div>
 
-      {session !== null && model && (
-        <label
-          className="agent-session-profile-label agent-session-model"
-          data-agent-session-model=""
-        >
-          Model
-          <select
-            aria-label="Model"
-            value={model.currentValue}
-            disabled={snapshot.status !== 'ready' || snapshot.configSubmitting}
-            onChange={(event) => onSelectModel(model.id, event.target.value)}
-          >
-            {model.options.map((option) =>
-              'options' in option ? (
-                <optgroup key={option.name} label={option.name}>
-                  {option.options.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : (
-                <option key={option.value} value={option.value}>
-                  {option.name}
-                </option>
-              ),
-            )}
-          </select>
-        </label>
-      )}
-
       <details className="agent-session-details" data-agent-session-details="">
         <summary>Session details</summary>
         <p className="panel-hint">
@@ -379,6 +380,7 @@ export function AgentSessionPanelView({
           aria-label="Agent transcript"
           aria-live="polite"
           data-agent-session-transcript=""
+          tabIndex={0}
           ref={transcriptRef}
           onScroll={handleTranscriptScroll}
         >
@@ -388,14 +390,7 @@ export function AgentSessionPanelView({
             </p>
           )}
           {snapshot.transcript.map((entry) => (
-            <p
-              key={entry.id}
-              className={`agent-session-message agent-session-message--${entry.role}`}
-              data-agent-session-message={entry.role}
-            >
-              <span className="agent-session-role">{entry.role}</span>
-              {entry.text}
-            </p>
+            <AgentTranscriptMessage key={entry.id} entry={entry} />
           ))}
           {snapshot.tools.length > 0 && (
             <ul className="agent-session-tools" aria-label="Tool status">

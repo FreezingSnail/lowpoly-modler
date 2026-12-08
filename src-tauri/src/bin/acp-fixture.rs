@@ -269,7 +269,7 @@ fn handle_request(
                 state.muted = true;
                 return;
             }
-            let result = if state.mode == "unsupported-version" {
+            let mut result = if state.mode == "unsupported-version" {
                 json!({
                     "protocolVersion": 2,
                     "agentCapabilities": {},
@@ -283,6 +283,9 @@ fn handle_request(
                     "agentInfo": { "name": "acp-fixture", "version": "0.1.0" },
                 })
             };
+            if state.mode == "system-prompt" {
+                result["agentCapabilities"]["sessionCapabilities"] = json!({ "systemPrompt": {} });
+            }
             respond(state, out, id, Some(method), result);
         }
         "session/new" => {
@@ -326,7 +329,14 @@ fn handle_request(
                 .and_then(|params| params.get("configId"))
                 .and_then(Value::as_str);
             if config_id != Some("model") || value.is_none() {
-                respond_error(state, out, id, Some(method), -32602, "Unknown config option");
+                respond_error(
+                    state,
+                    out,
+                    id,
+                    Some(method),
+                    -32602,
+                    "Unknown config option",
+                );
             } else {
                 state.model = value.unwrap_or("fixture-a").to_owned();
                 respond(
@@ -732,6 +742,7 @@ fn scene_hello(state: &State, ticket: &str, inspect: bool) -> Value {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             });
             if let Err(error) = write_envelope(&mut stream, &request, MAX_REQUEST_BYTES) {
                 return json!({ "state": "approved", "errorCode": "request-write-failed", "message": error.to_string() });

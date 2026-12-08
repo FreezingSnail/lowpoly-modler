@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion as NeutralProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
+    Annotations, CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
     PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, Role, SelectedPermissionOutcome,
     SessionConfigOptionValue, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    TextContent,
+    SystemPrompt, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, ErrorCode, LineDirection};
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,8 @@ use super::protocol::{
     AcpPermissionOption, AcpStatus, Diagnostics, ProtocolError, ToolCalls,
 };
 use super::{AcpConfig, AcpError};
+
+const SCENE_INSTRUCTIONS: &str = include_str!("scene-instructions.md");
 
 /// Commands accepted from the host for one child.
 pub(crate) enum Command {
@@ -518,6 +520,23 @@ async fn run_protocol(
     }
 
     let mut session_request = NewSessionRequest::new(workspace.clone());
+    let scene_context = if mcp_servers.is_empty() {
+        None
+    } else if init_response
+        .agent_capabilities
+        .session_capabilities
+        .system_prompt
+        .is_some()
+    {
+        session_request.system_prompt = Some(SystemPrompt::new(vec![SCENE_INSTRUCTIONS.into()]));
+        None
+    } else {
+        // OpenCode accepts assistant-only ACP text as context for the model.
+        Some(ContentBlock::Text(
+            TextContent::new(SCENE_INSTRUCTIONS)
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
+        ))
+    };
     session_request.mcp_servers = mcp_servers;
     let session_response = match tokio::time::timeout(
         config.startup_timeout,
@@ -573,9 +592,11 @@ async fn run_protocol(
                                 continue;
                             }
                             state.set_turn(Some(turn_id.clone()));
+                            let mut prompt = vec![text.into()];
+                            prompt.extend(scene_context.clone());
                             let sent = cx.send_request(PromptRequest::new(
                                 agent_session_id.clone(),
-                                vec![ContentBlock::Text(TextContent::new(text))],
+                                prompt,
                             ));
                             let future = Box::pin(sent.block_task());
                             let _ = ack.send(Ok(()));

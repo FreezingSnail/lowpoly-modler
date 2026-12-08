@@ -160,9 +160,7 @@ fn scene_config(endpoint: &Path) -> SceneConfig {
     SceneConfig {
         endpoint: endpoint.to_path_buf(),
         hello_timeout: Duration::from_secs(1),
-        pending_timeout: Duration::from_secs(2),
         call_timeout: Duration::from_secs(5),
-        max_pending: 8,
         agent_ticket_timeout: Duration::from_secs(60),
     }
 }
@@ -322,9 +320,26 @@ fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
     assert_eq!(server["args"], serde_json::json!([]));
     assert_eq!(server["env"][0]["name"], ACP_ATTACH_TICKET_ENV);
     assert_eq!(server["env"][0]["value"], "[redacted]");
+    assert!(session_new["params"].get("systemPrompt").is_none());
 
     prompt_and_answer(&harness, 7);
-    let scene = scene_event(&logged_lines(&dir), "scene");
+    let lines = logged_lines(&dir);
+    let prompt = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .expect("prompt logged");
+    assert_eq!(
+        prompt["params"]["prompt"],
+        serde_json::json!([
+            { "type": "text", "text": "inspect the scratch scene" },
+            {
+                "type": "text",
+                "text": include_str!("../src/acp/scene-instructions.md"),
+                "annotations": { "audience": ["assistant"] },
+            },
+        ])
+    );
+    let scene = scene_event(&lines, "scene");
     assert_eq!(scene["params"]["state"], "approved");
     assert_eq!(scene["params"]["revision"], 7);
     assert_eq!(harness.scene.agent_ticket_count(), 0);
@@ -344,6 +359,37 @@ fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
         .unwrap()
         .active_grant
         .is_none());
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn capable_agent_receives_scene_instructions_as_an_appended_system_prompt() {
+    let dir = TestDir::new("system-prompt");
+    let harness = harness(&dir, "lazy", "system-prompt");
+    prompt_and_answer(&harness, 7);
+
+    let lines = logged_lines(&dir);
+    let session_new = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .expect("session/new logged");
+    assert_eq!(
+        session_new["params"]["systemPrompt"],
+        serde_json::json!({
+            "mode": "append",
+            "content": [{ "type": "text", "text": include_str!("../src/acp/scene-instructions.md") }],
+        })
+    );
+    let prompt = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .expect("prompt logged");
+    assert_eq!(
+        prompt["params"]["prompt"],
+        serde_json::json!([{ "type": "text", "text": "inspect the scratch scene" }])
+    );
+
     harness.manager.shutdown();
     harness.scene.shutdown();
 }

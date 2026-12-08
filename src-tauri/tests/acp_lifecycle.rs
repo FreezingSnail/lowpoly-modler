@@ -338,7 +338,10 @@ fn normal_lifecycle_streams_in_order_and_preserves_option_ids() {
         .iter()
         .find(|entry| entry["method"] == "session/prompt")
         .expect("prompt logged");
-    assert_eq!(prompt_entry["params"]["prompt"][0]["text"], "say hello");
+    assert_eq!(
+        prompt_entry["params"]["prompt"],
+        serde_json::json!([{ "type": "text", "text": "say hello" }])
+    );
     let permission_reply = log
         .iter()
         .find(|entry| entry["id"] == 900 && entry["params"]["outcome"].is_object())

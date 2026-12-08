@@ -36,11 +36,11 @@ Artifacts are written to `evidence/lowpoly-modler-300.6/wdio/`.
 in the packaged WKWebView. The test-only desktop binary reads
 `LOWPOLY_ACP_FIXTURE_EXECUTABLE` (feature-gated) and points the OpenCode profile
 at the scripted ACP v1 fixture. `normal` covers start, streamed reply, tool
-status, reject and allow, restart and project replacement while also approving
-and revoking a standalone MCP host. The fixture advertises two model values, so
+status, reject and allow, restart and project replacement. It also connects and
+disconnects a standalone MCP host. The fixture advertises two model values, so
 `normal` also covers model selection, the 1024 × 768 layout, Agent-tab attention
 badges, draft/session preservation across Parts and Agent, and opening Agent for
-pending tool and external-access requests. `cancel` covers a partial reply
+pending tool requests. `cancel` covers a partial reply
 followed by turn cancel, then child stop.
 
 ```sh
@@ -166,11 +166,9 @@ the native file branch substitutes the deterministic fixture project.
 panel through a real Unix-socket MCP hello. It is skipped unless both
 `LOWPOLY_AGENT_ACCESS_EVIDENCE` and `MODLER_SCENE_SOCKET` are set, so the
 normal `desktop:test` suite is unchanged. The socket parent must be an
-owner-only directory. The smoke checks that the legacy browser bridge is not
-mounted, two pending hosts are listed, keyboard Deny removes only its request,
-keyboard Allow grants the selected attachment, repeated inspect calls succeed,
-Disconnect returns to disconnected, and opening another project drops the
-grant.
+owner-only directory. The smoke checks that the packaged app connects the
+first local host automatically, returns `busy` to a second host, serves repeated
+inspect calls, and disconnects when requested or when the project changes.
 
 ```sh
 npm run desktop:test:build
@@ -189,7 +187,7 @@ also save connected and disconnected screenshots.
 
 `test/desktop/specs/opencode-flow.e2e.mjs` spawns OpenCode v2.3.2 against a
 scratch project whose `opencode.json` launches the installed helper. The spec
-approves the pending attachment in the packaged WKWebView, verifies one real
+connects to the packaged app on the first scene call, verifies one real
 `inspect_scene` / `apply_edits` / `inspect_scene` flow, and checks that exactly
 one Undo restores the scene. It is skipped unless all paths are supplied:
 
@@ -210,9 +208,9 @@ reused.
 
 `test/desktop/specs/independent-client.e2e.mjs` launches the bundled helper as
 a separate native process with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. It covers
-`initialize`, `tools/list`, pre-approval denial for both scene tools, approval,
-a real edit, stale and invalid batches, one Undo, revoke, project replacement,
-host exit and a fresh grant.
+`initialize`, `tools/list`, automatic local connection, contention between
+clients, a real edit, stale and invalid batches, one Undo, revoke, project
+replacement, host exit and a fresh grant.
 
 ```sh
 LOWPOLY_WDIO_APP="$INSTALLED.app/Contents/MacOS/lowpoly-modler" \

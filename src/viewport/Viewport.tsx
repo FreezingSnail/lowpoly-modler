@@ -100,6 +100,11 @@ export interface ViewportHandle {
   frameSelection: () => void
   /** Fit specific document parts, such as a freshly imported group. */
   framePartIds: (partIds: readonly string[]) => void
+  /** Capture the fixed camera heading and tilt used by turntable export. */
+  getCaptureCamera: () => {
+    headingDegrees: number
+    tiltDegrees: number
+  }
 }
 
 export interface ViewportProps {
@@ -2212,6 +2217,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
         runtime.cameraRig.frame(box)
         runtime.requestRender()
+      },
+      getCaptureCamera(): {
+        headingDegrees: number
+        tiltDegrees: number
+      } {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return { headingDegrees: 0, tiltDegrees: 0 }
+        }
+        return {
+          headingDegrees: runtime.cameraRig.captureHeadingDegrees,
+          tiltDegrees: runtime.cameraRig.captureTiltDegrees,
+        }
       },
     }),
     [],

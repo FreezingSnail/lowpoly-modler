@@ -3,7 +3,7 @@
  *
  * The Rust core owns the Unix socket, attachment state, grants and request
  * correlation. This adapter registers the current webview, forwards ordered
- * state to the future access panel, and dispatches only requests bound to the
+ * state to the project access panel, and dispatches only requests bound to the
  * current generation and an active Rust grant. A stale or late request must
  * never reach the editor API.
  */
@@ -17,12 +17,6 @@ import type {
 } from './editDsl'
 import type { LiveEditorApi } from './liveEditorApi'
 
-export interface ScenePendingAttachment {
-  attachmentId: string
-  clientName: string
-  expiresAt: number
-}
-
 export interface SceneActiveGrant {
   grantId: string
   attachmentId: string
@@ -34,7 +28,6 @@ export interface SceneStateSnapshot {
   registrationId: string
   projectGeneration: number
   projectName: string
-  pending: ScenePendingAttachment[]
   activeGrant: SceneActiveGrant | null
 }
 
@@ -42,10 +35,12 @@ export interface SceneRequestEvent {
   requestId: string
   attachmentId: string
   grantId: string
-  action: 'inspect' | 'apply'
+  action: 'inspect' | 'apply' | 'render'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
+  /** Revision-pinned render request forwarded unchanged. */
+  render?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -57,8 +52,6 @@ export type SceneReplyPayload =
   | { kind: 'result'; data: Record<string, unknown> }
   | { kind: 'error'; code: string; message: string }
 
-export type SceneApprovalDecision = 'approve' | 'deny'
-
 export interface SceneChannel<T> {
   onmessage: ((message: T) => void) | null
 }
@@ -68,7 +61,6 @@ export interface DesktopSceneClientState {
   registrationId: string | null
   projectGeneration: number
   projectName: string
-  pending: ScenePendingAttachment[]
   activeGrant: SceneActiveGrant | null
   error: string | null
 }
@@ -88,7 +80,6 @@ export interface DesktopSceneClient {
   subscribeScene(projectName: string): Promise<SceneStateSnapshot>
   projectChanged(projectGeneration: number, projectName: string): Promise<void>
   projectNameChanged(projectName: string): Promise<void>
-  approval(attachmentId: string, decision: SceneApprovalDecision): Promise<SceneStateSnapshot>
   revoke(grantId: string): Promise<SceneStateSnapshot>
   unsubscribeScene(): Promise<void>
 }
@@ -125,7 +116,6 @@ function errorMessage(cause: unknown, fallback: string): string {
 function cloneState(state: DesktopSceneClientState): DesktopSceneClientState {
   return {
     ...state,
-    pending: state.pending.map((attachment) => ({ ...attachment })),
     activeGrant: state.activeGrant === null ? null : { ...state.activeGrant },
   }
 }
@@ -150,12 +140,12 @@ export function createDesktopSceneClient(
   const listeners = new Set<(state: DesktopSceneClientState) => void>()
   const handledRequests = new Set<string>()
   let disposed = false
+  let stateEvents = 0
   let state: DesktopSceneClientState = {
     status: 'idle',
     registrationId: null,
     projectGeneration: getGeneration(),
     projectName: '',
-    pending: [],
     activeGrant: null,
     error: null,
   }
@@ -177,14 +167,13 @@ export function createDesktopSceneClient(
       registrationId: snapshot.registrationId,
       projectGeneration: snapshot.projectGeneration,
       projectName: snapshot.projectName,
-      pending: snapshot.pending,
       activeGrant: snapshot.activeGrant,
       error: null,
     })
   }
 
   function resetAccess(): void {
-    publish({ activeGrant: null, pending: [] })
+    publish({ activeGrant: null })
   }
 
   function replyAttention(requestId: string, message: string): void {
@@ -204,6 +193,23 @@ export function createDesktopSceneClient(
   }
 
   function respond(request: SceneRequestEvent): void {
+    void handleRequest(request)
+  }
+
+  function isAuthorized(request: SceneRequestEvent): boolean {
+    const grant = state.activeGrant
+    const generation = getGeneration()
+    return (
+      state.registrationId !== null &&
+      grant !== null &&
+      request.grantId === grant.grantId &&
+      generation === state.projectGeneration &&
+      grant.projectGeneration === generation &&
+      now() <= request.expiresAt
+    )
+  }
+
+  async function handleRequest(request: SceneRequestEvent): Promise<void> {
     if (disposed) {
       return
     }
@@ -218,17 +224,7 @@ export function createDesktopSceneClient(
       }
     }
 
-    const registrationId = state.registrationId
-    const grant = state.activeGrant
-    const generation = getGeneration()
-    if (
-      registrationId === null ||
-      grant === null ||
-      request.grantId !== grant.grantId ||
-      generation !== state.projectGeneration ||
-      grant.projectGeneration !== generation ||
-      now() > request.expiresAt
-    ) {
+    if (!isAuthorized(request)) {
       replyAttention(
         request.requestId,
         'The scene request is stale, expired or not bound to this window and project.',
@@ -246,6 +242,22 @@ export function createDesktopSceneClient(
         result = {
           kind: 'result',
           data: asRecord(inspection),
+        }
+      } else if (request.action === 'render') {
+        if (request.render === undefined) {
+          replyAttention(request.requestId, 'The render request has no arguments.')
+          return
+        }
+        const rendered = await api.renderScene(request.render)
+        // A grant or project generation can end while WebGL is rendering.
+        // The Rust router already failed that dispatch, so discard the result
+        // instead of sending a late error or success.
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(rendered),
         }
       } else {
         if (request.batch === undefined) {
@@ -277,6 +289,12 @@ export function createDesktopSceneClient(
           code: 'incompatible',
           message: 'The renderer could not answer the scene request.',
         }
+      } else if (request.action === 'render') {
+        result = {
+          kind: 'error',
+          code: 'render-failed',
+          message: 'The renderer could not produce a PNG.',
+        }
       } else {
         result = {
           kind: 'error',
@@ -286,8 +304,11 @@ export function createDesktopSceneClient(
       }
     }
 
+    if (disposed) {
+      return
+    }
     void invoke('scene_reply', {
-      registrationId,
+      registrationId: state.registrationId,
       projectGeneration: state.projectGeneration,
       requestId: request.requestId,
       result,
@@ -305,6 +326,7 @@ export function createDesktopSceneClient(
       return
     }
     if (event.type === 'state') {
+      stateEvents += 1
       acceptSnapshot(event.state)
       return
     }
@@ -324,6 +346,7 @@ export function createDesktopSceneClient(
     channel.onmessage = handleEvent
     publish({ status: 'idle', projectName, error: null })
 
+    const previousStateEvents = stateEvents
     let snapshot: SceneStateSnapshot
     try {
       snapshot = (await invoke('scene_subscribe', {
@@ -336,7 +359,10 @@ export function createDesktopSceneClient(
       publish({ status: 'error', error: message })
       throw new Error(message)
     }
-    acceptSnapshot(snapshot)
+    // The ordered event channel may have delivered a newer grant already.
+    if (stateEvents === previousStateEvents) {
+      acceptSnapshot(snapshot)
+    }
     return snapshot
   }
 
@@ -349,15 +375,22 @@ export function createDesktopSceneClient(
       return
     }
     const registrationId = state.registrationId
-    // Clear local authorization before asking Rust to advance the generation.
-    publish({ projectGeneration, projectName, activeGrant: null, pending: [] })
+    // Clear the active grant before asking Rust to advance the generation.
+    publish({
+      projectGeneration,
+      projectName,
+      activeGrant: projectGeneration === state.projectGeneration ? state.activeGrant : null,
+    })
+    const previousStateEvents = stateEvents
     try {
       const snapshot = (await invoke('scene_project_changed', {
         registrationId,
         projectGeneration,
         projectName,
       })) as SceneStateSnapshot
-      acceptSnapshot(snapshot)
+      if (stateEvents === previousStateEvents) {
+        acceptSnapshot(snapshot)
+      }
     } catch (cause) {
       publish({
         error: errorMessage(cause, 'Could not update the scene project generation.'),
@@ -373,24 +406,6 @@ export function createDesktopSceneClient(
     await projectChanged(state.projectGeneration, projectName)
   }
 
-  async function approval(
-    attachmentId: string,
-    decision: SceneApprovalDecision,
-  ): Promise<SceneStateSnapshot> {
-    const registrationId = state.registrationId
-    if (registrationId === null) {
-      throw new Error('This window is not registered for scene access.')
-    }
-    const snapshot = (await invoke('scene_approval', {
-      registrationId,
-      projectGeneration: state.projectGeneration,
-      attachmentId,
-      decision,
-    })) as SceneStateSnapshot
-    acceptSnapshot(snapshot)
-    return snapshot
-  }
-
   async function revoke(grantId: string): Promise<SceneStateSnapshot> {
     const registrationId = state.registrationId
     if (registrationId === null) {
@@ -398,12 +413,16 @@ export function createDesktopSceneClient(
     }
     const generation = state.projectGeneration
     resetAccess()
+    const previousStateEvents = stateEvents
     const snapshot = (await invoke('scene_revoke', {
       registrationId,
       projectGeneration: generation,
       grantId,
     })) as SceneStateSnapshot
-    acceptSnapshot(snapshot)
+    // The ordered event channel may have delivered a newer grant already.
+    if (stateEvents === previousStateEvents) {
+      acceptSnapshot(snapshot)
+    }
     return snapshot
   }
 
@@ -415,7 +434,6 @@ export function createDesktopSceneClient(
     publish({
       status: 'idle',
       registrationId: null,
-      pending: [],
       activeGrant: null,
     })
     try {
@@ -436,7 +454,6 @@ export function createDesktopSceneClient(
     subscribeScene,
     projectChanged,
     projectNameChanged,
-    approval,
     revoke,
     unsubscribeScene() {
       disposed = true

@@ -2,8 +2,8 @@
 //!
 //! The MCP executable talks to the running Modler core over the shared
 //! user-private endpoint. Tool discovery never requires the app. Scene calls
-//! either use an approved attachment or report a structured transport failure;
-//! an unapproved call is never queued and an edit with a lost result becomes
+//! use the local attachment or report a structured transport failure. An edit
+//! with a lost result becomes
 //! `edit-outcome-unknown` until a later inspection succeeds.
 
 use std::io;
@@ -106,7 +106,7 @@ impl SocketTransport {
             Err(error) if is_absent(&error) => {
                 return Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
-                    "Modler is not running. Open the project and approve this MCP connection.",
+                    "Modler is not running. Open a project to use scene tools.",
                 ))
             }
             Err(error) => {
@@ -196,6 +196,7 @@ impl SocketTransport {
         action: RequestAction,
         batch: Option<Map<String, Value>>,
         query: Option<Map<String, Value>>,
+        render: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -214,6 +215,7 @@ impl SocketTransport {
             action,
             batch: batch.map(RequestPayload::Object),
             query: query.map(RequestPayload::Object),
+            render: render.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -340,7 +342,7 @@ impl SceneTransport for SocketTransport {
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Inspect, None, query)
+            self.call(&mut state, RequestAction::Inspect, None, query, None)
         })
     }
 
@@ -359,7 +361,26 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Apply, Some(batch), None)
+            self.call(&mut state, RequestAction::Apply, Some(batch), None, None)
+        })
+    }
+
+    fn render(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let render = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP render request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(&mut state, RequestAction::Render, None, None, Some(render))
         })
     }
 }
@@ -690,6 +711,7 @@ mod tests {
                 .unwrap();
                 false
             }
+            RequestAction::Render => panic!("unexpected render request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -762,6 +784,7 @@ mod tests {
                 .unwrap();
                 true
             }
+            RequestAction::Render => panic!("unexpected render request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -836,6 +859,53 @@ mod tests {
         assert_eq!(second.code, error.code);
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn render_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::Render);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            if let Some(RequestPayload::Object(render)) = request.render {
+                *seen_by_server.lock().unwrap() = Some(render);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("revision".to_owned(), Value::from(7)),
+                        ("width".to_owned(), Value::from(16)),
+                        ("height".to_owned(), Value::from(16)),
+                        ("png".to_owned(), Value::String("iVBORw0KGgo=".to_owned())),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .render(serde_json::json!({
+                "baseRevision": 7,
+                "width": 16,
+                "height": 16,
+                "yawDegrees": 45,
+                "tiltDegrees": -20,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result["revision"], 7);
+        assert_eq!(result["png"], "iVBORw0KGgo=");
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap()["yawDegrees"], 45);
+        server.join().unwrap();
     }
 
     #[tokio::test]

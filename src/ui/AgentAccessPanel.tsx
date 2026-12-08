@@ -1,8 +1,8 @@
 /**
  * Project access controls for the packaged desktop app.
  *
- * Approval is explicit, scoped to this window and project generation, and is
- * routed through the Rust-backed scene client. The browser-only bridge panel
+ * Local clients connect to this window and project generation through the
+ * Rust-backed scene client. The browser-only bridge panel
  * is mounted separately and never reaches this component.
  */
 
@@ -12,7 +12,6 @@ import {
   serializeOpenCodeConfig,
   setupFields,
   shortId,
-  visiblePending,
   type AgentAccessController,
   type AgentAccessSnapshot,
   type McpSetupUnavailable,
@@ -21,19 +20,13 @@ import {
 
 export interface AgentAccessPanelViewProps {
   snapshot: AgentAccessSnapshot
-  onAllow: (attachmentId: string) => void
-  onDeny: (attachmentId: string) => void
   onDisconnect: (grantId: string) => void
   onCopy: () => void
 }
 
 function statusLabel(snapshot: AgentAccessSnapshot): string {
-  const pending = visiblePending(snapshot.scene.pending, snapshot.now)
   if (snapshot.scene.activeGrant !== null) {
     return 'Connected'
-  }
-  if (pending.length > 0) {
-    return 'Waiting for approval'
   }
   if (snapshot.scene.status === 'error') {
     return 'Unavailable'
@@ -54,29 +47,20 @@ function recoveryMessage(command: McpSetupUnavailable): string {
   return `The bundled MCP helper is missing or not executable. Reinstall the app from a fresh build, then reopen this project. ${command.message}`
 }
 
-function secondsLeft(expiresAt: number, now: number): number {
-  return Math.max(0, Math.ceil((expiresAt - now) / 1000))
-}
-
 /** Pure view so tests can inject an exact controller snapshot. */
 export function AgentAccessPanelView({
   snapshot,
-  onAllow,
-  onDeny,
   onDisconnect,
   onCopy,
 }: AgentAccessPanelViewProps) {
   const { scene } = snapshot
-  const pending = visiblePending(scene.pending, snapshot.now)
   const grant = scene.activeGrant
 
   return (
     <section
       className="panel-section agent-access-panel"
       aria-labelledby="agent-access-heading"
-      data-agent-access-status={
-        grant !== null ? 'connected' : pending.length > 0 ? 'pending' : 'disconnected'
-      }
+      data-agent-access-status={grant !== null ? 'connected' : 'disconnected'}
     >
       <div className="panel-section-heading">
         <h3 id="agent-access-heading">Project access</h3>
@@ -101,70 +85,6 @@ export function AgentAccessPanelView({
         >
           {snapshot.error}
         </p>
-      )}
-
-      {pending.length > 0 && (
-        <div className="agent-access-pending-list" aria-label="Pending access requests">
-          <p className="panel-hint">
-            Approve access in this open project window. Nothing is exposed until
-            you choose Allow.
-          </p>
-          {pending.map((attachment) => {
-            const deciding = snapshot.deciding.includes(attachment.attachmentId)
-            const short = shortId(attachment.attachmentId)
-            const registration =
-              scene.registrationId === null ? 'none' : shortId(scene.registrationId)
-            return (
-              <article
-                key={attachment.attachmentId}
-                className="agent-access-pending"
-                data-agent-access-pending=""
-                data-attachment-id={attachment.attachmentId}
-                aria-label={`Access request ${short}`}
-              >
-                <p>
-                  <strong>{attachment.clientName || 'Unknown client'}</strong>{' '}
-                  requests access to{' '}
-                  <strong>{scene.projectName || 'this project'}</strong> in this
-                  window.
-                </p>
-                <p className="panel-hint">
-                  Request {short} · generation {scene.projectGeneration} · window{' '}
-                  {registration} · expires in{' '}
-                  {secondsLeft(attachment.expiresAt, snapshot.now)}s
-                </p>
-                <div
-                  className="agent-access-actions"
-                  role="group"
-                  aria-label={`Decide request ${short}`}
-                  aria-busy={deciding}
-                >
-                  <button
-                    type="button"
-                    data-agent-access-allow=""
-                    disabled={deciding}
-                    onClick={() => onAllow(attachment.attachmentId)}
-                  >
-                    Allow
-                  </button>
-                  <button
-                    type="button"
-                    data-agent-access-deny=""
-                    disabled={deciding}
-                    onClick={() => onDeny(attachment.attachmentId)}
-                  >
-                    Deny
-                  </button>
-                </div>
-                {deciding && (
-                  <p className="panel-hint" role="status" aria-live="polite">
-                    Finishing this decision…
-                  </p>
-                )}
-              </article>
-            )
-          })}
-        </div>
       )}
 
       {grant !== null && (
@@ -251,8 +171,8 @@ export function AgentAccessPanelView({
           >
             <summary>Project access setup</summary>
             <p className="panel-hint">
-              Open OpenCode and try the <code>inspect_scene</code> tool. The
-              first call waits here for approval.
+              With this project open, call <code>inspect_scene</code> in OpenCode
+              to connect.
             </p>
             <p className="panel-hint">
               Add this local MCP server in OpenCode v2.3.2. It uses the helper
@@ -282,8 +202,7 @@ export function AgentAccessPanelView({
             </details>
             <p className="panel-hint">
               If you move the app, copy this setup again so OpenCode uses the
-              new helper path. After approval, run <code>inspect_scene</code>{' '}
-              again in OpenCode.
+              new helper path.
             </p>
           </details>
         )}
@@ -294,8 +213,6 @@ export function AgentAccessPanelView({
 
 export interface AgentAccessPanelProps {
   client: SceneAccessClient
-  /** Reports whether an external client is waiting for approval. */
-  onAttentionChange?: (pending: boolean) => void
 }
 
 function useAgentAccessController(
@@ -314,7 +231,6 @@ function useAgentAccessController(
 
 export default function AgentAccessPanel({
   client,
-  onAttentionChange,
 }: AgentAccessPanelProps) {
   const [controller, snapshot] = useAgentAccessController(client)
   const loadedRef = useRef(false)
@@ -327,40 +243,9 @@ export default function AgentAccessPanel({
     void controller.refreshSetup()
   }, [controller])
 
-  const pending = visiblePending(snapshot.scene.pending, snapshot.now)
-  const accessPending = pending.length > 0
-
-  useEffect(() => {
-    onAttentionChange?.(accessPending)
-  }, [onAttentionChange, accessPending])
-
-  useEffect(
-    () => () => {
-      onAttentionChange?.(false)
-    },
-    [onAttentionChange],
-  )
-
-  useEffect(() => {
-    controller.setNow(Date.now())
-    if (pending.length === 0) {
-      return
-    }
-    const handle = window.setInterval(() => {
-      controller.setNow(Date.now())
-    }, 1_000)
-    return () => window.clearInterval(handle)
-  }, [controller, pending.length])
-
   return (
     <AgentAccessPanelView
       snapshot={snapshot}
-      onAllow={(attachmentId) => {
-        void controller.approve(attachmentId)
-      }}
-      onDeny={(attachmentId) => {
-        void controller.deny(attachmentId)
-      }}
       onDisconnect={(grantId) => {
         void controller.disconnect(grantId)
       }}

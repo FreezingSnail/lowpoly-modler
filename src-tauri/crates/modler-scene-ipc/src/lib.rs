@@ -85,6 +85,7 @@ pub struct AttachmentFrame {
 pub enum RequestAction {
     Inspect,
     Apply,
+    Render,
 }
 
 /// One optional request payload.
@@ -176,10 +177,10 @@ where
     Ok(Some(RequestPayload::deserialize(deserializer)?))
 }
 
-/// One scene request. `batch` is opaque canonical JSON owned by the editor and
-/// `query` is the optional opaque inspection selector. Both omit from
-/// serialization when absent; an explicit `null` is preserved so the router can
-/// reject it.
+/// One scene request. `batch` is opaque canonical JSON owned by the editor,
+/// `query` is the optional opaque inspection selector and `render` carries the
+/// pinned render request. Each omits from serialization when absent; an
+/// explicit `null` is preserved so the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestFrame {
@@ -197,6 +198,12 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub query: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub render: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -399,6 +406,22 @@ mod tests {
             action: RequestAction::Apply,
             batch: Some(RequestPayload::Object(batch)),
             query: None,
+            render: None,
+        })
+    }
+
+    fn request_with_render() -> Envelope {
+        let render = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+            ("width".to_owned(), Value::from(128)),
+            ("yawDegrees".to_owned(), Value::from(45)),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "request-render".to_owned(),
+            action: RequestAction::Render,
+            batch: None,
+            query: None,
+            render: Some(RequestPayload::Object(render)),
         })
     }
 
@@ -413,6 +436,7 @@ mod tests {
                 message: Some("Approve this connection in Modler".to_owned()),
             }),
             request_with_batch(),
+            request_with_render(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),

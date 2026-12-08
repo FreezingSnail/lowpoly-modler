@@ -76,6 +76,11 @@ export interface TurntableRenderOptions {
   /** Cancel between frames. The capture always releases its resources. */
   readonly signal?: AbortSignal
   /**
+   * Render exactly these absolute scene angles instead of the settings grid.
+   * `render_scene` uses this for one pinned view; sprite sheets leave it unset.
+   */
+  readonly anglesDegrees?: readonly number[]
+  /**
    * Test seam. The real path constructs an offscreen `WebGLRenderer`; tests
    * can substitute a recorder without changing the capture code.
    */
@@ -99,6 +104,20 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 function nextTask(): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, 0)
+  })
+}
+
+function normalizeAngles(anglesDegrees: readonly number[]): number[] {
+  if (anglesDegrees.length === 0) {
+    throw new RangeError('Cannot render a turntable without an angle.')
+  }
+  return anglesDegrees.map((angle) => {
+    if (!Number.isFinite(angle)) {
+      throw new RangeError(
+        `Turntable angle must be a finite number; received ${angle}.`,
+      )
+    }
+    return angle
   })
 }
 
@@ -192,7 +211,10 @@ export async function renderTurntableFrames(
     shotCount: settings.shotCount,
     startAngleDegrees: absoluteStart,
   }
-  const anglesDegrees = shotAngles(angleSettings)
+  const anglesDegrees =
+    options.anglesDegrees === undefined
+      ? shotAngles(angleSettings)
+      : normalizeAngles(options.anglesDegrees)
   const framing = planTurntableFraming({
     bounds,
     tiltDegrees: snapshot.tiltDegrees,

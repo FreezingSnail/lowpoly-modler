@@ -64,7 +64,6 @@ pub fn run() {
             mcp_setup::mcp_setup_command,
             scene::scene_subscribe,
             scene::scene_project_changed,
-            scene::scene_approval,
             scene::scene_revoke,
             scene::scene_reply,
             scene::scene_unsubscribe,

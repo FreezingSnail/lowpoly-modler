@@ -211,9 +211,10 @@ fn detached_server_initializes_and_lists_tools() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["inspect_scene", "apply_edits"]);
+    assert_eq!(names, ["inspect_scene", "apply_edits", "render_scene"]);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -242,6 +243,41 @@ fn detached_server_initializes_and_lists_tools() {
         assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
         assert_text_matches_structured(&invalid);
     }
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_returns_png_image_content_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-render.json"));
+    client.initialize();
+
+    let rendered = client.call_tool(
+        "render_scene",
+        json!({ "baseRevision": 7, "width": 16, "height": 16, "yawDegrees": 45 }),
+    );
+
+    assert_eq!(rendered["isError"], false);
+    assert_eq!(
+        rendered["structuredContent"],
+        json!({ "ok": true, "revision": 7, "width": 16, "height": 16 })
+    );
+    assert_eq!(rendered["content"][0]["type"], "image");
+    assert_eq!(rendered["content"][0]["mimeType"], "image/png");
+    let data = rendered["content"][0]["data"].as_str().unwrap();
+    assert_eq!(
+        data,
+        fixture("render-result.json")["png"].as_str().unwrap(),
+        "the independent MCP client receives the exact base64 PNG"
+    );
+    assert!(
+        data.starts_with("iVBORw0KGgo"),
+        "the payload must be a PNG signature"
+    );
+    assert!(
+        rendered["content"][0].get("text").is_none(),
+        "render must not duplicate the PNG as text"
+    );
 
     client.finish();
 }
@@ -385,7 +421,7 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["inspect_scene", "apply_edits"]);
+    assert_eq!(names, ["inspect_scene", "apply_edits", "render_scene"]);
     let stderr = client.finish();
     assert!(
         !stderr.to_ascii_lowercase().contains("npm"),

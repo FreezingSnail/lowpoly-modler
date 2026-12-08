@@ -2318,7 +2318,6 @@
   font-size: 11px;
 }
 
-.agent-access-pending-list,
 .agent-access-setup {
   display: grid;
   gap: 6px;
@@ -2364,7 +2363,6 @@
   font-weight: 700;
 }
 
-.agent-access-pending,
 .agent-access-grant {
   display: grid;
   gap: 5px;
@@ -2374,12 +2372,6 @@
   box-shadow:
     inset 1px 1px 0 rgba(0, 0, 0, 0.18),
     inset -1px -1px 0 rgba(255, 255, 255, 0.6);
-}
-
-.agent-access-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
 }
 
 .agent-access-config {
@@ -2429,7 +2421,7 @@
 
 .agent-session-panel {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 6px;
   min-height: 0;
@@ -2444,8 +2436,7 @@
   flex: 0 0 auto;
 }
 
-/* Harness, consent and model stay above the transcript. When the pane is
-   short, this block scrolls instead of pushing the composer out of reach. */
+/* The model picker and composer stay outside the two scroll areas. */
 .agent-session-controls {
   display: flex;
   flex: 0 1 auto;
@@ -2457,7 +2448,7 @@
 }
 
 .agent-session-panel .panel-hint,
-.agent-session-panel p {
+.agent-session-controls p {
   margin: 0;
   font-family: inherit;
   color: var(--ink-soft);
@@ -2510,7 +2501,8 @@
 }
 
 .agent-session-model select {
-  max-width: 70%;
+  min-width: 0;
+  max-width: 80%;
 }
 
 .agent-session-consent {
@@ -2540,19 +2532,20 @@
 
 .agent-session-transcript {
   display: grid;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 5px;
+  gap: 10px;
   min-height: 56px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px;
+  padding: 8px;
   border: 1px solid var(--navy-line, #0b111b);
   background: var(--navy, #222c3c);
   color: var(--cream, #f3ead2);
   font-family: Verdana, Tahoma, 'MS Sans Serif', sans-serif;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
@@ -2563,27 +2556,71 @@
 }
 
 .agent-session-message {
-  margin: 0;
-  white-space: pre-wrap;
+  min-width: 0;
 }
 
-.agent-session-message--user,
+.agent-session-message--user {
+  padding: 6px 8px;
+  background: var(--navy-hi);
+}
+
 .agent-session-message--thought,
 .agent-session-tools .tool-readout {
   color: var(--cream-dim, #cfc4a8);
 }
 
-.agent-session-message--thought {
-  font-style: italic;
-}
-
 .agent-session-role {
-  margin-right: 5px;
+  margin-bottom: 3px;
   color: var(--cream-dim, #cfc4a8);
   font-family: 'Lucida Console', 'Courier New', monospace;
   text-transform: uppercase;
   font-size: 10px;
   letter-spacing: 0.08em;
+}
+
+.agent-session-message--thought summary {
+  cursor: pointer;
+}
+
+.agent-session-message-body {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: minmax(0, 1fr);
+  white-space: pre-wrap;
+}
+
+.agent-session-message-body :is(p, h4, ul, ol, pre) {
+  margin: 0;
+}
+
+.agent-session-message-body h4 {
+  font-size: 1em;
+}
+
+.agent-session-message-body :is(ul, ol) {
+  padding-inline-start: 1.65em;
+}
+
+.agent-session-message-body li + li {
+  margin-top: 3px;
+}
+
+.agent-session-message-body code {
+  padding: 1px 2px;
+  background: var(--navy-deep);
+  color: var(--amber-strong);
+  font-size: 0.92em;
+}
+
+.agent-session-message-body pre {
+  padding: 6px;
+  background: var(--navy-deep);
+  white-space: inherit;
+}
+
+.agent-session-message-body pre code {
+  padding: 0;
+  color: inherit;
 }
 
 .agent-session-tools {
@@ -2603,6 +2640,7 @@
 }
 
 .agent-session-tools .tool-readout {
+  flex: none;
   font-family: 'Lucida Console', 'Courier New', monospace;
   font-size: 11px;
 }

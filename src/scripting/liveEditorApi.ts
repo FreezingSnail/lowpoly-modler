@@ -79,6 +79,13 @@ import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../pain
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
+import {
+  parseSceneRenderRequest,
+  renderScenePng,
+  SceneRenderError,
+  type SceneRenderOptions,
+  type SceneRenderResult,
+} from './sceneRender'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
@@ -92,6 +99,8 @@ export interface LiveEditorApiOptions {
   session: EditorSession
   /** Current human selection; defaults to an empty selection. */
   getSelection?: () => LiveEditorSelection
+  /** Test seam forwarded to the revision-pinned PNG renderer. */
+  renderOptions?: SceneRenderOptions
 }
 
 /** Inspection and revision-checked execution surface for agents. */
@@ -103,6 +112,11 @@ export interface LiveEditorApi {
    * arguments and stale cursors throw a typed `InspectionError`.
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
+  /**
+   * Render one PNG of the committed rest pose pinned to `baseRevision`.
+   * Read-only: never changes revision, selection, viewport or Undo history.
+   */
+  renderScene(value: unknown): Promise<SceneRenderResult>
   /** Validate, plan and apply one batch as a single undo step. */
   execute(value: unknown): EditBatchResult
 }
@@ -2154,7 +2168,6 @@ export function createLiveEditorApi(
   options: LiveEditorApiOptions,
 ): LiveEditorApi {
   const { session, getSelection } = options
-
   return {
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
@@ -2196,6 +2209,50 @@ export function createLiveEditorApi(
           return inspectKeys(document, revision, query)
         case 'face-paint':
           return inspectFacePaint(document, revision, query)
+      }
+    },
+
+    async renderScene(value: unknown): Promise<SceneRenderResult> {
+      let request
+      try {
+        request = parseSceneRenderRequest(value)
+      } catch (error) {
+        if (error instanceof SceneRenderError) {
+          return { ok: false, code: error.code, message: error.message }
+        }
+        return {
+          ok: false,
+          code: 'invalid-arguments',
+          message: 'render_scene arguments are invalid.',
+        }
+      }
+
+      const revision = session.revision
+      const document = session.committedDocument
+      if (request.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+
+      try {
+        return await renderScenePng(
+          document,
+          revision,
+          request,
+          options.renderOptions,
+        )
+      } catch (error) {
+        if (error instanceof SceneRenderError) {
+          return { ok: false, code: error.code, message: error.message }
+        }
+        return {
+          ok: false,
+          code: 'render-failed',
+          message: 'The renderer could not produce a PNG.',
+        }
       }
     },
 

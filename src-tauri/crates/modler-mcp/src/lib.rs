@@ -39,6 +39,7 @@ pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.
 /// Stable tool names exposed by this release.
 pub const INSPECT_SCENE: &str = "inspect_scene";
 pub const APPLY_EDITS: &str = "apply_edits";
+pub const RENDER_SCENE: &str = "render_scene";
 
 /// One transport-level failure forwarded to the MCP host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -77,14 +78,16 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `inspect` must return the canonical `SceneInspection` object or, when a
 /// query object is supplied, one canonical inspection query result.
 /// `apply` receives the unmodified `EditBatchRequest` object and must return the
-/// canonical `EditBatchResult` object. The transport never validates or rewrites
-/// those payloads.
+/// canonical `EditBatchResult` object. `render` receives the unmodified
+/// `render_scene` arguments and returns one canonical render result carrying
+/// base64 PNG data. The transport never validates or rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
     fn inspect(
         &self,
         query: Option<Map<String, Value>>,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn render(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
 }
 
 /// Transport used while no desktop app is attached.
@@ -99,7 +102,7 @@ impl SceneTransport for DetachedTransport {
         Box::pin(async {
             Err(SceneTransportError::new(
                 codes::APP_UNAVAILABLE,
-                "Modler is not running. Open the project and approve this MCP connection.",
+                "Modler is not running. Open a project to use scene tools.",
             ))
         })
     }
@@ -108,7 +111,16 @@ impl SceneTransport for DetachedTransport {
         Box::pin(async {
             Err(SceneTransportError::new(
                 codes::APP_UNAVAILABLE,
-                "Modler is not running. Open the project and approve this MCP connection.",
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
+
+    fn render(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
             ))
         })
     }
@@ -119,6 +131,8 @@ impl SceneTransport for DetachedTransport {
 struct FixtureFile {
     inspect: FixtureStep,
     apply: FixtureStep,
+    #[serde(default)]
+    render: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,6 +184,7 @@ impl FixtureBehavior {
 pub struct FixtureTransport {
     inspect: FixtureBehavior,
     apply: FixtureBehavior,
+    render: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -186,6 +201,10 @@ impl FixtureTransport {
         Ok(Self {
             inspect: FixtureBehavior::resolve(fixture.inspect, &base)?,
             apply: FixtureBehavior::resolve(fixture.apply, &base)?,
+            render: fixture
+                .render
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
         })
     }
 
@@ -205,6 +224,18 @@ impl SceneTransport for FixtureTransport {
 
     fn apply(&self, _batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move { self.apply.call() })
+    }
+
+    fn render(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.render {
+                Some(render) => render.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no render response.",
+                )),
+            }
+        })
     }
 }
 
@@ -293,6 +324,7 @@ impl SceneServer {
         match name {
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
+            RENDER_SCENE => Ok(self.render_value(arguments).await.into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -316,6 +348,14 @@ impl SceneServer {
         let batch = Value::Object(arguments);
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn render_value(&self, arguments: JsonObject) -> CallToolResult {
+        let request = Value::Object(arguments);
+        match self.transport.render(request).await {
+            Ok(value) => render_result(value),
             Err(error) => transport_error_result(error),
         }
     }
@@ -371,6 +411,37 @@ fn apply_result(value: Value) -> CallToolResult {
     }
 }
 
+/// Shape one successful render as an MCP `image/png` block plus structured
+/// revision and dimensions. The base64 payload stays out of structuredContent
+/// so hosts receive it exactly once.
+fn render_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let width = value.get("width").and_then(Value::as_u64);
+    let height = value.get("height").and_then(Value::as_u64);
+    let png = value.get("png").and_then(Value::as_str);
+    let (Some(revision), Some(width), Some(height), Some(png)) = (revision, width, height, png)
+    else {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected render result.",
+        );
+    };
+
+    let mut result = CallToolResult::structured(json!({
+        "ok": true,
+        "revision": revision,
+        "width": width,
+        "height": height,
+    }));
+    result.content = vec![ContentBlock::image(png, "image/png")];
+    result.is_error = Some(false);
+    result
+}
+
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -381,8 +452,9 @@ impl ServerHandler for SceneServer {
             .with_instructions(
                 "Lowpoly Modler scene tools. inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
-                 infers revision, coerces input or retries an edit. Open the \
-                 project window and approve this MCP connection before scene calls.",
+                 infers revision, coerces input or retries an edit. render_scene \
+                 returns one revision-pinned PNG of the committed rest pose. Open one project window to connect \
+                 automatically as the same local user.",
             )
     }
 
@@ -445,6 +517,7 @@ mod tests {
     struct RecordingTransport {
         batch: Mutex<Option<Value>>,
         query: Mutex<Option<Option<Value>>>,
+        render: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -471,14 +544,30 @@ mod tests {
                 Ok(value)
             })
         }
+
+        fn render(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.render.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "revision": 7,
+                    "width": 32,
+                    "height": 24,
+                    "png": "iVBORw0KGgo=",
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_two_scene_tools() {
+    fn catalog_exposes_exactly_the_three_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, [INSPECT_SCENE, APPLY_EDITS]);
+        assert_eq!(names, [INSPECT_SCENE, APPLY_EDITS, RENDER_SCENE]);
     }
 
     #[test]
@@ -486,7 +575,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), 3);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -499,6 +588,18 @@ mod tests {
         assert_eq!(
             apply["inputSchema"]["properties"]["commands"]["maxItems"],
             64
+        );
+        let render = &tools[2];
+        assert_eq!(render["name"], RENDER_SCENE);
+        assert_eq!(render["annotations"]["readOnlyHint"], true);
+        assert_eq!(
+            render["inputSchema"]["properties"]["baseRevision"]["minimum"],
+            0
+        );
+        assert_eq!(render["inputSchema"]["properties"]["width"]["default"], 512);
+        assert_eq!(
+            render["inputSchema"]["properties"]["height"]["maximum"],
+            1024
         );
     }
 
@@ -527,6 +628,67 @@ mod tests {
         let result = apply_result(json!({ "revision": 7 }));
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_returns_image_content_and_structured_dimensions() {
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result),
+            &json!({ "ok": true, "revision": 7, "width": 32, "height": 24 })
+        );
+        match &result.content[0] {
+            ContentBlock::Image(image) => {
+                assert_eq!(image.mime_type, "image/png");
+                assert_eq!(image.data, "iVBORw0KGgo=");
+            }
+            other => panic!("expected image content, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn failed_or_malformed_render_is_a_stable_tool_error() {
+        let failed = render_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene again.",
+        }));
+        assert_eq!(failed.is_error, Some(true));
+        assert_eq!(structured(&failed)["code"], "stale-revision");
+
+        let malformed = render_result(json!({ "ok": true, "revision": 7 }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+        assert!(matches!(&malformed.content[0], ContentBlock::Text(_)));
+    }
+
+    #[tokio::test]
+    async fn render_forwards_arguments_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([
+            ("baseRevision".to_owned(), json!(9)),
+            ("width".to_owned(), json!(128)),
+            ("height".to_owned(), json!(64)),
+            ("yawDegrees".to_owned(), json!(45)),
+            ("tiltDegrees".to_owned(), json!(-20)),
+        ]);
+
+        let result = server.render_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.render.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert!(matches!(&result.content[0], ContentBlock::Image(_)));
     }
 
     #[test]
@@ -619,6 +781,23 @@ mod tests {
         let inspected = success.inspect(None).await.unwrap();
         assert_eq!(inspected, json_of(SCENE));
         assert_eq!(success.apply(json!({})).await.unwrap(), json_of(SUCCESS));
+        assert_eq!(
+            success
+                .render(json!({ "baseRevision": 7 }))
+                .await
+                .unwrap_err()
+                .code,
+            codes::APP_UNAVAILABLE
+        );
+
+        let render = FixtureTransport::from_fixtures_dir(&dir, "transport-render.json").unwrap();
+        assert_eq!(
+            render
+                .render(json!({ "baseRevision": 7, "width": 16, "height": 16 }))
+                .await
+                .unwrap(),
+            json_of(include_str!("../fixtures/render-result.json"))
+        );
 
         let stale = FixtureTransport::from_fixtures_dir(&dir, "transport-stale.json").unwrap();
         assert_eq!(stale.apply(json!({})).await.unwrap(), json_of(STALE));

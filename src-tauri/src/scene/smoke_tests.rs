@@ -1,14 +1,12 @@
-//! End-to-end smoke: the real stdio MCP command, the real Unix socket, normal
-//! approval routing and a synthetic renderer. This deliberately uses no
-//! test-only production command: approval goes through the same manager method
-//! the desktop commands call.
+//! Runs the real stdio MCP helper through the desktop scene socket and a
+//! synthetic renderer.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use modler_scene_ipc::endpoint::effective_uid;
 use serde_json::{json, Value};
@@ -137,6 +135,7 @@ fn spawn_renderer(
                         .clone(),
                     }
                 }
+                RequestAction::Render => continue,
             };
             let _ = manager.reply("main", &registration_id, 1, &request.request_id, result);
         }
@@ -248,23 +247,8 @@ fn config(path: &std::path::Path) -> SceneConfig {
     SceneConfig {
         endpoint: path.to_path_buf(),
         hello_timeout: Duration::from_millis(500),
-        pending_timeout: Duration::from_secs(3),
         call_timeout: Duration::from_millis(300),
-        max_pending: 8,
         agent_ticket_timeout: Duration::from_secs(60),
-    }
-}
-
-fn wait_for_pending(manager: &SceneManager, registration_id: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Ok(snapshot) = manager.snapshot("main", registration_id) {
-            if let Some(pending) = snapshot.pending.first() {
-                return pending.attachment_id.clone();
-            }
-        }
-        assert!(Instant::now() < deadline, "no pending attachment appeared");
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -273,12 +257,12 @@ fn grant_id(manager: &SceneManager, registration_id: &str) -> String {
         .snapshot("main", registration_id)
         .unwrap()
         .active_grant
-        .expect("approved grant")
+        .expect("active grant")
         .grant_id
 }
 
 #[test]
-fn real_stdio_mcp_edits_the_approved_desktop_project_and_sees_undo() {
+fn real_stdio_mcp_edits_the_open_project_without_approval_and_sees_undo() {
     let fixture = Fixture::new();
     let manager = SceneManager::new(config(&fixture.path));
     let sink = Arc::new(Sink::default());
@@ -307,15 +291,6 @@ fn real_stdio_mcp_edits_the_approved_desktop_project_and_sees_undo() {
 
     let mut mcp = Mcp::spawn(&fixture.path);
     mcp.initialize();
-
-    let first = mcp.call("inspect_scene", json!({}));
-    assert_eq!(first["isError"], true);
-    assert_eq!(first["structuredContent"]["code"], codes::APPROVAL_REQUIRED);
-
-    let attachment = wait_for_pending(&manager, &initial.registration_id);
-    manager
-        .approval("main", &initial.registration_id, 1, &attachment, true)
-        .unwrap();
 
     let inspected = mcp.call("inspect_scene", json!({}));
     assert_eq!(inspected["isError"], false);
@@ -351,48 +326,21 @@ fn real_stdio_mcp_edits_the_approved_desktop_project_and_sees_undo() {
     assert_eq!(after_undo["structuredContent"]["revision"], 9);
     assert_eq!(after_undo["structuredContent"]["parts"], json!([]));
 
-    // Revoke and verify a denied connection closes without reopening a prompt.
+    // Disconnect ends the existing MCP session.
     let grant = grant_id(&manager, &initial.registration_id);
     manager
         .revoke("main", &initial.registration_id, 1, &grant)
         .unwrap();
+    let revoked = mcp.call("inspect_scene", json!({}));
+    assert_eq!(revoked["structuredContent"]["code"], codes::SESSION_ENDED);
     mcp.finish();
-
-    let mut denied = Mcp::spawn(&fixture.path);
-    denied.initialize();
-    let pending = denied.call("inspect_scene", json!({}));
-    assert_eq!(
-        pending["structuredContent"]["code"],
-        codes::APPROVAL_REQUIRED
-    );
-    let second_attachment = wait_for_pending(&manager, &initial.registration_id);
-    manager
-        .approval(
-            "main",
-            &initial.registration_id,
-            1,
-            &second_attachment,
-            false,
-        )
-        .unwrap();
-    let denied_result = denied.call("inspect_scene", json!({}));
-    assert_eq!(denied_result["isError"], true);
-    let denied_code = denied_result["structuredContent"]["code"].as_str().unwrap();
-    assert!(
-        denied_code == codes::ACCESS_DENIED || denied_code == codes::SESSION_ENDED,
-        "unexpected denied code {denied_code}"
-    );
-    denied.finish();
 
     // A lost edit result becomes edit-outcome-unknown, then a successful
     // inspection clears the attachment for later edits.
     let mut lost = Mcp::spawn(&fixture.path);
     lost.initialize();
-    let _ = lost.call("inspect_scene", json!({}));
-    let third_attachment = wait_for_pending(&manager, &initial.registration_id);
-    manager
-        .approval("main", &initial.registration_id, 1, &third_attachment, true)
-        .unwrap();
+    let first = lost.call("inspect_scene", json!({}));
+    assert_eq!(first["isError"], false);
     suppress_apply.store(true, Ordering::SeqCst);
     let unknown = lost.call(
         "apply_edits",

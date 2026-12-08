@@ -195,14 +195,7 @@ describe('installed ACP OpenCode scene flow', function () {
       { timeout: 60000, label: 'ACP session ready' },
     )
 
-    const prompt = [
-      'You are testing the Lowpoly Modler MCP scene tools from an ACP session hosted by the desktop app.',
-      'Use only the MCP tools named inspect_scene and apply_edits. Do not run shell commands, do not read or write files, and do not call any other tool.',
-      `First call inspect_scene. The open project revision should be ${before.revision}.`,
-      `Then call apply_edits exactly once with dslVersion as the JSON number 1, baseRevision ${before.revision} as a number, label "ACP OpenCode smoke resize", and one command: {"type":"resize-part","partId":"${part.id}","axis":"y","factor":1.1}.`,
-      'Then call inspect_scene once more and stop. Do not make any other edit.',
-      'In your final message list the tool names and the revision values you saw.',
-    ].join(' ')
+    const prompt = `Increase the local Y scale of the part named ${JSON.stringify(part.name)} by 10% and verify the change.`
     evidence.prompt = prompt
     await browser.execute((value) => {
       const input = document.querySelector('[data-agent-session-input]')

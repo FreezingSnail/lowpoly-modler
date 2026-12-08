@@ -4545,6 +4545,101 @@ describe('live editor api part copy and delete planner', () => {
   })
 })
 
+describe('live editor api render_scene', () => {
+  class StubRenderer {
+    outputColorSpace = ''
+    setPixelRatio(): void {}
+    setSize(): void {}
+    setClearColor(): void {}
+    setRenderTarget(): void {}
+    clear(): void {}
+    render(scene: THREE.Scene): void {
+      const pivot = scene.getObjectByName('TurntablePivot')
+      this.angle = THREE.MathUtils.radToDeg(pivot?.rotation.y ?? 0)
+    }
+    readRenderTargetPixels(
+      _target: unknown,
+      _x: number,
+      _y: number,
+      width: number,
+      height: number,
+      out: Uint8Array,
+    ): void {
+      for (let pixel = 0; pixel < width * height; pixel += 1) {
+        const offset = pixel * 4
+        out[offset] = Math.round(this.angle) % 256
+        out[offset + 1] = 40
+        out[offset + 2] = 80
+        out[offset + 3] = 255
+      }
+    }
+    dispose(): void {}
+    forceContextLoss(): void {}
+    private angle = 0
+  }
+
+  function renderOptions() {
+    return {
+      rendererFactory: () => new StubRenderer() as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  it('renders the committed revision without touching selection, revision or history', async () => {
+    vi.stubGlobal('document', {
+      createElement: () => ({}),
+    })
+    const session = new EditorSession(createSampleDocument())
+    const selection: LiveEditorSelection = {
+      partIds: ['part-sign'],
+      groupIds: [],
+      faceIds: ['face-sign-front'],
+    }
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      renderOptions: renderOptions(),
+    })
+    const beforeDocument = session.document
+    const beforeUndo = session.canUndo
+    const beforeRedo = session.canRedo
+
+    const result = await api.renderScene({ baseRevision: 0, width: 16, height: 16 })
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.revision).toBe(0)
+      expect(result.width).toBe(16)
+      expect(result.height).toBe(16)
+      expect(result.png.startsWith('iVBORw0KGgo')).toBe(true)
+    }
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(beforeDocument)
+    expect(session.canUndo).toBe(beforeUndo)
+    expect(session.canRedo).toBe(beforeRedo)
+    expect(selection).toEqual({
+      partIds: ['part-sign'],
+      groupIds: [],
+      faceIds: ['face-sign-front'],
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects a stale revision and invalid arguments without rendering', async () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session, renderOptions: renderOptions() })
+
+    await expect(api.renderScene({ baseRevision: 1 })).resolves.toMatchObject({
+      ok: false,
+      code: 'stale-revision',
+    })
+    await expect(
+      api.renderScene({ baseRevision: 0, width: 4 }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 describe('live editor api installation', () => {
   it('publishes and cleans up the global property', () => {
     const host: Record<string, unknown> = {}

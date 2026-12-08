@@ -107,7 +107,7 @@ describe('installed project access panel', function () {
     if (!EVIDENCE || !ENDPOINT) this.skip()
   })
 
-  it('approves one host, serves repeated tools, revokes, and drops on replacement', async function () {
+  it('connects one local host, serves repeated tools, and disconnects on request or replacement', async function () {
     try {
       await browser.waitUntil(
         async () =>
@@ -170,83 +170,16 @@ describe('installed project access panel', function () {
     )
 
     const first = await connectHost('OpenCode smoke host')
-    const denied = await connectHost('Denied smoke host')
     expect(first.attachment.type).toBe('attachment')
-    expect(first.attachment.state).toBe('pending')
-    expect(denied.attachment.state).toBe('pending')
+    expect(first.attachment.state).toBe('approved')
     evidence.attachmentId = first.attachment.attachmentId
-    evidence.deniedAttachmentId = denied.attachment.attachmentId
-    evidence.pendingCode = first.attachment.code
 
-    await waitForPanel(
-      () =>
-        document.querySelectorAll('[data-agent-access-pending]').length === 2 &&
-        document.querySelector('.agent-access-panel')?.getAttribute(
-          'data-agent-access-status',
-        ) === 'pending',
-      'two pending approvals',
-    )
-    evidence.pendingView = await browser.execute(() => {
-      const panel = document.querySelector('.agent-access-panel')
-      return {
-        status: panel?.getAttribute('data-agent-access-status') ?? null,
-        requests: Array.from(
-          document.querySelectorAll('[data-agent-access-pending]'),
-        ).map((pending) => ({
-          attachmentId: pending.getAttribute('data-attachment-id'),
-          text: pending.textContent?.trim() ?? '',
-          allowDisabled:
-            pending
-              .querySelector('[data-agent-access-allow]')
-              ?.hasAttribute('disabled') ?? null,
-        })),
-      }
-    })
-    expect(evidence.pendingView.requests).toHaveLength(2)
-    expect(
-      evidence.pendingView.requests.map((item) => item.attachmentId),
-    ).toEqual(
-      expect.arrayContaining([
-        evidence.attachmentId,
-        evidence.deniedAttachmentId,
-      ]),
-    )
-    expect(evidence.pendingView.requests.every((item) => item.allowDisabled === false)).toBe(
-      true,
-    )
-    expect(evidence.pendingView.requests.map((item) => item.text).join(' ')).toContain(
-      'OpenCode smoke host',
-    )
+    const competing = await connectHost('Competing smoke host')
+    expect(competing.attachment.type).toBe('error')
+    expect(competing.attachment.code).toBe('busy')
+    evidence.competingCode = competing.attachment.code
+    competing.socket.destroy()
 
-    // Keyboard Deny: focus the named request's native button and press Enter.
-    await browser.execute((attachmentId) => {
-      const button = document.querySelector(
-        `[data-agent-access-pending][data-attachment-id="${attachmentId}"] [data-agent-access-deny]`,
-      )
-      if (button instanceof HTMLElement) button.focus()
-    }, evidence.deniedAttachmentId)
-    await browser.keys('Enter')
-    await waitForPanel(
-      () =>
-        document.querySelectorAll('[data-agent-access-pending]').length === 1,
-      'one remaining request after keyboard deny',
-    )
-    evidence.remainingAfterDeny = await browser.execute(() =>
-      Array.from(document.querySelectorAll('[data-agent-access-pending]')).map(
-        (pending) => pending.getAttribute('data-attachment-id'),
-      ),
-    )
-    expect(evidence.remainingAfterDeny).toEqual([evidence.attachmentId])
-    denied.socket.destroy()
-
-    // Keyboard Allow: the remaining request stays selected by its exact id.
-    await browser.execute((attachmentId) => {
-      const button = document.querySelector(
-        `[data-agent-access-pending][data-attachment-id="${attachmentId}"] [data-agent-access-allow]`,
-      )
-      if (button instanceof HTMLElement) button.focus()
-    }, evidence.attachmentId)
-    await browser.keys('Enter')
     await waitForPanel(
       () =>
         document.querySelector('[data-agent-access-grant]') !== null &&
@@ -289,6 +222,10 @@ describe('installed project access panel', function () {
       await browser.saveScreenshot(path.join(SCREENSHOT_DIR, '01-connected.png'))
     }
 
+    await browser.execute(() => {
+      const tab = document.querySelector('[data-sidebar-tab="agent"]')
+      if (tab instanceof HTMLElement) tab.click()
+    })
     await $('[data-agent-access-disconnect]').click()
     await waitForPanel(
       () =>
@@ -307,12 +244,7 @@ describe('installed project access panel', function () {
     first.socket.destroy()
 
     const second = await connectHost('Replacement smoke host')
-    expect(second.attachment.state).toBe('pending')
-    await waitForPanel(
-      () => document.querySelector('[data-agent-access-pending]') !== null,
-      'second pending approval',
-    )
-    await $('[data-agent-access-allow]').click()
+    expect(second.attachment.state).toBe('approved')
     await waitForPanel(
       () => document.querySelector('[data-agent-access-grant]') !== null,
       'second connected grant',

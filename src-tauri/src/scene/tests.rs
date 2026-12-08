@@ -43,9 +43,7 @@ fn manager() -> SceneManager {
     SceneManager::new(SceneConfig {
         endpoint: std::path::PathBuf::from("unused-in-router-tests"),
         hello_timeout: Duration::from_millis(20),
-        pending_timeout: Duration::from_secs(1),
         call_timeout: Duration::from_millis(50),
-        max_pending: 8,
         agent_ticket_timeout: Duration::from_secs(60),
     })
 }
@@ -63,24 +61,6 @@ fn register(
 fn attach(manager: &SceneManager, control: Arc<RecordingControl>) -> String {
     manager
         .attach("modler-mcp-test".to_owned(), control)
-        .unwrap()
-        .0
-}
-
-fn approve(
-    manager: &SceneManager,
-    label: &str,
-    snapshot: &SceneStateSnapshot,
-    attachment_id: &str,
-) -> SceneStateSnapshot {
-    manager
-        .approval(
-            label,
-            &snapshot.registration_id,
-            snapshot.project_generation,
-            attachment_id,
-            true,
-        )
         .unwrap()
 }
 
@@ -102,38 +82,24 @@ fn dispatch_inspect(
 }
 
 #[test]
-fn pending_attachment_rejects_calls_without_forwarding() {
+fn standalone_attachment_requires_a_registered_project() {
     let manager = manager();
-    let (_, sink) = register(&manager, "main", 1);
-    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-
     let error = manager
-        .dispatch(
-            &attachment,
-            "request-1",
-            RequestAction::Inspect,
-            None,
-            None,
-            now_millis() + 5_000,
-        )
+        .attach("local".to_owned(), Arc::new(RecordingControl::default()))
         .unwrap_err();
-    assert_eq!(error.code, codes::APPROVAL_REQUIRED);
-    assert!(sink.requests().is_empty());
+    assert_eq!(error.code, codes::APP_UNAVAILABLE);
 }
 
 #[test]
-fn approval_binds_the_current_window_and_generation() {
+fn standalone_attachment_binds_the_current_window_and_generation() {
     let manager = manager();
     let (snapshot, sink) = register(&manager, "main", 7);
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
     let snapshot = manager.snapshot("main", &snapshot.registration_id).unwrap();
-    assert!(snapshot
-        .pending
-        .iter()
-        .any(|pending| pending.attachment_id == attachment));
-
-    let approved = approve(&manager, "main", &snapshot, &attachment);
-    let grant = approved.active_grant.expect("approval creates a grant");
+    let grant = snapshot
+        .active_grant
+        .as_ref()
+        .expect("local attachment creates a grant");
     assert_eq!(grant.attachment_id, attachment);
     assert_eq!(grant.project_generation, 7);
 
@@ -160,47 +126,58 @@ fn approval_binds_the_current_window_and_generation() {
 }
 
 #[test]
-fn denial_closes_the_attachment_and_rejects_later_calls() {
+fn render_dispatch_requires_a_render_payload_and_forwards_it() {
     let manager = manager();
-    let (snapshot, _) = register(&manager, "main", 1);
-    let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
+    let (_snapshot, sink) = register(&manager, "main", 3);
+    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
 
-    let denied = manager
-        .approval("main", &snapshot.registration_id, 1, &attachment, false)
-        .unwrap();
-    assert!(denied.active_grant.is_none());
-    assert_eq!(control.closes.load(Ordering::SeqCst), 1);
-    let error = manager
-        .dispatch(
+    let missing = manager
+        .dispatch_render(
             &attachment,
-            "request-1",
-            RequestAction::Inspect,
+            "render-missing",
+            RequestAction::Render,
+            None,
             None,
             None,
             now_millis() + 1_000,
         )
         .unwrap_err();
-    assert_eq!(error.code, codes::SESSION_ENDED);
-}
+    assert_eq!(missing.code, codes::INCOMPATIBLE);
 
-#[test]
-fn expired_pending_attachment_cannot_be_approved() {
-    let manager = SceneManager::new(SceneConfig {
-        pending_timeout: Duration::from_millis(1),
-        ..manager().config().clone()
-    });
-    let (snapshot, _) = register(&manager, "main", 1);
-    let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    std::thread::sleep(Duration::from_millis(10));
+    let render = Map::from_iter([
+        ("baseRevision".to_owned(), Value::from(3)),
+        ("width".to_owned(), Value::from(64)),
+        ("height".to_owned(), Value::from(32)),
+        ("yawDegrees".to_owned(), Value::from(45)),
+        ("tiltDegrees".to_owned(), Value::from(-20)),
+    ]);
+    let _receiver = manager
+        .dispatch_render(
+            &attachment,
+            "render-1",
+            RequestAction::Render,
+            None,
+            None,
+            Some(render.clone()),
+            now_millis() + 1_000,
+        )
+        .unwrap();
+    let request = sink.requests().pop().unwrap();
+    assert_eq!(request.action, RequestAction::Render);
+    assert_eq!(request.render, Some(render));
 
-    let error = manager
-        .approval("main", &snapshot.registration_id, 1, &attachment, true)
+    let inspect_with_render = manager
+        .dispatch_render(
+            &attachment,
+            "inspect-render",
+            RequestAction::Inspect,
+            None,
+            None,
+            Some(Map::new()),
+            now_millis() + 1_000,
+        )
         .unwrap_err();
-    assert!(error.contains("expired"));
-    manager.expire_attachment(&attachment);
-    assert_eq!(control.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(inspect_with_render.code, codes::INCOMPATIBLE);
 }
 
 #[test]
@@ -208,9 +185,9 @@ fn revoke_closes_the_socket_and_clears_the_grant() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 1);
     let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    let approved = approve(&manager, "main", &snapshot, &attachment);
-    let grant = approved.active_grant.unwrap();
+    attach(&manager, control.clone());
+    let connected = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let grant = connected.active_grant.unwrap();
 
     let revoked = manager
         .revoke("main", &snapshot.registration_id, 1, &grant.grant_id)
@@ -227,9 +204,9 @@ fn project_replacement_invalidates_the_old_grant() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 1);
     let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    let approved = approve(&manager, "main", &snapshot, &attachment);
-    let old_grant = approved.active_grant.unwrap();
+    attach(&manager, control.clone());
+    let connected = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let old_grant = connected.active_grant.unwrap();
 
     let replaced = manager
         .project_changed("main", &snapshot.registration_id, 2, "Replaced".to_owned())
@@ -241,17 +218,17 @@ fn project_replacement_invalidates_the_old_grant() {
         .is_err());
 
     let next = attach(&manager, Arc::new(RecordingControl::default()));
-    let approved_next = approve(&manager, "main", &replaced, &next);
-    assert!(approved_next.active_grant.is_some());
+    let connected = manager.snapshot("main", &replaced.registration_id).unwrap();
+    assert_eq!(connected.active_grant.unwrap().attachment_id, next);
 }
 
 #[test]
 fn project_rename_keeps_the_grant() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 3);
-    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    let approved = approve(&manager, "main", &snapshot, &attachment);
-    let grant = approved.active_grant.unwrap();
+    attach(&manager, Arc::new(RecordingControl::default()));
+    let connected = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let grant = connected.active_grant.unwrap();
 
     let renamed = manager
         .project_changed("main", &snapshot.registration_id, 3, "Renamed".to_owned())
@@ -264,7 +241,6 @@ fn one_outstanding_request_and_exactly_once_reply() {
     let manager = manager();
     let (snapshot, sink) = register(&manager, "main", 1);
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    approve(&manager, "main", &snapshot, &attachment);
 
     let receiver = dispatch_inspect(&manager, &attachment, "request-1");
     let second = manager
@@ -305,9 +281,8 @@ fn one_outstanding_request_and_exactly_once_reply() {
 fn stale_generation_and_foreign_window_replies_are_rejected() {
     let manager = manager();
     let (main_snapshot, _) = register(&manager, "main", 4);
-    let (secondary_snapshot, secondary_sink) = register(&manager, "secondary", 4);
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    approve(&manager, "main", &main_snapshot, &attachment);
+    let (secondary_snapshot, secondary_sink) = register(&manager, "secondary", 4);
     let receiver = dispatch_inspect(&manager, &attachment, "request-1");
 
     assert!(manager
@@ -342,34 +317,28 @@ fn stale_generation_and_foreign_window_replies_are_rejected() {
 }
 
 #[test]
-fn two_windows_and_concurrent_approval_are_serialized() {
+fn standalone_attachment_refuses_to_guess_between_open_projects() {
     let manager = manager();
-    let (main_snapshot, _) = register(&manager, "main", 1);
-    let (secondary_snapshot, _) = register(&manager, "secondary", 1);
-    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
+    let (main, _) = register(&manager, "main", 1);
+    let (secondary, _) = register(&manager, "secondary", 1);
+    let error = manager
+        .attach("local".to_owned(), Arc::new(RecordingControl::default()))
+        .unwrap_err();
+    assert_eq!(error.code, codes::BUSY);
+    assert!(manager
+        .snapshot("secondary", &secondary.registration_id)
+        .unwrap()
+        .active_grant
+        .is_none());
 
-    let main_approval =
-        manager.approval("main", &main_snapshot.registration_id, 1, &attachment, true);
-    let secondary_approval = manager.approval(
-        "secondary",
-        &secondary_snapshot.registration_id,
-        1,
-        &attachment,
-        true,
-    );
-    assert!(main_approval.is_ok() ^ secondary_approval.is_ok());
-
-    let second_attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    let second = manager
-        .approval(
-            "secondary",
-            &secondary_snapshot.registration_id,
-            1,
-            &second_attachment,
-            true,
-        )
+    manager.invalidate_window("secondary");
+    let id = attach(&manager, Arc::new(RecordingControl::default()));
+    let grant = manager
+        .snapshot("main", &main.registration_id)
+        .unwrap()
+        .active_grant
         .unwrap();
-    assert!(second.active_grant.is_some());
+    assert_eq!(grant.attachment_id, id);
 }
 
 #[test]
@@ -377,8 +346,7 @@ fn reloading_the_same_window_label_replaces_the_registration() {
     let manager = manager();
     let (first, _) = register(&manager, "main", 1);
     let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    approve(&manager, "main", &first, &attachment);
+    attach(&manager, control.clone());
 
     let (second, _) = register(&manager, "main", 1);
     assert_ne!(first.registration_id, second.registration_id);
@@ -392,17 +360,15 @@ fn window_cleanup_and_shutdown_close_attachments() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 1);
     let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    approve(&manager, "main", &snapshot, &attachment);
+    attach(&manager, control.clone());
 
     manager.invalidate_window("main");
     assert_eq!(control.closes.load(Ordering::SeqCst), 1);
     assert!(manager.snapshot("main", &snapshot.registration_id).is_err());
 
-    let (snapshot, _) = register(&manager, "main", 1);
+    register(&manager, "main", 1);
     let control = Arc::new(RecordingControl::default());
-    let attachment = attach(&manager, control.clone());
-    approve(&manager, "main", &snapshot, &attachment);
+    attach(&manager, control.clone());
     manager.shutdown();
     assert_eq!(control.closes.load(Ordering::SeqCst), 1);
 }
@@ -412,7 +378,6 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 1);
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    approve(&manager, "main", &snapshot, &attachment);
 
     let _ = manager
         .dispatch(
@@ -545,18 +510,20 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
 }
 
 #[test]
-fn pending_attachments_are_bounded_app_wide() {
-    let manager = SceneManager::new(SceneConfig {
-        max_pending: 2,
-        ..manager().config().clone()
-    });
-    register(&manager, "main", 1);
-    attach(&manager, Arc::new(RecordingControl::default()));
-    attach(&manager, Arc::new(RecordingControl::default()));
+fn second_client_gets_busy_without_displacing_the_first() {
+    let manager = manager();
+    let (project, _) = register(&manager, "main", 1);
+    let first = attach(&manager, Arc::new(RecordingControl::default()));
     let error = manager
-        .attach("third".to_owned(), Arc::new(RecordingControl::default()))
+        .attach("second".to_owned(), Arc::new(RecordingControl::default()))
         .unwrap_err();
     assert_eq!(error.code, codes::BUSY);
+    let grant = manager
+        .snapshot("main", &project.registration_id)
+        .unwrap()
+        .active_grant
+        .unwrap();
+    assert_eq!(grant.attachment_id, first);
 }
 
 #[test]
@@ -566,6 +533,14 @@ fn agent_ticket_stays_pending_until_live_then_claims_once() {
     let ticket = manager
         .reserve_agent_ticket("main", &snapshot.registration_id, 1, "acp-session-1")
         .unwrap();
+
+    let standalone = manager
+        .attach(
+            "standalone".to_owned(),
+            Arc::new(RecordingControl::default()),
+        )
+        .unwrap_err();
+    assert_eq!(standalone.code, codes::BUSY);
 
     let early = manager
         .attach_with_ticket(
@@ -579,10 +554,9 @@ fn agent_ticket_stays_pending_until_live_then_claims_once() {
 
     manager.activate_agent_ticket("acp-session-1").unwrap();
     let control = Arc::new(RecordingControl::default());
-    let (attachment, state) = manager
+    let attachment = manager
         .attach_with_ticket("modler-mcp".to_owned(), control.clone(), &ticket)
         .unwrap();
-    assert_eq!(state, AttachmentState::Approved);
     assert_eq!(manager.agent_ticket_count(), 0);
     assert!(manager
         .snapshot("main", &snapshot.registration_id)
@@ -663,8 +637,7 @@ fn agent_ticket_rejects_stale_project_expiry_and_active_grant_conflicts() {
     assert_eq!(short.agent_ticket_count(), 0);
 
     let (snapshot, _) = register(&base, "main", 3);
-    let attachment = attach(&base, Arc::new(RecordingControl::default()));
-    approve(&base, "main", &snapshot, &attachment);
+    attach(&base, Arc::new(RecordingControl::default()));
     assert!(base
         .reserve_agent_ticket("main", &snapshot.registration_id, 3, "acp-session-4")
         .is_err());
@@ -674,8 +647,7 @@ fn agent_ticket_rejects_stale_project_expiry_and_active_grant_conflicts() {
 fn agent_start_conflict_is_reported_before_replacing_a_child() {
     let manager = manager();
     let (snapshot, _) = register(&manager, "main", 1);
-    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    approve(&manager, "main", &snapshot, &attachment);
+    attach(&manager, Arc::new(RecordingControl::default()));
     let error = manager
         .assert_agent_start_allowed("main", &snapshot.registration_id, 1)
         .unwrap_err();
@@ -687,8 +659,8 @@ fn late_request_after_revoke_cannot_reach_the_editor() {
     let manager = manager();
     let (snapshot, sink) = register(&manager, "main", 1);
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
-    let approved = approve(&manager, "main", &snapshot, &attachment);
-    let grant = approved.active_grant.unwrap();
+    let connected = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let grant = connected.active_grant.unwrap();
     manager
         .revoke("main", &snapshot.registration_id, 1, &grant.grant_id)
         .unwrap();

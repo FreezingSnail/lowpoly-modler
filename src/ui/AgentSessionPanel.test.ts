@@ -70,7 +70,9 @@ describe('agent session panel view', () => {
     expect(markup).toContain('aria-label="Model"')
     expect(markup).toContain('Model B')
     expect(markup).toContain('selected')
-    // Model selection stays above the flexible transcript, not below it.
+    expect(markup.indexOf('aria-label="Model"')).toBeLessThan(
+      markup.indexOf('data-agent-session-controls'),
+    )
     expect(markup.indexOf('aria-label="Model"')).toBeLessThan(
       markup.indexOf('data-agent-session-transcript'),
     )
@@ -163,6 +165,28 @@ describe('agent session panel view', () => {
     expect(markup).toContain('data-agent-session-input')
     expect(markup).toContain('&lt;script&gt;')
     expect(markup).not.toContain('<script>')
+  })
+
+  it('formats streamed reply text and preserves a partial code block', () => {
+    const { markup } = render({
+      status: 'prompting',
+      transcript: [
+        { id: 'user-1', role: 'user', text: 'Check *this* part' },
+        { id: 'thought-1', role: 'thought', text: 'Looking up the part' },
+        {
+          id: 'agent-1',
+          role: 'agent',
+          text: '## Scene inspected\n\n1. Read **revision 2**\n2. Call `apply_edits`\n\n```json\n{ "partId": "<box>"',
+        },
+      ],
+    })
+    expect(markup).toContain('Check *this* part')
+    expect(markup).toContain('data-agent-session-message="thought"><summary')
+    expect(markup).toContain('<h4>Scene inspected</h4>')
+    expect(markup).toContain('<ol start="1">')
+    expect(markup).toContain('<li>Read <strong>revision 2</strong></li>')
+    expect(markup).toContain('<li>Call <code>apply_edits</code></li>')
+    expect(markup).toContain('<pre><code>{ &quot;partId&quot;: &quot;&lt;box&gt;&quot;</code></pre>')
   })
 
   it('shows exact permission titles and option IDs without auto-granting', () => {

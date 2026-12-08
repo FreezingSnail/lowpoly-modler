@@ -2,10 +2,10 @@
  * Independent stdio MCP client against an installed app bundle.
  *
  * The client is a separate native helper process with Node/npm removed from its
- * PATH. It exercises initialize, tools/list, pre-approval denial for both scene
- * tools, approval, a real revision-checked edit, stale/invalid batches, one
- * Undo, revoke, project replacement and a fresh grant. A second connection is
- * denied explicitly before the approved connection is created.
+ * PATH. It exercises initialize, tools/list, automatic local connection, a real
+ * revision-checked edit, stale/invalid batches, one Undo, revoke, project
+ * replacement and a fresh grant. A second connection is
+ * rejected as busy while the first client is connected.
  */
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -89,34 +89,12 @@ async function panelSnapshot() {
     const panel = document.querySelector('.agent-access-panel')
     return {
       status: panel?.getAttribute('data-agent-access-status') ?? null,
-      pending: Array.from(
-        document.querySelectorAll('[data-agent-access-pending]'),
-      ).map((item) => ({
-        attachmentId: item.getAttribute('data-attachment-id'),
-        text: item.textContent?.trim() ?? '',
-      })),
       grant:
         document
           .querySelector('[data-agent-access-grant]')
           ?.getAttribute('data-grant-id') ?? null,
     }
   })
-}
-
-async function decide(attachmentId, action) {
-  await browser.execute(
-    ({ attachmentId, action }) => {
-      const selector =
-        action === 'allow'
-          ? '[data-agent-access-allow]'
-          : '[data-agent-access-deny]'
-      const button = document.querySelector(
-        `[data-agent-access-pending][data-attachment-id="${attachmentId}"] ${selector}`,
-      )
-      if (button instanceof HTMLElement) button.click()
-    },
-    { attachmentId, action },
-  )
 }
 
 async function disconnect() {
@@ -268,7 +246,7 @@ describe('independent installed MCP client', function () {
     if (!EVIDENCE || !HELPER) this.skip()
   })
 
-  it('handles denial, approval, edit, stale/invalid, undo, revoke and replacement', async function () {
+  it('connects locally and handles edit, stale/invalid, undo, revoke and replacement', async function () {
     await waitFor(async () => (await $('.app')).isExisting(), { label: 'editor app root' })
     await waitFor(
       async () => (await panelSnapshot()).status !== null,
@@ -282,69 +260,35 @@ describe('independent installed MCP client', function () {
         )).includes('Opened'),
       { label: 'fixture open' },
     )
-    const evidence = { preApproval: {}, denied: {}, approved: {}, failures: {}, undo: {}, revoke: {}, replacement: {}, freshGrant: {} }
-
-    // An explicit Deny removes only this pending connection.
-    const denied = new McpClient(HELPER)
-    const deniedInit = await denied.initialize()
-    evidence.denied.tools = await denied.listTools()
-    const deniedPre = await denied.callTool('inspect_scene', {})
-    evidence.denied.preApproval = resultValue(deniedPre)
-    const deniedPending = await waitFor(
-      async () => (await panelSnapshot()).pending[0],
-      { label: 'denied pending attachment' },
-    )
-    evidence.denied.attachmentId = deniedPending.attachmentId
-    await decide(deniedPending.attachmentId, 'deny')
-    const deniedInspect = await denied.callTool('inspect_scene', {})
-    evidence.denied.inspect = resultValue(deniedInspect)
-    evidence.denied.isError = deniedInspect.isError
-    evidence.denied.cleanExit = await denied.close()
-    evidence.denied.serverInfo = deniedInit.result.serverInfo
+    const evidence = { connected: {}, busy: {}, failures: {}, undo: {}, revoke: {}, replacement: {}, freshGrant: {} }
 
     const before = await inspect()
-
-    // Pre-approval inspect and apply must both fail without mutation.
+    const part = before.parts[0]
     const client = new McpClient(HELPER)
     const init = await client.initialize()
-    evidence.preApproval.serverInfo = init.result.serverInfo
-    evidence.preApproval.protocolVersion = init.result.protocolVersion
-    evidence.preApproval.tools = await client.listTools()
-    const preInspect = await client.callTool('inspect_scene', {})
-    evidence.preApproval.inspect = resultValue(preInspect)
-    evidence.preApproval.inspectError = preInspect.isError
-    const part = before.parts[0]
-    const preApply = await client.callTool('apply_edits', {
-      dslVersion: 1,
-      baseRevision: before.revision,
-      label: 'pre-approval attempt',
-      commands: [
-        { type: 'resize-part', partId: part.id, axis: 'y', factor: 1.25 },
-      ],
-    })
-    evidence.preApproval.apply = resultValue(preApply)
-    evidence.preApproval.applyError = preApply.isError
-    const afterPre = await inspect()
-    evidence.preApproval.revisionBefore = before.revision
-    evidence.preApproval.revisionAfter = afterPre.revision
-    expect(afterPre.revision).toBe(before.revision)
+    evidence.connected.serverInfo = init.result.serverInfo
+    evidence.connected.protocolVersion = init.result.protocolVersion
+    evidence.connected.tools = await client.listTools()
+    expect([...evidence.connected.tools].sort()).toEqual(['apply_edits', 'inspect_scene'])
 
-    // Approve the same pending connection, then use the real scene path.
-    const pending = await waitFor(
-      async () => (await panelSnapshot()).pending[0],
-      { label: 'approved pending attachment' },
+    const first = await client.callTool('inspect_scene', {})
+    evidence.connected.inspect = resultValue(first)
+    expect(first.isError).toBe(false)
+    const revision = resultValue(first).revision
+    expect(revision).toBe(before.revision)
+    evidence.connected.grant = await waitFor(
+      async () => (await panelSnapshot()).grant,
+      { label: 'automatic connection' },
     )
-    evidence.approved.attachmentId = pending.attachmentId
-    await decide(pending.attachmentId, 'allow')
-    await waitFor(
-      async () => (await panelSnapshot()).grant !== null,
-      { label: 'connected grant' },
-    )
-    const approved = await client.callTool('inspect_scene', {})
-    evidence.approved.inspect = resultValue(approved)
-    evidence.approved.isError = approved.isError
-    expect(approved.isError).toBe(false)
-    const revision = resultValue(approved).revision
+
+    const competing = new McpClient(HELPER)
+    await competing.initialize()
+    const busy = await competing.callTool('inspect_scene', {})
+    evidence.busy.inspect = resultValue(busy)
+    expect(busy.isError).toBe(true)
+    expect(resultValue(busy).code).toBe('busy')
+    expect((await panelSnapshot()).grant).toBe(evidence.connected.grant)
+    evidence.busy.cleanExit = await competing.close()
 
     const validApply = await client.callTool('apply_edits', {
       dslVersion: 1,
@@ -354,11 +298,11 @@ describe('independent installed MCP client', function () {
         { type: 'resize-part', partId: part.id, axis: 'y', factor: 1.5 },
       ],
     })
-    evidence.approved.edit = resultValue(validApply)
-    evidence.approved.editError = validApply.isError
+    evidence.connected.edit = resultValue(validApply)
+    evidence.connected.editError = validApply.isError
     expect(validApply.isError).toBe(false)
     const edited = await inspect()
-    evidence.approved.afterEdit = {
+    evidence.connected.afterEdit = {
       revision: edited.revision,
       scale: edited.parts.find((entry) => entry.id === part.id)?.scale ?? null,
     }
@@ -407,7 +351,7 @@ describe('independent installed MCP client', function () {
     expect(afterUndo.revision).toBe(edited.revision + 1)
     expect(evidence.undo.sceneRestored).toBe(true)
 
-    // Painted hinge through the real approval flow. Select the mapped hinge
+    // Painted hinge through the local connection. Select the mapped hinge
     // part and expose the shared atlas so both the pixels and the MCP reads
     // are checked from the packaged renderer.
     await selectPartRow(part.id)
@@ -782,24 +726,23 @@ describe('independent installed MCP client', function () {
     const revokedInspect = await client.callTool('inspect_scene', {})
     evidence.revoke.inspect = resultValue(revokedInspect)
     evidence.revoke.isError = revokedInspect.isError
+    expect(revokedInspect.isError).toBe(true)
+    expect(resultValue(revokedInspect).code).toBe('session-ended')
     evidence.revoke.cleanExit = await client.close()
 
     // A fresh connection gets a fresh grant for the next session.
     const fresh = new McpClient(HELPER)
     await fresh.initialize()
     evidence.freshGrant.tools = await fresh.listTools()
-    const freshPre = await fresh.callTool('inspect_scene', {})
-    evidence.freshGrant.preApproval = resultValue(freshPre)
-    const freshPending = await waitFor(
-      async () => (await panelSnapshot()).pending[0],
-      { label: 'fresh pending attachment' },
-    )
-    evidence.freshGrant.attachmentId = freshPending.attachmentId
-    await decide(freshPending.attachmentId, 'allow')
     const freshInspect = await fresh.callTool('inspect_scene', {})
     evidence.freshGrant.inspect = resultValue(freshInspect)
     evidence.freshGrant.isError = freshInspect.isError
     expect(freshInspect.isError).toBe(false)
+    evidence.freshGrant.grant = await waitFor(
+      async () => (await panelSnapshot()).grant,
+      { label: 'fresh connection' },
+    )
+    expect(evidence.freshGrant.grant).not.toBe(evidence.connected.grant)
 
     // Replacing the project revokes the fresh grant.
     await clickButton('Open')
@@ -810,19 +753,17 @@ describe('independent installed MCP client', function () {
     const replacedInspect = await fresh.callTool('inspect_scene', {})
     evidence.replacement.inspect = resultValue(replacedInspect)
     evidence.replacement.isError = replacedInspect.isError
+    expect(replacedInspect.isError).toBe(true)
+    expect(resultValue(replacedInspect).code).toBe('session-ended')
     evidence.replacement.cleanExit = await fresh.close()
 
-    // A separate host exit closes the approved socket; the window returns to
+    // A separate host exit closes the socket; the window returns to
     // disconnected without an explicit Disconnect click.
     const host = new McpClient(HELPER)
     await host.initialize()
     await host.listTools()
-    await host.callTool('inspect_scene', {})
-    const hostPending = await waitFor(
-      async () => (await panelSnapshot()).pending[0],
-      { label: 'host-exit pending attachment' },
-    )
-    await decide(hostPending.attachmentId, 'allow')
+    const hostInspect = await host.callTool('inspect_scene', {})
+    expect(hostInspect.isError).toBe(false)
     await waitFor(
       async () => (await panelSnapshot()).grant !== null,
       { label: 'host-exit connected grant' },

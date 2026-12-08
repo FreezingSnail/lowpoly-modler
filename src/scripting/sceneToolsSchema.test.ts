@@ -22,6 +22,14 @@ import {
   validateInspectionQuery,
   type EditDslIssueCode,
 } from './editDsl'
+import {
+  DEFAULT_SCENE_RENDER_HEIGHT,
+  DEFAULT_SCENE_RENDER_TILT_DEGREES,
+  DEFAULT_SCENE_RENDER_WIDTH,
+  DEFAULT_SCENE_RENDER_YAW_DEGREES,
+  MAX_SCENE_RENDER_DIMENSION,
+  MIN_SCENE_RENDER_DIMENSION,
+} from './sceneRender'
 
 interface ToolAnnotations {
   readOnlyHint?: boolean
@@ -117,12 +125,55 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly both scene tools', () => {
+  it('publishes the released server and exactly three scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
       'apply_edits',
+      'render_scene',
     ])
+  })
+
+  it('publishes a bounded read-only render_scene contract', () => {
+    const render = tool('render_scene')
+    expect(render.annotations.readOnlyHint).toBe(true)
+    expect(render.annotations.destructiveHint).toBe(false)
+    expect(render.inputSchema.type).toBe('object')
+    expect(render.inputSchema.required).toEqual(['baseRevision'])
+    expect(render.inputSchema.additionalProperties).toBe(false)
+    const properties = object(render.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual([
+      'baseRevision',
+      'width',
+      'height',
+      'yawDegrees',
+      'tiltDegrees',
+    ])
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.width)).toMatchObject({
+      type: 'integer',
+      minimum: MIN_SCENE_RENDER_DIMENSION,
+      maximum: MAX_SCENE_RENDER_DIMENSION,
+      default: DEFAULT_SCENE_RENDER_WIDTH,
+    })
+    expect(object(properties.height)).toMatchObject({
+      type: 'integer',
+      minimum: MIN_SCENE_RENDER_DIMENSION,
+      maximum: MAX_SCENE_RENDER_DIMENSION,
+      default: DEFAULT_SCENE_RENDER_HEIGHT,
+    })
+    expect(object(properties.yawDegrees)).toMatchObject({
+      type: 'number',
+      default: DEFAULT_SCENE_RENDER_YAW_DEGREES,
+    })
+    expect(object(properties.tiltDegrees)).toMatchObject({
+      type: 'number',
+      default: DEFAULT_SCENE_RENDER_TILT_DEGREES,
+    })
   })
 
   it('publishes inspect_scene as empty or exactly one query object', () => {

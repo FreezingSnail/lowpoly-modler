@@ -229,26 +229,10 @@ async function verifyMcpPanel() {
     return { exercised: false, collapsed: true }
   }
   const host = await connectHost('ACP smoke MCP host')
-  await waitFor(
-    () =>
-      document.querySelectorAll('[data-agent-access-pending]').length === 1,
-    'one pending MCP approval',
-  )
-
-  // The request stays actionable while Parts is visible.
+  expect(host.attachment.state).toBe('approved')
   await click('[data-sidebar-tab="parts"]')
-  await browser.waitUntil(async () => (await agentBadgeCount()) >= 1, {
-    timeout: 5000,
-    interval: 100,
-    timeoutMsg: 'the Agent tab did not advertise the external request',
-  })
+  expect(await agentBadgeCount()).toBe(0)
   await openAgentTab()
-  await waitFor(
-    () => document.querySelector('[data-agent-access-pending]') !== null,
-    'the external request after reopening Agent',
-  )
-
-  await click('[data-agent-access-allow]')
   await waitFor(
     () => document.querySelector('[data-agent-access-grant]') !== null,
     'a connected MCP grant',
@@ -418,15 +402,9 @@ describe('installed ACP session panel', function () {
       expect(await status()).toBe('ready')
       evidence.steps.push('tab-switch-preserves-draft')
 
-      await browser.waitUntil(
-        async () =>
-          await browser.execute(() => {
-            const button = document.querySelector('[data-agent-session-send]')
-            return button instanceof HTMLButtonElement && !button.disabled
-          }),
-        { timeout: 5000, interval: 50, timeoutMsg: 'send did not enable' },
+      await sendPrompt(
+        Array(36).fill('Read the scene and explain the selected part.').join('\n'),
       )
-      await click('[data-agent-session-send]')
       await waitFor(
         () =>
           Array.from(
@@ -501,6 +479,7 @@ describe('installed ACP session panel', function () {
         }
       })
       expect(evidence.layout?.composerVisible).toBe(true)
+      expect(evidence.layout?.transcriptScrollable).toBe(true)
 
       // Expanding the details block scrolls the controls instead of pushing
       // the composer below the window.
@@ -572,6 +551,15 @@ describe('installed ACP session panel', function () {
         () => document.querySelector('[data-tool-status="completed"]') !== null,
         'completed tool status',
       )
+      await waitFor(() => {
+        const model = document.querySelector('select[aria-label="Model"]')
+        if (!(model instanceof HTMLSelectElement) || model.disabled) return false
+        const bounds = model.getBoundingClientRect()
+        return document.elementFromPoint(
+          bounds.left + bounds.width / 2,
+          bounds.top + bounds.height / 2,
+        ) === model
+      }, 'the model picker remains visible and enabled after a long turn')
       evidence.steps.push('reject-permission')
 
       await stopSession()

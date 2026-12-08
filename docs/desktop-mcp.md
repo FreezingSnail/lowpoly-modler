@@ -1,11 +1,13 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes two scene tools:
+stdio MCP helper. The helper exposes three scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
   including animation and paint commands.
+- `render_scene` — one read-only PNG of the committed rest pose, pinned to an
+  inspected revision.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -149,7 +151,7 @@ implementations.
    MCP lazily can keep the ticket unclaimed until the first tool call.
 5. No separate **Allow** click is needed for this live project. Replayed,
    expired, wrong-project or invalid tickets fail closed with `access-denied`;
-   they never fall back to the standalone approval prompt.
+   the helper returns the ticket error to the in-app agent.
 
 Use **Stop session** to end the in-app agent. The app closes the scene grant
 before stopping the child. **Disconnect** or **Stop session** is also required
@@ -182,24 +184,15 @@ authorization path: an in-app attachment uses the same header, request ids,
 grant checks, result mapping and one-step Undo behavior as the standalone MCP
 workflow above.
 
-## First tool call and approval
+## Connect and edit
 
-Ask the host to call `inspect_scene` (for example: “Inspect the open Modler
-scene with `inspect_scene`”). The first scene call creates a pending attachment
-and waits for the user:
+Open one Modler project window, then call `inspect_scene` from the local MCP
+host. The first scene call connects automatically over the same-user Unix
+socket. **Project access** shows the active client and offers **Disconnect**.
 
-- Before approval, `inspect_scene` and `apply_edits` return
-  `approval-required`. They do not inspect or mutate the project.
-- In Modler, the Agent access panel shows the client name, attachment suffix,
-  project generation and expiry. Press **Allow** or **Deny**.
-- Pending approvals expire after 120 seconds. A denied or expired connection
-  cannot be reused.
-
-Nothing is exposed until the user chooses **Allow**.
-
-## Inspect, retry, edit
-
-After approval, call `inspect_scene` again. Read `revision` before editing.
+A standalone connection needs exactly one project window and can use it while
+no other client or in-app agent holds it. Read the returned `revision` before
+sending the first edit.
 
 ```json
 {
@@ -336,6 +329,40 @@ A face-paint page returns the face's owning part and either `texture: null` or
 `{ textureId, width, height, kind, slot }`, plus a `paintBounds` rectangle or
 `null`. Texture bytes and UV arrays stay out of the response.
 
+### Render a view
+
+`render_scene` returns one PNG of the committed model in its rest pose. It is
+read-only: selection, viewport, temporary previews, revision and Undo history
+are unchanged, and the app does not need to be focused.
+
+```json
+{
+  "baseRevision": 3,
+  "width": 512,
+  "height": 512,
+  "yawDegrees": 45,
+  "tiltDegrees": -20
+}
+```
+
+`baseRevision` is required and must equal the revision from `inspect_scene`.
+`width` and `height` default to `512`; each accepts an integer from `16` through
+`1024`. `yawDegrees` defaults to `0` (front); use `90` or `-90` for a side and
+`45` for a three-quarter view. `tiltDegrees` defaults to `-20`, looking slightly
+down from above. Both angles must be finite.
+
+The result carries an MCP `image/png` content block and structured metadata:
+
+```json
+{ "ok": true, "revision": 3, "width": 512, "height": 512 }
+```
+
+The base64 PNG is only in the image block, so a host that understands MCP image
+content can display or save it directly. A stale revision, an empty scene, an
+out-of-range size, a non-finite angle and a renderer failure return stable
+structured errors. If the encoded response would exceed the scene IPC bound,
+the call fails with `scene-too-large` instead of truncating the PNG.
+
 Pages contain at most 64 rows. A cursor is exactly
 `{ "revision": n, "offset": m }` with safe integers and a positive offset.
 Reuse the same selector and clip id that produced it. A cursor from another
@@ -421,18 +448,20 @@ Common results:
 
 | Result | Meaning | What to do |
 | --- | --- | --- |
-| `approval-required` | The connection is still pending or expired. | Approve in the panel, then retry `inspect_scene`. |
-| `access-denied` | The user denied the request, or it was revoked. | Start a new connection and ask for approval again. |
+| `access-denied` | The attachment was revoked or the in-app ticket is invalid. | Reconnect the host or start a fresh in-app agent session. |
 | `agent-starting` | An in-app ACP session reserved this ticket but is not live yet. | Retry the tool when the session panel shows **Ready**. |
 | `session-ended` | The app, project or host closed the connection. | Reopen the project and start a new MCP session. |
-| `app-unavailable` | The app is not running or its socket is gone. | Launch Modler, open the project, then retry. |
+| `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed or outside the result set. | Send one of the three query objects with a positive safe offset. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render size, angle or field is invalid. | Send one of the three query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. |
+| `empty-scene` | `render_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
+| `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
+| `scene-too-large` | The encoded result exceeds the scene response bound. | Request a smaller render size. |
 | `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
-| `busy` | One request is already outstanding on this attachment. | Wait for it to finish, then retry. |
+| `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |
 | `timeout` | The app did not answer in time. | Inspect before editing again. |
 | `edit-outcome-unknown` | An apply may have committed but its result was lost. | Call full `inspect_scene({})` successfully before another apply. |
@@ -449,11 +478,10 @@ A grant is also invalidated when:
 
 - the app window closes,
 - the MCP host exits,
-- the project is replaced with **Open** (the project generation advances),
-- the pending approval expires.
+- the project is replaced with **Open** (the project generation advances).
 
-Opening a different project never silently reuses the previous grant. Start a
-new MCP session and approve it for the new project.
+Opening a different project ends the previous MCP session. Reconnect the host
+to work on the newly opened project.
 
 ## Recovery
 
@@ -490,15 +518,15 @@ invent a path or run the editor without the helper.
 2. Run `opencode mcp list` from the project directory.
 3. Restart OpenCode or its background service after editing `opencode.json`.
 4. Confirm the configured path ends in `Contents/MacOS/modler-mcp`.
-5. Open the app and make a scene call; then approve the pending request.
+5. Open a project in the app and call `inspect_scene`.
 
 ## Verification evidence
 
 ### Painted-hinge and DSL smoke
 
 `test/desktop/specs/independent-client.e2e.mjs` drives the real stdio helper as
-a separate native process, approves it in the packaged WKWebView, and now also
-covers the painted-hinge workflow: an add-part setup batch, pre-batch clip/key
+a separate native process and checks automatic connection and the painted-hinge
+workflow: an add-part setup batch, pre-batch clip/key
 and face-paint detail reads, one mixed batch that creates a clip, keys a part at
 three frames, allocates a solid face, fills it and draws a face-relative line,
 revision plus affected-id checks, a late key-collision after paint that leaves

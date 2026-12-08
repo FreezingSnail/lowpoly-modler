@@ -1,4 +1,4 @@
-//! Desktop scene attachment state, approvals and request routing.
+//! Desktop scene attachments and request routing.
 //!
 //! The Rust core owns the Unix socket, attachment identities, grants and
 //! request correlation. It never parses scene payloads, validates edits or
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use modler_scene_ipc::endpoint::resolve_socket_path;
-use modler_scene_ipc::{codes, AttachmentState, RequestAction};
+use modler_scene_ipc::{codes, RequestAction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::ipc::Channel;
@@ -29,9 +29,7 @@ use tauri::ipc::Channel;
 pub struct SceneConfig {
     pub endpoint: std::path::PathBuf,
     pub hello_timeout: Duration,
-    pub pending_timeout: Duration,
     pub call_timeout: Duration,
-    pub max_pending: usize,
     /// Hard safety bound for an unclaimed ACP attachment ticket. The normal
     /// lifetime is the matching in-app agent session, which clears it earlier.
     pub agent_ticket_timeout: Duration,
@@ -42,9 +40,7 @@ impl Default for SceneConfig {
         Self {
             endpoint: resolve_socket_path(),
             hello_timeout: Duration::from_secs(5),
-            pending_timeout: Duration::from_secs(120),
             call_timeout: Duration::from_secs(10),
-            max_pending: 8,
             agent_ticket_timeout: Duration::from_secs(24 * 60 * 60),
         }
     }
@@ -59,16 +55,7 @@ pub enum SceneEvent {
     Request { request: SceneRequestEvent },
 }
 
-/// One pending attachment visible to eligible windows.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScenePendingAttachment {
-    pub attachment_id: String,
-    pub client_name: String,
-    pub expires_at: u64,
-}
-
-/// The one approved attachment bound to a window and project generation.
+/// The active attachment bound to a window and project generation.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneActiveGrant {
@@ -78,14 +65,13 @@ pub struct SceneActiveGrant {
     pub project_generation: u64,
 }
 
-/// Per-window state consumed by the access panel in the next child ticket.
+/// Per-window state consumed by the project access panel.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneStateSnapshot {
     pub registration_id: String,
     pub project_generation: u64,
     pub project_name: String,
-    pub pending: Vec<ScenePendingAttachment>,
     pub active_grant: Option<SceneActiveGrant>,
 }
 
@@ -102,6 +88,9 @@ pub struct SceneRequestEvent {
     /// Optional opaque inspection selector forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<Map<String, Value>>,
+    /// Optional revision-pinned render request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -178,14 +167,9 @@ struct Registration {
 }
 
 struct AttachmentRecord {
-    id: String,
     client_name: String,
-    state: AttachmentState,
-    expires_at: Instant,
     control: Arc<dyn AttachmentControl>,
-    registration_id: Option<String>,
-    generation: Option<u64>,
-    grant_id: Option<String>,
+    grant_id: String,
     /// Set when the attachment was claimed through an in-app ACP ticket.
     acp_session_id: Option<String>,
     unknown_outcome: bool,
@@ -194,7 +178,7 @@ struct AttachmentRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentTicketState {
-    /// Reserved before session/new. A hello may report pending but cannot claim.
+    /// Reserved before session/new. A hello reports agent-starting until it is live.
     Reserved,
     /// The ACP session was created. The next valid hello claims the ticket.
     Live,
@@ -249,19 +233,41 @@ impl Router {
         format!("{prefix}-{}", self.next_id)
     }
 
-    fn snapshot(&self, registration: &Registration) -> SceneStateSnapshot {
-        let mut pending: Vec<_> = self
-            .attachments
-            .values()
-            .filter(|attachment| attachment.state == AttachmentState::Pending)
-            .map(|attachment| ScenePendingAttachment {
-                attachment_id: attachment.id.clone(),
-                client_name: attachment.client_name.clone(),
-                expires_at: epoch_millis(attachment.expires_at),
-            })
-            .collect();
-        pending.sort_by(|left, right| left.attachment_id.cmp(&right.attachment_id));
+    fn bind_attachment(
+        &mut self,
+        registration_id: String,
+        generation: u64,
+        client_name: String,
+        control: Arc<dyn AttachmentControl>,
+        acp_session_id: Option<String>,
+    ) -> String {
+        let attachment_id = self.id("attachment");
+        let grant_id = self.id("grant");
+        self.grants.insert(
+            grant_id.clone(),
+            GrantRecord {
+                id: grant_id.clone(),
+                attachment_id: attachment_id.clone(),
+                registration_id: registration_id.clone(),
+                generation,
+            },
+        );
+        self.attachments.insert(
+            attachment_id.clone(),
+            AttachmentRecord {
+                client_name,
+                control,
+                grant_id,
+                acp_session_id,
+                unknown_outcome: false,
+                in_flight: false,
+            },
+        );
+        self.notify_state(&registration_id);
+        attachment_id
+    }
 
+    fn snapshot(&self, registration: &Registration) -> SceneStateSnapshot {
         let active_grant = self
             .grants
             .values()
@@ -284,7 +290,6 @@ impl Router {
             registration_id: registration.id.clone(),
             project_generation: registration.generation,
             project_name: registration.project_name.clone(),
-            pending,
             active_grant,
         }
     }
@@ -310,9 +315,7 @@ impl Router {
         };
         attachment.control.close();
         self.fail_dispatches_for(attachment_id, reason);
-        if let Some(grant_id) = attachment.grant_id {
-            self.grants.remove(&grant_id);
-        }
+        self.grants.remove(&attachment.grant_id);
     }
 
     fn fail_dispatches_for(&mut self, attachment_id: &str, reason: &'static str) {
@@ -355,19 +358,9 @@ impl Router {
             .attachments
             .get(attachment_id)
             .ok_or_else(|| SceneFailure::new(codes::SESSION_ENDED, "The attachment ended."))?;
-        if attachment.state != AttachmentState::Approved {
-            return Err(SceneFailure::new(
-                codes::ACCESS_DENIED,
-                "The attachment is not approved.",
-            ));
-        }
-        let grant_id = attachment
-            .grant_id
-            .as_ref()
-            .ok_or_else(|| SceneFailure::new(codes::SESSION_ENDED, "The grant is missing."))?;
         let grant = self
             .grants
-            .get(grant_id)
+            .get(&attachment.grant_id)
             .ok_or_else(|| SceneFailure::new(codes::SESSION_ENDED, "The grant ended."))?;
         let registration = self
             .registrations
@@ -381,16 +374,6 @@ impl Router {
         }
         Ok(grant)
     }
-}
-
-fn epoch_millis(instant: Instant) -> u64 {
-    let now = Instant::now();
-    let remaining = instant.saturating_duration_since(now);
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .saturating_add(remaining)
-        .as_millis() as u64
 }
 
 fn now_millis() -> u64 {
@@ -530,8 +513,7 @@ impl SceneManager {
     }
 
     /// Advance or rename the current project registration. A new generation
-    /// atomically invalidates the old grant before the renderer can approve
-    /// another attachment. A rename keeps the generation and grant.
+    /// atomically invalidates the old grant before another attachment can bind. A rename keeps the generation and grant.
     pub fn project_changed(
         &self,
         label: &str,
@@ -591,78 +573,6 @@ impl SceneManager {
     ) -> Result<SceneStateSnapshot, String> {
         self.sender_matches(registration_id, label)?;
         let router = self.lock();
-        let registration = router
-            .registrations
-            .get(registration_id)
-            .ok_or_else(|| "This window is not registered for scene access.".to_owned())?;
-        Ok(router.snapshot(registration))
-    }
-
-    /// Approve or deny one pending attachment from exactly one window. Approval
-    /// binds the socket to that registration, generation and a new Rust grant.
-    pub fn approval(
-        &self,
-        label: &str,
-        registration_id: &str,
-        generation: u64,
-        attachment_id: &str,
-        approve: bool,
-    ) -> Result<SceneStateSnapshot, String> {
-        self.sender_matches(registration_id, label)?;
-        let mut router = self.lock();
-        let registration = router
-            .registrations
-            .get(registration_id)
-            .ok_or_else(|| "This window is not registered for scene access.".to_owned())?;
-        if registration.generation != generation {
-            return Err("The project changed before approval was applied.".to_owned());
-        }
-        let attachment = router
-            .attachments
-            .get(attachment_id)
-            .ok_or_else(|| "The pending attachment is no longer available.".to_owned())?;
-        if attachment.state != AttachmentState::Pending || attachment.expires_at <= Instant::now() {
-            return Err("The pending attachment expired or is no longer pending.".to_owned());
-        }
-
-        if !approve {
-            router.close_attachment(attachment_id, codes::ACCESS_DENIED);
-            router.broadcast_state();
-            let registration = router
-                .registrations
-                .get(registration_id)
-                .ok_or_else(|| "This window is not registered for scene access.".to_owned())?;
-            return Ok(router.snapshot(registration));
-        }
-
-        if router
-            .grants
-            .values()
-            .any(|grant| grant.registration_id == registration_id)
-        {
-            return Err("This window already has an approved attachment.".to_owned());
-        }
-
-        let grant_id = router.id("grant");
-        router.grants.insert(
-            grant_id.clone(),
-            GrantRecord {
-                id: grant_id.clone(),
-                attachment_id: attachment_id.to_owned(),
-                registration_id: registration_id.to_owned(),
-                generation,
-            },
-        );
-        let attachment = router
-            .attachments
-            .get_mut(attachment_id)
-            .expect("attachment checked above");
-        attachment.state = AttachmentState::Approved;
-        attachment.registration_id = Some(registration_id.to_owned());
-        attachment.generation = Some(generation);
-        attachment.grant_id = Some(grant_id);
-
-        router.broadcast_state();
         let registration = router
             .registrations
             .get(registration_id)
@@ -758,49 +668,53 @@ impl SceneManager {
         }
     }
 
-    /// Create the pending attachment for one valid hello.
+    /// Bind a same-user standalone client to the open project. Without an ACP
+    /// ticket the client has no window selector, so require an unambiguous target.
     pub fn attach(
         &self,
         client_name: String,
         control: Arc<dyn AttachmentControl>,
-    ) -> Result<(String, AttachmentState), SceneFailure> {
+    ) -> Result<String, SceneFailure> {
+        let mut router = self.lock();
         if self.is_stopped() {
             return Err(SceneFailure::new(
                 codes::APP_UNAVAILABLE,
                 "Modler is closing.",
             ));
         }
-        let mut router = self.lock();
-        let pending = router
-            .attachments
-            .values()
-            .filter(|attachment| attachment.state == AttachmentState::Pending)
-            .count();
-        if pending >= self.inner.config.max_pending {
+        let mut registrations = router.registrations.values();
+        let registration = registrations.next().cloned().ok_or_else(|| {
+            SceneFailure::new(
+                codes::APP_UNAVAILABLE,
+                "Open a project in Modler to use scene tools.",
+            )
+        })?;
+        if registrations.next().is_some() {
             return Err(SceneFailure::new(
                 codes::BUSY,
-                "Too many pending scene connections are waiting for approval.",
+                "More than one Modler project window is open. Leave one open to connect a standalone client.",
             ));
         }
-        let id = router.id("attachment");
-        router.attachments.insert(
-            id.clone(),
-            AttachmentRecord {
-                id: id.clone(),
-                client_name,
-                state: AttachmentState::Pending,
-                expires_at: Instant::now() + self.inner.config.pending_timeout,
-                control,
-                registration_id: None,
-                generation: None,
-                grant_id: None,
-                acp_session_id: None,
-                unknown_outcome: false,
-                in_flight: false,
-            },
-        );
-        router.broadcast_state();
-        Ok((id, AttachmentState::Pending))
+        if router
+            .grants
+            .values()
+            .any(|grant| grant.registration_id == registration.id)
+            || router.agent_tickets.values().any(|ticket| {
+                ticket.registration_id == registration.id && ticket.expires_at > Instant::now()
+            })
+        {
+            return Err(SceneFailure::new(
+                codes::BUSY,
+                "This project already has a scene connection or an in-app agent is starting. Disconnect the client or stop the agent first.",
+            ));
+        }
+        Ok(router.bind_attachment(
+            registration.id,
+            registration.generation,
+            client_name,
+            control,
+            None,
+        ))
     }
 
     /// Reject an ACP start when this window already has a scene grant.
@@ -915,14 +829,14 @@ impl SceneManager {
         client_name: String,
         control: Arc<dyn AttachmentControl>,
         ticket: &str,
-    ) -> Result<(String, AttachmentState), SceneFailure> {
+    ) -> Result<String, SceneFailure> {
+        let mut router = self.lock();
         if self.is_stopped() {
             return Err(SceneFailure::new(
                 codes::APP_UNAVAILABLE,
                 "Modler is closing.",
             ));
         }
-        let mut router = self.lock();
         let Some(record) = router.agent_tickets.get(ticket) else {
             return Err(SceneFailure::new(
                 codes::ACCESS_DENIED,
@@ -944,20 +858,18 @@ impl SceneManager {
         }
 
         let record = router.agent_tickets.remove(ticket).expect("checked above");
-        let registration = match router.registrations.get(&record.registration_id) {
-            Some(registration)
-                if registration.label == record.label
-                    && registration.generation == record.generation =>
-            {
-                registration
-            }
-            _ => {
-                return Err(SceneFailure::new(
-                    codes::ACCESS_DENIED,
-                    "That in-app agent ticket belongs to a stale project or window.",
-                ))
-            }
-        };
+        let current = router
+            .registrations
+            .get(&record.registration_id)
+            .is_some_and(|registration| {
+                registration.label == record.label && registration.generation == record.generation
+            });
+        if !current {
+            return Err(SceneFailure::new(
+                codes::ACCESS_DENIED,
+                "That in-app agent ticket belongs to a stale project or window.",
+            ));
+        }
         if router
             .grants
             .values()
@@ -968,38 +880,13 @@ impl SceneManager {
                 "This project already has an active scene connection. Disconnect it first.",
             ));
         }
-        let _ = registration;
-
-        let attachment_id = router.id("attachment");
-        let grant_id = router.id("grant");
-        let now = Instant::now();
-        router.grants.insert(
-            grant_id.clone(),
-            GrantRecord {
-                id: grant_id.clone(),
-                attachment_id: attachment_id.clone(),
-                registration_id: record.registration_id.clone(),
-                generation: record.generation,
-            },
-        );
-        router.attachments.insert(
-            attachment_id.clone(),
-            AttachmentRecord {
-                id: attachment_id.clone(),
-                client_name,
-                state: AttachmentState::Approved,
-                expires_at: now + self.inner.config.agent_ticket_timeout,
-                control,
-                registration_id: Some(record.registration_id),
-                generation: Some(record.generation),
-                grant_id: Some(grant_id),
-                acp_session_id: Some(record.acp_session_id),
-                unknown_outcome: false,
-                in_flight: false,
-            },
-        );
-        router.broadcast_state();
-        Ok((attachment_id, AttachmentState::Approved))
+        Ok(router.bind_attachment(
+            record.registration_id,
+            record.generation,
+            client_name,
+            control,
+            Some(record.acp_session_id),
+        ))
     }
 
     /// Clear all tickets and grants owned by one in-app ACP session.
@@ -1025,34 +912,13 @@ impl SceneManager {
         self.lock().agent_tickets.len()
     }
 
-    pub fn attachment_state(&self, attachment_id: &str) -> Option<AttachmentState> {
-        self.lock()
-            .attachments
-            .get(attachment_id)
-            .map(|attachment| attachment.state)
-    }
-
-    pub fn pending_deadline(&self, attachment_id: &str) -> Option<Instant> {
-        self.lock()
-            .attachments
-            .get(attachment_id)
-            .map(|attachment| attachment.expires_at)
-    }
-
-    pub fn expire_attachment(&self, attachment_id: &str) {
-        let mut router = self.lock();
-        router.close_attachment(attachment_id, codes::APPROVAL_REQUIRED);
-        router.broadcast_state();
-    }
-
     pub fn attachment_closed(&self, attachment_id: &str) {
         let mut router = self.lock();
         router.close_attachment(attachment_id, codes::SESSION_ENDED);
         router.broadcast_state();
     }
 
-    /// Forward one scene request to the bound renderer. Pending, revoked and
-    /// stale attachments are rejected without queuing.
+    /// Forward one inspect/apply scene request using the legacy signature.
     pub fn dispatch(
         &self,
         attachment_id: &str,
@@ -1062,12 +928,41 @@ impl SceneManager {
         query: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
+        self.dispatch_render(
+            attachment_id,
+            request_id,
+            action,
+            batch,
+            query,
+            None,
+            expires_at,
+        )
+    }
+
+    /// Forward one scene request to the bound renderer. Revoked and stale
+    /// attachments are rejected without queuing.
+    pub fn dispatch_render(
+        &self,
+        attachment_id: &str,
+        request_id: &str,
+        action: RequestAction,
+        batch: Option<Map<String, Value>>,
+        query: Option<Map<String, Value>>,
+        render: Option<Map<String, Value>>,
+        expires_at: u64,
+    ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
         match action {
             RequestAction::Inspect if batch.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "inspect_scene does not accept a batch.",
+                ))
+            }
+            RequestAction::Inspect if render.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "inspect_scene does not accept a render request.",
                 ))
             }
             RequestAction::Apply if batch.is_none() => {
@@ -1082,24 +977,30 @@ impl SceneManager {
                     "apply_edits does not accept an inspection query.",
                 ))
             }
+            RequestAction::Apply if render.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "apply_edits does not accept a render request.",
+                ))
+            }
+            RequestAction::Render if render.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "render_scene requires a render request.",
+                ))
+            }
+            RequestAction::Render if batch.is_some() || query.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "render_scene does not accept a batch or inspection query.",
+                ))
+            }
             _ => {}
         }
         let attachment = router
             .attachments
             .get(attachment_id)
             .ok_or_else(|| SceneFailure::new(codes::SESSION_ENDED, "The attachment ended."))?;
-        if attachment.state == AttachmentState::Pending {
-            return Err(SceneFailure::new(
-                codes::APPROVAL_REQUIRED,
-                "Approve this MCP connection in the Modler project window before calling scene tools.",
-            ));
-        }
-        if attachment.state != AttachmentState::Approved {
-            return Err(SceneFailure::new(
-                codes::ACCESS_DENIED,
-                "The attachment was denied.",
-            ));
-        }
         if attachment.in_flight {
             return Err(SceneFailure::new(
                 codes::BUSY,
@@ -1112,15 +1013,6 @@ impl SceneManager {
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
             ));
         }
-        if attachment.expires_at <= Instant::now() {
-            router.close_attachment(attachment_id, codes::APPROVAL_REQUIRED);
-            router.broadcast_state();
-            return Err(SceneFailure::new(
-                codes::APPROVAL_REQUIRED,
-                "The pending approval expired.",
-            ));
-        }
-
         let (registration_id, generation, grant_id) = {
             let grant = router.active_grant_for(attachment_id)?;
             (
@@ -1168,6 +1060,7 @@ impl SceneManager {
                 action,
                 batch,
                 query,
+                render,
                 expires_at: expires_at.max(now_millis()),
             },
         };
@@ -1266,29 +1159,6 @@ pub fn scene_project_changed(
     )?;
     acp.project_changed(webview.label(), project_generation);
     Ok(snapshot)
-}
-
-#[tauri::command]
-pub fn scene_approval(
-    webview: tauri::Webview,
-    manager: tauri::State<'_, SceneManager>,
-    registration_id: String,
-    project_generation: u64,
-    attachment_id: String,
-    decision: String,
-) -> Result<SceneStateSnapshot, String> {
-    let approve = match decision.as_str() {
-        "approve" => true,
-        "deny" => false,
-        other => return Err(format!("unknown approval decision {other}")),
-    };
-    manager.approval(
-        webview.label(),
-        &registration_id,
-        project_generation,
-        &attachment_id,
-        approve,
-    )
 }
 
 #[tauri::command]

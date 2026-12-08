@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use modler_scene_ipc::endpoint::{
     ensure_private_dir, prepare_socket_path, remove_owned_socket_after_listener, require_same_user,
@@ -61,24 +63,6 @@ fn send_error(
     );
 }
 
-fn send_attachment(
-    writer: &Arc<Mutex<UnixStream>>,
-    attachment_id: String,
-    state: modler_scene_ipc::AttachmentState,
-    code: Option<&str>,
-    message: Option<&str>,
-) {
-    let _ = write_value(
-        writer,
-        &Envelope::Attachment(AttachmentFrame {
-            state,
-            attachment_id,
-            code: code.map(str::to_owned),
-            message: message.map(str::to_owned),
-        }),
-    );
-}
-
 /// Outcome of writing one renderer-originated reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReplyWrite {
@@ -122,13 +106,6 @@ fn write_reply(writer: &Arc<Mutex<UnixStream>>, request_id: &str, reply: &Envelo
     }
 }
 
-fn read_timeout_error(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    )
-}
-/// establishing ownership; individual connection failures stay on stderr.
 /// Bind and start the scene listener. Failure here leaves normal editing intact.
 pub fn start(manager: SceneManager) -> Result<PathBuf, String> {
     let config = manager.config().clone();
@@ -246,81 +223,37 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
     let control = Arc::new(SocketControl {
         writer: writer.clone(),
     });
-    let (attachment_id, state) = match hello.attach_ticket {
-        Some(ticket) => match manager.attach_with_ticket(hello.client_name, control, &ticket) {
-            Ok(created) => created,
-            Err(error) => {
-                send_error(&writer, None, error.code, error.message);
-                return Ok(());
-            }
-        },
-        None => match manager.attach(hello.client_name, control) {
-            Ok(created) => created,
-            Err(error) => {
-                send_error(&writer, None, error.code, error.message);
-                return Ok(());
-            }
-        },
+    let attachment = match hello.attach_ticket {
+        Some(ticket) => manager.attach_with_ticket(hello.client_name, control, &ticket),
+        None => manager.attach(hello.client_name, control),
     };
-    if state == modler_scene_ipc::AttachmentState::Pending {
-        send_attachment(
-            &writer,
-            attachment_id.clone(),
-            state,
-            Some(modler_scene_ipc::codes::APPROVAL_REQUIRED),
-            Some("Approve this MCP connection in the Modler project window."),
-        );
-    } else {
-        send_attachment(&writer, attachment_id.clone(), state, None, None);
-    }
+    let attachment_id = match attachment {
+        Ok(id) => id,
+        Err(error) => {
+            send_error(&writer, None, error.code, error.message);
+            return Ok(());
+        }
+    };
 
     let call_timeout = manager.config().call_timeout;
     let outcome = (|| -> Result<(), String> {
+        stream
+            .set_read_timeout(None)
+            .map_err(|error| error.to_string())?;
+        write_value(
+            &writer,
+            &Envelope::Attachment(AttachmentFrame {
+                state: modler_scene_ipc::AttachmentState::Approved,
+                attachment_id: attachment_id.clone(),
+                code: None,
+                message: None,
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+
         loop {
-            let Some(deadline) = manager.pending_deadline(&attachment_id) else {
-                break;
-            };
-            let state = manager.attachment_state(&attachment_id);
-            let pending = state == Some(modler_scene_ipc::AttachmentState::Pending);
-
-            if pending {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    manager.expire_attachment(&attachment_id);
-                    send_error(
-                        &writer,
-                        None,
-                        modler_scene_ipc::codes::APPROVAL_REQUIRED,
-                        "The pending approval expired.",
-                    );
-                    return Ok(());
-                }
-                stream
-                    .set_read_timeout(Some(remaining))
-                    .map_err(|error| error.to_string())?;
-            } else {
-                stream
-                    .set_read_timeout(None)
-                    .map_err(|error| error.to_string())?;
-            }
-
             let envelope = match read_envelope(&mut stream, MAX_REQUEST_BYTES) {
                 Ok(envelope) => envelope,
-                Err(modler_scene_ipc::FrameError::Io(error)) if read_timeout_error(&error) => {
-                    if manager.attachment_state(&attachment_id)
-                        == Some(modler_scene_ipc::AttachmentState::Pending)
-                    {
-                        manager.expire_attachment(&attachment_id);
-                        send_error(
-                            &writer,
-                            None,
-                            modler_scene_ipc::codes::APPROVAL_REQUIRED,
-                            "The pending approval expired.",
-                        );
-                        return Ok(());
-                    }
-                    continue;
-                }
                 Err(modler_scene_ipc::FrameError::TooLarge { .. }) => {
                     send_error(
                         &writer,
@@ -339,6 +272,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     action,
                     batch,
                     query,
+                    render,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -349,7 +283,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         );
                         continue;
                     }
-                    let (batch, query, full_inspect) = match action {
+                    let (batch, query, render, full_inspect) = match action {
                         RequestAction::Inspect => {
                             if batch.is_some() {
                                 send_error(
@@ -357,6 +291,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "inspect_scene does not accept a batch.",
+                                );
+                                continue;
+                            }
+                            if render.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept a render request.",
                                 );
                                 continue;
                             }
@@ -374,7 +317,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 }
                             };
                             let full_inspect = query.is_none();
-                            (None, query, full_inspect)
+                            (None, query, None, full_inspect)
                         }
                         RequestAction::Apply => {
                             if query.is_some() {
@@ -383,6 +326,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "apply_edits does not accept an inspection query.",
+                                );
+                                continue;
+                            }
+                            if render.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept a render request.",
                                 );
                                 continue;
                             }
@@ -398,10 +350,34 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (Some(batch), None, false)
+                            (Some(batch), None, None, false)
+                        }
+                        RequestAction::Render => {
+                            if batch.is_some() || query.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "render_scene does not accept a batch or inspection query.",
+                                );
+                                continue;
+                            }
+                            let render = match render {
+                                Some(RequestPayload::Object(render)) => render,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "render_scene requires a render request.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            (None, None, Some(render), false)
                         }
                     };
-                    (id, action, batch, query, full_inspect)
+                    (id, action, batch, query, render, full_inspect)
                 }
                 Envelope::Hello(_) => {
                     send_error(
@@ -423,14 +399,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             };
 
-            let (request_id, action, batch, query, full_inspect) = request;
+            let (request_id, action, batch, query, render, full_inspect) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
-            let receiver = match manager.dispatch(
+            let receiver = match manager.dispatch_render(
                 &attachment_id,
                 &request_id,
                 action,
                 batch,
                 query,
+                render,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -498,7 +475,6 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             }
         }
-        Ok(())
     })();
 
     manager.attachment_closed(&attachment_id);
@@ -516,6 +492,8 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
+
+    use serde_json::Map;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -569,9 +547,7 @@ mod tests {
         super::super::SceneManager::new(super::super::SceneConfig {
             endpoint: path.to_path_buf(),
             hello_timeout: Duration::from_millis(120),
-            pending_timeout: Duration::from_secs(2),
             call_timeout: Duration::from_millis(200),
-            max_pending: 8,
             agent_ticket_timeout: Duration::from_secs(60),
         })
     }
@@ -603,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn socket_approval_dispatch_and_reply_use_the_normal_path() {
+    fn socket_connects_and_dispatches_without_ui_approval() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
         let sink = Arc::new(Sink::default());
@@ -611,21 +587,15 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame {
-            state,
-            attachment_id,
-            ..
-        }) = hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame { state, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
         else {
-            panic!("expected pending attachment");
+            panic!("expected attachment");
         };
-        assert_eq!(state, modler_scene_ipc::AttachmentState::Pending);
+        assert_eq!(state, modler_scene_ipc::AttachmentState::Approved);
 
         let snapshot = manager
             .snapshot("main", &sink.states.lock().unwrap()[0].registration_id)
-            .unwrap();
-        manager
-            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
             .unwrap();
 
         write_envelope(
@@ -635,6 +605,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -678,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn host_disconnect_releases_the_approved_grant() {
+    fn host_disconnect_releases_the_grant() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
         let sink = Arc::new(Sink::default());
@@ -686,14 +657,13 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
-            hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
-        manager
-            .approval("main", &initial.registration_id, 1, &attachment_id, true)
-            .unwrap();
         assert!(manager
             .snapshot("main", &initial.registration_id)
             .unwrap()
@@ -789,6 +759,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -854,22 +825,89 @@ mod tests {
     }
 
     #[test]
+    fn render_request_reaches_the_renderer_and_returns_png_data() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { .. }) = hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        let registration_id = sink.states.lock().unwrap()[0].registration_id.clone();
+
+        let render = Map::from_iter([
+            ("baseRevision".to_owned(), serde_json::Value::from(1)),
+            ("width".to_owned(), serde_json::Value::from(16)),
+            ("height".to_owned(), serde_json::Value::from(16)),
+            ("yawDegrees".to_owned(), serde_json::Value::from(45)),
+            ("tiltDegrees".to_owned(), serde_json::Value::from(-20)),
+        ]);
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "render-1".to_owned(),
+                action: RequestAction::Render,
+                batch: None,
+                query: None,
+                render: Some(RequestPayload::Object(render.clone())),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+
+        let request = next_request(&sink);
+        assert_eq!(request.action, RequestAction::Render);
+        assert_eq!(request.render, Some(render));
+        manager
+            .reply(
+                "main",
+                &registration_id,
+                1,
+                "render-1",
+                super::super::SceneReplyPayload::Result {
+                    data: Map::from_iter([
+                        ("ok".to_owned(), serde_json::Value::Bool(true)),
+                        ("revision".to_owned(), serde_json::Value::from(1)),
+                        ("width".to_owned(), serde_json::Value::from(16)),
+                        ("height".to_owned(), serde_json::Value::from(16)),
+                        (
+                            "png".to_owned(),
+                            serde_json::Value::String("iVBORw0KGgo=".to_owned()),
+                        ),
+                    ]),
+                },
+            )
+            .unwrap();
+
+        let Envelope::Result(result) = receive(&mut stream) else {
+            panic!("expected render result");
+        };
+        assert_eq!(result.id, "render-1");
+        assert_eq!(result.data["png"], "iVBORw0KGgo=");
+
+        manager.shutdown();
+    }
+
+    #[test]
     fn dispatched_apply_timeout_reports_unknown_outcome_over_the_socket() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
         let sink = Arc::new(Sink::default());
-        let initial = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        manager.register("main", 1, "Test".to_owned(), sink.clone());
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
-            hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
-        manager
-            .approval("main", &initial.registration_id, 1, &attachment_id, true)
-            .unwrap();
 
         let mut batch = serde_json::Map::new();
         batch.insert("dslVersion".to_owned(), serde_json::Value::from(1));
@@ -880,6 +918,7 @@ mod tests {
                 action: RequestAction::Apply,
                 batch: Some(RequestPayload::Object(batch)),
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -939,14 +978,13 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
-            hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
-        manager
-            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
-            .unwrap();
 
         // Inspect forbids a batch, including an explicit null payload.
         for batch in [Some(RequestPayload::Null)] {
@@ -957,6 +995,7 @@ mod tests {
                     action: RequestAction::Inspect,
                     batch,
                     query: None,
+                    render: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -987,6 +1026,7 @@ mod tests {
                     action: RequestAction::Apply,
                     batch,
                     query,
+                    render: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1016,6 +1056,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: Some(RequestPayload::Object(query.clone())),
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1052,6 +1093,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: Some(RequestPayload::Null),
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1073,14 +1115,13 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
-            hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
-        manager
-            .approval("main", &snapshot.registration_id, 1, &attachment_id, true)
-            .unwrap();
 
         // Lose one apply result so the attachment starts unknown.
         write_envelope(
@@ -1093,6 +1134,7 @@ mod tests {
                     serde_json::Value::from(1),
                 )]))),
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1112,6 +1154,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1146,6 +1189,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1180,6 +1224,7 @@ mod tests {
                     serde_json::Value::from(1),
                 )]))),
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1198,6 +1243,7 @@ mod tests {
                 action: RequestAction::Inspect,
                 batch: None,
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1232,6 +1278,7 @@ mod tests {
                     serde_json::Value::from(1),
                 )]))),
                 query: None,
+                render: None,
             }),
             MAX_REQUEST_BYTES,
         )

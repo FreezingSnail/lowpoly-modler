@@ -1,16 +1,15 @@
 /**
  * Pure model for the desktop project-access panel.
  *
- * The Rust scene core owns attachments, grants and expiry. This controller
+ * The Rust scene core owns attachments and grants. This controller
  * only mirrors the current `desktopSceneClient` snapshot, reads the packaged
- * MCP command, and forwards an explicit user decision. It never dispatches
+ * MCP command, and forwards Disconnect. It never dispatches
  * scene requests itself.
  */
 
 import type {
   DesktopSceneClient,
   DesktopSceneClientState,
-  ScenePendingAttachment,
 } from '../scripting/desktopSceneClient'
 
 /** Stable OpenCode server key used by the copyable setup. */
@@ -58,7 +57,7 @@ export interface ClipboardLike {
 
 export type SceneAccessClient = Pick<
   DesktopSceneClient,
-  'getState' | 'subscribe' | 'approval' | 'revoke'
+  'getState' | 'subscribe' | 'revoke'
 >
 
 export type AgentAccessSetup =
@@ -70,22 +69,17 @@ export type AgentAccessSetup =
 export interface AgentAccessSnapshot {
   scene: DesktopSceneClientState
   setup: AgentAccessSetup
-  deciding: string[]
   disconnecting: boolean
   copied: boolean
   error: string | null
-  now: number
 }
 
 export interface AgentAccessController {
   getState(): AgentAccessSnapshot
   subscribe(listener: (state: AgentAccessSnapshot) => void): () => void
   refreshSetup(): Promise<void>
-  approve(attachmentId: string): Promise<void>
-  deny(attachmentId: string): Promise<void>
   disconnect(grantId: string): Promise<void>
   copySetup(): Promise<void>
-  setNow(value: number): void
   dispose(): void
 }
 
@@ -94,7 +88,6 @@ export interface AgentAccessControllerOptions {
   /** Reads the `mcp_setup_command` Tauri command in production. */
   loadSetup?: () => Promise<unknown>
   clipboard?: ClipboardLike | null
-  now?: () => number
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -191,27 +184,13 @@ export function setupFields(command: McpSetupReady): SetupField[] {
   ]
 }
 
-/** Short stable suffix that distinguishes competing pending attachments. */
+/** Short stable suffix for the displayed session ID. */
 export function shortId(value: string): string {
   const compact = value.replace(/[^a-zA-Z0-9]/g, '')
   if (compact.length <= 6) {
     return compact
   }
   return compact.slice(-6)
-}
-
-export function isPendingVisible(
-  attachment: ScenePendingAttachment,
-  now: number,
-): boolean {
-  return attachment.expiresAt > now
-}
-
-export function visiblePending(
-  pending: ScenePendingAttachment[],
-  now: number,
-): ScenePendingAttachment[] {
-  return pending.filter((attachment) => isPendingVisible(attachment, now))
 }
 
 function defaultClipboard(): ClipboardLike | null {
@@ -230,13 +209,11 @@ function cloneSnapshot(snapshot: AgentAccessSnapshot): AgentAccessSnapshot {
     ...snapshot,
     scene: {
       ...snapshot.scene,
-      pending: snapshot.scene.pending.map((attachment) => ({ ...attachment })),
       activeGrant:
         snapshot.scene.activeGrant === null
           ? null
           : { ...snapshot.scene.activeGrant },
     },
-    deciding: [...snapshot.deciding],
   }
 }
 
@@ -250,7 +227,6 @@ export function createAgentAccessController(
       return invoke('mcp_setup_command')
     },
     clipboard = defaultClipboard(),
-    now = () => Date.now(),
   } = options
 
   const listeners = new Set<(state: AgentAccessSnapshot) => void>()
@@ -258,11 +234,9 @@ export function createAgentAccessController(
   let snapshot: AgentAccessSnapshot = {
     scene: client.getState(),
     setup: { status: 'loading' },
-    deciding: [],
     disconnecting: false,
     copied: false,
     error: null,
-    now: now(),
   }
 
   function publish(patch: Partial<AgentAccessSnapshot>): void {
@@ -294,35 +268,6 @@ export function createAgentAccessController(
           status: 'error',
           message: messageOf(cause, 'Could not read the bundled MCP command.'),
         },
-      })
-    }
-  }
-
-  async function decide(
-    attachmentId: string,
-    decision: 'approve' | 'deny',
-  ): Promise<void> {
-    if (snapshot.deciding.includes(attachmentId)) {
-      return
-    }
-    publish({
-      deciding: [...snapshot.deciding, attachmentId],
-      error: null,
-    })
-    try {
-      await client.approval(attachmentId, decision)
-    } catch (cause) {
-      publish({
-        error: messageOf(
-          cause,
-          decision === 'approve'
-            ? 'Could not allow access. The request may have expired.'
-            : 'Could not deny access. The request may have expired.',
-        ),
-      })
-    } finally {
-      publish({
-        deciding: snapshot.deciding.filter((id) => id !== attachmentId),
       })
     }
   }
@@ -386,15 +331,8 @@ export function createAgentAccessController(
       }
     },
     refreshSetup,
-    approve: (attachmentId) => decide(attachmentId, 'approve'),
-    deny: (attachmentId) => decide(attachmentId, 'deny'),
     disconnect,
     copySetup,
-    setNow(value) {
-      if (value !== snapshot.now) {
-        publish({ now: value })
-      }
-    },
     dispose() {
       disposed = true
       listeners.clear()

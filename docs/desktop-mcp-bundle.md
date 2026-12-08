@@ -107,7 +107,7 @@ notarization. Signing credentials stay outside this repository.
 
 ## Verification
 
-The installed user workflow (OpenCode, approval, inspect/edit/inspect, Undo,
+The installed user workflow (OpenCode, local connection, inspect/edit/inspect, Undo,
 disconnect and recovery) is documented in
 [desktop-mcp.md](./desktop-mcp.md).
 
