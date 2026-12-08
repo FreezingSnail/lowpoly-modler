@@ -97,10 +97,11 @@ project root, `opencode.json` is sufficient:
 $EDITOR opencode.json
 ```
 
-After editing the file, restart OpenCode or reload its configuration, then
-check the server from the project directory:
+After editing the file, reload the configuration and check the server from the
+project directory:
 
 ```sh
+opencode reload
 opencode mcp list
 ```
 
@@ -110,9 +111,63 @@ A healthy entry looks like:
 ✓ lowpoly_modler  connected
 ```
 
-If OpenCode still reports `No MCP servers configured`, restart the OpenCode
-background service or add the server once with `opencode mcp add`; OpenCode
-v2.3.2 can cache the server list until it reloads the project config.
+OpenCode v2.3.2 loads a project location and its MCP catalog lazily. The first
+`opencode mcp list` for a fresh location, and the first one immediately after
+`opencode reload` or a service restart, can print `No MCP servers configured`
+or `○ lowpoly_modler  pending` even when the configuration and helper are
+correct. Re-run `opencode mcp list` after a few seconds and wait for
+`✓ lowpoly_modler  connected` before starting the agent session. Do not change
+the configuration just because the first probe says no servers.
+
+### When the tools do not appear
+
+Use these checks in order to separate the four boundaries. The commands assume
+`opencode.json` in the current project root and OpenCode v2.3.2.
+
+| Symptom | Boundary | Check |
+| --- | --- | --- |
+| `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
+| Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with four tool names without an app project. |
+| Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
+
+Direct helper probe (no app socket required):
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+| "<command[0]>"
+```
+
+The response names `inspect_scene`, `apply_edits`, `render_scene` and
+`export_scene`; diagnostics go to stderr. With `codemode: false` the session
+exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
+`lowpoly_modler_render_scene` and `lowpoly_modler_export_scene`. With no app
+project, a scene call returns the structured `app-unavailable` error; that is a
+transport result, not a missing tool.
+
+### Recover a failed connection
+
+OpenCode v2.3.2 does not automatically restart an MCP child that exited or
+failed to spawn. After replacing or rebuilding the helper, or after an app move,
+wait for the build to finish and run from the project directory:
+
+```sh
+opencode reload
+opencode mcp list
+```
+
+`opencode reload` rebuilds the location and retries the server; `opencode
+service restart` does the same for the whole background service. Restart any
+session that was created while the server was failed. The shared log
+at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
+`mcp connect failed` and `mcp transport error` lines for the same boundary.
+
+Confirmed recovery: a killed helper child reports `failed` until `opencode
+reload`, then reconnects with all four tools. An absent helper path stays
+`failed` until the file exists and a reload runs.
 
 ### Other MCP hosts
 
