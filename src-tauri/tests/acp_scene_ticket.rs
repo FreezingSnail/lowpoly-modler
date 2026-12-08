@@ -266,6 +266,7 @@ fn prompt_and_answer(harness: &Harness, revision: u64) {
             "main",
             &harness.registration_id,
             harness.generation,
+            &request.attachment_id,
             &request.request_id,
             SceneReplyPayload::Result {
                 data: serde_json::Map::from_iter([(

@@ -243,12 +243,14 @@ npx wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/independent-weevil.e2
 ```
 
 A passing run writes the actual outcome and every stage snapshot to the evidence
-path. In this packaged WKWebView environment a *fresh helper attach after a UI
-revoke* in the older `independent-client.e2e.mjs` can defer the state and
-request channel events beyond the 10-second scene deadline; the first call
-reports `timeout`, then the grant appears on the next WebDriver drive. That
-reconnect path is filed as a follow-up and is not part of the weevil acceptance.
-The weevil spec starts from a fresh app session and does not depend on it.
+path. The older note that a *fresh helper attach after a UI revoke* could defer
+the state and request channel events beyond the 10-second scene deadline no
+longer reproduces after attachment-scoped request correlation
+(`lowpoly-modler-7w9`). The packaged `independent-client.e2e.mjs` run now
+verifies both fresh-helper sequences on their first `inspect_scene`: after
+Disconnect and after project replacement, each new helper reuses its
+deterministic first wire id `modler-mcp-1` and succeeds immediately. The old
+grant remains isolated (`session-ended`) from the replacement grant.
 
 ## Bundled MCP setup probe
 

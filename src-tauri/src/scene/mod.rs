@@ -3,8 +3,8 @@
 //! The Rust core owns the Unix socket, attachment identities, grants and
 //! request correlation. It never parses scene payloads, validates edits or
 //! keeps geometry: those stay in the TypeScript editor. Every renderer reply is
-//! checked against the exact registration, project generation and request id
-//! that created the dispatch.
+//! checked against the exact attachment, registration, project generation and
+//! request id that created the dispatch.
 
 mod server;
 
@@ -207,6 +207,10 @@ struct GrantRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct DispatchKey {
+    /// The attachment that created this dispatch. A helper can restart and
+    /// reuse the same wire request id under a new attachment; the old
+    /// attachment's late reply must not resolve the successor.
+    attachment_id: String,
     registration_id: String,
     generation: u64,
     request_id: String,
@@ -617,18 +621,22 @@ impl SceneManager {
         Ok(router.snapshot(registration))
     }
 
-    /// Accept a renderer reply only for the exact registration/generation/id
-    /// tuple that dispatched it. The first reply wins.
+    /// Accept a renderer reply only for the exact attachment, registration,
+    /// generation and wire request id tuple that dispatched it. The first reply
+    /// wins, and a late reply from a revoked attachment cannot resolve a
+    /// successor that reused the same wire request id.
     pub fn reply(
         &self,
         label: &str,
         registration_id: &str,
         generation: u64,
+        attachment_id: &str,
         request_id: &str,
         payload: SceneReplyPayload,
     ) -> Result<(), String> {
         self.sender_matches(registration_id, label)?;
         let key = DispatchKey {
+            attachment_id: attachment_id.to_owned(),
             registration_id: registration_id.to_owned(),
             generation,
             request_id: request_id.to_owned(),
@@ -1053,6 +1061,7 @@ impl SceneManager {
         };
 
         let key = DispatchKey {
+            attachment_id: attachment_id.to_owned(),
             registration_id: registration_id.clone(),
             generation,
             request_id: request_id.to_owned(),
@@ -1214,6 +1223,7 @@ pub fn scene_reply(
     manager: tauri::State<'_, SceneManager>,
     registration_id: String,
     project_generation: u64,
+    attachment_id: String,
     request_id: String,
     result: SceneReplyPayload,
 ) -> Result<(), String> {
@@ -1221,6 +1231,7 @@ pub fn scene_reply(
         webview.label(),
         &registration_id,
         project_generation,
+        &attachment_id,
         &request_id,
         result,
     )

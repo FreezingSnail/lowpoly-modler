@@ -631,8 +631,11 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { state, .. }) =
-            hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame {
+            state,
+            attachment_id,
+            ..
+        }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
@@ -673,6 +676,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "request-1",
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
@@ -792,6 +796,7 @@ mod tests {
         else {
             panic!("expected approved attachment");
         };
+        let attachment_id = attachment.attachment_id.clone();
         assert_eq!(
             attachment.state,
             modler_scene_ipc::AttachmentState::Approved
@@ -825,6 +830,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 &request.request_id,
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
@@ -879,7 +885,8 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { .. }) = hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
@@ -914,6 +921,7 @@ mod tests {
                 "main",
                 &registration_id,
                 1,
+                &attachment_id,
                 "render-1",
                 super::super::SceneReplyPayload::Result {
                     data: Map::from_iter([
@@ -948,7 +956,8 @@ mod tests {
         start(manager.clone()).unwrap();
 
         let mut stream = connect(&fixture.path);
-        let Envelope::Attachment(AttachmentFrame { .. }) = hello(&mut stream, PROTOCOL_VERSION)
+        let Envelope::Attachment(AttachmentFrame { attachment_id, .. }) =
+            hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
@@ -977,6 +986,7 @@ mod tests {
                 "main",
                 &registration_id,
                 1,
+                &attachment_id,
                 "export-1",
                 super::super::SceneReplyPayload::Result {
                     data: Map::from_iter([
@@ -1097,12 +1107,14 @@ mod tests {
 
         let mut stream = connect(&fixture.path);
         let Envelope::Attachment(AttachmentFrame {
-            state: modler_scene_ipc::AttachmentState::Approved,
+            state,
+            attachment_id,
             ..
         }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
             panic!("expected attachment");
         };
+        assert_eq!(state, modler_scene_ipc::AttachmentState::Approved);
 
         // Inspect forbids a batch, including an explicit null payload.
         for batch in [Some(RequestPayload::Null)] {
@@ -1192,6 +1204,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "inspect-query",
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
@@ -1239,6 +1252,7 @@ mod tests {
         let mut stream = connect(&fixture.path);
         let Envelope::Attachment(AttachmentFrame {
             state: modler_scene_ipc::AttachmentState::Approved,
+            attachment_id,
             ..
         }) = hello(&mut stream, PROTOCOL_VERSION)
         else {
@@ -1289,6 +1303,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "inspect-huge",
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
@@ -1325,6 +1340,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "inspect-huge-error",
                 super::super::SceneReplyPayload::Error {
                     code: modler_scene_ipc::codes::INCOMPATIBLE.to_owned(),
@@ -1381,6 +1397,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "inspect-small",
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
@@ -1418,6 +1435,7 @@ mod tests {
                 "main",
                 &snapshot.registration_id,
                 1,
+                &attachment_id,
                 "apply-recovered",
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(

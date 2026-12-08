@@ -137,7 +137,14 @@ fn spawn_renderer(
                 }
                 RequestAction::Render | RequestAction::Export => continue,
             };
-            let _ = manager.reply("main", &registration_id, 1, &request.request_id, result);
+            let _ = manager.reply(
+                "main",
+                &registration_id,
+                1,
+                &request.attachment_id,
+                &request.request_id,
+                result,
+            );
         }
     })
 }

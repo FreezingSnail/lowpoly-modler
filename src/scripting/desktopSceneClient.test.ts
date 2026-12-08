@@ -149,6 +149,7 @@ describe('desktop scene client', () => {
     const replies = calls.filter((call) => call.command === 'scene_reply')
     expect(replies).toHaveLength(1)
     expect(replies[0].args.requestId).toBe('request-1')
+    expect(replies[0].args.attachmentId).toBe('attachment-1')
     expect(replies[0].args.projectGeneration).toBe(1)
     expect(replies[0].args.result).toEqual({
       kind: 'result',
@@ -234,6 +235,100 @@ describe('desktop scene client', () => {
     const count = listener.mock.calls.length
     emit(requestEvent())
     expect(listener.mock.calls.length).toBe(count)
+  })
+
+  it('dispatches a reused helper wire id on a fresh attachment after revoke', async () => {
+    const { client, inspect, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    emit(requestEvent())
+    await flush()
+    expect(inspect).toHaveBeenCalledTimes(1)
+
+    await client.revoke('grant-1')
+    emit({
+      type: 'state',
+      state: snapshot({
+        activeGrant: {
+          grantId: 'grant-2',
+          attachmentId: 'attachment-2',
+          clientName: 'modler-mcp',
+          projectGeneration: 1,
+        },
+      }),
+    })
+    // A fresh helper process starts its wire ids at modler-mcp-1 again.
+    emit(requestEvent({ attachmentId: 'attachment-2', grantId: 'grant-2' }))
+    await flush()
+
+    expect(inspect).toHaveBeenCalledTimes(2)
+    const replies = calls.filter((call) => call.command === 'scene_reply')
+    expect(replies).toHaveLength(2)
+    expect(replies[1].args.attachmentId).toBe('attachment-2')
+    expect(replies[1].args.requestId).toBe('request-1')
+  })
+
+  it('dispatches a reused helper wire id on the replacement project grant', async () => {
+    let generation = 1
+    const { client, inspect, emit, calls } = setup({
+      generation: () => generation,
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent())
+    await flush()
+    expect(inspect).toHaveBeenCalledTimes(1)
+
+    generation = 2
+    await client.projectChanged(2, 'Next')
+    emit({
+      type: 'state',
+      state: snapshot({
+        projectGeneration: 2,
+        projectName: 'Next',
+        activeGrant: {
+          grantId: 'grant-2',
+          attachmentId: 'attachment-2',
+          clientName: 'modler-mcp',
+          projectGeneration: 2,
+        },
+      }),
+    })
+    emit(requestEvent({ attachmentId: 'attachment-2', grantId: 'grant-2' }))
+    await flush()
+
+    expect(inspect).toHaveBeenCalledTimes(2)
+    const replies = calls.filter((call) => call.command === 'scene_reply')
+    expect(replies).toHaveLength(2)
+    expect(replies[1].args.attachmentId).toBe('attachment-2')
+    expect(replies[1].args.projectGeneration).toBe(2)
+  })
+
+  it('rejects a late request from a revoked attachment while its successor is active', async () => {
+    const { client, inspect, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    await client.revoke('grant-1')
+    emit({
+      type: 'state',
+      state: snapshot({
+        activeGrant: {
+          grantId: 'grant-2',
+          attachmentId: 'attachment-2',
+          clientName: 'modler-mcp',
+          projectGeneration: 1,
+        },
+      }),
+    })
+
+    // Same wire id, but the stale attachment/grant pair must not reach the
+    // editor just because the successor grant is active.
+    emit(requestEvent({ attachmentId: 'attachment-1', grantId: 'grant-1' }))
+    await flush()
+    expect(inspect).not.toHaveBeenCalled()
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.attachmentId).toBe('attachment-1')
+    expect(reply?.args.result).toMatchObject({
+      kind: 'error',
+      code: 'access-denied',
+    })
   })
 
   it('preserves canonical edit rejection codes', async () => {

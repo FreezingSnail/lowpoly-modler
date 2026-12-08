@@ -178,7 +178,7 @@ export function createDesktopSceneClient(
     publish({ activeGrant: null })
   }
 
-  function replyAttention(requestId: string, message: string): void {
+  function replyAttention(request: SceneRequestEvent, message: string): void {
     const registrationId = state.registrationId
     if (registrationId === null) {
       return
@@ -187,7 +187,8 @@ export function createDesktopSceneClient(
     void invoke('scene_reply', {
       registrationId,
       projectGeneration: generation,
-      requestId,
+      attachmentId: request.attachmentId,
+      requestId: request.requestId,
       result: { kind: 'error', code: 'access-denied', message },
     }).catch(() => {
       // A revoked or replaced request is already gone in Rust.
@@ -205,20 +206,31 @@ export function createDesktopSceneClient(
       state.registrationId !== null &&
       grant !== null &&
       request.grantId === grant.grantId &&
+      request.attachmentId === grant.attachmentId &&
       generation === state.projectGeneration &&
       grant.projectGeneration === generation &&
       now() <= request.expiresAt
     )
   }
 
+  /**
+   * Helper wire request ids restart at `modler-mcp-1` for every fresh process.
+   * Deduplicate on the attachment that owns the dispatch, so a reused id on a
+   * successor attachment is a new request rather than a silently dropped one.
+   */
+  function requestKey(request: SceneRequestEvent): string {
+    return `${request.attachmentId}\u0000${request.requestId}`
+  }
+
   async function handleRequest(request: SceneRequestEvent): Promise<void> {
     if (disposed) {
       return
     }
-    if (handledRequests.has(request.requestId)) {
+    const key = requestKey(request)
+    if (handledRequests.has(key)) {
       return
     }
-    handledRequests.add(request.requestId)
+    handledRequests.add(key)
     if (handledRequests.size > MAX_HANDLED_REQUESTS) {
       const oldest = handledRequests.values().next().value
       if (oldest !== undefined) {
@@ -228,7 +240,7 @@ export function createDesktopSceneClient(
 
     if (!isAuthorized(request)) {
       replyAttention(
-        request.requestId,
+        request,
         'The scene request is stale, expired or not bound to this window and project.',
       )
       return
@@ -247,7 +259,7 @@ export function createDesktopSceneClient(
         }
       } else if (request.action === 'render') {
         if (request.render === undefined) {
-          replyAttention(request.requestId, 'The render request has no arguments.')
+          replyAttention(request, 'The render request has no arguments.')
           return
         }
         const rendered = await api.renderScene(request.render)
@@ -263,7 +275,7 @@ export function createDesktopSceneClient(
         }
       } else if (request.action === 'export') {
         if (request.export === undefined) {
-          replyAttention(request.requestId, 'The export request has no arguments.')
+          replyAttention(request, 'The export request has no arguments.')
           return
         }
         const exported = await api.exportScene(request.export)
@@ -279,7 +291,7 @@ export function createDesktopSceneClient(
         }
       } else {
         if (request.batch === undefined) {
-          replyAttention(request.requestId, 'The edit request has no batch.')
+          replyAttention(request, 'The edit request has no batch.')
           return
         }
         const applied: EditBatchResult = api.execute(request.batch)
@@ -334,6 +346,7 @@ export function createDesktopSceneClient(
     void invoke('scene_reply', {
       registrationId: state.registrationId,
       projectGeneration: state.projectGeneration,
+      attachmentId: request.attachmentId,
       requestId: request.requestId,
       result,
     }).catch((cause) => {

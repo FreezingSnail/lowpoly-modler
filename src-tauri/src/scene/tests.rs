@@ -113,6 +113,7 @@ fn standalone_attachment_binds_the_current_window_and_generation() {
             "main",
             &snapshot.registration_id,
             7,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result {
                 data: Map::from_iter([("revision".to_owned(), Value::from(7))]),
@@ -284,6 +285,17 @@ fn one_outstanding_request_and_exactly_once_reply() {
     let attachment = attach(&manager, Arc::new(RecordingControl::default()));
 
     let receiver = dispatch_inspect(&manager, &attachment, "request-1");
+    let duplicate = manager
+        .dispatch(
+            &attachment,
+            "request-1",
+            RequestAction::Inspect,
+            None,
+            None,
+            now_millis() + 1_000,
+        )
+        .unwrap_err();
+    assert_eq!(duplicate.code, codes::BUSY);
     let second = manager
         .dispatch(
             &attachment,
@@ -302,6 +314,7 @@ fn one_outstanding_request_and_exactly_once_reply() {
             "main",
             &snapshot.registration_id,
             1,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -312,6 +325,7 @@ fn one_outstanding_request_and_exactly_once_reply() {
             "main",
             &snapshot.registration_id,
             1,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -331,6 +345,7 @@ fn stale_generation_and_foreign_window_replies_are_rejected() {
             "secondary",
             &main_snapshot.registration_id,
             4,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -340,6 +355,7 @@ fn stale_generation_and_foreign_window_replies_are_rejected() {
             "main",
             &main_snapshot.registration_id,
             5,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -349,6 +365,7 @@ fn stale_generation_and_foreign_window_replies_are_rejected() {
             "main",
             &secondary_snapshot.registration_id,
             4,
+            &attachment,
             "request-1",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -451,6 +468,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             "main",
             &snapshot.registration_id,
             1,
+            &attachment,
             "inspect-1",
             SceneReplyPayload::Error {
                 code: codes::BUSY.to_owned(),
@@ -492,6 +510,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             "main",
             &snapshot.registration_id,
             1,
+            &attachment,
             "inspect-detail",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -517,6 +536,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             "main",
             &snapshot.registration_id,
             1,
+            &attachment,
             "inspect-2",
             SceneReplyPayload::Result { data: Map::new() },
         )
@@ -718,4 +738,158 @@ fn late_request_after_revoke_cannot_reach_the_editor() {
         .unwrap_err();
     assert_eq!(error.code, codes::SESSION_ENDED);
     assert_eq!(sink.requests().len(), before);
+}
+
+fn reply_revision(
+    manager: &SceneManager,
+    label: &str,
+    registration_id: &str,
+    attachment_id: &str,
+    revision: u64,
+) -> Result<(), String> {
+    manager.reply(
+        label,
+        registration_id,
+        1,
+        attachment_id,
+        "modler-mcp-1",
+        SceneReplyPayload::Result {
+            data: Map::from_iter([("revision".to_owned(), Value::from(revision))]),
+        },
+    )
+}
+
+#[test]
+fn late_reply_from_revoked_attachment_cannot_resolve_reused_wire_id() {
+    let manager = manager();
+    let (snapshot, _) = register(&manager, "main", 1);
+    let revoked = attach(&manager, Arc::new(RecordingControl::default()));
+    let connected = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let grant = connected.active_grant.unwrap();
+    let _old_receiver = dispatch_inspect(&manager, &revoked, "modler-mcp-1");
+    manager
+        .revoke("main", &snapshot.registration_id, 1, &grant.grant_id)
+        .unwrap();
+
+    let successor = attach(&manager, Arc::new(RecordingControl::default()));
+    assert_ne!(successor, revoked);
+    let receiver = dispatch_inspect(&manager, &successor, "modler-mcp-1");
+
+    // A renderer reply from the revoked attachment must not settle the
+    // successor dispatch that reused the same helper wire request id.
+    assert!(reply_revision(&manager, "main", &snapshot.registration_id, &revoked, 11).is_err());
+    assert!(receiver.try_recv().is_err());
+
+    reply_revision(&manager, "main", &snapshot.registration_id, &successor, 12).unwrap();
+    match receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 12),
+        other => panic!("expected successor result, got {other:?}"),
+    }
+}
+
+#[test]
+fn late_reply_from_replaced_project_cannot_resolve_reused_wire_id() {
+    let manager = manager();
+    let (snapshot, _) = register(&manager, "main", 1);
+    let revoked = attach(&manager, Arc::new(RecordingControl::default()));
+    let _old_receiver = dispatch_inspect(&manager, &revoked, "modler-mcp-1");
+    let replaced = manager
+        .project_changed(
+            "main",
+            &snapshot.registration_id,
+            2,
+            "Replacement".to_owned(),
+        )
+        .unwrap();
+
+    let successor = attach(&manager, Arc::new(RecordingControl::default()));
+    let receiver = dispatch_inspect(&manager, &successor, "modler-mcp-1");
+
+    assert!(manager
+        .reply(
+            "main",
+            &snapshot.registration_id,
+            2,
+            &revoked,
+            "modler-mcp-1",
+            SceneReplyPayload::Result { data: Map::new() },
+        )
+        .is_err());
+    assert!(receiver.try_recv().is_err());
+
+    manager
+        .reply(
+            "main",
+            &replaced.registration_id,
+            2,
+            &successor,
+            "modler-mcp-1",
+            SceneReplyPayload::Result {
+                data: Map::from_iter([("revision".to_owned(), Value::from(21))]),
+            },
+        )
+        .unwrap();
+    match receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 21),
+        other => panic!("expected replacement result, got {other:?}"),
+    }
+}
+
+#[test]
+fn independent_first_calls_with_distinct_grants_keep_their_own_replies() {
+    let manager = manager();
+    let (main, main_sink) = register(&manager, "main", 1);
+    let (secondary, secondary_sink) = register(&manager, "secondary", 1);
+
+    let ticket = manager
+        .reserve_agent_ticket("main", &main.registration_id, 1, "acp-main")
+        .unwrap();
+    manager.activate_agent_ticket("acp-main").unwrap();
+    let first = manager
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &ticket,
+        )
+        .unwrap();
+    let ticket = manager
+        .reserve_agent_ticket("secondary", &secondary.registration_id, 1, "acp-secondary")
+        .unwrap();
+    manager.activate_agent_ticket("acp-secondary").unwrap();
+    let second = manager
+        .attach_with_ticket(
+            "modler-mcp".to_owned(),
+            Arc::new(RecordingControl::default()),
+            &ticket,
+        )
+        .unwrap();
+
+    let first_receiver = dispatch_inspect(&manager, &first, "modler-mcp-1");
+    let second_receiver = dispatch_inspect(&manager, &second, "modler-mcp-1");
+    assert_eq!(main_sink.requests().len(), 1);
+    assert_eq!(secondary_sink.requests().len(), 1);
+
+    reply_revision(&manager, "main", &main.registration_id, &first, 31).unwrap();
+    reply_revision(
+        &manager,
+        "secondary",
+        &secondary.registration_id,
+        &second,
+        32,
+    )
+    .unwrap();
+    match first_receiver
+        .recv_timeout(Duration::from_millis(50))
+        .unwrap()
+    {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 31),
+        other => panic!("expected first grant result, got {other:?}"),
+    }
+    match second_receiver
+        .recv_timeout(Duration::from_millis(50))
+        .unwrap()
+    {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 32),
+        other => panic!("expected second grant result, got {other:?}"),
+    }
 }
