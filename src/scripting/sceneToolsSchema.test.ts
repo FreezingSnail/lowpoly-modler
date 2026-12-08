@@ -181,10 +181,13 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirteen commands with canonical kinds and limits', () => {
+  it('documents all sixteen commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
+      'createGroup',
+      'reparentNode',
+      'transformGroup',
       'resizePart',
       'setPart',
       'fillFace',
@@ -216,6 +219,45 @@ describe('MCP scene tool schema', () => {
     expect(object(object(transformPart.properties).type).const).toBe(
       'transform-part',
     )
+
+    const createGroup = object(definitions.createGroup)
+    expect(createGroup.required).toEqual(['type', 'groupId', 'name'])
+    expect(object(object(createGroup.properties).type).const).toBe(
+      'create-group',
+    )
+    expect(object(object(createGroup.properties).groupId).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(createGroup.properties).parentGroupId).oneOf).toEqual([
+      { $ref: '#/$defs/referenceId' },
+      { type: 'null' },
+    ])
+
+    const reparentNode = object(definitions.reparentNode)
+    expect(reparentNode.required).toEqual([
+      'type',
+      'nodeId',
+      'parentGroupId',
+    ])
+    expect(object(object(reparentNode.properties).type).const).toBe(
+      'reparent-node',
+    )
+    expect(object(object(reparentNode.properties).nodeId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(reparentNode.properties).parentGroupId).oneOf).toEqual([
+      { $ref: '#/$defs/referenceId' },
+      { type: 'null' },
+    ])
+
+    const transformGroup = object(definitions.transformGroup)
+    expect(transformGroup.required).toEqual(['type', 'groupId'])
+    expect(object(object(transformGroup.properties).type).const).toBe(
+      'transform-group',
+    )
+    expect(
+      (transformGroup.anyOf as JsonObject[]).map((entry) => entry.required),
+    ).toEqual([['position'], ['rotation'], ['scale']])
 
     const resizePart = object(definitions.resizePart)
     expect(resizePart.required).toEqual(['type', 'partId', 'axis', 'factor'])
@@ -375,15 +417,18 @@ describe('MCP scene tool schema', () => {
     expect([...commandNames].sort()).toEqual([
       'add-part',
       'create-clip',
+      'create-group',
       'delete-clip',
       'delete-key',
       'draw-face-shape',
       'fill-face',
       'make-face-paintable',
       'move-key',
+      'reparent-node',
       'resize-part',
       'set-key',
       'set-part',
+      'transform-group',
       'transform-part',
       'update-clip',
     ])

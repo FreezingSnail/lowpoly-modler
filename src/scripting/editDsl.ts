@@ -11,6 +11,8 @@
  *   kinds at an explicit local transform with a deterministic stable id.
  * - `transform-part` replaces explicit position, rotation or scale fields on
  *   an existing part.
+ * - `create-group`, `reparent-node` and `transform-group` expose the node
+ *   hierarchy so agents can build rigs that survive export.
  * - `resize-part` scales one local axis of a part by a positive factor.
  * - `set-part` renames an existing part and/or recolours its unmapped faces
  *   without allocating a texture.
@@ -132,6 +134,59 @@ export interface TransformPartCommand {
   type: 'transform-part'
   /** Stable id of an existing part. */
   partId: string
+  /** Replacement local pivot position. */
+  position?: Vec3
+  /** Replacement local rotation quaternion. */
+  rotation?: Quaternion
+  /** Replacement positive local scale. */
+  scale?: Vec3
+}
+
+/**
+ * Create one group at a caller-supplied stable id.
+ *
+ * The caller chooses `groupId` so later commands in the same batch can use it
+ * as a parent. `parentGroupId` omitted or null creates a root group. Omitted
+ * transform fields default to a zero pivot and identity rotation and scale.
+ */
+export interface CreateGroupCommand {
+  type: 'create-group'
+  /** New stable id, unique across every part and group in the project. */
+  groupId: string
+  /** Nonblank display name of at most 120 Unicode code points. */
+  name: string
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Optional local pivot position; defaults to the origin. */
+  position?: Vec3
+  /** Optional local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Optional positive local scale; defaults to unit scale. */
+  scale?: Vec3
+}
+
+/**
+ * Attach a part or group to a parent group, or detach it to the root.
+ *
+ * The new parent-local transform is derived from the existing world transform
+ * so the resting placement is preserved. `parentGroupId: null` detaches.
+ */
+export interface ReparentNodeCommand {
+  type: 'reparent-node'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Exact stored parent group id, or null to detach to the scene root. */
+  parentGroupId: string | null
+}
+
+/**
+ * Replace explicitly supplied parent-local transform fields on an existing
+ * group. Omitted fields keep their current value; at least one is required.
+ */
+export interface TransformGroupCommand {
+  type: 'transform-group'
+  /** Stable id of an existing group. */
+  groupId: string
   /** Replacement local pivot position. */
   position?: Vec3
   /** Replacement local rotation quaternion. */
@@ -281,6 +336,9 @@ export interface DrawFaceShapeCommand {
 export type EditCommand =
   | AddPartCommand
   | TransformPartCommand
+  | CreateGroupCommand
+  | ReparentNodeCommand
+  | TransformGroupCommand
   | ResizePartCommand
   | SetPartCommand
   | FillFaceCommand
@@ -314,6 +372,8 @@ export type ProjectRevision = number
 export interface EditBatchAffectedIds {
   partIds: string[]
   faceIds: string[]
+  /** Group ids created or edited, or whose child links changed. */
+  groupIds?: string[]
   /** Clip ids touched by an animation command, omitted when none changed. */
   clipIds?: string[]
   /** Texture ids changed by a paint command, omitted when none changed. */
@@ -560,6 +620,13 @@ export type EditDslIssueCode =
   | 'invalid-loop'
   | 'invalid-clip-update'
   | 'invalid-part-update'
+  | 'duplicate-id'
+  | 'unknown-group'
+  | 'invalid-parent'
+  | 'reparent-cycle'
+  | 'keyed-subtree'
+  | 'singular-parent'
+  | 'reparent-shear'
   | 'invalid-shape'
   | 'invalid-coordinate-space'
   | 'invalid-pixel-coordinate'
@@ -616,6 +683,27 @@ const ADD_PART_FIELDS = [
 const TRANSFORM_PART_FIELDS = [
   'type',
   'partId',
+  'position',
+  'rotation',
+  'scale',
+] as const
+const CREATE_GROUP_FIELDS = [
+  'type',
+  'groupId',
+  'name',
+  'parentGroupId',
+  'position',
+  'rotation',
+  'scale',
+] as const
+const REPARENT_NODE_FIELDS = [
+  'type',
+  'nodeId',
+  'parentGroupId',
+] as const
+const TRANSFORM_GROUP_FIELDS = [
+  'type',
+  'groupId',
   'position',
   'rotation',
   'scale',
@@ -801,6 +889,23 @@ function validateRequiredReferenceId(
       issues,
     )
   }
+}
+
+/**
+ * A parent group reference is either an exact nonblank stored id or null.
+ * Supplying any other type is an invalid id.
+ */
+function validateNullableParentId(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (value === null) {
+    return
+  }
+  validateReferenceId(value, path, commandIndex, field, issues)
 }
 
 /** Number of Unicode code points, independent of UTF-16 surrogate pairs. */
@@ -1334,6 +1439,149 @@ function validateTransformPart(
   }
 }
 
+function validateCreateGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_GROUP_FIELDS, path, commandIndex, issues)
+
+  if (!('groupId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.groupId`,
+        commandIndex,
+        'groupId',
+        'missing groupId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.groupId,
+      `${path}.groupId`,
+      commandIndex,
+      'groupId',
+      issues,
+    )
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  if ('position' in command) {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+}
+
+function validateReparentNode(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REPARENT_NODE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('parentGroupId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.parentGroupId`,
+        commandIndex,
+        'parentGroupId',
+        'missing parentGroupId',
+      ),
+    )
+  } else {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+}
+
+function validateTransformGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TRANSFORM_GROUP_FIELDS, path, commandIndex, issues)
+
+  if (!('groupId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.groupId`,
+        commandIndex,
+        'groupId',
+        'missing groupId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.groupId,
+      `${path}.groupId`,
+      commandIndex,
+      'groupId',
+      issues,
+    )
+  }
+
+  let hasTransformField = false
+  if ('position' in command) {
+    hasTransformField = true
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    hasTransformField = true
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    hasTransformField = true
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+
+  if (!hasTransformField) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'transform',
+        'expected at least one of position, rotation or scale',
+      ),
+    )
+  }
+}
+
 function validateResizePart(
   command: Record<string, unknown>,
   path: string,
@@ -1822,6 +2070,15 @@ function validateCommand(
       return
     case 'transform-part':
       validateTransformPart(value, path, index, issues)
+      return
+    case 'create-group':
+      validateCreateGroup(value, path, index, issues)
+      return
+    case 'reparent-node':
+      validateReparentNode(value, path, index, issues)
+      return
+    case 'transform-group':
+      validateTransformGroup(value, path, index, issues)
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)

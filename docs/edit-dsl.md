@@ -50,7 +50,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these thirteen command names.
+`type` is the required discriminant. V1 accepts these sixteen command names.
 
 ### `add-part`
 
@@ -111,6 +111,89 @@ required.
 `transform-part` changes only the listed transform fields. The part's mesh,
 pivot and name are preserved. A transform whose supplied values equal the
 current values is a no-op and contributes no affected id.
+
+### `create-group`
+
+Create a group node at a caller-supplied stable id. Later commands in the same
+batch can use the new id as a parent, so a complete nested rig can be built in
+one batch. Omitted transform fields default to a zero pivot, an identity
+rotation and unit scale.
+
+```json
+{
+  "type": "create-group",
+  "groupId": "group-body",
+  "name": "Body",
+  "parentGroupId": null,
+  "position": { "x": 0, "y": 0.5, "z": 0 },
+  "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+  "scale": { "x": 1, "y": 1, "z": 1 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` | New stable id, unique across every part and group. A collision is `duplicate-id`. |
+| `name` | Nonblank display name of at most 120 Unicode code points. |
+| `parentGroupId` | Optional exact stored group id; `null` or omitted means the scene root. An unknown id is `unknown-group`; a part id is `invalid-parent`. |
+| `position` | Optional local pivot position with finite components; defaults to the origin. |
+| `rotation` | Optional quaternion with finite components and non-zero length; defaults to identity. Non-unit input is normalized deterministically. |
+| `scale` | Optional positive local scale; defaults to unit scale. |
+
+The new group is appended to `groups`, receives a zero pivot, and is listed in
+affected `groupIds`. An existing parent is listed too because its child list
+changed.
+
+### `reparent-node`
+
+Attach an existing part or group to a parent group, or detach it to the root
+with `null`. The world placement at rest is preserved by deriving the new local
+transform from the current world transform and the new parent's inverse world
+transform.
+
+```json
+{
+  "type": "reparent-node",
+  "nodeId": "part-door",
+  "parentGroupId": "group-hinge"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `nodeId` | Exact stored id of an existing part or group. Unknown is `unknown-node`. |
+| `parentGroupId` | Exact stored parent group id, or `null` to detach. Unknown is `unknown-group`; a part id is `invalid-parent`. |
+
+A reparent that would need shear is `reparent-shear`. A cycle is
+`reparent-cycle`. A singular target parent is `singular-parent`. A target
+subtree that already contains authored animation keys is `keyed-subtree`.
+Reattaching to the current parent is a no-op. The result lists the moved node,
+its old parent and its new parent as affected ids.
+
+### `transform-group`
+
+Replace explicitly supplied parent-local transform fields on an existing group.
+Omitted fields keep their current value, and at least one transform field is
+required. Validation, normalization and no-op behaviour match
+`transform-part`. Nested parts and groups move with the group through the
+existing hierarchy, and export retains that hierarchy.
+
+```json
+{
+  "type": "transform-group",
+  "groupId": "group-body",
+  "position": { "x": 4, "y": 0, "z": 0 },
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` | Stable id of an existing group. Unknown is `unknown-group`. |
+| `position` | Optional replacement local pivot position with finite components. |
+| `rotation` | Optional replacement quaternion with finite components and non-zero length. Non-unit input is normalized deterministically. |
+| `scale` | Optional replacement positive local scale. |
+| (at least one) | Omitting all three fields is `invalid-transform`. |
 
 ### `resize-part`
 
@@ -469,6 +552,9 @@ To paint a new primitive, split allocation from the mixed batch:
 | `loop` | JSON boolean | `invalid-loop` |
 | Update metadata | at least one of name, endFrame, loop | `invalid-clip-update` |
 | Part update | at least one of name, baseColor | `invalid-part-update` |
+| New group id | unique across parts and groups | `duplicate-id` |
+| Parent group | exact stored group id or `null` | `unknown-group`, `invalid-parent` |
+| Group transform | at least one of position, rotation, scale | `invalid-transform` |
 | Shape kind | `line` or `rectangle` | `invalid-shape` |
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
@@ -515,6 +601,16 @@ legacy command codes above.
 ### Part planning codes
 
 - `unknown-part` on `partId` for `set-part` and the transform commands.
+
+### Group planning codes
+
+- `duplicate-id` on `groupId` for `create-group`.
+- `unknown-group` on `groupId` or `parentGroupId`.
+- `invalid-parent` when a parent id names a part.
+- `reparent-cycle` on `parentGroupId`.
+- `singular-parent` on `parentGroupId`.
+- `reparent-shear` on `parentGroupId`.
+- `keyed-subtree` on `nodeId`.
 
 ### Animation planning codes
 
@@ -567,13 +663,14 @@ texture reference.
   issues }`. `revision` is the currently open revision and the document is
   unchanged.
 
-`affected` always keeps `partIds` and `faceIds`. `clipIds` is present only when
-a clip or key changed. `textureIds` is present only when allocation or pixels
-changed through the new paint commands. Legacy `fill-face` continues to report
-its face, through which the texture can be found. IDs are unique and listed in
-first-effective-command order. A step that is reverted later in a committed
-mixed batch may still appear, because affected ids are per-command touches, not
-a diff of the final document.
+`affected` always keeps `partIds` and `faceIds`. `groupIds` is present only when
+a group was created, transformed, or gained or lost a child. `clipIds` is
+present only when a clip or key changed. `textureIds` is present only when
+allocation or pixels changed through the new paint commands. Legacy `fill-face`
+continues to report its face, through which the texture can be found. IDs are
+unique and listed in first-effective-command order. A step that is reverted
+later in a committed mixed batch may still appear, because affected ids are
+per-command touches, not a diff of the final document.
 
 ## Revision and commit semantics
 

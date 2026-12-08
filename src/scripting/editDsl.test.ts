@@ -843,6 +843,198 @@ describe('edit DSL transform-part command', () => {
   })
 })
 
+describe('edit DSL group commands', () => {
+  it('accepts root and nested create-group commands with optional transforms', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-group',
+          groupId: 'group-body',
+          name: 'Body',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-group',
+          groupId: 'group-arm',
+          name: 'Arm',
+          parentGroupId: 'group-body',
+          position: { x: 1, y: 2, z: 3 },
+          rotation: { x: 0, y: 1, z: 0, w: 0 },
+          scale: { x: 2, y: 2, z: 2 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'create-group',
+          groupId: 'group-root',
+          name: 'Root',
+          parentGroupId: null,
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires a new stable id, a display name and valid parent and transform fields', () => {
+    expect(commandCodes({ type: 'create-group', name: 'Body' })).toContain(
+      'missing-field',
+    )
+    expect(
+      commandCodes({ type: 'create-group', groupId: 'group-body' }),
+    ).toContain('missing-field')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'group-body',
+        name: '   ',
+      }),
+    ).toContain('invalid-name')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'bad id',
+        name: 'Body',
+      }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'group-body',
+        name: 'Body',
+        parentGroupId: '   ',
+      }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'group-body',
+        name: 'Body',
+        parentGroupId: 4,
+      }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'group-body',
+        name: 'Body',
+        scale: { x: 1, y: 0, z: 1 },
+      }),
+    ).toContain('invalid-transform')
+    expect(
+      commandCodes({
+        type: 'create-group',
+        groupId: 'group-body',
+        name: 'Body',
+        speed: 1,
+      }),
+    ).toContain('unknown-field')
+  })
+
+  it('accepts reparent-node with a stored node id and a nullable parent', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'reparent-node',
+          nodeId: 'part with space',
+          parentGroupId: 'group-body',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'reparent-node',
+          nodeId: 'group-arm',
+          parentGroupId: null,
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires both reparent-node fields and rejects blank parents', () => {
+    expect(commandCodes({ type: 'reparent-node', parentGroupId: null })).toContain(
+      'missing-field',
+    )
+    expect(commandCodes({ type: 'reparent-node', nodeId: 'part-sign' })).toContain(
+      'missing-field',
+    )
+    expect(
+      commandCodes({
+        type: 'reparent-node',
+        nodeId: '   ',
+        parentGroupId: 'group-body',
+      }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({
+        type: 'reparent-node',
+        nodeId: 'part-sign',
+        parentGroupId: '   ',
+      }),
+    ).toContain('invalid-id')
+  })
+
+  it('accepts each transform-group field alone and together', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'transform-group',
+          groupId: 'group-body',
+          position: { x: 1, y: 2, z: 3 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'transform-group',
+          groupId: 'group-body',
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'transform-group',
+          groupId: 'group-body',
+          scale: { x: 2, y: 2, z: 2 },
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires a group id and at least one transform-group field', () => {
+    expect(
+      commandCodes({
+        type: 'transform-group',
+        position: { x: 0, y: 0, z: 0 },
+      }),
+    ).toContain('missing-field')
+    expect(
+      commandCodes({ type: 'transform-group', groupId: 'group-body' }),
+    ).toContain('invalid-transform')
+    expect(
+      commandCodes({
+        type: 'transform-group',
+        groupId: 'bad id',
+        position: { x: 0, y: 0, z: 0 },
+      }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({
+        type: 'transform-group',
+        groupId: 'group-body',
+        rotation: { x: 0, y: 0, z: 0, w: 0 },
+      }),
+    ).toContain('invalid-transform')
+  })
+})
+
 function commandBatch(...commands: unknown[]): EditBatchRequest {
   return {
     dslVersion: EDIT_DSL_VERSION,

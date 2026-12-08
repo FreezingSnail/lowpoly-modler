@@ -106,6 +106,64 @@
       }
     },
     {
+      "name": "group-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Build a nested rig",
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-body-r7-0",
+            "name": "Body"
+          },
+          {
+            "type": "create-group",
+            "groupId": "group-arm-r7-1",
+            "name": "Arm",
+            "parentGroupId": "group-body-r7-0"
+          },
+          {
+            "type": "reparent-node",
+            "nodeId": "part-sign",
+            "parentGroupId": "group-arm-r7-1"
+          },
+          {
+            "type": "transform-group",
+            "groupId": "group-arm-r7-1",
+            "position": { "x": 1, "y": 2, "z": 0 },
+            "rotation": {
+              "x": 0,
+              "y": 0.7071067811865476,
+              "z": 0,
+              "w": 0.7071067811865476
+            },
+            "scale": { "x": 1, "y": 1, "z": 1 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "group-defaults-and-detach",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-root-r7-0",
+            "name": "Root",
+            "parentGroupId": null
+          },
+          {
+            "type": "reparent-node",
+            "nodeId": "part-sign",
+            "parentGroupId": null
+          }
+        ]
+      }
+    },
+    {
       "name": "animation-command-shapes",
       "batch": {
         "dslVersion": 1,
@@ -527,6 +585,79 @@
             "type": "set-part",
             "partId": "part-sign",
             "baseColor": [256, 0, 0, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-group-missing-name",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-body"
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-group-malformed-parent",
+      "expectedCodes": ["invalid-id"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-body",
+            "name": "Body",
+            "parentGroupId": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "reparent-node-missing-parent",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "reparent-node",
+            "nodeId": "part-sign"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-group-without-fields",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-group",
+            "groupId": "group-body"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-group-invalid-scale",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-group",
+            "groupId": "group-body",
+            "scale": { "x": 1, "y": 0, "z": 1 }
           }
         ]
       }

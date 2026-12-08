@@ -15,6 +15,8 @@ import { createPrimitivePart } from '../editor/primitives'
 import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
 import { mirrorPart } from '../editor/copyPart'
 import { createExportScene, exportProjectGlb } from './exportGlb'
+import { EditorSession } from '../editor/session'
+import { createLiveEditorApi } from '../scripting/liveEditorApi'
 
 const TEXTURE_WIDTH = 4
 const TEXTURE_HEIGHT = 4
@@ -970,5 +972,63 @@ describe('exportProjectGlb', () => {
     expect(png.width).toBe(128)
     expect(png.height).toBe(128)
     expect([...png.data]).toEqual([...atlas.pixels])
+  })
+
+  it('exports a DSL-built group hierarchy with the transformed nested placement', async () => {
+    const box = createPrimitivePart({
+      id: 'part-weevil',
+      name: 'Weevil',
+      kind: 'box',
+    })
+    const start = createProject({
+      id: 'project-dsl-rig',
+      name: 'DSL rig',
+      parts: [box],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const applied = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+        {
+          type: 'create-group',
+          groupId: 'group-head',
+          name: 'Head',
+          parentGroupId: 'group-body',
+          position: { x: 0, y: 1, z: 0 },
+        },
+        {
+          type: 'reparent-node',
+          nodeId: 'part-weevil',
+          parentGroupId: 'group-head',
+        },
+        {
+          type: 'transform-group',
+          groupId: 'group-body',
+          position: { x: 4, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(applied.ok).toBe(true)
+
+    const buffer = await exportProjectGlb(session.document)
+    const { json } = parseGlb(buffer)
+    const nodeIndexByName = new Map<string, number>(
+      json.nodes.map((node: Record<string, any>, index: number) => [
+        node.name as string,
+        index,
+      ]),
+    )
+
+    const bodyIndex = nodeIndexByName.get('Body')!
+    const headIndex = nodeIndexByName.get('Head')!
+    const partIndex = nodeIndexByName.get('Weevil')!
+    expect(bodyIndex).toBeTypeOf('number')
+    expect(json.nodes[bodyIndex].children).toEqual([headIndex])
+    expect(json.nodes[headIndex].children).toEqual([partIndex])
+    expect(nodeLocalMatrix(json.nodes[bodyIndex])[12]).toBeCloseTo(4)
+    expect(nodeLocalMatrix(json.nodes[headIndex])[13]).toBeCloseTo(1)
   })
 })

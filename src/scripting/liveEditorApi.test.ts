@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createGroup,
+  createIdentityTransform,
   createPart,
   createProject,
   type Face,
@@ -13,6 +15,7 @@ import {
 import { createSampleDocument } from '../editor/document.fixtures'
 import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
+import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import {
   PAINT_PAGE_HEIGHT,
   PAINT_PAGE_WIDTH,
@@ -50,6 +53,28 @@ function findPart(document: ProjectDocument, partId: string): PartRecord {
     throw new Error(`missing part ${partId}`)
   }
   return part
+}
+
+function findNode(document: ProjectDocument, nodeId: string) {
+  const node =
+    document.parts.find((candidate) => candidate.id === nodeId) ??
+    document.groups.find((candidate) => candidate.id === nodeId)
+  if (node === undefined) {
+    throw new Error(`missing node ${nodeId}`)
+  }
+  return node
+}
+
+function expectWorldClose(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  nodeId: string,
+): void {
+  const expected = createNodeWorldMatrix(findNode(before, nodeId), before)
+  const actual = createNodeWorldMatrix(findNode(after, nodeId), after)
+  for (let index = 0; index < 16; index += 1) {
+    expect(actual.elements[index]).toBeCloseTo(expected.elements[index], 9)
+  }
 }
 
 function findTexture(
@@ -2873,6 +2898,720 @@ describe('live editor api animation planner', () => {
     ).toBe(true)
     expect(session.document.clips[0].endFrame).toBe(8)
     expect(session.document.clips[0].tracks).toEqual([])
+  })
+})
+
+describe('live editor api group commands', () => {
+  const halfTurn = { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }
+  const quarterTurn = {
+    x: 0,
+    y: 0,
+    z: Math.SQRT1_2,
+    w: Math.SQRT1_2,
+  }
+
+  it('creates a root group with zero pivot and identity transform defaults', () => {
+    const start = createProject({ id: 'project-groups', name: 'Groups' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], groupIds: ['group-body'] },
+      label: null,
+    })
+    expect(session.document.groups).toEqual([
+      {
+        id: 'group-body',
+        name: 'Body',
+        parentGroupId: null,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+    ])
+    expect(api.inspect().groups[0].parentGroupId).toBeNull()
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('lets a same-batch nested create and reparent reference earlier groups', () => {
+    const root = createGroup({
+      id: 'group-old',
+      name: 'Old root',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 2, y: 0, z: 0 },
+        rotation: halfTurn,
+      },
+    })
+    const part = createPart({
+      id: 'part-door',
+      name: 'Door',
+      parentGroupId: root.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0.5, z: 0 },
+        rotation: quarterTurn,
+        pivot: { x: 0.2, y: 0, z: 0.1 },
+      },
+    })
+    const start = createProject({
+      id: 'project-rig',
+      name: 'Rig',
+      groups: [root],
+      parts: [part],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+        {
+          type: 'create-group',
+          groupId: 'group-arm',
+          name: 'Arm',
+          parentGroupId: 'group-body',
+          position: { x: 0, y: 1, z: 0 },
+          rotation: halfTurn,
+        },
+        {
+          type: 'reparent-node',
+          nodeId: 'part-door',
+          parentGroupId: 'group-arm',
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: ['part-door'],
+        faceIds: [],
+        groupIds: ['group-body', 'group-arm', 'group-old'],
+      },
+      label: null,
+    })
+    expect(findPart(session.document, 'part-door').parentGroupId).toBe(
+      'group-arm',
+    )
+    expectWorldClose(start, session.document, 'part-door')
+  })
+
+  it('rejects a colliding group id without changing nodes or history', () => {
+    const start = createProject({
+      parts: [createPart({ id: 'group-body', name: 'Existing' })],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+    })
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'duplicate-id',
+        path: 'commands[0].groupId',
+        commandIndex: 0,
+        field: 'groupId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('reports unknown and wrong-kind parents with indexed issues', () => {
+    const start = createProject({
+      parts: [createPart({ id: 'part-parent', name: 'Parent' })],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'create-group',
+          groupId: 'group-body',
+          name: 'Body',
+          parentGroupId: 'group-missing',
+        },
+      ],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-group',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+      }),
+    )
+
+    const wrongKind = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'create-group',
+          groupId: 'group-body',
+          name: 'Body',
+          parentGroupId: 'part-parent',
+        },
+      ],
+    })
+    expect(wrongKind.ok ? [] : wrongKind.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-parent',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('reparents and detaches nodes while preserving world placement', () => {
+    const oldParent = createGroup({
+      id: 'group-old',
+      name: 'Old',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: -2, z: 0.5 },
+        rotation: halfTurn,
+        scale: { x: 1.5, y: 1.5, z: 1.5 },
+      },
+    })
+    const newParent = createGroup({
+      id: 'group-new',
+      name: 'New',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -2, y: 1, z: 0 },
+        rotation: quarterTurn,
+        scale: { x: 0.75, y: 0.75, z: 0.75 },
+      },
+    })
+    const part = createPart({
+      id: 'part-door',
+      name: 'Door',
+      parentGroupId: oldParent.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.5, z: 0 },
+        rotation: quarterTurn,
+        pivot: { x: 0.1, y: 0.2, z: -0.05 },
+      },
+    })
+    const start = createProject({
+      groups: [oldParent, newParent],
+      parts: [part],
+    })
+
+    const attachSession = new EditorSession(start)
+    const attachApi = createLiveEditorApi({ session: attachSession })
+    const attached = attachApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'part-door',
+          parentGroupId: 'group-new',
+        },
+      ],
+    })
+    expect(attached).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: ['part-door'],
+        faceIds: [],
+        groupIds: ['group-old', 'group-new'],
+      },
+      label: null,
+    })
+    expect(findPart(attachSession.document, 'part-door').parentGroupId).toBe(
+      'group-new',
+    )
+    expectWorldClose(start, attachSession.document, 'part-door')
+
+    const detachSession = new EditorSession(start)
+    const detachApi = createLiveEditorApi({ session: detachSession })
+    const detached = detachApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'part-door',
+          parentGroupId: null,
+        },
+      ],
+    })
+    expect(detached).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: ['part-door'],
+        faceIds: [],
+        groupIds: ['group-old'],
+      },
+      label: null,
+    })
+    expect(findPart(detachSession.document, 'part-door').parentGroupId).toBeNull()
+    expectWorldClose(start, detachSession.document, 'part-door')
+  })
+
+  it('reparents a group subtree while preserving every descendant world pose', () => {
+    const oldParent = createGroup({
+      id: 'group-old',
+      name: 'Old',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+    })
+    const newParent = createGroup({
+      id: 'group-new',
+      name: 'New',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -1, y: 2, z: 0.5 },
+        rotation: halfTurn,
+      },
+    })
+    const arm = createGroup({
+      id: 'group-arm',
+      name: 'Arm',
+      parentGroupId: oldParent.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.25, z: 0 },
+        rotation: quarterTurn,
+      },
+    })
+    const hand = createPart({
+      id: 'part-hand',
+      name: 'Hand',
+      parentGroupId: arm.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.1, y: 0.2, z: 0.3 },
+        pivot: { x: 0.05, y: 0, z: 0 },
+      },
+    })
+    const start = createProject({
+      groups: [oldParent, newParent, arm],
+      parts: [hand],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'group-arm',
+          parentGroupId: 'group-new',
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: [],
+        groupIds: ['group-arm', 'group-old', 'group-new'],
+      },
+      label: null,
+    })
+    expect(findNode(session.document, 'group-arm').parentGroupId).toBe(
+      'group-new',
+    )
+    expectWorldClose(start, session.document, 'group-arm')
+    expectWorldClose(start, session.document, 'part-hand')
+  })
+
+  it('maps cycles, keyed subtrees, singular parents and shear to indexed issues', () => {
+    const cycleRoot = createGroup({ id: 'group-a', name: 'A' })
+    const cycleChild = createGroup({
+      id: 'group-b',
+      name: 'B',
+      parentGroupId: cycleRoot.id,
+    })
+    const cycleSession = new EditorSession(
+      createProject({ groups: [cycleRoot, cycleChild] }),
+    )
+    const cycleApi = createLiveEditorApi({ session: cycleSession })
+    const cycle = cycleApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'group-a',
+          parentGroupId: 'group-b',
+        },
+      ],
+    })
+    expect(cycle.ok ? [] : cycle.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'reparent-cycle',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+      }),
+    )
+    expect(cycleSession.document.groups[0]).toBe(cycleRoot)
+    expect(cycleSession.canUndo).toBe(false)
+
+    const keyedParent = createGroup({ id: 'group-body', name: 'Body' })
+    const keyedPart = createPart({
+      id: 'part-arm',
+      name: 'Arm',
+      parentGroupId: keyedParent.id,
+    })
+    const keyedStart = createProject({
+      groups: [keyedParent],
+      parts: [keyedPart],
+      clips: [
+        {
+          id: 'clip-test',
+          name: 'Test',
+          endFrame: 24,
+          loop: false,
+          tracks: [
+            {
+              nodeId: keyedPart.id,
+              keys: [
+                {
+                  frame: 0,
+                  position: { ...keyedPart.position },
+                  rotation: { ...keyedPart.rotation },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const keyedSession = new EditorSession(keyedStart)
+    const keyedApi = createLiveEditorApi({ session: keyedSession })
+    const keyed = keyedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-other', name: 'Other' },
+        {
+          type: 'reparent-node',
+          nodeId: 'group-body',
+          parentGroupId: 'group-other',
+        },
+      ],
+    })
+    expect(keyed.ok ? [] : keyed.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'keyed-subtree',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+      }),
+    )
+    expect(keyedSession.document).toBe(keyedStart)
+    expect(keyedSession.document.groups).toHaveLength(1)
+    expect(keyedSession.canUndo).toBe(false)
+
+    const singularParent = createGroup({
+      id: 'group-zero',
+      name: 'Zero',
+      transform: {
+        ...createIdentityTransform(),
+        scale: { x: 0, y: 1, z: 1 },
+      },
+    })
+    const freePart = createPart({ id: 'part-free', name: 'Free' })
+    const singularStart = createProject({
+      groups: [singularParent],
+      parts: [freePart],
+    })
+    const singularSession = new EditorSession(singularStart)
+    const singularApi = createLiveEditorApi({ session: singularSession })
+    const singular = singularApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'part-free',
+          parentGroupId: 'group-zero',
+        },
+      ],
+    })
+    expect(singular.ok ? [] : singular.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'singular-parent',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+      }),
+    )
+    expect(singularSession.document).toBe(singularStart)
+    expect(singularSession.canUndo).toBe(false)
+
+    const shearedParent = createGroup({
+      id: 'group-sheared',
+      name: 'Sheared',
+      transform: {
+        ...createIdentityTransform(),
+        scale: { x: 2, y: 1, z: 0.5 },
+      },
+    })
+    const rotatedPart = createPart({
+      id: 'part-rotated',
+      name: 'Rotated',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.25, z: 0 },
+        rotation: {
+          x: 0,
+          y: 0,
+          z: 0.3826834323650898,
+          w: 0.9238795325112867,
+        },
+      },
+    })
+    const shearStart = createProject({
+      groups: [shearedParent],
+      parts: [rotatedPart],
+    })
+    const shearSession = new EditorSession(shearStart)
+    const shearApi = createLiveEditorApi({ session: shearSession })
+    const shear = shearApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'part-rotated',
+          parentGroupId: 'group-sheared',
+        },
+      ],
+    })
+    expect(shear.ok ? [] : shear.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'reparent-shear',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+      }),
+    )
+    expect(shearSession.document).toBe(shearStart)
+    expect(shearSession.canUndo).toBe(false)
+  })
+
+  it('keeps an unchanged parent a no-op and leaves a stale batch untouched', () => {
+    const parent = createGroup({ id: 'group-parent', name: 'Parent' })
+    const part = createPart({
+      id: 'part-free',
+      name: 'Free',
+      parentGroupId: parent.id,
+    })
+    const start = createProject({ groups: [parent], parts: [part] })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const noOp = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'reparent-node',
+          nodeId: 'part-free',
+          parentGroupId: 'group-parent',
+        },
+      ],
+    })
+    expect(noOp).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+
+    const stale = api.execute({
+      dslVersion: 1,
+      baseRevision: 99,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+      ],
+    })
+    expect(stale).toMatchObject({ ok: false, code: 'stale-revision' })
+
+    const invalidMixed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'group-body', name: 'Body' },
+        {
+          type: 'reparent-node',
+          nodeId: 'part-missing',
+          parentGroupId: 'group-body',
+        },
+      ],
+    })
+    expect(invalidMixed.ok ? [] : invalidMixed.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.document.groups).toHaveLength(1)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('transforms a group so nested content moves and export keeps the hierarchy', () => {
+    const root = createGroup({
+      id: 'group-root',
+      name: 'Root',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+    })
+    const child = createGroup({
+      id: 'group-child',
+      name: 'Child',
+      parentGroupId: root.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 2, y: 0, z: 0 },
+      },
+    })
+    const part = createPart({
+      id: 'part-tip',
+      name: 'Tip',
+      parentGroupId: child.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 3, y: 0, z: 0 },
+      },
+    })
+    const start = createProject({
+      groups: [root, child],
+      parts: [part],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const before = createNodeWorldMatrix(
+      findPart(start, 'part-tip'),
+      start,
+    )
+    expect(before.elements[12]).toBeCloseTo(6)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-root',
+          position: { x: 10, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], groupIds: ['group-root'] },
+      label: null,
+    })
+    expect(findNode(session.document, 'group-root').position).toEqual({
+      x: 10,
+      y: 0,
+      z: 0,
+    })
+    expect(findNode(session.document, 'group-child').position).toEqual({
+      x: 2,
+      y: 0,
+      z: 0,
+    })
+    expect(findPart(session.document, 'part-tip').position).toEqual({
+      x: 3,
+      y: 0,
+      z: 0,
+    })
+    const after = createNodeWorldMatrix(
+      findPart(session.document, 'part-tip'),
+      session.document,
+    )
+    expect(after.elements[12]).toBeCloseTo(15)
+
+    const noOp = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-root',
+          position: { x: 10, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(noOp).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-missing',
+          position: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-group',
+        path: 'commands[0].groupId',
+        commandIndex: 0,
+      }),
+    )
   })
 })
 

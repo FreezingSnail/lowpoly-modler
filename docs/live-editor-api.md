@@ -223,6 +223,36 @@ field stay unchanged. At least one transform field is required. An unknown part
 is `unknown-part`. Invalid values are `invalid-transform`. A transform whose
 supplied values equal the current values contributes no affected id.
 
+### `create-group`
+
+Appends a group with the caller-supplied stable `groupId` and `name`. An
+optional `parentGroupId` attaches it under an existing group; `null` or an
+omitted field creates a root group. Unknown parents are `unknown-group`, and a
+part id used as a parent is `invalid-parent`. A colliding part or group id is
+`duplicate-id`. Omitted transforms default to a zero pivot and identity
+position, rotation and scale. The new group is available to later commands in
+the same batch, so a nested rig can be created and populated in one apply. The
+result lists the new group and any existing parent in `groupIds`.
+
+### `reparent-node`
+
+Attaches an existing part or group to `parentGroupId`, or detaches it to the
+root with `null`. The local transform is recomputed from the world transform so
+the resting placement stays fixed under representable parents. Cycles, singular
+parents, keyed subtrees and transforms that would need shear are rejected as
+`reparent-cycle`, `singular-parent`, `keyed-subtree` and `reparent-shear`.
+Unknown nodes are `unknown-node`; unknown or wrong-kind parents are
+`unknown-group` or `invalid-parent`. Reattaching to the current parent is a
+no-op. The result lists the moved node and its old and new parent groups.
+
+### `transform-group`
+
+Finds an existing group and replaces only the supplied local `position`,
+`rotation` or `scale` fields. Nested parts and groups move through the existing
+hierarchy. Validation, normalization, no-op behaviour and `invalid-transform`
+errors match `transform-part`; an unknown group is `unknown-group`. The result
+lists the group in `groupIds`.
+
 ### `resize-part`
 
 Multiplies the part's local `scale[axis]` by `factor`. The replacement part
@@ -334,9 +364,11 @@ Failure:
 
 The open document is never changed by a failed result.
 
-`affected` always keeps `partIds` and `faceIds`. `clipIds` appears only for clip
-or key changes. `textureIds` appears only for mapping or pixel changes by
-`make-face-paintable` or `draw-face-shape`. Legacy `fill-face` continues to
+`affected` always keeps `partIds` and `faceIds`. `groupIds` appears only when a
+group was created or edited, or when a node's parent link changed. `clipIds`
+appears only for clip or key changes. `textureIds` appears only for mapping or
+pixel changes by `make-face-paintable` or `draw-face-shape`. Legacy `fill-face`
+continues to
 report its face, through which the texture can be found. IDs are unique and
 listed in first-effective-command order. Affected ids are per-command touches,
 so a step reverted later in a committed mixed batch may still appear.

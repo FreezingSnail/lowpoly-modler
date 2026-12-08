@@ -216,6 +216,47 @@ Pass that object to `apply_edits`. `dslVersion` must be the JSON number `1`, not
 the string `"1"`. A successful batch is one undo step, returns the new revision
 and stable affected ids, and can be undone with one **Undo** in the app.
 
+### Build a nested rig
+
+`create-group`, `reparent-node` and `transform-group` expose the node hierarchy.
+Commands run in order, so a later command can reference a group created earlier
+in the same batch. Reparenting preserves world placement, and
+`"parentGroupId": null` detaches to the scene root.
+
+```json
+{
+  "dslVersion": 1,
+  "baseRevision": 3,
+  "label": "Assemble a head",
+  "commands": [
+    { "type": "create-group", "groupId": "group-body", "name": "Body" },
+    {
+      "type": "create-group",
+      "groupId": "group-head",
+      "name": "Head",
+      "parentGroupId": "group-body",
+      "position": { "x": 0, "y": 1, "z": 0 }
+    },
+    {
+      "type": "reparent-node",
+      "nodeId": "part-sign",
+      "parentGroupId": "group-head"
+    },
+    {
+      "type": "transform-group",
+      "groupId": "group-body",
+      "position": { "x": 4, "y": 0, "z": 0 }
+    }
+  ]
+}
+```
+
+A successful apply reports `groupIds` for created or edited groups and for old
+and new parents whose child links changed. Cycles, colliding ids, unknown or
+part parents, keyed subtrees, singular parents and shear are rejected with
+indexed issues and leave the scene untouched. Export retains the authored
+hierarchy.
+
 ### Full and detail reads
 
 `inspect_scene({})` returns the complete `SceneInspection`. To read committed

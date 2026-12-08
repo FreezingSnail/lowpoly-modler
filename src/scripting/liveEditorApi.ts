@@ -54,7 +54,8 @@ import type {
   Transform,
   Vec3,
 } from '../editor/document'
-import { isImportedTexture } from '../editor/document'
+import { createGroup, isImportedTexture } from '../editor/document'
+import { reparentNode } from '../editor/rigEdits'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
@@ -133,6 +134,7 @@ interface PlannedBatch {
 interface MutableAffected {
   partIds: Set<string>
   faceIds: Set<string>
+  groupIds: Set<string>
   clipIds: Set<string>
   textureIds: Set<string>
 }
@@ -143,6 +145,9 @@ interface MutableAffected {
  * edit failure instead of leaking an internal message.
  */
 const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
+  'create-group',
+  'reparent-node',
+  'transform-group',
   'set-part',
   'create-clip',
   'update-clip',
@@ -559,11 +564,12 @@ function inspectFacePaint(
   }
 }
 
-type AffectedKind = 'part' | 'face' | 'clip' | 'texture'
+type AffectedKind = 'part' | 'face' | 'group' | 'clip' | 'texture'
 
 const AFFECTED_SET_BY_KIND: Record<AffectedKind, keyof MutableAffected> = {
   part: 'partIds',
   face: 'faceIds',
+  group: 'groupIds',
   clip: 'clipIds',
   texture: 'textureIds',
 }
@@ -584,6 +590,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.clipIds.length > 0) {
     result.clipIds = affected.clipIds
+  }
+  if (affected.groupIds.length > 0) {
+    result.groupIds = affected.groupIds
   }
   if (affected.textureIds.length > 0) {
     result.textureIds = affected.textureIds
@@ -673,6 +682,263 @@ function applyTransformPart(
     ...working,
     parts: working.parts.map((candidate, candidateIndex) =>
       candidateIndex === partIndex ? nextPart : candidate,
+    ),
+  }
+}
+
+function applyCreateGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-group' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const usedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+  ])
+  if (usedIds.has(command.groupId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        `id "${command.groupId}" is already used by another node`,
+      ),
+    )
+  }
+
+  let parentGroupId: string | null = null
+  if (command.parentGroupId !== undefined && command.parentGroupId !== null) {
+    const parent = working.groups.find(
+      (group) => group.id === command.parentGroupId,
+    )
+    if (parent === undefined) {
+      const wrongKind = working.parts.some(
+        (part) => part.id === command.parentGroupId,
+      )
+      fail(
+        issue(
+          wrongKind ? 'invalid-parent' : 'unknown-group',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          wrongKind
+            ? `"${command.parentGroupId}" is a part, not a parent group`
+            : `unknown parent group "${command.parentGroupId}"`,
+        ),
+      )
+    }
+    parentGroupId = parent.id
+  }
+
+  const group = createGroup({
+    id: command.groupId,
+    name: command.name,
+    parentGroupId,
+    transform: {
+      position: command.position
+        ? cloneVec3(command.position)
+        : cloneVec3(ZERO_PIVOT),
+      rotation: command.rotation
+        ? normalizeQuaternion(command.rotation)
+        : cloneQuaternion(IDENTITY_ROTATION),
+      scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+      pivot: cloneVec3(ZERO_PIVOT),
+    },
+  })
+
+  recordAffected(affected, 'group', group.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+
+  return {
+    ...working,
+    groups: [...working.groups, group],
+  }
+}
+
+function applyReparentNode(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'reparent-node' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const node = findNode(working, command.nodeId)
+  if (node === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+
+  if (command.parentGroupId === node.parentGroupId) {
+    return working
+  }
+
+  if (command.parentGroupId !== null) {
+    const parent = working.groups.find(
+      (group) => group.id === command.parentGroupId,
+    )
+    if (parent === undefined) {
+      const wrongKind = working.parts.some(
+        (part) => part.id === command.parentGroupId,
+      )
+      fail(
+        issue(
+          wrongKind ? 'invalid-parent' : 'unknown-group',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          wrongKind
+            ? `"${command.parentGroupId}" is a part, not a parent group`
+            : `unknown parent group "${command.parentGroupId}"`,
+        ),
+      )
+    }
+  }
+
+  let next: ProjectDocument
+  try {
+    next = reparentNode(working, command.nodeId, command.parentGroupId)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('descendant')) {
+      fail(
+        issue(
+          'reparent-cycle',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('animation keys')) {
+      fail(
+        issue(
+          'keyed-subtree',
+          `${commandPath}.nodeId`,
+          index,
+          'nodeId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('non-invertible')) {
+      fail(
+        issue(
+          'singular-parent',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('shear')) {
+      fail(
+        issue(
+          'reparent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown node')) {
+      fail(issue('unknown-node', `${commandPath}.nodeId`, index, 'nodeId', message))
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to reparent node',
+      ),
+    )
+  }
+
+  if ('mesh' in node) {
+    recordAffected(affected, 'part', node.id)
+  } else {
+    recordAffected(affected, 'group', node.id)
+  }
+  if (node.parentGroupId !== null) {
+    recordAffected(affected, 'group', node.parentGroupId)
+  }
+  if (command.parentGroupId !== null) {
+    recordAffected(affected, 'group', command.parentGroupId)
+  }
+
+  return next
+}
+
+function applyTransformGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'transform-group' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const groupIndex = working.groups.findIndex(
+    (group) => group.id === command.groupId,
+  )
+  if (groupIndex === -1) {
+    const wrongKind = working.parts.some(
+      (part) => part.id === command.groupId,
+    )
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  const group = working.groups[groupIndex]
+  const position = command.position ? cloneVec3(command.position) : group.position
+  const rotation = command.rotation
+    ? normalizeQuaternion(command.rotation)
+    : group.rotation
+  const scale = command.scale ? cloneVec3(command.scale) : group.scale
+
+  if (
+    vec3Equal(position, group.position) &&
+    quaternionEqual(rotation, group.rotation) &&
+    vec3Equal(scale, group.scale)
+  ) {
+    return working
+  }
+
+  recordAffected(affected, 'group', group.id)
+
+  const nextGroup: GroupRecord = {
+    ...group,
+    position,
+    rotation,
+    scale,
+  }
+
+  return {
+    ...working,
+    groups: working.groups.map((candidate, candidateIndex) =>
+      candidateIndex === groupIndex ? nextGroup : candidate,
     ),
   }
 }
@@ -1447,6 +1713,7 @@ function planBatch(
   const affected: MutableAffected = {
     partIds: new Set<string>(),
     faceIds: new Set<string>(),
+    groupIds: new Set<string>(),
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
   }
@@ -1459,6 +1726,15 @@ function planBatch(
         return
       case 'transform-part':
         working = applyTransformPart(working, command, index, affected)
+        return
+      case 'create-group':
+        working = applyCreateGroup(working, command, index, affected)
+        return
+      case 'reparent-node':
+        working = applyReparentNode(working, command, index, affected)
+        return
+      case 'transform-group':
+        working = applyTransformGroup(working, command, index, affected)
         return
       case 'resize-part':
         working = applyResizePart(working, command, index, affected)
@@ -1501,6 +1777,7 @@ function planBatch(
     affected: {
       partIds: [...affected.partIds],
       faceIds: [...affected.faceIds],
+      groupIds: [...affected.groupIds],
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
     },
