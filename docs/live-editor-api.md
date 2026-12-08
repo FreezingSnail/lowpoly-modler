@@ -342,16 +342,18 @@ normal page-overflow behaviour. The slot starts from the face base colour. An
 already mapped face is a no-op. A following fill or shape in the same batch
 uses the candidate mapping.
 
-`draw-face-shape` rasterizes a line or one-texel rectangle outline with the same
-mapped-face and texture checks as fill. Image-space endpoints must be
-nonnegative safe-integer texels inside the mapped texture. Face-space endpoints
-are finite `0..1` and map through the resolved `paintBounds` as
-`origin + round(value * (size - 1))`. Both spaces include their endpoints.
-Coverage is texel-centre clipped to the UV polygon, the assigned atlas slot,
-and the image. Imported images may be shared, so overlapping UVs may show the
-same changed texels through more than one face. A valid mapping with empty
-bounds or no covered texels is a no-op. The shared texture buffer is replaced
-immutably.
+`draw-face-shape` rasterizes a line, one-texel rectangle outline, filled
+rectangle or filled ellipse with the same mapped-face and texture checks as
+fill. Image-space endpoints must be nonnegative safe-integer texels inside the
+mapped texture. Face-space endpoints are finite `0..1` and map through the
+resolved `paintBounds` as `origin + round(value * (size - 1))`. Both spaces
+include their endpoints. Filled rectangles cover every texel in those bounds;
+filled ellipses cover texels whose centres fall inside the inscribed ellipse,
+with collapsed bounds resolving to a point or line. Coverage is texel-centre
+clipped to the UV polygon, the assigned atlas slot, and the image. Imported
+images may be shared, so overlapping UVs may show the same changed texels
+through more than one face. A valid mapping with empty bounds or no covered
+texels is a no-op. The shared texture buffer is replaced immutably.
 
 Legacy per-part pages and imported images use the image as the paint window.
 The common fill and shape masks agree.

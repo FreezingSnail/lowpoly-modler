@@ -469,6 +469,18 @@ describe('MCP scene tool schema', () => {
     const drawFaceShape = object(definitions.drawFaceShape)
     const variants = drawFaceShape.oneOf as JsonObject[]
     expect(variants).toHaveLength(2)
+    expect(object(object(variants[0].properties).kind).enum).toEqual([
+      'line',
+      'rectangle',
+      'filled-rectangle',
+      'filled-ellipse',
+    ])
+    expect(object(object(variants[1].properties).kind).enum).toEqual([
+      'line',
+      'rectangle',
+      'filled-rectangle',
+      'filled-ellipse',
+    ])
     expect(object(object(variants[0].properties).start).$ref).toBe(
       '#/$defs/imagePoint',
     )

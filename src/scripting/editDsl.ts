@@ -24,7 +24,8 @@
  * - `create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
  *   `delete-key` author rigid-part animation on existing nodes.
  * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
- *   rasterizes a line or rectangle through the resolved face paint window.
+ *   rasterizes a line, outline, filled rectangle or filled ellipse through the
+ *   resolved face paint window.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -269,10 +270,16 @@ export interface DuplicatePartCommand {
 }
 
 /** Raster shape kinds accepted by `draw-face-shape`. */
-export type DrawFaceShapeKind = 'line' | 'rectangle'
+export type DrawFaceShapeKind =
+  | 'line'
+  | 'rectangle'
+  | 'filled-rectangle'
+  | 'filled-ellipse'
 const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] = [
   'line',
   'rectangle',
+  'filled-rectangle',
+  'filled-ellipse',
 ]
 
 /** Coordinate space for `draw-face-shape` endpoints. */
@@ -369,7 +376,8 @@ export interface MakeFacePaintableCommand {
 }
 
 /**
- * Rasterize a line or rectangle outline into one face's paint window.
+ * Rasterize a line, rectangle outline, filled rectangle or filled ellipse into
+ * one face's paint window.
  *
  * Endpoints are inclusive texel indices in image space by default, or finite
  * 0..1 face-relative coordinates when `space` is `face`.
@@ -378,7 +386,7 @@ export interface DrawFaceShapeCommand {
   type: 'draw-face-shape'
   /** Exact stored id of a globally unique face. */
   faceId: string
-  /** Line or one-texel rectangle outline. */
+  /** Line, one-texel outline or filled shape. */
   kind: DrawFaceShapeKind
   start: EditPoint
   end: EditPoint
@@ -2169,7 +2177,7 @@ function validateDrawFaceShape(
         `${path}.kind`,
         commandIndex,
         'kind',
-        'expected "line" or "rectangle"',
+        'expected "line", "rectangle", "filled-rectangle" or "filled-ellipse"',
       ),
     )
   }

@@ -332,6 +332,243 @@ describe('drawShapePixels', () => {
     ).toEqual([...SENTINEL])
   })
 
+  it('fills an inclusive rectangle and ignores non-ink outside it', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: 98.5, y: 2.5 },
+        end: { x: 118.5, y: 6.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    for (const [x, y] of [
+      [98, 2],
+      [108, 2],
+      [118, 2],
+      [98, 4],
+      [118, 6],
+      [108, 6],
+    ]) {
+      expect(texel(result.pixels, texture.width, x, y)).toEqual([...INK])
+    }
+    for (const [x, y] of [
+      [97, 2],
+      [119, 2],
+      [108, 1],
+      [108, 7],
+      [108, 12],
+    ]) {
+      expect(texel(result.pixels, texture.width, x, y)).toEqual([
+        ...SENTINEL,
+      ])
+    }
+  })
+
+  it('produces the same filled rectangle for reversed endpoints', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const forward = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: 98.5, y: 2.5 },
+        end: { x: 118.5, y: 6.5 },
+      }),
+    )
+    const reversed = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: 118.5, y: 6.5 },
+        end: { x: 98.5, y: 2.5 },
+      }),
+    )
+
+    expect(reversed.pixels).toEqual(forward.pixels)
+  })
+
+  it('fills an ellipse by texel centres and excludes its corners', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-ellipse',
+        start: { x: 96.5, y: 0.5 },
+        end: { x: 120.5, y: 24.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    for (const [x, y] of [
+      [108, 12],
+      [108, 0],
+      [96, 12],
+      [120, 12],
+      [108, 24],
+    ]) {
+      expect(texel(result.pixels, texture.width, x, y)).toEqual([...INK])
+    }
+    for (const [x, y] of [
+      [96, 0],
+      [120, 0],
+      [96, 24],
+      [120, 24],
+      [97, 1],
+    ]) {
+      expect(texel(result.pixels, texture.width, x, y)).toEqual([
+        ...SENTINEL,
+      ])
+    }
+
+    const reversed = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-ellipse',
+        start: { x: 120.5, y: 24.5 },
+        end: { x: 96.5, y: 0.5 },
+      }),
+    )
+    expect(reversed.pixels).toEqual(result.pixels)
+  })
+
+  it('resolves collapsed filled bounds to a point or a line', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const point = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-ellipse',
+        start: { x: 100.5, y: 5.5 },
+        end: { x: 100.5, y: 5.5 },
+      }),
+    )
+    expect(texel(point.pixels, texture.width, 100, 5)).toEqual([...INK])
+    expect(texel(point.pixels, texture.width, 99, 5)).toEqual([...SENTINEL])
+    expect(texel(point.pixels, texture.width, 100, 6)).toEqual([...SENTINEL])
+
+    const line = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-ellipse',
+        start: { x: 100.5, y: 5.5 },
+        end: { x: 100.5, y: 9.5 },
+      }),
+    )
+    for (let y = 5; y <= 9; y += 1) {
+      expect(texel(line.pixels, texture.width, 100, y)).toEqual([...INK])
+    }
+    expect(texel(line.pixels, texture.width, 100, 4)).toEqual([...SENTINEL])
+    expect(texel(line.pixels, texture.width, 100, 10)).toEqual([...SENTINEL])
+    expect(texel(line.pixels, texture.width, 99, 7)).toEqual([...SENTINEL])
+  })
+
+  it('clips filled shapes to a triangular UV polygon', () => {
+    const texture = atlasPage()
+    const face = triangleFace()
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: 90.5, y: 10.5 },
+        end: { x: 125.5, y: 10.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    expect(texel(result.pixels, texture.width, 95, 10)).toEqual([...SENTINEL])
+    for (let x = 96; x <= 110; x += 1) {
+      expect(texel(result.pixels, texture.width, x, 10)).toEqual([...INK])
+    }
+    expect(texel(result.pixels, texture.width, 111, 10)).toEqual([...SENTINEL])
+    expect(texel(result.pixels, texture.width, 121, 10)).toEqual([...SENTINEL])
+  })
+
+  it('clips a filled ellipse to an irregular imported face', () => {
+    const texture: TextureRecord = {
+      id: 'imported-scan',
+      ownerPartId: 'part-paint',
+      width: 16,
+      height: 16,
+      kind: 'imported',
+      pixels: solidPixels(16, 16, SENTINEL),
+    }
+    const uv = (x: number, y: number): Uv => ({
+      u: x / texture.width,
+      v: y / texture.height,
+    })
+    const face: MappedFace = {
+      id: 'face-imported-triangle',
+      vertexIds: ['v0', 'v1', 'v2', 'v3'],
+      baseColor: [180, 170, 150, 255],
+      textureId: texture.id,
+      slot: 0,
+      uvs: [uv(2.5, 2.5), uv(2.5, 2.5), uv(13.5, 2.5), uv(2.5, 13.5)],
+    }
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: 0.5, y: 8.5 },
+        end: { x: 15.5, y: 8.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    expect(texel(result.pixels, texture.width, 1, 8)).toEqual([...SENTINEL])
+    for (let x = 2; x <= 7; x += 1) {
+      expect(texel(result.pixels, texture.width, x, 8)).toEqual([...INK])
+    }
+    expect(texel(result.pixels, texture.width, 8, 8)).toEqual([...SENTINEL])
+    expect(texel(result.pixels, texture.width, 13, 8)).toEqual([...SENTINEL])
+  })
+
+  it('clips a filled rectangle to the face slot on an overflow atlas page', () => {
+    const slot = 70
+    const rect = slotPixelRect(slot)
+    const texture = atlasPage('project-atlas-page-2')
+    const face = triangleFace(slot)
+    const result = drawShapePixels(
+      texture,
+      face,
+      request(face, {
+        kind: 'filled-rectangle',
+        start: { x: rect.x - 4.5, y: rect.y + 16.5 },
+        end: { x: rect.x + 36.5, y: rect.y + 16.5 },
+      }),
+    )
+
+    expect(result.changed).toBe(true)
+    expect(
+      texel(result.pixels, texture.width, rect.x - 1, rect.y + 16),
+    ).toEqual([...SENTINEL])
+    expect(
+      texel(result.pixels, texture.width, rect.x, rect.y + 16),
+    ).toEqual([...INK])
+    expect(
+      texel(result.pixels, texture.width, rect.x + 8, rect.y + 16),
+    ).toEqual([...INK])
+    expect(
+      texel(result.pixels, texture.width, rect.x + 9, rect.y + 16),
+    ).toEqual([...SENTINEL])
+    expect(
+      texel(result.pixels, texture.width, rect.x + 24, rect.y + 16),
+    ).toEqual([...SENTINEL])
+  })
+
   it('returns the original buffer when the same shape is drawn twice', () => {
     const texture = atlasPage()
     const face = quadFace()

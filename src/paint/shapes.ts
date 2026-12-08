@@ -26,15 +26,97 @@ import {
 } from './fillFace'
 import {
   containsPixel,
+  intersectPixelRects,
   rasterLine,
   toPixelPoint,
   type PixelPoint,
+  type PixelRect,
 } from './pixelCoordinates'
 
-/** Closed shapes available to the two-click paint tools. */
-export type ShapeKind = 'line' | 'rectangle'
+/** Outline shapes available to the two-click paint tools. */
+export type OutlineShapeKind = 'line' | 'rectangle'
 
-/** One committed line or rectangle outline request. */
+/** Filled shapes available to the two-click paint tools. */
+export type FilledShapeKind = 'filled-rectangle' | 'filled-ellipse'
+
+/** Closed shapes available to the two-click paint tools. */
+export type ShapeKind = OutlineShapeKind | FilledShapeKind
+
+/** Inclusive texel rectangle spanned by a filled shape's endpoints. */
+export function filledShapeRect(
+  start: PixelPoint,
+  end: PixelPoint,
+): PixelRect {
+  const a = toPixelPoint(start.x, start.y)
+  const b = toPixelPoint(end.x, end.y)
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(a.x - b.x) + 1,
+    height: Math.abs(a.y - b.y) + 1,
+  }
+}
+
+/**
+ * Whether a texel centre lies inside a filled shape. The ellipse is inscribed
+ * in the inclusive texel-centre bounding box, so collapsed axes resolve to a
+ * point or a line.
+ */
+export function pointInFilledShape(
+  kind: FilledShapeKind,
+  start: PixelPoint,
+  end: PixelPoint,
+  point: PixelPoint,
+): boolean {
+  const a = toPixelPoint(start.x, start.y)
+  const b = toPixelPoint(end.x, end.y)
+  const left = Math.min(a.x, b.x)
+  const right = Math.max(a.x, b.x)
+  const top = Math.min(a.y, b.y)
+  const bottom = Math.max(a.y, b.y)
+
+  if (
+    point.x < left ||
+    point.x > right ||
+    point.y < top ||
+    point.y > bottom
+  ) {
+    return false
+  }
+
+  if (kind === 'filled-rectangle') {
+    return true
+  }
+
+  const centerX = (left + right + 1) / 2
+  const centerY = (top + bottom + 1) / 2
+  const radiusX = (right - left) / 2
+  const radiusY = (bottom - top) / 2
+  const pixelX = point.x + 0.5
+  const pixelY = point.y + 0.5
+
+  if (radiusX === 0) {
+    if (pixelX !== centerX) {
+      return false
+    }
+  }
+  if (radiusY === 0) {
+    if (pixelY !== centerY) {
+      return false
+    }
+  }
+
+  const normalizedX =
+    radiusX === 0 ? 0 : (pixelX - centerX) / radiusX
+  const normalizedY =
+    radiusY === 0 ? 0 : (pixelY - centerY) / radiusY
+  return (
+    normalizedX * normalizedX + normalizedY * normalizedY <=
+    1 + 1e-9
+  )
+}
+
+/** One committed line, outline or filled shape request. */
 export interface ShapeDrawRequest {
   kind: ShapeKind
   faceId: string
@@ -50,7 +132,7 @@ export interface ShapeDrawRequest {
  * edge of a rectangle. Reversing the two input points yields the same path.
  */
 export function shapeOutlinePixels(
-  kind: ShapeKind,
+  kind: OutlineShapeKind,
   start: PixelPoint,
   end: PixelPoint,
 ): PixelPoint[] {
@@ -104,17 +186,16 @@ export function drawShapePixels(
   }
 
   const { bounds, polygon } = coverage
-  const points = shapeOutlinePixels(request.kind, request.start, request.end)
   const pixels = texture.pixels.slice()
   const color = request.color
   let changed = false
 
-  for (const point of points) {
+  const paintPoint = (point: PixelPoint): void => {
     if (!containsPixel(bounds, point)) {
-      continue
+      return
     }
     if (!pointInPolygon({ x: point.x + 0.5, y: point.y + 0.5 }, polygon)) {
-      continue
+      return
     }
 
     const offset = (point.y * texture.width + point.x) * 4
@@ -124,7 +205,7 @@ export function drawShapePixels(
       pixels[offset + 2] === color[2] &&
       pixels[offset + 3] === color[3]
     ) {
-      continue
+      return
     }
 
     pixels[offset] = color[0]
@@ -132,6 +213,38 @@ export function drawShapePixels(
     pixels[offset + 2] = color[2]
     pixels[offset + 3] = color[3]
     changed = true
+  }
+
+  if (request.kind === 'line' || request.kind === 'rectangle') {
+    for (const point of shapeOutlinePixels(
+      request.kind,
+      request.start,
+      request.end,
+    )) {
+      paintPoint(point)
+    }
+  } else {
+    const clipped = intersectPixelRects(
+      bounds,
+      filledShapeRect(request.start, request.end),
+    )
+    if (clipped === null) {
+      return { pixels: texture.pixels, changed: false }
+    }
+
+    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) {
+      for (let x = clipped.x; x < clipped.x + clipped.width; x += 1) {
+        if (
+          !pointInFilledShape(request.kind, request.start, request.end, {
+            x,
+            y,
+          })
+        ) {
+          continue
+        }
+        paintPoint({ x, y })
+      }
+    }
   }
 
   return changed

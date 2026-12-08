@@ -500,7 +500,8 @@ no-op.
 
 ### `draw-face-shape`
 
-Rasterize a line or a one-texel rectangle outline into one face's paint window.
+Rasterize a line, a one-texel rectangle outline, a filled rectangle or a
+filled ellipse into one face's paint window.
 
 ```json
 {
@@ -517,7 +518,7 @@ Rasterize a line or a one-texel rectangle outline into one face's paint window.
 | Field | Contract |
 | --- | --- |
 | `faceId` | Exact stored id of a globally unique face. |
-| `kind` | `line` or `rectangle`. Rectangle means a one-texel outline. Any other value is `invalid-shape`. |
+| `kind` | `line`, `rectangle`, `filled-rectangle` or `filled-ellipse`. `rectangle` means a one-texel outline; the filled kinds paint every covered texel in the inclusive endpoint bounds. Any other value is `invalid-shape`. |
 | `start`, `end` | Exact `{ x, y }` points. |
 | `color` | Integer RGBA channels in `0..255`. |
 | `space` | `image` or `face`. Defaults to `image`. Any other value is `invalid-coordinate-space`. |
@@ -547,6 +548,9 @@ texel is painted only when its centre lies inside that polygon.
   changed texels through more than one face.
 - Repeated adjacent UV corners count as coverage. A zero-length boundary
   segment cannot mark the whole window as covered.
+- Filled rectangles paint every texel in the inclusive endpoint bounds. Filled
+  ellipses paint texels whose centres fall inside the ellipse inscribed in
+  those bounds; collapsed bounds resolve to a point or a line.
 - The common fill and shape masks agree.
 - A valid mapping with empty bounds or no covered texels is a no-op.
 - A shared texture buffer is replaced immutably.
@@ -660,7 +664,7 @@ To paint a new primitive, split allocation from the mixed batch:
 | Parent group | exact stored group id or `null` | `unknown-group`, `invalid-parent` |
 | Group transform | at least one of position, rotation, scale | `invalid-transform` |
 | Pivot vector | exact `{ x, y, z }` with finite components | `invalid-transform` |
-| Shape kind | `line` or `rectangle` | `invalid-shape` |
+| Shape kind | `line`, `rectangle`, `filled-rectangle` or `filled-ellipse` | `invalid-shape` |
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
 | Face endpoint | finite number in inclusive `0..1` | `invalid-pixel-coordinate` |

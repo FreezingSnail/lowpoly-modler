@@ -1704,6 +1704,13 @@ describe('edit DSL draw-face-shape command', () => {
             start: { x: 0, y: 0 },
             end: { x: 1, y: 0.5 },
           }),
+          drawShape({ kind: 'filled-rectangle', start: { x: 2, y: 2 }, end: { x: 6, y: 5 } }),
+          drawShape({
+            kind: 'filled-ellipse',
+            space: 'face',
+            start: { x: 0.1, y: 0.2 },
+            end: { x: 0.9, y: 0.8 },
+          }),
         ),
       ),
     ).toEqual([])

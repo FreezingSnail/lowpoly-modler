@@ -1557,6 +1557,90 @@ describe('live editor api paint planner', () => {
     )
   })
 
+  it('draws a filled rectangle in image space and clips it to the atlas slot', () => {
+    const { document, textureId } = clippingDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-a',
+          kind: 'filled-rectangle',
+          start: { x: 96, y: 0 },
+          end: { x: 160, y: 19 },
+          color: DRAW,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-a'],
+        textureIds: [textureId],
+      },
+      label: null,
+    })
+
+    const texture = findTexture(session.document, textureId)
+    const texel = (x: number, y: number) =>
+      Array.from(texture.pixels.slice((y * PAINT_PAGE_WIDTH + x) * 4, (y * PAINT_PAGE_WIDTH + x) * 4 + 4))
+    expect(texel(96, 0)).toEqual([...DRAW])
+    expect(texel(127, 19)).toEqual([...DRAW])
+    expect(texel(110, 10)).toEqual([...DRAW])
+    // The shape spills into the next slot, but the slot window clips it.
+    expect(texel(128, 0)).toEqual([0, 0, 0, 0])
+    expect(texel(95, 0)).toEqual([0, 0, 0, 0])
+    expect(texel(127, 20)).toEqual([...BG])
+  })
+
+  it('draws a single-texel filled ellipse through face space', () => {
+    const { document, textureId } = clippingDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'draw-face-shape',
+            faceId: 'face-a',
+            kind: 'filled-ellipse',
+            space: 'face',
+            start: { x: 0.5, y: 0.5 },
+            end: { x: 0.5, y: 0.5 },
+            color: DRAW,
+          },
+        ],
+      }),
+    ).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: [],
+        faceIds: ['face-a'],
+        textureIds: [textureId],
+      },
+      label: null,
+    })
+
+    const texture = findTexture(session.document, textureId)
+    const texel = (x: number, y: number) =>
+      Array.from(texture.pixels.slice((y * PAINT_PAGE_WIDTH + x) * 4, (y * PAINT_PAGE_WIDTH + x) * 4 + 4))
+    // paintBounds are 32 x 20, so 0.5 maps to texel (112, 10).
+    expect(texel(112, 10)).toEqual([...DRAW])
+    expect(texel(111, 10)).toEqual([...BG])
+    expect(texel(112, 9)).toEqual([...BG])
+  })
+
   it('projects face-space endpoints onto a nonzero atlas slot', () => {
     const { document, textureId } = clippingDocument()
     const session = new EditorSession(document)
