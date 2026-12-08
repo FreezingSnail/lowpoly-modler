@@ -2,13 +2,16 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createPart,
   createProject,
+  type Face,
   type MappedFace,
   type PartRecord,
   type ProjectDocument,
   type Rgba,
+  type SolidFace,
   type TextureRecord,
 } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
+import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import {
   PAINT_PAGE_HEIGHT,
@@ -1097,6 +1100,229 @@ function mixedPaintCommands(): Array<Record<string, unknown>> {
     },
   ]
 }
+
+describe('live editor api set-part planner', () => {
+  it('renames and recolours a 32-face solid sphere without a texture', () => {
+    const sphere = createPrimitivePart({
+      id: 'part-sphere',
+      name: 'Sphere',
+      kind: 'sphere',
+    })
+    expect(sphere.mesh.faces).toHaveLength(32)
+    const start = createProject({
+      id: 'project-sphere',
+      name: 'Sphere study',
+      parts: [sphere],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const color: Rgba = [200, 100, 50, 128]
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-part',
+          partId: 'part-sphere',
+          name: 'Orb',
+          baseColor: color,
+        },
+      ],
+    })
+
+    const faceIds = sphere.mesh.faces.map((face) => face.id)
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-sphere'], faceIds },
+      label: null,
+    })
+    expect(session.document.textures).toHaveLength(0)
+
+    const part = findPart(session.document, 'part-sphere')
+    expect(part.id).toBe('part-sphere')
+    expect(part.name).toBe('Orb')
+    expect(part.mesh.faces).toHaveLength(32)
+    for (const face of part.mesh.faces) {
+      expect(face.baseColor).toEqual(color)
+      expect(face.textureId).toBeNull()
+    }
+
+    const inspection = api.inspect()
+    expect(inspection.parts.find((node) => node.id === 'part-sphere')?.name).toBe(
+      'Orb',
+    )
+    expect(inspection.faces.map((face) => face.baseColor)).toEqual(
+      faceIds.map(() => color),
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(findPart(session.document, 'part-sphere').name).toBe('Sphere')
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('keeps mapped faces and texture bytes untouched on a mixed part', () => {
+    const { document, textureId } = importedDocument('face-mapped', [
+      { u: 0, v: 0 },
+      { u: 1, v: 0 },
+      { u: 0, v: 1 },
+    ])
+    const part = document.parts[0]
+    const mapped: MappedFace = {
+      ...(part.mesh.faces[0] as MappedFace),
+      baseColor: [7, 8, 9, 42],
+    }
+    const solid: SolidFace = {
+      id: 'face-solid',
+      vertexIds: ['v0', 'v1', 'v2'],
+      baseColor: [10, 20, 30, 255],
+      textureId: null,
+      slot: null,
+      uvs: null,
+    }
+    const faces: Face[] = [mapped, solid]
+    const mixed = {
+      ...document,
+      parts: [
+        {
+          ...part,
+          name: 'Mixed',
+          mesh: { ...part.mesh, faces },
+        },
+      ],
+    }
+    const texture = findTexture(mixed, textureId)
+    setTexel(texture.pixels, texture.width, 0, 0, [4, 5, 6, 200])
+    const pixels = texture.pixels
+    const bytes = Uint8Array.from(pixels)
+    const session = new EditorSession(mixed)
+    const api = createLiveEditorApi({ session })
+    const color: Rgba = [200, 100, 50, 77]
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-part',
+          partId: part.id,
+          name: 'Painted Mixed',
+          baseColor: color,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [part.id], faceIds: ['face-solid'] },
+      label: null,
+    })
+
+    const nextPart = findPart(session.document, part.id)
+    expect(nextPart.name).toBe('Painted Mixed')
+    const nextFaces = nextPart.mesh.faces
+    expect(nextFaces[0]).toBe(mapped)
+    expect(nextFaces[0]).toMatchObject({
+      id: 'face-mapped',
+      baseColor: [7, 8, 9, 42],
+      textureId,
+      slot: 0,
+      uvs: mapped.uvs,
+    })
+    expect(nextFaces[1]).toMatchObject({
+      id: 'face-solid',
+      baseColor: color,
+      textureId: null,
+    })
+    expect(session.document.textures).toBe(mixed.textures)
+    expect(findTexture(session.document, textureId).pixels).toBe(pixels)
+    expect(findTexture(session.document, textureId).pixels).toEqual(bytes)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(mixed)
+  })
+
+  it('treats identical name and colour updates as no-ops', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-part',
+          partId: 'part-sign',
+          name: 'Sign',
+          baseColor: [240, 210, 80, 255],
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rolls back a prior set-part when a later target is unknown', () => {
+    const sphere = createPrimitivePart({
+      id: 'part-sphere',
+      name: 'Sphere',
+      kind: 'sphere',
+    })
+    const start = createProject({
+      id: 'project-rollback',
+      name: 'Rollback',
+      parts: [sphere],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-part',
+          partId: 'part-sphere',
+          name: 'Orb',
+          baseColor: [1, 2, 3, 255],
+        },
+        {
+          type: 'set-part',
+          partId: 'part-missing',
+          name: 'Ghost',
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'unknown-part',
+          path: 'commands[1].partId',
+          commandIndex: 1,
+          field: 'partId',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
 
 describe('live editor api paint planner', () => {
   it('commits animation, allocation, fill and face drawing as one undo step', () => {

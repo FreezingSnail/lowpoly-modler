@@ -143,6 +143,7 @@ interface MutableAffected {
  * edit failure instead of leaking an internal message.
  */
 const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
+  'set-part',
   'create-clip',
   'update-clip',
   'delete-clip',
@@ -236,6 +237,15 @@ function generatePartId(
     suffix += 1
   }
   return candidate
+}
+
+function rgbaEqual(left: Rgba, right: Rgba): boolean {
+  return (
+    left[0] === right[0] &&
+    left[1] === right[1] &&
+    left[2] === right[2] &&
+    left[3] === right[3]
+  )
 }
 
 function vec3Equal(left: Vec3, right: Vec3): boolean {
@@ -715,6 +725,80 @@ function applyResizePart(
   }
 
   recordAffected(affected, 'part', part.id)
+
+  return {
+    ...working,
+    parts: working.parts.map((candidate, candidateIndex) =>
+      candidateIndex === partIndex ? nextPart : candidate,
+    ),
+  }
+}
+
+/**
+ * Rename one part and/or recolour every unmapped face.
+ *
+ * Mapped faces are returned by identity, so their base colour, UVs, slot and
+ * texture bytes stay untouched. The stable part id is preserved, keeping
+ * animation references valid. An identical update is a no-op.
+ */
+function applySetPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-part' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const partIndex = working.parts.findIndex(
+    (part) => part.id === command.partId,
+  )
+  if (partIndex === -1) {
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  const part = working.parts[partIndex]
+  const name = command.name ?? part.name
+  const requestedColor = command.baseColor
+  const changedFaceIds: string[] = []
+  let faces = part.mesh.faces
+
+  if (requestedColor !== undefined) {
+    const nextFaces = part.mesh.faces.map((face) => {
+      if (face.textureId !== null || rgbaEqual(face.baseColor, requestedColor)) {
+        return face
+      }
+      changedFaceIds.push(face.id)
+      return { ...face, baseColor: cloneRgba(requestedColor) }
+    })
+    if (changedFaceIds.length > 0) {
+      faces = nextFaces
+    }
+  }
+
+  const renamed = name !== part.name
+  if (!renamed && changedFaceIds.length === 0) {
+    return working
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+
+  const nextPart: PartRecord = {
+    ...part,
+    name,
+    ...(faces === part.mesh.faces
+      ? {}
+      : { mesh: { ...part.mesh, faces } }),
+  }
 
   return {
     ...working,
@@ -1378,6 +1462,9 @@ function planBatch(
         return
       case 'resize-part':
         working = applyResizePart(working, command, index, affected)
+        return
+      case 'set-part':
+        working = applySetPart(working, command, index, affected)
         return
       case 'fill-face':
         working = applyFillFace(working, command, index, affected)

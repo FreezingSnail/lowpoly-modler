@@ -229,6 +229,16 @@ Multiplies the part's local `scale[axis]` by `factor`. The replacement part
 preserves every other field. A non-finite result is rejected as
 `invalid-factor`. An unknown part is `unknown-part`.
 
+### `set-part`
+
+Renames one existing part and/or recolours its unmapped faces. The stable part
+id and animation references stay valid. Mapped faces, their UVs, slot, texture
+record and texture bytes are preserved, so no texture is allocated or changed.
+At least one of `name` or `baseColor` is required. Identical values are a no-op.
+The result reports the part and every face whose colour changed. Put
+`set-part` before `make-face-paintable` in a batch to allocate a slot from the
+new base colour.
+
 ### `fill-face`
 
 Finds the mapped face across all parts, requires its texture and slot mapping,

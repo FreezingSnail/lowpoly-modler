@@ -50,7 +50,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these twelve command names.
+`type` is the required discriminant. V1 accepts these thirteen command names.
 
 ### `add-part`
 
@@ -130,6 +130,40 @@ Scale one local axis of a part by a positive factor.
 | `partId` | Stable id string, 1-128 characters. |
 | `axis` | One of `"x"`, `"y"`, `"z"`. |
 | `factor` | Finite number in the inclusive range `0.001`-`1000`. |
+
+### `set-part`
+
+Rename an existing part and/or recolour every unmapped face in one command.
+The stable part id and any animation references are retained. At least one of
+`name` or `baseColor` is required.
+
+```json
+{
+  "type": "set-part",
+  "partId": "part-sphere",
+  "name": "Orb",
+  "baseColor": [200, 100, 50, 128]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`. |
+| `name` | Optional replacement display name: nonblank, at most 120 Unicode code points, stored as supplied. |
+| `baseColor` | Optional replacement `[r, g, b, a]` base colour, each channel an integer in `0`-`255`. |
+| (at least one) | Omitting both `name` and `baseColor` is `invalid-part-update` on `type`. |
+
+`baseColor` changes only faces whose `textureId` is `null`. Mapped faces keep
+their base colour, UVs, slot, texture record and texture bytes exactly as they
+were. No texture is allocated or modified, so one `set-part` can recolour a
+32-face solid sphere. The part's name changes while its stable id stays the
+same. Identical values are a no-op.
+
+A following `make-face-paintable` in the same batch initializes the new atlas
+slot from the face's current base colour. Put `set-part` before
+`make-face-paintable` to allocate the new colour; after allocation the face is
+mapped, so a later `set-part` leaves it untouched. The result reports the part
+and every face whose colour changed.
 
 ### `create-clip`
 
@@ -434,6 +468,7 @@ To paint a new primitive, split allocation from the mixed batch:
 | Key frame | nonnegative safe integer | `invalid-frame` |
 | `loop` | JSON boolean | `invalid-loop` |
 | Update metadata | at least one of name, endFrame, loop | `invalid-clip-update` |
+| Part update | at least one of name, baseColor | `invalid-part-update` |
 | Shape kind | `line` or `rectangle` | `invalid-shape` |
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
@@ -472,9 +507,14 @@ Example: the second command has an unknown field `speed`.
 ### Schema codes
 
 `missing-field`, `unknown-field`, `invalid-id`, `invalid-name`, `invalid-frame`,
-`invalid-loop`, `invalid-clip-update`, `invalid-transform`, `invalid-color`,
-`invalid-shape`, `invalid-coordinate-space`, `invalid-pixel-coordinate`, plus
-the envelope and legacy command codes above.
+`invalid-loop`, `invalid-clip-update`, `invalid-part-update`,
+`invalid-transform`, `invalid-color`, `invalid-shape`,
+`invalid-coordinate-space`, `invalid-pixel-coordinate`, plus the envelope and
+legacy command codes above.
+
+### Part planning codes
+
+- `unknown-part` on `partId` for `set-part` and the transform commands.
 
 ### Animation planning codes
 

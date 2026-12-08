@@ -90,6 +90,22 @@
       }
     },
     {
+      "name": "set-part-name-and-color",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Label and colour the sign",
+        "commands": [
+          {
+            "type": "set-part",
+            "partId": "part-sign",
+            "name": "Shop Sign",
+            "baseColor": [235, 180, 60, 255]
+          }
+        ]
+      }
+    },
+    {
       "name": "animation-command-shapes",
       "batch": {
         "dslVersion": 1,
@@ -482,6 +498,35 @@
             "nodeId": "part-sign",
             "fromFrame": -1,
             "toFrame": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-part-without-changes",
+      "expectedCodes": ["invalid-part-update"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-part",
+            "partId": "part-sign"
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-part-invalid-color",
+      "expectedCodes": ["invalid-color"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-part",
+            "partId": "part-sign",
+            "baseColor": [256, 0, 0, 255]
           }
         ]
       }

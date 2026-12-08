@@ -181,11 +181,12 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all twelve commands with canonical kinds and limits', () => {
+  it('documents all thirteen commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
       'resizePart',
+      'setPart',
       'fillFace',
       'createClip',
       'updateClip',
@@ -230,6 +231,20 @@ describe('MCP scene tool schema', () => {
     const fillFace = object(definitions.fillFace)
     expect(fillFace.required).toEqual(['type', 'faceId', 'color'])
     expect(object(object(fillFace.properties).type).const).toBe('fill-face')
+
+    const setPart = object(definitions.setPart)
+    expect(setPart.required).toEqual(['type', 'partId'])
+    expect((setPart.anyOf as JsonObject[]).map((entry) => entry.required)).toEqual([
+      ['name'],
+      ['baseColor'],
+    ])
+    expect(object(object(setPart.properties).type).const).toBe('set-part')
+    expect(object(object(setPart.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(setPart.properties).baseColor).$ref).toBe(
+      '#/$defs/color',
+    )
 
     const stableId = object(definitions.stableId)
     expect(stableId.maxLength).toBe(MAX_STABLE_ID_LENGTH)
@@ -368,6 +383,7 @@ describe('MCP scene tool schema', () => {
       'move-key',
       'resize-part',
       'set-key',
+      'set-part',
       'transform-part',
       'update-clip',
     ])

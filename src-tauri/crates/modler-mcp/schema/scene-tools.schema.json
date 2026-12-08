@@ -123,6 +123,7 @@
                 { "$ref": "#/$defs/addPart" },
                 { "$ref": "#/$defs/transformPart" },
                 { "$ref": "#/$defs/resizePart" },
+                { "$ref": "#/$defs/setPart" },
                 { "$ref": "#/$defs/fillFace" },
                 { "$ref": "#/$defs/createClip" },
                 { "$ref": "#/$defs/updateClip" },
@@ -301,6 +302,21 @@
                 "maximum": 1000
               }
             }
+          },
+          "setPart": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "partId"],
+            "properties": {
+              "type": { "const": "set-part" },
+              "partId": { "$ref": "#/$defs/referenceId" },
+              "name": { "$ref": "#/$defs/clipName" },
+              "baseColor": { "$ref": "#/$defs/color" }
+            },
+            "anyOf": [
+              { "required": ["name"] },
+              { "required": ["baseColor"] }
+            ]
           },
           "fillFace": {
             "type": "object",

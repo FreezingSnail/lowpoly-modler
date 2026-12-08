@@ -303,6 +303,90 @@ describe('edit DSL resize-part command', () => {
   })
 })
 
+describe('edit DSL set-part command', () => {
+  it('accepts a stored part id with a name, a base colour or both', () => {
+    expect(
+      validateEditBatch(
+        commandBatch({ type: 'set-part', partId: 'part with space', name: 'Sign' }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({ type: 'set-part', partId: 'part-sign', name: 'Sign' }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'set-part',
+          partId: 'part-sign',
+          baseColor: [1, 2, 3, 255],
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        commandBatch({
+          type: 'set-part',
+          partId: 'part-sign',
+          name: 'Sign',
+          baseColor: [1, 2, 3, 0],
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires at least one editable field', () => {
+    expect(
+      commandCodes({ type: 'set-part', partId: 'part-sign' }),
+    ).toContain('invalid-part-update')
+  })
+
+  it('reuses display-name, colour and field validation', () => {
+    expect(
+      commandCodes({ type: 'set-part', partId: '   ', name: 'Sign' }),
+    ).toContain('invalid-id')
+    expect(
+      commandCodes({ type: 'set-part', partId: 'part-sign', name: '   ' }),
+    ).toContain('invalid-name')
+    expect(
+      commandCodes({
+        type: 'set-part',
+        partId: 'part-sign',
+        name: 'x'.repeat(MAX_CLIP_NAME_LENGTH + 1),
+      }),
+    ).toContain('invalid-name')
+    expect(
+      commandCodes({
+        type: 'set-part',
+        partId: 'part-sign',
+        baseColor: [1, 2, 3],
+      }),
+    ).toContain('invalid-color')
+    expect(commandCodes({ type: 'set-part', partId: 'part-sign', speed: 2 }))
+      .toContain('unknown-field')
+  })
+
+  it('reports a malformed base colour on the baseColor field', () => {
+    const issues = validateEditBatch(
+      commandBatch({
+        type: 'set-part',
+        partId: 'part-sign',
+        baseColor: [1, 2, 3, 256],
+      }),
+    )
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-color',
+        path: 'commands[0].baseColor[3]',
+        commandIndex: 0,
+        field: 'baseColor',
+      }),
+    )
+  })
+})
+
 describe('edit DSL fill-face command', () => {
   it('accepts channel values at both limits', () => {
     expect(

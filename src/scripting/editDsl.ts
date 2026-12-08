@@ -12,6 +12,8 @@
  * - `transform-part` replaces explicit position, rotation or scale fields on
  *   an existing part.
  * - `resize-part` scales one local axis of a part by a positive factor.
+ * - `set-part` renames an existing part and/or recolours its unmapped faces
+ *   without allocating a texture.
  * - `fill-face` paints the mapped texture pixels covered by one face's UV
  *   polygon, leaving its `baseColor` and unrelated texels untouched.
  * - `create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
@@ -136,6 +138,23 @@ export interface TransformPartCommand {
   rotation?: Quaternion
   /** Replacement positive local scale. */
   scale?: Vec3
+}
+
+/**
+ * Rename an existing part and/or recolour every unmapped face.
+ *
+ * The stable part id and any animation track references are retained. Mapped
+ * faces keep their base colour, UVs, slot, texture record and texture bytes.
+ * At least one of `name` or `baseColor` is required.
+ */
+export interface SetPartCommand {
+  type: 'set-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Replacement nonblank display name of at most 120 code points. */
+  name?: string
+  /** Replacement sRGB base colour for unmapped faces only. */
+  baseColor?: Rgba
 }
 
 /** Raster shape kinds accepted by `draw-face-shape`. */
@@ -263,6 +282,7 @@ export type EditCommand =
   | AddPartCommand
   | TransformPartCommand
   | ResizePartCommand
+  | SetPartCommand
   | FillFaceCommand
   | CreateClipCommand
   | UpdateClipCommand
@@ -539,6 +559,7 @@ export type EditDslIssueCode =
   | 'invalid-frame'
   | 'invalid-loop'
   | 'invalid-clip-update'
+  | 'invalid-part-update'
   | 'invalid-shape'
   | 'invalid-coordinate-space'
   | 'invalid-pixel-coordinate'
@@ -600,6 +621,7 @@ const TRANSFORM_PART_FIELDS = [
   'scale',
 ] as const
 const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
+const SET_PART_FIELDS = ['type', 'partId', 'name', 'baseColor'] as const
 const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
 const CREATE_CLIP_FIELDS = [
   'type',
@@ -1060,6 +1082,7 @@ function validateColor(
   path: string,
   commandIndex: number,
   issues: EditDslIssue[],
+  field = 'color',
 ): void {
   if (!Array.isArray(value) || value.length !== 4) {
     issues.push(
@@ -1067,7 +1090,7 @@ function validateColor(
         'invalid-color',
         path,
         commandIndex,
-        'color',
+        field,
         'expected an [r, g, b, a] tuple',
       ),
     )
@@ -1087,7 +1110,7 @@ function validateColor(
           'invalid-color',
           `${path}[${index}]`,
           commandIndex,
-          'color',
+          field,
           `expected color channel ${index} to be an integer in the ${MIN_COLOR_CHANNEL}-${MAX_COLOR_CHANNEL} range`,
         ),
       )
@@ -1389,6 +1412,45 @@ function validateFillFace(
     )
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+function validateSetPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_PART_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  let hasEditableField = false
+  if ('name' in command) {
+    hasEditableField = true
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    hasEditableField = true
+    validateColor(
+      command.baseColor,
+      `${path}.baseColor`,
+      commandIndex,
+      issues,
+      'baseColor',
+    )
+  }
+
+  if (!hasEditableField) {
+    issues.push(
+      issue(
+        'invalid-part-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one of name or baseColor',
+      ),
+    )
   }
 }
 
@@ -1763,6 +1825,9 @@ function validateCommand(
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)
+      return
+    case 'set-part':
+      validateSetPart(value, path, index, issues)
       return
     case 'fill-face':
       validateFillFace(value, path, index, issues)

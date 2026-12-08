@@ -172,6 +172,16 @@ fn all_four_command_batch() -> Value {
     fixture("edit-batches.json")["valid"][0]["batch"].clone()
 }
 
+fn named_valid_batch(name: &str) -> Value {
+    fixture("edit-batches.json")["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("missing valid fixture {name}"))["batch"]
+        .clone()
+}
+
 fn assert_text_matches_structured(result: &Value) {
     assert_eq!(
         result["content"][0]["text"],
@@ -271,6 +281,21 @@ fn fixture_transport_exercises_both_tools_over_stdio() {
         applied["structuredContent"]["affected"]["partIds"][0],
         "part-box-r7-0"
     );
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_forwards_set_part_batches() {
+    let mut client = McpClient::spawn(Some("transport-success.json"));
+    client.initialize();
+
+    let batch = named_valid_batch("set-part-name-and-color");
+    let applied = client.call_tool("apply_edits", batch);
+    let expected = fixture("apply-success-result.json");
+    assert_eq!(applied["isError"], false);
+    assert_eq!(applied["structuredContent"], expected);
+    assert_text_matches_structured(&applied);
 
     client.finish();
 }
