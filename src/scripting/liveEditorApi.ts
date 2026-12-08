@@ -86,6 +86,13 @@ import {
   type SceneRenderOptions,
   type SceneRenderResult,
 } from './sceneRender'
+import {
+  exportSceneGlb,
+  parseSceneExportRequest,
+  SceneExportError,
+  type SceneExportOptions,
+  type SceneExportResult,
+} from './sceneExport'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
@@ -101,6 +108,8 @@ export interface LiveEditorApiOptions {
   getSelection?: () => LiveEditorSelection
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
+  /** Test seam forwarded to the revision-pinned GLB exporter. */
+  exportOptions?: SceneExportOptions
 }
 
 /** Inspection and revision-checked execution surface for agents. */
@@ -117,6 +126,11 @@ export interface LiveEditorApi {
    * Read-only: never changes revision, selection, viewport or Undo history.
    */
   renderScene(value: unknown): Promise<SceneRenderResult>
+  /**
+   * Export one GLB of the committed document pinned to `baseRevision`.
+   * Read-only: never changes revision, selection, viewport or Undo history.
+   */
+  exportScene(value: unknown): Promise<SceneExportResult>
   /** Validate, plan and apply one batch as a single undo step. */
   execute(value: unknown): EditBatchResult
 }
@@ -2252,6 +2266,50 @@ export function createLiveEditorApi(
           ok: false,
           code: 'render-failed',
           message: 'The renderer could not produce a PNG.',
+        }
+      }
+    },
+
+    async exportScene(value: unknown): Promise<SceneExportResult> {
+      let request
+      try {
+        request = parseSceneExportRequest(value)
+      } catch (error) {
+        if (error instanceof SceneExportError) {
+          return { ok: false, code: error.code, message: error.message }
+        }
+        return {
+          ok: false,
+          code: 'invalid-arguments',
+          message: 'export_scene arguments are invalid.',
+        }
+      }
+
+      const revision = session.revision
+      const document = session.committedDocument
+      if (request.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+
+      try {
+        return await exportSceneGlb(
+          document,
+          revision,
+          request,
+          options.exportOptions,
+        )
+      } catch (error) {
+        if (error instanceof SceneExportError) {
+          return { ok: false, code: error.code, message: error.message }
+        }
+        return {
+          ok: false,
+          code: 'export-failed',
+          message: 'The exporter could not produce a GLB.',
         }
       }
     },

@@ -139,6 +139,7 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
@@ -159,6 +160,7 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             Some(render.clone()),
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -174,10 +176,49 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             Some(Map::new()),
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
     assert_eq!(inspect_with_render.code, codes::INCOMPATIBLE);
+}
+
+#[test]
+fn export_dispatch_requires_an_export_payload_and_forwards_it() {
+    let manager = manager();
+    let (_snapshot, sink) = register(&manager, "main", 3);
+    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
+
+    let export = Map::from_iter([("baseRevision".to_owned(), Value::from(3))]);
+    let _receiver = manager
+        .dispatch_render(
+            &attachment,
+            "export-1",
+            RequestAction::Export,
+            None,
+            None,
+            None,
+            Some(export.clone()),
+            now_millis() + 1_000,
+        )
+        .unwrap();
+    let request = sink.requests().pop().unwrap();
+    assert_eq!(request.action, RequestAction::Export);
+    assert_eq!(request.export, Some(export));
+
+    let missing = manager
+        .dispatch_render(
+            &attachment,
+            "export-missing",
+            RequestAction::Export,
+            None,
+            None,
+            None,
+            None,
+            now_millis() + 1_000,
+        )
+        .unwrap_err();
+    assert_eq!(missing.code, codes::INCOMPATIBLE);
 }
 
 #[test]

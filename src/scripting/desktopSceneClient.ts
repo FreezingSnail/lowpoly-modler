@@ -35,12 +35,14 @@ export interface SceneRequestEvent {
   requestId: string
   attachmentId: string
   grantId: string
-  action: 'inspect' | 'apply' | 'render'
+  action: 'inspect' | 'apply' | 'render' | 'export'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
   /** Revision-pinned render request forwarded unchanged. */
   render?: Record<string, unknown>
+  /** Revision-pinned GLB export request forwarded unchanged. */
+  export?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -259,6 +261,22 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(rendered),
         }
+      } else if (request.action === 'export') {
+        if (request.export === undefined) {
+          replyAttention(request.requestId, 'The export request has no arguments.')
+          return
+        }
+        const exported = await api.exportScene(request.export)
+        // A grant or project generation can end while the GLB is encoding.
+        // The Rust router already failed that dispatch, so discard the result
+        // instead of sending a late error or success.
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(exported),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request.requestId, 'The edit request has no batch.')
@@ -294,6 +312,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'render-failed',
           message: 'The renderer could not produce a PNG.',
+        }
+      } else if (request.action === 'export') {
+        result = {
+          kind: 'error',
+          code: 'export-failed',
+          message: 'The exporter could not produce a GLB.',
         }
       } else {
         result = {

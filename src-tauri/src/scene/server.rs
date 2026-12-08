@@ -273,6 +273,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     batch,
                     query,
                     render,
+                    export,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -283,7 +284,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         );
                         continue;
                     }
-                    let (batch, query, render, full_inspect) = match action {
+                    let (batch, query, render, export, full_inspect) = match action {
                         RequestAction::Inspect => {
                             if batch.is_some() {
                                 send_error(
@@ -303,6 +304,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 );
                                 continue;
                             }
+                            if export.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept an export request.",
+                                );
+                                continue;
+                            }
                             let query = match query {
                                 None => None,
                                 Some(RequestPayload::Object(query)) => Some(query),
@@ -317,7 +327,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 }
                             };
                             let full_inspect = query.is_none();
-                            (None, query, None, full_inspect)
+                            (None, query, None, None, full_inspect)
                         }
                         RequestAction::Apply => {
                             if query.is_some() {
@@ -338,6 +348,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 );
                                 continue;
                             }
+                            if export.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept an export request.",
+                                );
+                                continue;
+                            }
                             let batch = match batch {
                                 Some(RequestPayload::Object(batch)) => batch,
                                 _ => {
@@ -350,15 +369,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (Some(batch), None, None, false)
+                            (Some(batch), None, None, None, false)
                         }
                         RequestAction::Render => {
-                            if batch.is_some() || query.is_some() {
+                            if batch.is_some() || query.is_some() || export.is_some() {
                                 send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "render_scene does not accept a batch or inspection query.",
+                                    "render_scene does not accept a batch, inspection query or export request.",
                                 );
                                 continue;
                             }
@@ -374,10 +393,34 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (None, None, Some(render), false)
+                            (None, None, Some(render), None, false)
+                        }
+                        RequestAction::Export => {
+                            if batch.is_some() || query.is_some() || render.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "export_scene does not accept a batch, inspection query or render request.",
+                                );
+                                continue;
+                            }
+                            let export = match export {
+                                Some(RequestPayload::Object(export)) => export,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "export_scene requires an export request.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            (None, None, None, Some(export), false)
                         }
                     };
-                    (id, action, batch, query, render, full_inspect)
+                    (id, action, batch, query, render, export, full_inspect)
                 }
                 Envelope::Hello(_) => {
                     send_error(
@@ -399,7 +442,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             };
 
-            let (request_id, action, batch, query, render, full_inspect) = request;
+            let (request_id, action, batch, query, render, export, full_inspect) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
             let receiver = match manager.dispatch_render(
                 &attachment_id,
@@ -408,6 +451,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 batch,
                 query,
                 render,
+                export,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -606,6 +650,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -760,6 +805,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -854,6 +900,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: Some(RequestPayload::Object(render.clone())),
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -893,6 +940,76 @@ mod tests {
     }
 
     #[test]
+    fn export_request_reaches_the_renderer_and_returns_glb_data() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut stream = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame { .. }) = hello(&mut stream, PROTOCOL_VERSION)
+        else {
+            panic!("expected attachment");
+        };
+        let registration_id = sink.states.lock().unwrap()[0].registration_id.clone();
+
+        let export = Map::from_iter([("baseRevision".to_owned(), serde_json::Value::from(1))]);
+        write_envelope(
+            &mut stream,
+            &Envelope::Request(RequestFrame {
+                id: "export-1".to_owned(),
+                action: RequestAction::Export,
+                batch: None,
+                query: None,
+                render: None,
+                export: Some(RequestPayload::Object(export.clone())),
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+
+        let request = next_request(&sink);
+        assert_eq!(request.action, RequestAction::Export);
+        assert_eq!(request.export, Some(export));
+        manager
+            .reply(
+                "main",
+                &registration_id,
+                1,
+                "export-1",
+                super::super::SceneReplyPayload::Result {
+                    data: Map::from_iter([
+                        ("ok".to_owned(), serde_json::Value::Bool(true)),
+                        ("revision".to_owned(), serde_json::Value::from(1)),
+                        (
+                            "filename".to_owned(),
+                            serde_json::Value::String("Test.glb".to_owned()),
+                        ),
+                        (
+                            "mediaType".to_owned(),
+                            serde_json::Value::String("model/gltf-binary".to_owned()),
+                        ),
+                        ("byteLength".to_owned(), serde_json::Value::from(4)),
+                        (
+                            "glb".to_owned(),
+                            serde_json::Value::String("Z2xURg==".to_owned()),
+                        ),
+                    ]),
+                },
+            )
+            .unwrap();
+
+        let Envelope::Result(result) = receive(&mut stream) else {
+            panic!("expected export result");
+        };
+        assert_eq!(result.id, "export-1");
+        assert_eq!(result.data["glb"], "Z2xURg==");
+
+        manager.shutdown();
+    }
+
+    #[test]
     fn dispatched_apply_timeout_reports_unknown_outcome_over_the_socket() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
@@ -919,6 +1036,7 @@ mod tests {
                 batch: Some(RequestPayload::Object(batch)),
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -996,6 +1114,7 @@ mod tests {
                     batch,
                     query: None,
                     render: None,
+                    export: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1027,6 +1146,7 @@ mod tests {
                     batch,
                     query,
                     render: None,
+                    export: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1057,6 +1177,7 @@ mod tests {
                 batch: None,
                 query: Some(RequestPayload::Object(query.clone())),
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1094,6 +1215,7 @@ mod tests {
                 batch: None,
                 query: Some(RequestPayload::Null),
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1135,6 +1257,7 @@ mod tests {
                 )]))),
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1155,6 +1278,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1190,6 +1314,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1225,6 +1350,7 @@ mod tests {
                 )]))),
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1244,6 +1370,7 @@ mod tests {
                 batch: None,
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1279,6 +1406,7 @@ mod tests {
                 )]))),
                 query: None,
                 render: None,
+                export: None,
             }),
             MAX_REQUEST_BYTES,
         )

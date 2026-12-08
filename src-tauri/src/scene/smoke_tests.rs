@@ -135,7 +135,7 @@ fn spawn_renderer(
                         .clone(),
                     }
                 }
-                RequestAction::Render => continue,
+                RequestAction::Render | RequestAction::Export => continue,
             };
             let _ = manager.reply("main", &registration_id, 1, &request.request_id, result);
         }

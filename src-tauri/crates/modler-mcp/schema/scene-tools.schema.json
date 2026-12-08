@@ -626,6 +626,33 @@
           }
         }
       }
+    },
+    {
+      "name": "export_scene",
+      "title": "Export a revision-pinned GLB",
+      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. Export does not change the revision, selection, viewport or Undo history. A stale baseRevision, empty scene, exporter failure or a GLB above the bounded embedded export limit returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/export-scene.json",
+        "title": "ExportSceneInput",
+        "description": "export_scene pins baseRevision and accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      }
     }
   ]
 }

@@ -91,6 +91,9 @@ pub struct SceneRequestEvent {
     /// Optional revision-pinned render request forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<Map<String, Value>>,
+    /// Optional revision-pinned GLB export request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -935,12 +938,14 @@ impl SceneManager {
             batch,
             query,
             None,
+            None,
             expires_at,
         )
     }
 
     /// Forward one scene request to the bound renderer. Revoked and stale
     /// attachments are rejected without queuing.
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_render(
         &self,
         attachment_id: &str,
@@ -949,6 +954,7 @@ impl SceneManager {
         batch: Option<Map<String, Value>>,
         query: Option<Map<String, Value>>,
         render: Option<Map<String, Value>>,
+        export: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
@@ -963,6 +969,12 @@ impl SceneManager {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "inspect_scene does not accept a render request.",
+                ))
+            }
+            RequestAction::Inspect if export.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "inspect_scene does not accept an export request.",
                 ))
             }
             RequestAction::Apply if batch.is_none() => {
@@ -983,16 +995,34 @@ impl SceneManager {
                     "apply_edits does not accept a render request.",
                 ))
             }
+            RequestAction::Apply if export.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "apply_edits does not accept an export request.",
+                ))
+            }
             RequestAction::Render if render.is_none() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "render_scene requires a render request.",
                 ))
             }
-            RequestAction::Render if batch.is_some() || query.is_some() => {
+            RequestAction::Render if batch.is_some() || query.is_some() || export.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "render_scene does not accept a batch or inspection query.",
+                    "render_scene does not accept a batch, inspection query or export request.",
+                ))
+            }
+            RequestAction::Export if export.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "export_scene requires an export request.",
+                ))
+            }
+            RequestAction::Export if batch.is_some() || query.is_some() || render.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "export_scene does not accept a batch, inspection query or render request.",
                 ))
             }
             _ => {}
@@ -1061,6 +1091,7 @@ impl SceneManager {
                 batch,
                 query,
                 render,
+                export,
                 expires_at: expires_at.max(now_millis()),
             },
         };

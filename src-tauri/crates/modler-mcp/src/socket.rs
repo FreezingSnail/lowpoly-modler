@@ -197,6 +197,7 @@ impl SocketTransport {
         batch: Option<Map<String, Value>>,
         query: Option<Map<String, Value>>,
         render: Option<Map<String, Value>>,
+        export: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -216,6 +217,7 @@ impl SocketTransport {
             batch: batch.map(RequestPayload::Object),
             query: query.map(RequestPayload::Object),
             render: render.map(RequestPayload::Object),
+            export: export.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -342,7 +344,7 @@ impl SceneTransport for SocketTransport {
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Inspect, None, query, None)
+            self.call(&mut state, RequestAction::Inspect, None, query, None, None)
         })
     }
 
@@ -361,7 +363,7 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Apply, Some(batch), None, None)
+            self.call(&mut state, RequestAction::Apply, Some(batch), None, None, None)
         })
     }
 
@@ -380,7 +382,26 @@ impl SceneTransport for SocketTransport {
                 }
             };
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Render, None, None, Some(render))
+            self.call(&mut state, RequestAction::Render, None, None, Some(render), None)
+        })
+    }
+
+    fn export(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let export = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP export request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(&mut state, RequestAction::Export, None, None, None, Some(export))
         })
     }
 }
@@ -712,6 +733,7 @@ mod tests {
                 false
             }
             RequestAction::Render => panic!("unexpected render request"),
+            RequestAction::Export => panic!("unexpected export request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -785,6 +807,7 @@ mod tests {
                 true
             }
             RequestAction::Render => panic!("unexpected render request"),
+            RequestAction::Export => panic!("unexpected export request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -905,6 +928,56 @@ mod tests {
         assert_eq!(result["revision"], 7);
         assert_eq!(result["png"], "iVBORw0KGgo=");
         assert_eq!(seen.lock().unwrap().as_ref().unwrap()["yawDegrees"], 45);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn export_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::Export);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            assert!(request.render.is_none());
+            if let Some(RequestPayload::Object(export)) = request.export {
+                *seen_by_server.lock().unwrap() = Some(export);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("revision".to_owned(), Value::from(7)),
+                        (
+                            "filename".to_owned(),
+                            Value::String("Export fixture.glb".to_owned()),
+                        ),
+                        (
+                            "mediaType".to_owned(),
+                            Value::String("model/gltf-binary".to_owned()),
+                        ),
+                        ("byteLength".to_owned(), Value::from(4)),
+                        ("glb".to_owned(), Value::String("Z2xURg==".to_owned())),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .export(serde_json::json!({ "baseRevision": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(result["revision"], 7);
+        assert_eq!(result["filename"], "Export fixture.glb");
+        assert_eq!(result["glb"], "Z2xURg==");
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap()["baseRevision"], 7);
         server.join().unwrap();
     }
 

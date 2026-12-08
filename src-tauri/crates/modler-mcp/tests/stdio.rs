@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 struct McpClient {
@@ -211,7 +212,10 @@ fn detached_server_initializes_and_lists_tools() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["inspect_scene", "apply_edits", "render_scene"]);
+    assert_eq!(
+        names,
+        ["inspect_scene", "apply_edits", "render_scene", "export_scene"]
+    );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
@@ -278,6 +282,70 @@ fn fixture_transport_returns_png_image_content_over_stdio() {
         rendered["content"][0].get("text").is_none(),
         "render must not duplicate the PNG as text"
     );
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-export.json"));
+    client.initialize();
+
+    let exported = client.call_tool("export_scene", json!({ "baseRevision": 7 }));
+
+    assert_eq!(exported["isError"], false);
+    let expected = fixture("export-result.json");
+    assert_eq!(
+        exported["structuredContent"],
+        json!({
+            "ok": true,
+            "revision": 7,
+            "filename": "Export fixture.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 1344,
+        })
+    );
+    assert!(
+        exported["structuredContent"].get("glb").is_none(),
+        "the base64 GLB must not duplicate the blob"
+    );
+    assert_eq!(exported["content"][0]["type"], "resource");
+    assert_eq!(
+        exported["content"][0]["resource"]["mimeType"],
+        "model/gltf-binary"
+    );
+    assert_eq!(
+        exported["content"][0]["resource"]["uri"],
+        "modler://export/Export-fixture.glb"
+    );
+    let blob = exported["content"][0]["resource"]["blob"]
+        .as_str()
+        .expect("resource carries one base64 GLB");
+    assert_eq!(
+        blob,
+        expected["glb"].as_str().unwrap(),
+        "the independent MCP client receives the exact base64 GLB"
+    );
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(blob)
+        .expect("blob is standard base64");
+    assert_eq!(bytes.len(), 1344);
+    assert_eq!(&bytes[..4], b"glTF");
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    assert_eq!(version, 2);
+    let total = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    assert_eq!(total as usize, bytes.len());
+
+    let json_length =
+        u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json_type = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    assert_eq!(json_type, 0x4e4f534a, "first GLB chunk must be JSON");
+    let document: Value = serde_json::from_slice(&bytes[20..20 + json_length])
+        .expect("GLB JSON chunk parses");
+    assert_eq!(document["asset"]["version"], "2.0");
+    assert_eq!(document["scenes"][0]["name"], "Self Contained");
+    assert!(!document["meshes"].as_array().unwrap().is_empty());
 
     client.finish();
 }
@@ -421,7 +489,10 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["inspect_scene", "apply_edits", "render_scene"]);
+    assert_eq!(
+        names,
+        ["inspect_scene", "apply_edits", "render_scene", "export_scene"]
+    );
     let stderr = client.finish();
     assert!(
         !stderr.to_ascii_lowercase().contains("npm"),

@@ -326,6 +326,9 @@ describe('bridge request handling', () => {
       renderScene: async () => {
         throw new Error('not used')
       },
+      exportScene: async () => {
+        throw new Error('not used')
+      },
     }
     const { client, socket } = setup(api)
     client.connect()
@@ -356,6 +359,9 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       renderScene: async () => {
+        throw new Error('not used')
+      },
+      exportScene: async () => {
         throw new Error('not used')
       },
     }

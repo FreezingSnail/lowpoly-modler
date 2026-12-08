@@ -75,11 +75,20 @@ function setup(options: { generation?: () => number } = {}) {
     height: 24,
     png: 'iVBORw0KGgo=',
   }))
+  const exportScene = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    revision: 7,
+    filename: 'Project.glb',
+    mediaType: 'model/gltf-binary',
+    byteLength: 4,
+    glb: 'Z2xURg==',
+  }))
   const api = {
     inspect,
     inspectDetails,
     execute,
     renderScene,
+    exportScene,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -94,7 +103,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, renderScene, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, renderScene, exportScene, emit, calls }
 }
 
 function requestEvent(
@@ -356,6 +365,123 @@ describe('desktop scene client', () => {
       (call) => call[0] === 'scene_reply',
     )
     expect(replies).toHaveLength(0)
+  })
+
+  it('routes a pinned export request and returns its structured result', async () => {
+    const { client, exportScene, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const exportRequest = { baseRevision: 7 }
+    emit(requestEvent({ action: 'export', export: exportRequest }))
+    await flush()
+
+    expect(exportScene).toHaveBeenCalledTimes(1)
+    expect(exportScene).toHaveBeenCalledWith(exportRequest)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        revision: 7,
+        filename: 'Project.glb',
+        mediaType: 'model/gltf-binary',
+        byteLength: 4,
+        glb: 'Z2xURg==',
+      },
+    })
+  })
+
+  it('preserves stable export failure codes', async () => {
+    const { client, exportScene, emit, calls } = setup()
+    exportScene.mockResolvedValueOnce({
+      ok: false,
+      code: 'scene-too-large',
+      message: 'The encoded GLB is too large.',
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent({ action: 'export', export: { baseRevision: 7 } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: false,
+        code: 'scene-too-large',
+        message: 'The encoded GLB is too large.',
+      },
+    })
+  })
+
+  it('discards a pending export result when the grant is revoked', async () => {
+    const pending = deferred<unknown>()
+    const { client, exportScene, invoke, emit } = setup()
+    exportScene.mockReturnValueOnce(pending.promise)
+    await client.subscribeScene('Project')
+    emit(requestEvent({ action: 'export', export: { baseRevision: 7 } }))
+    await flush()
+    expect(exportScene).toHaveBeenCalledTimes(1)
+
+    await client.revoke('grant-1')
+    pending.resolve({
+      ok: true,
+      revision: 7,
+      filename: 'Project.glb',
+      mediaType: 'model/gltf-binary',
+      byteLength: 4,
+      glb: 'Z2xURg==',
+    })
+    await flush()
+
+    const replies = invoke.mock.calls.filter(
+      (call) => call[0] === 'scene_reply',
+    )
+    expect(replies).toHaveLength(0)
+  })
+
+  it('discards a pending export result after project replacement', async () => {
+    const pending = deferred<unknown>()
+    let generation = 1
+    const { client, exportScene, invoke, emit } = setup({
+      generation: () => generation,
+    })
+    exportScene.mockReturnValueOnce(pending.promise)
+    await client.subscribeScene('Project')
+    emit(requestEvent({ action: 'export', export: { baseRevision: 7 } }))
+    await flush()
+    expect(exportScene).toHaveBeenCalledTimes(1)
+
+    generation = 2
+    await client.projectChanged(2, 'Next')
+    pending.resolve({
+      ok: true,
+      revision: 7,
+      filename: 'Project.glb',
+      mediaType: 'model/gltf-binary',
+      byteLength: 4,
+      glb: 'Z2xURg==',
+    })
+    await flush()
+
+    const replies = invoke.mock.calls.filter(
+      (call) => call[0] === 'scene_reply',
+    )
+    expect(replies).toHaveLength(0)
+  })
+
+  it('maps an unexpected export throw without leaking internals', async () => {
+    const { client, exportScene, emit, calls } = setup()
+    exportScene.mockRejectedValueOnce(new Error('GLTFExporter /secret/path failed'))
+    await client.subscribeScene('Project')
+    emit(requestEvent({ action: 'export', export: { baseRevision: 7 } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'export-failed',
+      message: 'The exporter could not produce a GLB.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })
 
   it('maps an unexpected render throw without leaking internals', async () => {

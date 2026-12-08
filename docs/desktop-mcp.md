@@ -1,12 +1,14 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes three scene tools:
+stdio MCP helper. The helper exposes four scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
   including animation and paint commands.
 - `render_scene` — one read-only PNG of the committed rest pose, pinned to an
+  inspected revision.
+- `export_scene` — one read-only GLB of the committed model, pinned to an
   inspected revision.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
@@ -132,8 +134,8 @@ context. The helper itself does not read the current directory.
 The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
 the standard ACP `session/new` `mcpServers` field, so the embedded session and
-the standalone setup above expose the same `inspect_scene` and `apply_edits`
-implementations.
+the standalone setup above expose the same `inspect_scene`, `apply_edits`,
+`render_scene` and `export_scene` implementations.
 
 1. Open or create a project. The panel shows the selected harness executable.
 2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open
@@ -363,6 +365,41 @@ out-of-range size, a non-finite angle and a renderer failure return stable
 structured errors. If the encoded response would exceed the scene IPC bound,
 the call fails with `scene-too-large` instead of truncating the PNG.
 
+### Export a GLB
+
+`export_scene` returns one self-contained binary glTF asset of the committed
+project. It is read-only: selection, viewport, temporary previews, revision and
+Undo history are unchanged. Static projects export their authored hierarchy,
+vertex geometry, base colours and atlas textures. A project with committed
+nonempty clips also embeds rigid animation clips.
+
+```json
+{ "baseRevision": 3 }
+```
+
+`baseRevision` is required and must equal the revision from `inspect_scene`.
+There is no filename, path or destination argument. The suggested name is
+derived from the committed project name.
+
+The result carries one MCP embedded blob resource with media type
+`model/gltf-binary` and structured metadata:
+
+```json
+{
+  "ok": true,
+  "revision": 3,
+  "filename": "Example project.glb",
+  "mediaType": "model/gltf-binary",
+  "byteLength": 18432
+}
+```
+
+The base64 GLB is only in the resource block, so a host can save it directly
+without duplicating a large payload in structured content. The embedded asset is
+bounded to 8 MiB before base64 encoding; a larger asset returns
+`scene-too-large` instead of a truncated file. A stale revision, empty scene or
+exporter failure also returns a stable structured error.
+
 Pages contain at most 64 rows. A cursor is exactly
 `{ "revision": n, "offset": m }` with safe integers and a positive offset.
 Reuse the same selector and clip id that produced it. A cursor from another
@@ -454,10 +491,11 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render size, angle or field is invalid. | Send one of the three query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. |
-| `empty-scene` | `render_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the three query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. `export_scene` accepts only `baseRevision`. |
+| `empty-scene` | `render_scene` or `export_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
-| `scene-too-large` | The encoded result exceeds the scene response bound. | Request a smaller render size. |
+| `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |
+| `scene-too-large` | The encoded result exceeds the scene response bound, or the GLB exceeds the 8 MiB embedded export limit. | Request a smaller render size or simplify the project. |
 | `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
@@ -533,6 +571,14 @@ revision plus affected-id checks, a late key-collision after paint that leaves
 revision/clips/mapping/pixels unchanged, a revision re-read before a no-op
 apply, and one UI Undo restoring the baseline. Exact archive and animated-GLB
 paint bytes are asserted in `src/export/animatedExport.test.ts`.
+
+`src/scripting/sceneExport.test.ts` exports a real static and animated document
+through the live API, parses the GLB chunks, and checks names, group transforms,
+position accessors, the embedded PNG and committed clip names while asserting
+the revision, selection and Undo state stay unchanged. It also covers stale
+revision, empty scene and the bounded oversize failure.
+`src-tauri/crates/modler-mcp/tests/stdio.rs` drives the real stdio helper with a
+checked-in GLB fixture and parses the returned embedded blob.
 
 The native spec skips unless both independent-client variables are set. A
 skipped native smoke means unverified, not passed. Use an owner-only temporary

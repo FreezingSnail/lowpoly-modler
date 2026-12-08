@@ -2149,6 +2149,7 @@ dependencies = [
 name = "modler-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "modler-scene-ipc",
  "rmcp",
  "serde",

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ResourceContents, ServerCapabilities,
+    ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::ErrorData as McpError;
@@ -40,6 +40,7 @@ pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.
 pub const INSPECT_SCENE: &str = "inspect_scene";
 pub const APPLY_EDITS: &str = "apply_edits";
 pub const RENDER_SCENE: &str = "render_scene";
+pub const EXPORT_SCENE: &str = "export_scene";
 
 /// One transport-level failure forwarded to the MCP host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -80,7 +81,9 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `apply` receives the unmodified `EditBatchRequest` object and must return the
 /// canonical `EditBatchResult` object. `render` receives the unmodified
 /// `render_scene` arguments and returns one canonical render result carrying
-/// base64 PNG data. The transport never validates or rewrites those payloads.
+/// base64 PNG data. `export` receives the unmodified `export_scene` arguments
+/// and returns one canonical export result carrying base64 GLB data. The
+/// transport never validates or rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
     fn inspect(
         &self,
@@ -88,6 +91,7 @@ pub trait SceneTransport: Send + Sync + 'static {
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn render(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn export(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
 }
 
 /// Transport used while no desktop app is attached.
@@ -124,6 +128,15 @@ impl SceneTransport for DetachedTransport {
             ))
         })
     }
+
+    fn export(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +146,8 @@ struct FixtureFile {
     apply: FixtureStep,
     #[serde(default)]
     render: Option<FixtureStep>,
+    #[serde(default)]
+    export: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +200,7 @@ pub struct FixtureTransport {
     inspect: FixtureBehavior,
     apply: FixtureBehavior,
     render: Option<FixtureBehavior>,
+    export: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -203,6 +219,10 @@ impl FixtureTransport {
             apply: FixtureBehavior::resolve(fixture.apply, &base)?,
             render: fixture
                 .render
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            export: fixture
+                .export
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -233,6 +253,18 @@ impl SceneTransport for FixtureTransport {
                 None => Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
                     "The fixture transport has no render response.",
+                )),
+            }
+        })
+    }
+
+    fn export(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.export {
+                Some(export) => export.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no export response.",
                 )),
             }
         })
@@ -325,6 +357,7 @@ impl SceneServer {
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
             RENDER_SCENE => Ok(self.render_value(arguments).await.into()),
+            EXPORT_SCENE => Ok(self.export_value(arguments).await.into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -356,6 +389,14 @@ impl SceneServer {
         let request = Value::Object(arguments);
         match self.transport.render(request).await {
             Ok(value) => render_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn export_value(&self, arguments: JsonObject) -> CallToolResult {
+        let request = Value::Object(arguments);
+        match self.transport.export(request).await {
+            Ok(value) => export_result(value),
             Err(error) => transport_error_result(error),
         }
     }
@@ -442,6 +483,72 @@ fn render_result(value: Value) -> CallToolResult {
     result
 }
 
+/// Turn one exported GLB into a stable resource URI without leaking a local
+/// path. The structured result still carries the exact suggested filename.
+fn export_resource_uri(filename: &str) -> String {
+    let mut slug = String::with_capacity(filename.len());
+    for character in filename.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+            slug.push(character);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "modler://export/scene.glb".to_owned()
+    } else {
+        format!("modler://export/{slug}")
+    }
+}
+
+/// Shape one exported GLB as an MCP embedded blob resource plus structured
+/// metadata. The base64 payload stays out of structuredContent so hosts receive
+/// it exactly once.
+fn export_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let filename = value.get("filename").and_then(Value::as_str);
+    let media_type = value.get("mediaType").and_then(Value::as_str);
+    let byte_length = value.get("byteLength").and_then(Value::as_u64);
+    let glb = value.get("glb").and_then(Value::as_str);
+    let (Some(revision), Some(filename), Some(media_type), Some(byte_length), Some(glb)) =
+        (revision, filename, media_type, byte_length, glb)
+    else {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export result.",
+        );
+    };
+    if media_type != "model/gltf-binary" || filename.trim().is_empty() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export result.",
+        );
+    }
+
+    let mut result = CallToolResult::structured(json!({
+        "ok": true,
+        "revision": revision,
+        "filename": filename,
+        "mediaType": media_type,
+        "byteLength": byte_length,
+    }));
+    result.content = vec![ContentBlock::resource(
+        ResourceContents::BlobResourceContents {
+            uri: export_resource_uri(filename),
+            mime_type: Some(media_type.to_owned()),
+            blob: glb.to_owned(),
+            meta: None,
+        },
+    )];
+    result.is_error = Some(false);
+    result
+}
+
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -453,7 +560,8 @@ impl ServerHandler for SceneServer {
                 "Lowpoly Modler scene tools. inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
-                 returns one revision-pinned PNG of the committed rest pose. Open one project window to connect \
+                 returns one revision-pinned PNG of the committed rest pose. \
+                 export_scene returns one revision-pinned GLB blob. Open one project window to connect \
                  automatically as the same local user.",
             )
     }
@@ -518,6 +626,7 @@ mod tests {
         batch: Mutex<Option<Value>>,
         query: Mutex<Option<Option<Value>>>,
         render: Mutex<Option<Value>>,
+        export: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -560,14 +669,34 @@ mod tests {
                 }))
             })
         }
+
+        fn export(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.export.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "revision": 7,
+                    "filename": "Export fixture.glb",
+                    "mediaType": "model/gltf-binary",
+                    "byteLength": 4,
+                    "glb": "Z2xURg==",
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_three_scene_tools() {
+    fn catalog_exposes_exactly_the_four_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, [INSPECT_SCENE, APPLY_EDITS, RENDER_SCENE]);
+        assert_eq!(
+            names,
+            [INSPECT_SCENE, APPLY_EDITS, RENDER_SCENE, EXPORT_SCENE]
+        );
     }
 
     #[test]
@@ -575,7 +704,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 4);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -600,6 +729,18 @@ mod tests {
         assert_eq!(
             render["inputSchema"]["properties"]["height"]["maximum"],
             1024
+        );
+        let export = &tools[3];
+        assert_eq!(export["name"], EXPORT_SCENE);
+        assert_eq!(export["annotations"]["readOnlyHint"], true);
+        assert_eq!(
+            export["inputSchema"]["properties"]["baseRevision"]["minimum"],
+            0
+        );
+        assert_eq!(export["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            export["inputSchema"]["required"].as_array().unwrap(),
+            &vec![json!("baseRevision")]
         );
     }
 
@@ -667,6 +808,94 @@ mod tests {
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
         assert!(matches!(&malformed.content[0], ContentBlock::Text(_)));
+    }
+
+    fn exported_result() -> Value {
+        json!({
+            "ok": true,
+            "revision": 7,
+            "filename": "Export fixture.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 4,
+            "glb": "Z2xURg==",
+        })
+    }
+
+    #[test]
+    fn export_result_returns_blob_resource_and_structured_metadata() {
+        let result = export_result(exported_result());
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result),
+            &json!({
+                "ok": true,
+                "revision": 7,
+                "filename": "Export fixture.glb",
+                "mediaType": "model/gltf-binary",
+                "byteLength": 4,
+            }),
+            "the base64 GLB must not be duplicated in structuredContent"
+        );
+        assert!(structured(&result).get("glb").is_none());
+        match &result.content[0] {
+            ContentBlock::Resource(resource) => match &resource.resource {
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => {
+                    assert_eq!(uri, "modler://export/Export-fixture.glb");
+                    assert_eq!(mime_type.as_deref(), Some("model/gltf-binary"));
+                    assert_eq!(blob, "Z2xURg==");
+                }
+                other => panic!("expected blob resource, got {other:?}"),
+            },
+            other => panic!("expected resource content, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn failed_or_malformed_export_is_a_stable_tool_error() {
+        let failed = export_result(json!({
+            "ok": false,
+            "code": "scene-too-large",
+            "message": "The encoded GLB is too large.",
+        }));
+        assert_eq!(failed.is_error, Some(true));
+        assert_eq!(structured(&failed)["code"], "scene-too-large");
+
+        let missing = export_result(json!({ "ok": true, "revision": 7 }));
+        assert_eq!(missing.is_error, Some(true));
+        assert_eq!(structured(&missing)["code"], codes::INCOMPATIBLE);
+        assert!(matches!(&missing.content[0], ContentBlock::Text(_)));
+
+        let wrong_type = export_result(json!({
+            "ok": true,
+            "revision": 7,
+            "filename": "scene.glb",
+            "mediaType": "text/plain",
+            "byteLength": 1,
+            "glb": "AA==",
+        }));
+        assert_eq!(wrong_type.is_error, Some(true));
+        assert_eq!(structured(&wrong_type)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[tokio::test]
+    async fn export_forwards_arguments_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([("baseRevision".to_owned(), json!(9))]);
+
+        let result = server.export_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.export.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert!(matches!(&result.content[0], ContentBlock::Resource(_)));
     }
 
     #[tokio::test]
@@ -797,6 +1026,16 @@ mod tests {
                 .await
                 .unwrap(),
             json_of(include_str!("../fixtures/render-result.json"))
+        );
+
+        let export =
+            FixtureTransport::from_fixtures_dir(&dir, "transport-export.json").unwrap();
+        assert_eq!(
+            export
+                .export(json!({ "baseRevision": 7 }))
+                .await
+                .unwrap(),
+            json_of(include_str!("../fixtures/export-result.json"))
         );
 
         let stale = FixtureTransport::from_fixtures_dir(&dir, "transport-stale.json").unwrap();

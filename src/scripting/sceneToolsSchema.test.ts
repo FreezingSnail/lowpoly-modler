@@ -30,6 +30,7 @@ import {
   MAX_SCENE_RENDER_DIMENSION,
   MIN_SCENE_RENDER_DIMENSION,
 } from './sceneRender'
+import { MAX_SCENE_EXPORT_BYTES } from './sceneExport'
 
 interface ToolAnnotations {
   readOnlyHint?: boolean
@@ -125,13 +126,32 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly three scene tools', () => {
+  it('publishes the released server and exactly four scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
       'apply_edits',
       'render_scene',
+      'export_scene',
     ])
+  })
+
+  it('publishes a bounded read-only export_scene contract', () => {
+    const exported = tool('export_scene')
+    expect(exported.annotations.readOnlyHint).toBe(true)
+    expect(exported.annotations.destructiveHint).toBe(false)
+    expect(exported.annotations.idempotentHint).toBe(true)
+    expect(exported.inputSchema.type).toBe('object')
+    expect(exported.inputSchema.required).toEqual(['baseRevision'])
+    expect(exported.inputSchema.additionalProperties).toBe(false)
+    const properties = object(exported.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual(['baseRevision'])
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(MAX_SCENE_EXPORT_BYTES).toBe(8 * 1024 * 1024)
   })
 
   it('publishes a bounded read-only render_scene contract', () => {

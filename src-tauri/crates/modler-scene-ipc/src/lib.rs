@@ -86,6 +86,7 @@ pub enum RequestAction {
     Inspect,
     Apply,
     Render,
+    Export,
 }
 
 /// One optional request payload.
@@ -178,9 +179,10 @@ where
 }
 
 /// One scene request. `batch` is opaque canonical JSON owned by the editor,
-/// `query` is the optional opaque inspection selector and `render` carries the
-/// pinned render request. Each omits from serialization when absent; an
-/// explicit `null` is preserved so the router can reject it.
+/// `query` is the optional opaque inspection selector, `render` carries the
+/// pinned PNG render request and `export` carries the pinned GLB export request.
+/// Each omits from serialization when absent; an explicit `null` is preserved so
+/// the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestFrame {
@@ -204,6 +206,12 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub render: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub export: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -407,6 +415,7 @@ mod tests {
             batch: Some(RequestPayload::Object(batch)),
             query: None,
             render: None,
+            export: None,
         })
     }
 
@@ -422,6 +431,21 @@ mod tests {
             batch: None,
             query: None,
             render: Some(RequestPayload::Object(render)),
+            export: None,
+        })
+    }
+
+    fn request_with_export() -> Envelope {
+        let export = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "request-export".to_owned(),
+            action: RequestAction::Export,
+            batch: None,
+            query: None,
+            render: None,
+            export: Some(RequestPayload::Object(export)),
         })
     }
 
@@ -437,6 +461,7 @@ mod tests {
             }),
             request_with_batch(),
             request_with_render(),
+            request_with_export(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),
@@ -499,6 +524,8 @@ mod tests {
             serde_json::from_str(r#"{"id":"r","action":"inspect"}"#).unwrap();
         assert!(omitted.batch.is_none());
         assert!(omitted.query.is_none());
+        assert!(omitted.render.is_none());
+        assert!(omitted.export.is_none());
 
         let explicit_null: RequestFrame =
             serde_json::from_str(r#"{"id":"r","action":"inspect","batch":null}"#).unwrap();
@@ -520,6 +547,8 @@ mod tests {
         let omitted_json = serde_json::to_value(&omitted).unwrap();
         assert!(omitted_json.get("batch").is_none());
         assert!(omitted_json.get("query").is_none());
+        assert!(omitted_json.get("render").is_none());
+        assert!(omitted_json.get("export").is_none());
 
         let null_json = serde_json::to_value(&explicit_null).unwrap();
         assert_eq!(null_json["batch"], Value::Null);
