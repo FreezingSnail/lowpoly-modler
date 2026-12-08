@@ -17,6 +17,8 @@
  * - `resize-part` scales one local axis of a part by a positive factor.
  * - `set-part` renames an existing part and/or recolours its unmapped faces
  *   without allocating a texture.
+ * - `set-pivot` moves a part's saved pivot while preserving its resting world
+ *   pose and compensating the parent-local position.
  * - `fill-face` paints the mapped texture pixels covered by one face's UV
  *   polygon, leaving its `baseColor` and unrelated texels untouched.
  * - `create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
@@ -221,6 +223,24 @@ export interface SetPartCommand {
   baseColor?: Rgba
 }
 
+/**
+ * Move an existing part's saved pivot (in the part's local space) while
+ * preserving its resting world pose.
+ *
+ * The planner compensates the parent-local `position` so the part and its
+ * descendants keep the same world placement, geometry, rotation and scale.
+ * A part that already owns animation keys is rejected because those keys
+ * describe motion around the old hinge. Send `set-pivot` before `set-key` in
+ * a mixed batch.
+ */
+export interface SetPivotCommand {
+  type: 'set-pivot'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Replacement node-local pivot with finite components. */
+  pivot: Vec3
+}
+
 /** Raster shape kinds accepted by `draw-face-shape`. */
 export type DrawFaceShapeKind = 'line' | 'rectangle'
 const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] = [
@@ -350,6 +370,7 @@ export type EditCommand =
   | TransformGroupCommand
   | ResizePartCommand
   | SetPartCommand
+  | SetPivotCommand
   | FillFaceCommand
   | CreateClipCommand
   | UpdateClipCommand
@@ -634,6 +655,8 @@ export type EditDslIssueCode =
   | 'invalid-parent'
   | 'reparent-cycle'
   | 'keyed-subtree'
+  | 'keyed-target'
+  | 'pivot-not-representable'
   | 'singular-parent'
   | 'reparent-shear'
   | 'invalid-shape'
@@ -722,6 +745,7 @@ const TRANSFORM_GROUP_FIELDS = [
 ] as const
 const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
 const SET_PART_FIELDS = ['type', 'partId', 'name', 'baseColor'] as const
+const SET_PIVOT_FIELDS = ['type', 'partId', 'pivot'] as const
 const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
 const CREATE_CLIP_FIELDS = [
   'type',
@@ -1738,6 +1762,31 @@ function validateSetPart(
   }
 }
 
+function validateSetPivot(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_PIVOT_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('pivot' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.pivot`, commandIndex, 'pivot', 'missing pivot'),
+    )
+  } else {
+    validateStrictVec3(
+      command.pivot,
+      `${path}.pivot`,
+      commandIndex,
+      'pivot',
+      issues,
+    )
+  }
+}
+
 function validateCreateClip(
   command: Record<string, unknown>,
   path: string,
@@ -2121,6 +2170,9 @@ function validateCommand(
       return
     case 'set-part':
       validateSetPart(value, path, index, issues)
+      return
+    case 'set-pivot':
+      validateSetPivot(value, path, index, issues)
       return
     case 'fill-face':
       validateFillFace(value, path, index, issues)

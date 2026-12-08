@@ -129,6 +129,34 @@
       }
     },
     {
+      "name": "set-pivot-before-set-key",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Hinge the sign before animating it",
+        "commands": [
+          {
+            "type": "set-pivot",
+            "partId": "part-sign",
+            "pivot": { "x": 0, "y": 0.5, "z": -0.25 }
+          },
+          {
+            "type": "create-clip",
+            "clipId": "clip-sign-idle",
+            "name": "Sign idle"
+          },
+          {
+            "type": "set-key",
+            "clipId": "clip-sign-idle",
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+          }
+        ]
+      }
+    },
+    {
       "name": "group-command-shapes",
       "batch": {
         "dslVersion": 1,
@@ -608,6 +636,35 @@
             "type": "set-part",
             "partId": "part-sign",
             "baseColor": [256, 0, 0, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-pivot-missing-pivot",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-pivot",
+            "partId": "part-sign"
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-pivot-nonfinite-component",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-pivot",
+            "partId": "part-sign",
+            "pivot": { "x": 0, "y": "0.5", "z": 0 }
           }
         ]
       }

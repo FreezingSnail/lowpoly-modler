@@ -179,6 +179,9 @@ function matricesClose(
   for (let index = 0; index < 16; index += 1) {
     const expected = leftElements[index]
     const actual = rightElements[index]
+    if (!Number.isFinite(expected) || !Number.isFinite(actual)) {
+      return false
+    }
     const tolerance =
       MATRIX_EPSILON * Math.max(1, Math.abs(expected), Math.abs(actual))
     if (Math.abs(actual - expected) > tolerance) {
@@ -232,14 +235,14 @@ export function setNodePivot(
   requireFiniteVec3(pivot, 'pivot')
   const node = requireNode(document, nodeId)
 
+  if (sameVec3(node.pivot, pivot)) {
+    return document
+  }
+
   if (hasAuthoredKeys(document, nodeId)) {
     throw new Error(
       `Cannot move the pivot of keyed node "${nodeId}": remove its animation keys first`,
     )
-  }
-
-  if (sameVec3(node.pivot, pivot)) {
-    return document
   }
 
   const offset = rotateScaleVector(node.rotation, node.scale, {

@@ -55,7 +55,7 @@ import type {
   Vec3,
 } from '../editor/document'
 import { createGroup, isImportedTexture } from '../editor/document'
-import { reparentNode } from '../editor/rigEdits'
+import { reparentNode, setNodePivot } from '../editor/rigEdits'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
@@ -149,6 +149,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'reparent-node',
   'transform-group',
   'set-part',
+  'set-pivot',
   'create-clip',
   'update-clip',
   'delete-clip',
@@ -1101,6 +1102,91 @@ function applySetPart(
   }
 }
 
+/**
+ * Move one part's saved pivot while preserving its resting world pose.
+ *
+ * The editor's `setNodePivot` helper compensates the parent-local position so
+ * geometry, rotation and scale stay unchanged. An identical pivot is a no-op.
+ * A part with authored keys is rejected because the stored keys describe
+ * motion around the old hinge.
+ */
+function applySetPivot(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-pivot' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  let next: ProjectDocument
+  try {
+    next = setNodePivot(working, command.partId, command.pivot)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('keyed')) {
+      fail(
+        issue(
+          'keyed-target',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('not representable')) {
+      fail(
+        issue(
+          'pivot-not-representable',
+          `${commandPath}.pivot`,
+          index,
+          'pivot',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown node')) {
+      fail(
+        issue(
+          'unknown-node',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to move the part pivot',
+      ),
+    )
+  }
+
+  if (next === working) {
+    return working
+  }
+
+  recordAffected(affected, 'part', part.id)
+  return next
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -1768,6 +1854,9 @@ function planBatch(
         return
       case 'set-part':
         working = applySetPart(working, command, index, affected)
+        return
+      case 'set-pivot':
+        working = applySetPivot(working, command, index, affected)
         return
       case 'fill-face':
         working = applyFillFace(working, command, index, affected)

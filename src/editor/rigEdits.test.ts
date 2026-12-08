@@ -163,9 +163,29 @@ describe('setNodePivot', () => {
     expect(keyed.parts[0]).toBe(part)
   })
 
+  it('rejects a compensation that overflows the local transform', () => {
+    const { document, part } = nestedRig()
+    const oversized = {
+      ...document,
+      parts: [{ ...part, scale: { x: 10, y: 10, z: 10 } }],
+    }
+
+    expect(() =>
+      setNodePivot(oversized, part.id, { x: 1e308, y: 0, z: 0 }),
+    ).toThrow('not representable')
+    expect(oversized.parts[0]).not.toBe(part)
+    expect(oversized.parts[0].pivot).toEqual(part.pivot)
+  })
+
   it('returns the same snapshot for an unchanged pivot', () => {
     const { document, part } = nestedRig()
     expect(setNodePivot(document, part.id, part.pivot)).toBe(document)
+  })
+
+  it('returns the same snapshot for an unchanged pivot even when keyed', () => {
+    const { document, part } = nestedRig()
+    const keyed = { ...document, clips: [keyedClip(part.id, part.position)] }
+    expect(setNodePivot(keyed, part.id, part.pivot)).toBe(keyed)
   })
 })
 

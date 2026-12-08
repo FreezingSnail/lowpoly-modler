@@ -219,8 +219,9 @@ and stable affected ids, and can be undone with one **Undo** in the app.
 ### Build a nested rig
 
 `create-group`, `reparent-node` and `transform-group` expose the node hierarchy.
-Commands run in order, so a later command can reference a group created earlier
-in the same batch. Reparenting preserves world placement, and
+`set-pivot` moves a part's saved hinge while preserving its resting world
+placement. Commands run in order, so a later command can reference a group
+created earlier in the same batch. Reparenting preserves world placement, and
 `"parentGroupId": null` detaches to the scene root.
 
 ```json
@@ -256,6 +257,41 @@ and new parents whose child links changed. Cycles, colliding ids, unknown or
 part parents, keyed subtrees, singular parents and shear are rejected with
 indexed issues and leave the scene untouched. Export retains the authored
 hierarchy.
+
+### Rig a leg or antenna pivot
+
+Move a part's saved hinge with `set-pivot` before you key its motion. The
+command compensates the parent-local position so the resting pose and vertices
+stay fixed while later rotation and keys use the new hinge.
+
+```json
+{
+  "dslVersion": 1,
+  "baseRevision": 3,
+  "label": "Hinge the antenna",
+  "commands": [
+    {
+      "type": "set-pivot",
+      "partId": "part-antenna",
+      "pivot": { "x": 0, "y": 0.15, "z": -0.05 }
+    },
+    { "type": "create-clip", "clipId": "clip-idle", "name": "Idle" },
+    {
+      "type": "set-key",
+      "clipId": "clip-idle",
+      "nodeId": "part-antenna",
+      "frame": 0,
+      "position": { "x": 0.4, "y": 1.2, "z": 0 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+    }
+  ]
+}
+```
+
+Send every `set-pivot` for a node before its first `set-key`. A part with
+authored keys rejects a pivot change with `keyed-target` on `partId`; an
+identical pivot is a no-op. `pivot-not-representable` reports a compensation
+that would become non-finite.
 
 ### Full and detail reads
 

@@ -387,6 +387,99 @@ describe('edit DSL set-part command', () => {
   })
 })
 
+describe('edit DSL set-pivot command', () => {
+  it('accepts a stored part id with a finite local pivot', () => {
+    expect(
+      validateEditBatch({
+        dslVersion: 1,
+        baseRevision: 7,
+        commands: [
+          {
+            type: 'set-pivot',
+            partId: 'part with space',
+            pivot: { x: 0, y: 0.5, z: -0.25 },
+          },
+        ],
+      }),
+    ).toEqual([])
+  })
+
+  it('requires a part id and pivot', () => {
+    expect(codes({ type: 'set-pivot', partId: 'part-sign' })).toContain(
+      'missing-field',
+    )
+    expect(codes({ type: 'set-pivot', pivot: { x: 0, y: 0, z: 0 } })).toContain(
+      'missing-field',
+    )
+  })
+
+  it('rejects blank ids and malformed pivots on the pivot field', () => {
+    const batch = (command: unknown) => ({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [command],
+    })
+
+    expect(
+      codes(
+        batch({
+          type: 'set-pivot',
+          partId: '   ',
+          pivot: { x: 0, y: 0, z: 0 },
+        }),
+      ),
+    ).toContain('invalid-id')
+
+    for (const pivot of [
+      { x: 0, y: Number.NaN, z: 0 },
+      { x: 0, y: Number.POSITIVE_INFINITY, z: 0 },
+      { x: '0', y: 0, z: 0 },
+      { x: 0, y: 0 },
+    ]) {
+      expect(
+        validateEditBatch(
+          batch({ type: 'set-pivot', partId: 'part-sign', pivot }),
+        ),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-transform',
+          field: 'pivot',
+        }),
+      )
+    }
+  })
+
+  it('rejects unknown pivot members and command fields', () => {
+    const issues = validateEditBatch({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-pivot',
+          partId: 'part-sign',
+          pivot: { x: 0, y: 0, z: 0, w: 1 },
+          speed: 2,
+        },
+      ],
+    })
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].speed',
+        field: 'speed',
+      }),
+    )
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].pivot.w',
+        field: 'pivot',
+      }),
+    )
+  })
+})
+
 describe('edit DSL fill-face command', () => {
   it('accepts channel values at both limits', () => {
     expect(

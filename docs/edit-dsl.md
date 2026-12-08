@@ -50,7 +50,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these sixteen command names.
+`type` is the required discriminant. V1 accepts these seventeen command names.
 
 ### `add-part`
 
@@ -262,6 +262,34 @@ slot from the face's current base colour. Put `set-part` before
 `make-face-paintable` to allocate the new colour; after allocation the face is
 mapped, so a later `set-part` leaves it untouched. The result reports the part
 and every face whose colour changed.
+
+### `set-pivot`
+
+Move one part's saved pivot, expressed in the part's local space, while
+preserving its resting world pose. The planner compensates the parent-local
+`position` by the rotated and scaled pivot delta, so vertices, rotation, scale
+and the placement of descendant groups stay unchanged. An identical pivot is a
+no-op.
+
+```json
+{
+  "type": "set-pivot",
+  "partId": "part-leg",
+  "pivot": { "x": 0, "y": 0.15, "z": -0.05 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`. |
+| `pivot` | Required node-local `{ x, y, z }` vector with finite components. |
+
+A part with authored animation keys is rejected as `keyed-target` on `partId`
+because those keys describe motion around the old hinge. Send `set-pivot`
+before the first `set-key` for that part in a mixed batch, or remove the
+existing keys first. A compensation that would produce a non-finite transform
+is rejected as `pivot-not-representable` on `pivot`. The result reports the
+part in `partIds`.
 
 ### `create-clip`
 
@@ -570,6 +598,7 @@ To paint a new primitive, split allocation from the mixed batch:
 | New group id | unique across parts and groups | `duplicate-id` |
 | Parent group | exact stored group id or `null` | `unknown-group`, `invalid-parent` |
 | Group transform | at least one of position, rotation, scale | `invalid-transform` |
+| Pivot vector | exact `{ x, y, z }` with finite components | `invalid-transform` |
 | Shape kind | `line` or `rectangle` | `invalid-shape` |
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
@@ -615,7 +644,12 @@ legacy command codes above.
 
 ### Part planning codes
 
-- `unknown-part` on `partId` for `set-part` and the transform commands.
+- `unknown-part` on `partId` for `set-part`, `set-pivot` and the transform
+  commands.
+- `keyed-target` on `partId` for `set-pivot` when the part already has authored
+  keys.
+- `pivot-not-representable` on `pivot` when the compensated transform is
+  non-finite.
 
 ### Group planning codes
 

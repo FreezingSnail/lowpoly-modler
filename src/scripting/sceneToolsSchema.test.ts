@@ -181,7 +181,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all sixteen commands with canonical kinds and limits', () => {
+  it('documents all seventeen commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -190,6 +190,7 @@ describe('MCP scene tool schema', () => {
       'transformGroup',
       'resizePart',
       'setPart',
+      'setPivot',
       'fillFace',
       'createClip',
       'updateClip',
@@ -297,6 +298,15 @@ describe('MCP scene tool schema', () => {
     expect(object(object(setPart.properties).baseColor).$ref).toBe(
       '#/$defs/color',
     )
+
+    const setPivot = object(definitions.setPivot)
+    expect(setPivot.required).toEqual(['type', 'partId', 'pivot'])
+    expect(object(object(setPivot.properties).type).const).toBe('set-pivot')
+    expect(object(object(setPivot.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(setPivot.properties).pivot).$ref).toBe('#/$defs/vec3')
+    expect(setPivot.description).toContain('set-key')
 
     const stableId = object(definitions.stableId)
     expect(stableId.maxLength).toBe(MAX_STABLE_ID_LENGTH)
@@ -438,6 +448,7 @@ describe('MCP scene tool schema', () => {
       'resize-part',
       'set-key',
       'set-part',
+      'set-pivot',
       'transform-group',
       'transform-part',
       'update-clip',

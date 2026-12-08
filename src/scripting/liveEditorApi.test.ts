@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import {
   createGroup,
   createIdentityTransform,
@@ -75,6 +76,34 @@ function expectWorldClose(
   for (let index = 0; index < 16; index += 1) {
     expect(actual.elements[index]).toBeCloseTo(expected.elements[index], 9)
   }
+}
+
+function worldVertexPositions(
+  document: ProjectDocument,
+  partId: string,
+): Array<[number, number, number]> {
+  const part = findPart(document, partId)
+  const world = createNodeWorldMatrix(part, document)
+  return part.mesh.vertices.map((vertex) =>
+    new THREE.Vector3(vertex.position.x, vertex.position.y, vertex.position.z)
+      .applyMatrix4(world)
+      .toArray(),
+  )
+}
+
+function expectWorldVerticesClose(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  partId: string,
+): void {
+  const expected = worldVertexPositions(before, partId)
+  const actual = worldVertexPositions(after, partId)
+  expect(actual).toHaveLength(expected.length)
+  actual.forEach((vertex, vertexIndex) => {
+    vertex.forEach((component, axisIndex) => {
+      expect(component).toBeCloseTo(expected[vertexIndex][axisIndex], 9)
+    })
+  })
 }
 
 function findTexture(
@@ -3745,6 +3774,303 @@ describe('live editor api group commands', () => {
         commandIndex: 0,
       }),
     )
+  })
+})
+
+describe('live editor api set-pivot planner', () => {
+  const quarterTurn = {
+    x: 0,
+    y: 0,
+    z: Math.SQRT1_2,
+    w: Math.SQRT1_2,
+  }
+  const halfTurn = { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }
+
+  function nestedPivotRig(): {
+    start: ProjectDocument
+    part: PartRecord
+  } {
+    const root = createGroup({
+      id: 'group-root',
+      name: 'Root',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 2, y: -1, z: 0.5 },
+        rotation: quarterTurn,
+        scale: { x: 1.5, y: 0.75, z: 2 },
+      },
+    })
+    const nested = createGroup({
+      id: 'group-nested',
+      name: 'Nested',
+      parentGroupId: root.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -0.5, y: 1.25, z: 0.25 },
+        rotation: halfTurn,
+        scale: { x: 0.5, y: 1.25, z: 0.8 },
+      },
+    })
+    const part = createPart({
+      id: 'part-antenna',
+      name: 'Antenna',
+      parentGroupId: nested.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.75, z: -0.25 },
+        rotation: quarterTurn,
+        scale: { x: 1.25, y: 0.6, z: 2 },
+        pivot: { x: 0.1, y: -0.2, z: 0.05 },
+      },
+      mesh: {
+        vertices: [
+          { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'v1', position: { x: 0.4, y: 0.1, z: -0.2 } },
+          { id: 'v2', position: { x: -0.15, y: 0.3, z: 0.25 } },
+        ],
+        faces: [],
+      },
+    })
+    return {
+      start: createProject({ groups: [root, nested], parts: [part] }),
+      part,
+    }
+  }
+
+  it('moves a rotated scaled nested pivot and preserves world vertices', () => {
+    const { start, part } = nestedPivotRig()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const nextPivot = { x: 0.6, y: 0.35, z: -0.45 }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-pivot', partId: part.id, pivot: nextPivot }],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-antenna'], faceIds: [] },
+      label: null,
+    })
+    const moved = findPart(session.document, part.id)
+    expect(moved.pivot).toEqual(nextPivot)
+    expect(moved.position).not.toEqual(part.position)
+    expect(moved.rotation).toEqual(part.rotation)
+    expect(moved.scale).toEqual(part.scale)
+    expect(moved.mesh).toEqual(part.mesh)
+    expectWorldVerticesClose(start, session.document, part.id)
+
+    expect(session.undo()).toBe(true)
+    const restored = findPart(session.document, part.id)
+    expect(restored.pivot).toEqual(part.pivot)
+    expect(restored.position).toEqual(part.position)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('uses the compensated hinge for a later rotation and key', () => {
+    const { start, part } = nestedPivotRig()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const pivoted = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-pivot',
+          partId: part.id,
+          pivot: { x: 0.5, y: 0.25, z: -0.35 },
+        },
+      ],
+    })
+    expect(pivoted.ok).toBe(true)
+    const hinge = findPart(session.document, part.id)
+    const movedPosition = { ...hinge.position }
+    const nextRotation = halfTurn
+
+    const keyed = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: part.id,
+          rotation: nextRotation,
+        },
+        { type: 'create-clip', clipId: 'clip-antenna', name: 'Antenna' },
+        {
+          type: 'set-key',
+          clipId: 'clip-antenna',
+          nodeId: part.id,
+          frame: 0,
+          position: movedPosition,
+          rotation: nextRotation,
+        },
+      ],
+    })
+
+    expect(keyed.ok).toBe(true)
+    const key = session.document.clips[0].tracks[0].keys[0]
+    expect(key.position).toEqual(movedPosition)
+    expect(key.rotation.x).toBeCloseTo(nextRotation.x, 12)
+    expect(key.rotation.y).toBeCloseTo(nextRotation.y, 12)
+    expect(key.rotation.z).toBeCloseTo(nextRotation.z, 12)
+    expect(key.rotation.w).toBeCloseTo(nextRotation.w, 12)
+    expect(findPart(session.document, part.id).pivot).toEqual(hinge.pivot)
+    expect(findPart(session.document, part.id).position).toEqual(movedPosition)
+  })
+
+  it('rejects a keyed part with a structured issue and no history', () => {
+    const { start, part } = nestedPivotRig()
+    const keyedStart = {
+      ...start,
+      clips: [
+        {
+          id: 'clip-test',
+          name: 'Test',
+          endFrame: 24,
+          loop: false,
+          tracks: [
+            {
+              nodeId: part.id,
+              keys: [
+                {
+                  frame: 0,
+                  position: { ...part.position },
+                  rotation: { ...part.rotation },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const session = new EditorSession(keyedStart)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-pivot',
+          partId: part.id,
+          pivot: { x: 0.2, y: 0.3, z: 0.4 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+    })
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'keyed-target',
+        path: 'commands[0].partId',
+        commandIndex: 0,
+        field: 'partId',
+      }),
+    )
+    expect(session.document).toBe(keyedStart)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('treats an identical pivot as a no-op', () => {
+    const { start, part } = nestedPivotRig()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-pivot', partId: part.id, pivot: part.pivot }],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rolls back an earlier pivot move when a later part is unknown', () => {
+    const { start, part } = nestedPivotRig()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-pivot',
+          partId: part.id,
+          pivot: { x: 0.2, y: 0.3, z: 0.4 },
+        },
+        {
+          type: 'set-pivot',
+          partId: 'part-missing',
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-part',
+        path: 'commands[1].partId',
+        commandIndex: 1,
+        field: 'partId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('maps a non-finite compensation to pivot-not-representable', () => {
+    const { start, part } = nestedPivotRig()
+    const oversized = {
+      ...part,
+      scale: { x: 10, y: 10, z: 10 },
+    }
+    const oversizedStart = {
+      ...start,
+      parts: [oversized],
+    }
+    const session = new EditorSession(oversizedStart)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-pivot',
+          partId: part.id,
+          pivot: { x: 1e308, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'pivot-not-representable',
+        path: 'commands[0].pivot',
+        commandIndex: 0,
+        field: 'pivot',
+      }),
+    )
+    expect(session.document).toBe(oversizedStart)
+    expect(session.canUndo).toBe(false)
   })
 })
 

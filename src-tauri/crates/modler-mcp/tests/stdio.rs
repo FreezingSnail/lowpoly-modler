@@ -316,6 +316,21 @@ fn fixture_transport_forwards_group_batches() {
 }
 
 #[test]
+fn fixture_transport_forwards_set_pivot_batches() {
+    let mut client = McpClient::spawn(Some("transport-success.json"));
+    client.initialize();
+
+    let batch = named_valid_batch("set-pivot-before-set-key");
+    let applied = client.call_tool("apply_edits", batch);
+    let expected = fixture("apply-success-result.json");
+    assert_eq!(applied["isError"], false);
+    assert_eq!(applied["structuredContent"], expected);
+    assert_text_matches_structured(&applied);
+
+    client.finish();
+}
+
+#[test]
 fn stale_and_invalid_batches_keep_the_canonical_result_shape() {
     let mut stale = McpClient::spawn(Some("transport-stale.json"));
     stale.initialize();

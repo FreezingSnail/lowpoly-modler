@@ -279,6 +279,22 @@ The result reports the part and every face whose colour changed. Put
 `set-part` before `make-face-paintable` in a batch to allocate a slot from the
 new base colour.
 
+### `set-pivot`
+
+Moves one part's saved pivot in its local space. The runtime delegates the
+parent-local position compensation to `setNodePivot` in
+`src/editor/rigEdits.ts`, preserving the resting local matrix, geometry,
+rotation and scale. A rotated, scaled part nested under transformed groups
+keeps its world-space vertices and its descendants stay in place.
+
+Send `set-pivot` before the first `set-key` for that part in a mixed batch. A
+part that already owns authored keys is rejected as `keyed-target` on
+`partId`; the same keys would otherwise describe motion around a different
+hinge. An identical pivot is a no-op and contributes no affected id. A
+compensation that would become non-finite is `pivot-not-representable` on
+`pivot`. An unknown part is `unknown-part`. The result lists the part in
+`partIds`.
+
 ### `fill-face`
 
 Finds the mapped face across all parts, requires its texture and slot mapping,
