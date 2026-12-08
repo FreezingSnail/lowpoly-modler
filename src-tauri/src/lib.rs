@@ -72,6 +72,7 @@ pub fn run() {
             acp::acp_subscribe,
             acp::acp_start,
             acp::acp_prompt,
+            acp::acp_set_config,
             acp::acp_cancel,
             acp::acp_permission,
             acp::acp_stop

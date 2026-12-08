@@ -93,6 +93,7 @@ function setup(options: { profiles?: AcpProfilesView } = {}) {
         return sessionInfo()
       },
     ),
+    setConfig: vi.fn(async () => {}),
     prompt: vi.fn(async (binding: AcpBinding, sessionId: string, text: string) => {
       calls.push({ command: 'prompt', args: [binding, sessionId, text] })
       return promptStarted()
@@ -138,6 +139,18 @@ async function ready(
 }
 
 describe('desktop ACP session adapter', () => {
+  it('tracks model choices and sends selections for the current session', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    const options = [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }]
+    emit({ type: 'configOptions', seq: 2, sessionId: 'session-1', options })
+    expect(client.getState().configOptions).toEqual(options)
+    await client.setConfig('model', 'b')
+    expect(service.setConfig).toHaveBeenCalledWith(BINDING, 'session-1', 'model', 'b')
+    emit({ type: 'configOptions', seq: 3, sessionId: 'other', options: [] })
+    expect(client.getState().configOptions).toEqual(options)
+  })
+
   it('retries a generation that races the scene controller once it settles', async () => {
     const { client, service } = setup()
     service.subscribe
@@ -466,6 +479,18 @@ describe('desktop ACP session adapter', () => {
     service.chooseExecutable.mockResolvedValueOnce(profile())
     await client.chooseExecutable()
     expect(client.getState().consent).toBe(false)
+  })
+
+  it('disposes by stopping the active child and ignores later updates', async () => {
+    const { client, service, emit } = setup()
+    await ready(client, emit)
+    const active = client.getState()
+
+    client.dispose()
+    expect(service.stop).toHaveBeenCalledWith(BINDING, 'session-1')
+
+    client.setConsent(false)
+    expect(client.getState()).toBe(active)
   })
 
   it('does not adopt events after a failed launch', async () => {

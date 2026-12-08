@@ -533,6 +533,28 @@ impl AcpManager {
         })
     }
 
+    pub fn set_config(
+        &self,
+        label: &str,
+        registration_id: &str,
+        generation: u64,
+        session_id: &str,
+        config_id: String,
+        value: String,
+    ) -> Result<(), AcpError> {
+        self.validate_session(label, registration_id, generation, session_id)?;
+        let (ack, rx) = std::sync::mpsc::channel();
+        self.send(
+            session_id,
+            Command::SetConfig {
+                config_id,
+                value,
+                ack,
+            },
+        )?;
+        wait_ack(rx, "The model change timed out.")
+    }
+
     pub fn cancel(
         &self,
         label: &str,
@@ -890,6 +912,26 @@ pub fn acp_prompt(
         project_generation,
         &session_id,
         text,
+    )
+}
+
+#[tauri::command]
+pub fn acp_set_config(
+    webview: tauri::Webview,
+    manager: tauri::State<'_, AcpManager>,
+    registration_id: String,
+    project_generation: u64,
+    session_id: String,
+    config_id: String,
+    value: String,
+) -> Result<(), AcpError> {
+    manager.set_config(
+        webview.label(),
+        &registration_id,
+        project_generation,
+        &session_id,
+        config_id,
+        value,
     )
 }
 

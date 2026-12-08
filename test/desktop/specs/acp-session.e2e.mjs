@@ -125,6 +125,28 @@ async function click(selector) {
   await $(selector).click()
 }
 
+/**
+ * The desktop sidebar now starts on Parts. Open Agent before interacting with
+ * the session controls; older builds without the tab strip keep working.
+ */
+async function openAgentTab() {
+  const tab = await $('[data-sidebar-tab="agent"]')
+  if (!(await tab.isExisting())) return
+  if ((await tab.getAttribute('aria-selected')) !== 'true') {
+    await tab.click()
+  }
+  await browser.waitUntil(
+    async () =>
+      await browser.execute(
+        () =>
+          document
+            .querySelector('[data-sidebar-panel="agent"]')
+            ?.hasAttribute('hidden') === false,
+      ),
+    { timeout: 5000, interval: 50, timeoutMsg: 'the Agent tab did not open' },
+  )
+}
+
 async function typePrompt(text) {
   await browser.execute((value) => {
     const input = document.querySelector('[data-agent-session-input]')
@@ -185,13 +207,26 @@ async function stopSession() {
   await waitStatus('stopped', 'stopped')
 }
 
+async function agentBadgeCount() {
+  return browser.execute(() => {
+    const badge = document.querySelector('[data-agent-attention-count]')
+    return badge === null ? 0 : Number(badge.textContent ?? 0)
+  })
+}
+
 async function verifyMcpPanel() {
-  await waitFor(
-    () => document.querySelector('[data-agent-access-config]') !== null,
-    'the standalone MCP setup panel',
-  )
+  await waitFor(() => {
+    const details = document.querySelector('[data-agent-access-setup-details]')
+    return (
+      document.querySelector('[data-agent-access-config]') !== null &&
+      document.querySelector('[data-agent-access-copy]') !== null &&
+      document.querySelector('.agent-access-manual') !== null &&
+      details !== null &&
+      !details.hasAttribute('open')
+    )
+  }, 'the collapsed standalone MCP setup panel')
   if (!ENDPOINT) {
-    return { exercised: false }
+    return { exercised: false, collapsed: true }
   }
   const host = await connectHost('ACP smoke MCP host')
   await waitFor(
@@ -199,6 +234,20 @@ async function verifyMcpPanel() {
       document.querySelectorAll('[data-agent-access-pending]').length === 1,
     'one pending MCP approval',
   )
+
+  // The request stays actionable while Parts is visible.
+  await click('[data-sidebar-tab="parts"]')
+  await browser.waitUntil(async () => (await agentBadgeCount()) >= 1, {
+    timeout: 5000,
+    interval: 100,
+    timeoutMsg: 'the Agent tab did not advertise the external request',
+  })
+  await openAgentTab()
+  await waitFor(
+    () => document.querySelector('[data-agent-access-pending]') !== null,
+    'the external request after reopening Agent',
+  )
+
   await click('[data-agent-access-allow]')
   await waitFor(
     () => document.querySelector('[data-agent-access-grant]') !== null,
@@ -214,7 +263,7 @@ async function verifyMcpPanel() {
     'MCP revoke',
   )
   host.socket.destroy()
-  return { exercised: true }
+  return { exercised: true, collapsed: true }
 }
 
 describe('installed ACP session panel', function () {
@@ -231,6 +280,13 @@ describe('installed ACP session panel', function () {
     }
 
     try {
+      // Acceptance uses the short desktop window from the bead.
+      try {
+        await browser.setWindowSize(1024, 768)
+      } catch {
+        // The embedded driver may not allow resizing; keep the current window.
+      }
+      await openAgentTab()
       await waitFor(
         () => document.querySelector('[data-agent-session-panel]') !== null,
         'the agent session panel',
@@ -300,6 +356,44 @@ describe('installed ACP session panel', function () {
       await startSession()
       evidence.steps.push('start')
 
+      evidence.model = await browser.execute(() => {
+        const select = document.querySelector('select[aria-label="Model"]')
+        if (!(select instanceof HTMLSelectElement)) return null
+        return {
+          values: Array.from(select.options).map((option) => option.value),
+          current: select.value,
+        }
+      })
+      if (evidence.model !== null && evidence.model.values.length > 1) {
+        const next = evidence.model.values.find(
+          (value) => value !== evidence.model.current,
+        )
+        await browser.execute((value) => {
+          const select = document.querySelector('select[aria-label="Model"]')
+          if (!(select instanceof HTMLSelectElement)) return
+          select.value = value
+          select.dispatchEvent(new Event('change', { bubbles: true }))
+        }, next)
+        await browser.waitUntil(
+          async () =>
+            await browser.execute((value) => {
+              const select = document.querySelector('select[aria-label="Model"]')
+              return (
+                select instanceof HTMLSelectElement &&
+                select.value === value &&
+                !select.disabled
+              )
+            }, next),
+          {
+            timeout: 5000,
+            interval: 100,
+            timeoutMsg: 'the advertised model selection did not apply',
+          },
+        )
+        evidence.model.selected = next
+        evidence.steps.push('model-change')
+      }
+
       // Typing must stay in the composer; the app undo shortcut is ignored.
       await typePrompt('Hello z')
       await browser.keys(['Meta', 'z'])
@@ -313,6 +407,16 @@ describe('installed ACP session panel', function () {
       expect(evidence.afterShortcut.active).toBe(true)
       expect(evidence.afterShortcut.globalStatus.join(' ')).not.toContain('Undo')
       evidence.steps.push('typing-isolated')
+
+      // Both tab bodies stay mounted, so the draft and session survive Parts.
+      await click('[data-sidebar-tab="parts"]')
+      await click('[data-sidebar-tab="agent"]')
+      evidence.draftAfterTabs = await browser.execute(
+        () => document.querySelector('[data-agent-session-input]')?.value ?? null,
+      )
+      expect(evidence.draftAfterTabs).toBe('Hello z')
+      expect(await status()).toBe('ready')
+      evidence.steps.push('tab-switch-preserves-draft')
 
       await browser.waitUntil(
         async () =>
@@ -346,6 +450,117 @@ describe('installed ACP session panel', function () {
       })
       expect(evidence.permission.options).toEqual(['allow-once', 'reject-once'])
       expect(evidence.permission.title).toContain('Echo input')
+
+      evidence.layout = await browser.execute(() => {
+        const transcript = document.querySelector(
+          '[data-agent-session-transcript]',
+        )
+        const composer = document.querySelector('[data-agent-session-input]')
+        if (
+          !(transcript instanceof HTMLElement) ||
+          !(composer instanceof HTMLTextAreaElement)
+        ) {
+          return null
+        }
+        const bounds = composer.getBoundingClientRect()
+        const measure = (selector) => {
+          const node = document.querySelector(selector)
+          if (!(node instanceof HTMLElement)) return null
+          const rect = node.getBoundingClientRect()
+          return {
+            top: Math.round(rect.top),
+            bottom: Math.round(rect.bottom),
+            height: Math.round(rect.height),
+            scrollHeight: node.scrollHeight,
+            clientHeight: node.clientHeight,
+            overflowY: getComputedStyle(node).overflowY,
+          }
+        }
+        return {
+          viewport: {
+            width: window.innerWidth,
+            height: window.innerHeight,
+          },
+          transcriptHeight: transcript.clientHeight,
+          transcriptScrollable:
+            transcript.scrollHeight > transcript.clientHeight,
+          composer: measure('[data-agent-session-input]'),
+          composerVisible:
+            bounds.top >= 0 && bounds.bottom <= window.innerHeight,
+          sidebar: measure('.parts-panel'),
+          agentBody: measure('[data-sidebar-panel="agent"]'),
+          access: measure('.agent-access-panel'),
+          session: measure('[data-agent-session-panel]'),
+          transcript: measure('[data-agent-session-transcript]'),
+          heading: measure('[data-agent-session-panel] > .panel-section-heading'),
+          profile: measure('[data-agent-session-panel] .agent-session-profile'),
+          model: measure('[data-agent-session-model]'),
+          details: measure('[data-agent-session-details]'),
+          permission: measure('[data-agent-session-permission]'),
+          composerForm: measure('[data-agent-session-panel] .agent-session-composer'),
+        }
+      })
+      expect(evidence.layout?.composerVisible).toBe(true)
+
+      // Expanding the details block scrolls the controls instead of pushing
+      // the composer below the window.
+      evidence.detailsLayout = await browser.execute(async () => {
+        const details = document.querySelector('[data-agent-session-details]')
+        const composer = document.querySelector('[data-agent-session-input]')
+        if (
+          !(details instanceof HTMLDetailsElement) ||
+          !(composer instanceof HTMLTextAreaElement)
+        ) {
+          return null
+        }
+        details.open = true
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        )
+        const bounds = composer.getBoundingClientRect()
+        const controls = document.querySelector('[data-agent-session-controls]')
+        const result = {
+          composerVisible:
+            bounds.top >= 0 && bounds.bottom <= window.innerHeight,
+          controlsScrollable:
+            controls instanceof HTMLElement &&
+            controls.scrollHeight > controls.clientHeight,
+        }
+        details.open = false
+        return result
+      })
+      expect(evidence.detailsLayout?.composerVisible).toBe(true)
+
+      // A pending ACP permission stays actionable while Parts is visible and
+      // reopening Agent reveals it without changing the editor mode.
+      const modeBeforeTabs = await browser.execute(() =>
+        document.querySelector('.parts-panel')?.getAttribute('data-editor-mode') ??
+        null,
+      )
+      await click('[data-sidebar-tab="parts"]')
+      await browser.waitUntil(async () => (await agentBadgeCount()) >= 1, {
+        timeout: 5000,
+        interval: 100,
+        timeoutMsg: 'the Agent tab did not advertise the tool permission',
+      })
+      await openAgentTab()
+      expect(
+        await browser.execute(() =>
+          document.querySelector('.parts-panel')?.getAttribute('data-editor-mode') ??
+          null,
+        ),
+      ).toBe(modeBeforeTabs)
+      await waitFor(
+        () => document.querySelector('[data-agent-session-permission]') !== null,
+        'the tool permission after reopening Agent',
+      )
+      evidence.steps.push('permission-visible-from-parts')
+
+      if (SCREENSHOT_DIR) {
+        await browser.saveScreenshot(
+          path.join(SCREENSHOT_DIR, `acp-${MODE}-permission.png`),
+        )
+      }
 
       await click('[data-agent-session-option-id="reject-once"]')
       await waitFor(

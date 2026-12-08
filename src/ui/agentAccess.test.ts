@@ -223,6 +223,23 @@ describe('project access panel state', () => {
     expect(markup).not.toContain('<input')
   })
 
+  it('keeps setup collapsed by default while copy and pending requests stay reachable', async () => {
+    const { controller } = setup({
+      state: sceneState({ pending: [pending('attachment-aaa111')] }),
+    })
+    await controller.refreshSetup()
+    const markup = view(controller.getState())
+    const disclosure =
+      markup.match(/<details[^>]*data-agent-access-setup-details[^>]*>/)?.[0] ??
+      ''
+    expect(disclosure).not.toContain('open')
+    expect(markup).toContain('data-agent-access-copy')
+    expect(markup).toContain('data-agent-access-pending')
+    expect(markup).toContain('Configuration JSON')
+    expect(markup).toContain('Manual setup fields')
+    expect(markup).toContain('data-agent-access-config')
+  })
+
   it('copies the serialized setup exactly and reports a clipboard failure without success', async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
     const { controller } = setup({ clipboard: { writeText } })

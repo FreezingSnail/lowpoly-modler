@@ -48,6 +48,28 @@ async function clickButton(label) {
   throw new Error(`enabled button not found: ${label}`)
 }
 
+/**
+ * The desktop sidebar now starts on Parts. Open Agent before interacting with
+ * the session controls; older builds without the tab strip keep working.
+ */
+async function openAgentTab() {
+  const tab = await $('[data-sidebar-tab="agent"]')
+  if (!(await tab.isExisting())) return
+  if ((await tab.getAttribute('aria-selected')) !== 'true') {
+    await tab.click()
+  }
+  await browser.waitUntil(
+    async () =>
+      await browser.execute(
+        () =>
+          document
+            .querySelector('[data-sidebar-panel="agent"]')
+            ?.hasAttribute('hidden') === false,
+      ),
+    { timeout: 5000, interval: 50, timeoutMsg: 'the Agent tab did not open' },
+  )
+}
+
 async function panel() {
   return browser.execute(() => {
     const node = document.querySelector('[data-agent-session-panel]')
@@ -151,6 +173,8 @@ describe('installed ACP OpenCode scene flow', function () {
       partName: part.name,
       scale: part.scale,
     }
+
+    await openAgentTab()
 
     const consent = await browser.execute(() => {
       const box = document.querySelector('[data-agent-session-consent]')

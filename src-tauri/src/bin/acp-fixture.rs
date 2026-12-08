@@ -26,6 +26,22 @@ use serde_json::{json, Value};
 const SESSION_ID: &str = "fixture-session";
 const PERMISSION_ID: u64 = 900;
 
+fn config_options(model: &str) -> Value {
+    json!([
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": model,
+            "options": [
+                { "value": "fixture-a", "name": "Fixture A" },
+                { "value": "fixture-b", "name": "Fixture B" }
+            ]
+        }
+    ])
+}
+
 struct State {
     mode: String,
     log_path: Option<String>,
@@ -39,6 +55,8 @@ struct State {
     permission_used: bool,
     /// Malformed mode: stdout is poisoned; stop responding to anything.
     muted: bool,
+    /// Advertised model selection so the desktop panel can exercise it.
+    model: String,
     scene_scenario: Option<String>,
     scene_endpoint: Option<String>,
     scene_ticket: Option<String>,
@@ -61,6 +79,7 @@ impl State {
             awaiting_permission: false,
             permission_used: false,
             muted: false,
+            model: "fixture-a".to_owned(),
             scene_scenario: scene
                 .or_else(|| env::var("ACP_FIXTURE_SCENE").ok())
                 .filter(|value| !value.is_empty()),
@@ -288,7 +307,34 @@ fn handle_request(
                     out,
                     id,
                     Some(method),
-                    json!({ "sessionId": SESSION_ID }),
+                    json!({
+                        "sessionId": SESSION_ID,
+                        "configOptions": config_options(&state.model),
+                    }),
+                );
+            }
+        }
+        "session/set_config_option" => {
+            let value = params
+                .and_then(|params| params.get("value"))
+                .and_then(|value| {
+                    value
+                        .as_str()
+                        .or_else(|| value.get("value").and_then(Value::as_str))
+                });
+            let config_id = params
+                .and_then(|params| params.get("configId"))
+                .and_then(Value::as_str);
+            if config_id != Some("model") || value.is_none() {
+                respond_error(state, out, id, Some(method), -32602, "Unknown config option");
+            } else {
+                state.model = value.unwrap_or("fixture-a").to_owned();
+                respond(
+                    state,
+                    out,
+                    id,
+                    Some(method),
+                    json!({ "configOptions": config_options(&state.model) }),
                 );
             }
         }

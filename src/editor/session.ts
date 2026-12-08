@@ -33,14 +33,17 @@ interface ActiveTransaction {
 }
 
 /**
- * A single open editing session. Committed snapshots form the undo history;
- * previews replace the current view without adding a history step.
+ * A single open editing session. Committed snapshots form the undo history,
+ * undone snapshots form the redo history, and previews replace the current
+ * view without adding a history step.
  */
 export class EditorSession {
   private current: ProjectDocument
   private revisionCounter = 0
   private readonly listeners = new Set<SessionListener>()
   private readonly history: ProjectDocument[] = []
+  /** Snapshots undone from the tip, newest last, until a new edit branches. */
+  private readonly redoHistory: ProjectDocument[] = []
   private active: ActiveTransaction | null = null
 
   constructor(document: ProjectDocument) {
@@ -76,6 +79,11 @@ export class EditorSession {
     return this.history.length > 0
   }
 
+  /** Whether an undo can be reapplied without a branching edit. */
+  get canRedo(): boolean {
+    return this.redoHistory.length > 0
+  }
+
   /** Whether a continuous gesture is in progress. */
   get isEditing(): boolean {
     return this.active !== null
@@ -106,6 +114,7 @@ export class EditorSession {
     this.history.push(this.current)
     this.current = next
     this.revisionCounter += 1
+    this.redoHistory.length = 0
     this.emit()
     return true
   }
@@ -157,6 +166,7 @@ export class EditorSession {
     this.history.push(active.baseline)
     this.current = next
     this.revisionCounter += 1
+    this.redoHistory.length = 0
     this.emit()
     return true
   }
@@ -192,7 +202,29 @@ export class EditorSession {
       return false
     }
 
+    this.redoHistory.push(this.current)
     this.current = previous
+    this.revisionCounter += 1
+    this.emit()
+    return true
+  }
+
+  /**
+   * Reapply the most recently undone committed edit. Returns false when there
+   * is no redo step or a gesture is still active.
+   */
+  redo(): boolean {
+    if (this.active !== null) {
+      return false
+    }
+
+    const next = this.redoHistory.pop()
+    if (next === undefined) {
+      return false
+    }
+
+    this.history.push(this.current)
+    this.current = next
     this.revisionCounter += 1
     this.emit()
     return true
@@ -208,6 +240,7 @@ export class EditorSession {
 
     this.active = null
     this.history.length = 0
+    this.redoHistory.length = 0
     this.current = document
     this.revisionCounter += 1
     this.emit()

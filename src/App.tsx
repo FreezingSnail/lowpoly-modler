@@ -1,22 +1,22 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
 import type {
-  GroupRecord,
   PartRecord,
   ProjectDocument,
   Rgba,
   Vec3,
 } from './editor/document'
 import { createGroup, createProject } from './editor/document'
-import { collectGroupPartIds } from './editor/groupNodes'
 import {
   canTransformNode,
   editableBlockReason,
@@ -47,10 +47,18 @@ import {
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
 import { joinFaces } from './editor/joinFaces'
+import {
+  describeJoinPartsSelection,
+  runJoinPartsAction,
+} from './editor/joinPartsAction'
 import { runInsetFaceAction } from './editor/insetFaceAction'
 import { runSimplifyModelAction } from './editor/simplifyModelAction'
 import { remapFaceSelection } from './editor/simplifyModel'
 import { applyShapeFacePick } from './editor/faceSelection'
+import {
+  SHAPE_FACE_ACTIONS,
+  insetFaceControlState,
+} from './viewport/shapeSelection'
 import { EditorSession } from './editor/session'
 import {
   attachNodeEdit,
@@ -145,6 +153,18 @@ import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
 import AgentSessionPanel from './ui/AgentSessionPanel'
+import {
+  agentAttentionCount,
+  agentAttentionLabel,
+  resolveSidebarTabKey,
+  type AgentAttention,
+  type SidebarTab,
+} from './ui/sidebarTabs'
+import {
+  expandAncestorsForNodeIds,
+  filterPartsTree,
+  indexPartsTree,
+} from './ui/partsTree'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   advanceProjectGeneration,
@@ -309,6 +329,14 @@ function isTextTarget(target: EventTarget | null): boolean {
   )
 }
 
+/** Shortcuts must never steal number keys from a typed field or select. */
+function isShortcutTarget(target: EventTarget | null): boolean {
+  return (
+    isTextTarget(target) ||
+    (target instanceof HTMLElement && target.tagName === 'SELECT')
+  )
+}
+
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const [session] = useState(
@@ -324,6 +352,9 @@ export default function App() {
   const [document, setDocument] = useState(() => session.document)
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
+  const [joinDestinationId, setJoinDestinationId] = useState<string | null>(
+    null,
+  )
   /** Session-only view flags; never written into the project or export. */
   const [hiddenPartIds, setHiddenPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
@@ -354,6 +385,7 @@ export default function App() {
   const [vertexSnapEnabled, setVertexSnapEnabled] = useState(false)
   const [ditheredLighting, setDitheredLighting] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
+  const [canRedo, setCanRedo] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -368,6 +400,44 @@ export default function App() {
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
+  /** Desktop-only sidebar view. Both bodies stay mounted across switches. */
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
+  const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
+    parts: null,
+    agent: null,
+  })
+  /** Live requests owned by the two Agent panels, surfaced on the tab strip. */
+  const [agentAttention, setAgentAttention] = useState<AgentAttention>({
+    permission: false,
+    access: false,
+  })
+  const agentPendingCount = agentAttentionCount(agentAttention)
+  const setAcpAttention = useCallback((permission: boolean) => {
+    setAgentAttention((current) =>
+      current.permission === permission
+        ? current
+        : { ...current, permission },
+    )
+  }, [])
+  const setAccessAttention = useCallback((access: boolean) => {
+    setAgentAttention((current) =>
+      current.access === access ? current : { ...current, access },
+    )
+  }, [])
+  const [partsSearch, setPartsSearch] = useState('')
+  /** Empty means every group is open, matching the original Parts tree. */
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set<string>())
+  /** Saved when a search begins so clearing it restores the user's tree. */
+  const preSearchCollapsedRef = useRef<ReadonlySet<string> | null>(null)
+  const partRowRefs = useRef(new Map<string, HTMLButtonElement>())
+  const groupLabelRefs = useRef(new Map<string, HTMLButtonElement>())
+  const pendingRevealRef = useRef<{
+    kind: 'part' | 'group'
+    id: string
+  } | null>(null)
+  const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
   const liveSelectionRef = useRef<LiveEditorSelection>({
     partIds: [],
@@ -405,6 +475,7 @@ export default function App() {
       session.subscribe((next) => {
         setDocument(next)
         setCanUndo(session.canUndo)
+        setCanRedo(session.canRedo)
       }),
     [session],
   )
@@ -529,7 +600,6 @@ export default function App() {
       if (
         !(event.metaKey || event.ctrlKey) ||
         event.altKey ||
-        event.shiftKey ||
         event.defaultPrevented ||
         isTextTarget(event.target) ||
         event.key.toLowerCase() !== 'z'
@@ -538,6 +608,14 @@ export default function App() {
       }
 
       event.preventDefault()
+      if (event.shiftKey) {
+        if (session.redo()) {
+          setStatus('Redo')
+        } else {
+          setStatus('Nothing to redo')
+        }
+        return
+      }
       if (paintStrokeRef.current !== null) {
         const stroke = paintStrokeRef.current
         paintStrokeRef.current = null
@@ -639,15 +717,53 @@ export default function App() {
       setSelectedGroupId(null)
     }
   }, [document.groups, selectedGroupId])
+  useEffect(() => {
+    const target = pendingRevealRef.current
+    if (target === null) {
+      return
+    }
+    pendingRevealRef.current = null
+    const element =
+      target.kind === 'part'
+        ? partRowRefs.current.get(target.id)
+        : groupLabelRefs.current.get(target.id)
+    element?.scrollIntoView({ block: 'nearest' })
+  }, [revealRequest])
+  useEffect(() => {
+    // Default the join destination to the primary (last-selected) part. The
+    // explicit destination picker can still choose another selected part until
+    // the selection itself changes.
+    setJoinDestinationId(
+      selectedPartIds.length === 0
+        ? null
+        : selectedPartIds[selectedPartIds.length - 1],
+    )
+  }, [selectedPartIds])
   const selectedParts = document.parts.filter((part) =>
     selectedPartIds.includes(part.id),
   )
+  const joinDestinationPart =
+    selectedParts.find((part) => part.id === joinDestinationId) ??
+    primaryPart ??
+    selectedParts[0] ??
+    null
   const groupParentId =
     selectedParts.length > 0 ? selectedParts[0].parentGroupId : null
   const canGroup =
     selectedParts.length >= 2 &&
     selectedParts.length === selectedPartIds.length &&
     selectedParts.every((part) => part.parentGroupId === groupParentId)
+  const joinPartsBlockReason =
+    editorMode !== 'object'
+      ? 'Join Parts is available in Object mode'
+      : selectedGroupId !== null
+        ? 'Select parts, not a group, to join'
+        : describeJoinPartsSelection({
+            document,
+            partIds: selectedPartIds,
+            destinationId: joinDestinationPart?.id ?? null,
+            viewState: partViewState,
+          })
   const alignAnchorId = resolveAlignAnchorId(document, selectedPartIds)
   const alignAnchor =
     alignAnchorId === null
@@ -672,6 +788,33 @@ export default function App() {
             ? 'Paint'
             : transformTools.find((tool) => tool.id === transformTool)?.label ??
               'Move'
+
+  const selectedPartLocked =
+    primaryPartId !== null && isPartLocked(primaryPartId, partViewState)
+  const insetControl = insetFaceControlState({
+    selectedFaceCount: effectiveFaceIds.length,
+    pointEditing: shapePointEditing,
+    partLocked: selectedPartLocked,
+  })
+  const shapeStatus =
+    primaryPartId === null
+      ? 'Select a part, then click a face'
+      : selectedPartLocked
+        ? 'Locked part · unlock it to reshape'
+        : shapePointEditing
+          ? effectiveCornerIds.length > 0
+            ? `${effectiveCornerIds.length} corner${
+                effectiveCornerIds.length === 1 ? '' : 's'
+              } selected · drag X/Y/Z`
+            : 'Edit Points · click corners to select'
+          : effectiveFaceIds.length > 1
+            ? `${effectiveFaceIds.length} faces selected · click Join Faces to merge them`
+            : effectiveFaceId !== null
+              ? 'Face selected · Shift-click another face to join, or drag the Pull arrow'
+              : 'Hover a face to preview · click to select · Shift-click adds faces'
+  const canSimplifyModel = document.parts.some(
+    (part) => !hiddenPartIds.has(part.id) && !lockedPartIds.has(part.id),
+  )
 
   const applyAction = (action: () => void): void => {
     try {
@@ -1203,6 +1346,18 @@ export default function App() {
     setStatus(
       `Invalid ${describeTransformField(field)} · enter a finite number, nothing changed`,
     )
+  }
+
+  const handleToggleAutoJoinOnPull = (): void => {
+    setAutoJoinOnPull((enabled) => {
+      const next = !enabled
+      setStatus(
+        next
+          ? 'Auto-Join on Pull on · coplanar new sides merge into their neighbours'
+          : 'Auto-Join on Pull off · every pull keeps four new side faces',
+      )
+      return next
+    })
   }
 
   const handleShapeDragStart = (kind: 'corners' | 'pull'): void => {
@@ -1774,6 +1929,11 @@ export default function App() {
       return
     }
 
+    if (editorMode === 'object' && transformTool === tool) {
+      setStatus(`${transformTools.find((entry) => entry.id === tool)?.label ?? 'Move'} is already active`)
+      return
+    }
+
     setTransformTool(tool)
     clearAnimateState()
     setEditorMode('object')
@@ -1781,6 +1941,97 @@ export default function App() {
     setSelectedCornerIds([])
     setShapePointEditing(false)
   }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        isShortcutTarget(event.target) ||
+        session.isEditing ||
+        paintStrokeRef.current !== null
+      ) {
+        return
+      }
+
+      const digit = /^Digit([1-6])$/.exec(event.code)
+      if (digit === null) {
+        return
+      }
+
+      event.preventDefault()
+      switch (digit[1]) {
+        case '1':
+          chooseTransformTool('move')
+          break
+        case '2':
+          chooseTransformTool('rotate')
+          break
+        case '3':
+          chooseTransformTool('resize')
+          break
+        case '4':
+          if (editorMode === 'shape') {
+            setStatus('Shape mode stays active · click Shape again to return to Object')
+          } else {
+            toggleShapeMode()
+          }
+          break
+        case '5':
+          if (editorMode === 'paint') {
+            setStatus('Paint mode stays active · click Paint again to return to Object')
+          } else {
+            togglePaintMode()
+          }
+          break
+        case '6':
+          if (editorMode === 'animate') {
+            setStatus('Animate mode stays active · click Animate again to return to Object')
+          } else {
+            toggleAnimateMode()
+          }
+          break
+        default:
+          break
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [session, editorMode, transformTool, primaryPart])
+
+  const handleSidebarTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+  ): void => {
+    const next = resolveSidebarTabKey(event.key, sidebarTab)
+    if (next === null) {
+      return
+    }
+    event.preventDefault()
+    setSidebarTab(next)
+    sidebarTabRefs.current[next]?.focus()
+  }
+
+  // Opening Agent for a pending request brings the card into view without
+  // changing the editor mode or the viewport camera.
+  useEffect(() => {
+    if (!desktopRuntime || sidebarTab !== 'agent' || agentPendingCount === 0) {
+      return
+    }
+    const handle = requestAnimationFrame(() => {
+      const card = window.document.querySelector(
+        '[data-sidebar-panel="agent"] [data-agent-session-permission], [data-sidebar-panel="agent"] [data-agent-access-pending]',
+      )
+      if (card instanceof HTMLElement) {
+        card.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    return () => cancelAnimationFrame(handle)
+  }, [desktopRuntime, sidebarTab, agentPendingCount])
 
   const handleUndo = (): void => {
     if (paintStrokeRef.current !== null) {
@@ -1794,6 +2045,14 @@ export default function App() {
       setStatus('Undo')
     } else {
       setStatus('Nothing to undo')
+    }
+  }
+
+  const handleRedo = (): void => {
+    if (session.redo()) {
+      setStatus('Redo')
+    } else {
+      setStatus('Nothing to redo')
     }
   }
 
@@ -1891,6 +2150,12 @@ export default function App() {
     setHoveredFace(null)
     setHiddenPartIds(new Set<string>())
     setLockedPartIds(new Set<string>())
+    // Parts disclosure and search belong to the open project; a new document
+    // must not inherit stale group ids from the previous one.
+    setPartsSearch('')
+    preSearchCollapsedRef.current = null
+    setCollapsedGroupIds(new Set<string>())
+    pendingRevealRef.current = null
     setEditorMode('object')
     setAddOpen(false)
     setRenamingId(null)
@@ -2166,6 +2431,38 @@ export default function App() {
         setStatus('Group unchanged')
       }
     })
+  }
+
+  const handleJoinParts = (): void => {
+    const result = runJoinPartsAction({
+      session,
+      partIds: selectedPartIds,
+      destinationId: joinDestinationPart?.id ?? null,
+      viewState: partViewState,
+    })
+
+    if (result.applied && result.destinationId !== null) {
+      const destinationId = result.destinationId
+      setSelectedGroupId(null)
+      setSelectedPartIds([destinationId])
+      setJoinDestinationId(destinationId)
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+
+      // The join can remove the row from a filtered tree, so reveal the
+      // surviving destination exactly like an explicit Reveal request.
+      if (partsSearchActive) {
+        applyPartsSearch('')
+      }
+      setCollapsedGroupIds((current) =>
+        expandAncestorsForNodeIds(current, document, [destinationId]),
+      )
+      pendingRevealRef.current = { kind: 'part', id: destinationId }
+      setRevealRequest((current) => current + 1)
+    }
+
+    setStatus(result.status)
   }
 
   const handleDuplicate = (): void => {
@@ -2484,72 +2781,247 @@ export default function App() {
     )
   }
 
-  const groupsByParent = new Map<string | null, GroupRecord[]>()
-  for (const group of document.groups) {
-    const bucket = groupsByParent.get(group.parentGroupId) ?? []
-    bucket.push(group)
-    groupsByParent.set(group.parentGroupId, bucket)
+  const partsTreeIndex = useMemo(() => indexPartsTree(document), [document])
+  const partsFilter = useMemo(
+    () => filterPartsTree(document, partsSearch),
+    [document, partsSearch],
+  )
+  const partsSearchActive = partsFilter.term.length > 0
+
+  /**
+   * A search opens every matching branch, but it must not rewrite the user's
+   * disclosure choices. Snapshot once on the first typed character and put the
+   * snapshot back when the search is cleared.
+   */
+  const applyPartsSearch = (next: string): void => {
+    setPartsSearch(next)
+    const filter = filterPartsTree(document, next)
+    if (filter.term.length === 0) {
+      const saved = preSearchCollapsedRef.current
+      if (saved !== null) {
+        preSearchCollapsedRef.current = null
+        setCollapsedGroupIds(saved)
+      }
+      return
+    }
+    if (preSearchCollapsedRef.current === null) {
+      preSearchCollapsedRef.current = collapsedGroupIds
+    }
+    setCollapsedGroupIds((current) =>
+      expandAncestorsForNodeIds(current, document, [
+        ...filter.visibleGroupIds,
+        ...filter.visiblePartIds,
+      ]),
+    )
   }
 
-  const partsByParent = new Map<string | null, PartRecord[]>()
-  for (const part of document.parts) {
-    const bucket = partsByParent.get(part.parentGroupId) ?? []
-    bucket.push(part)
-    partsByParent.set(part.parentGroupId, bucket)
+  const handlePartsSearchChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    applyPartsSearch(event.target.value)
   }
+
+  const handleClearPartsSearch = (): void => {
+    applyPartsSearch('')
+  }
+
+  const handleToggleGroupDisclosure = (groupId: string): void => {
+    setCollapsedGroupIds((current) => {
+      const next = new Set(current)
+      if (next.has(groupId)) {
+        next.delete(groupId)
+      } else {
+        next.add(groupId)
+      }
+      return next
+    })
+  }
+
+  const handleRevealSelection = (): void => {
+    const partId =
+      primaryPartId ?? selectedPartIds[selectedPartIds.length - 1] ?? null
+    const groupId = partId === null ? selectedGroupId : null
+    if (partId === null && groupId === null) {
+      setStatus('Select a part or group, then reveal it in Parts')
+      return
+    }
+
+    const target =
+      partId === null
+        ? ({ kind: 'group', id: groupId as string } as const)
+        : ({ kind: 'part', id: partId } as const)
+    // Clearing the filter restores the pre-search disclosure snapshot; the
+    // ancestor expansion below then opens exactly the target's path.
+    applyPartsSearch('')
+    setCollapsedGroupIds((current) =>
+      expandAncestorsForNodeIds(current, document, [target.id]),
+    )
+    pendingRevealRef.current = target
+    setRevealRequest((current) => current + 1)
+
+    if (target.kind === 'part') {
+      const part = document.parts.find((candidate) => candidate.id === target.id)
+      setStatus(
+        part === undefined
+          ? 'Selected part is no longer available'
+          : `Revealed ${part.name} in Parts`,
+      )
+    } else {
+      const group = document.groups.find(
+        (candidate) => candidate.id === target.id,
+      )
+      setStatus(
+        group === undefined
+          ? 'Selected group is no longer available'
+          : `Revealed ${group.name} in Parts`,
+      )
+    }
+  }
+
+  /**
+   * Viewport picks should bring the matching row into view when Parts is the
+   * active sidebar tab. The explicit Reveal control still handles selections
+   * that were made elsewhere (outline, agent, keyboard).
+   */
+  const handleViewportSelectPart = (partId: string | null): void => {
+    selectOnly(partId)
+    if (partId === null || (desktopRuntime && sidebarTab !== 'parts')) {
+      return
+    }
+    if (partsSearchActive) {
+      applyPartsSearch('')
+    }
+    setCollapsedGroupIds((current) =>
+      expandAncestorsForNodeIds(current, document, [partId]),
+    )
+    pendingRevealRef.current = { kind: 'part', id: partId }
+    setRevealRequest((current) => current + 1)
+  }
+
+  const { groupsByParent, partsByParent, descendantPartCounts } =
+    partsTreeIndex
+
+  const isVisibleInPartsTree = (id: string, kind: 'part' | 'group'): boolean =>
+    !partsSearchActive ||
+    (kind === 'part'
+      ? partsFilter.visiblePartIds.has(id)
+      : partsFilter.visibleGroupIds.has(id))
 
   const renderLevel = (parentId: string | null, depth: number): ReactNode[] => {
     const nodes: ReactNode[] = []
 
     for (const group of groupsByParent.get(parentId) ?? []) {
+      if (!isVisibleInPartsTree(group.id, 'group')) {
+        continue
+      }
       const groupSelected = selectedGroupId === group.id
+      const hasChildren =
+        (groupsByParent.get(group.id) ?? []).some((child) =>
+          isVisibleInPartsTree(child.id, 'group'),
+        ) ||
+        (partsByParent.get(group.id) ?? []).some((part) =>
+          isVisibleInPartsTree(part.id, 'part'),
+        )
+      const expanded = !collapsedGroupIds.has(group.id)
+      const childListId = `parts-group-${group.id}-children`
+      const childNodes = expanded ? renderLevel(group.id, depth + 1) : []
+      const descendantPartCount =
+        descendantPartCounts.get(group.id) ?? 0
+
       nodes.push(
-        <li key={group.id} className="group-row">
-          <button
-            type="button"
-            className={
-              editorMode === 'animate' && attachPending
-                ? 'group-row-label group-row-label--attach-target'
-                : 'group-row-label'
-            }
-            style={{ paddingLeft: 8 + depth * 12 }}
-            data-group-id={group.id}
-            data-attach-target={
-              editorMode === 'animate' && attachPending ? 'true' : undefined
-            }
-            data-parent-group={group.parentGroupId ?? ''}
-            data-position={formatVec(group.position)}
-            data-rotation={`${group.rotation.x},${group.rotation.y},${group.rotation.z},${group.rotation.w}`}
-            data-scale={formatVec(group.scale)}
-            data-pivot={formatVec(group.pivot)}
-            data-descendant-part-count={
-              collectGroupPartIds(document, group.id).length
-            }
-            aria-pressed={groupSelected}
-            onClick={() => selectGroupOnly(group.id)}
+        <li
+          key={group.id}
+          className="group-row"
+          data-group-row={group.id}
+        >
+          <div
+            className="group-row-header"
+            style={{ paddingLeft: depth * 12 }}
           >
-            <span className="group-icon" aria-hidden="true">
-              ▾
-            </span>
-            <span className="group-name">{group.name}</span>
-            {editorMode === 'animate' &&
-              collectGroupPartIds(document, group.id).length === 0 && (
+            {hasChildren ? (
+              <button
+                type="button"
+                className="group-disclosure"
+                data-group-toggle={group.id}
+                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${group.name}`}
+                aria-expanded={expanded}
+                aria-controls={childListId}
+                onClick={() => handleToggleGroupDisclosure(group.id)}
+              >
+                {expanded ? '\u25be' : '\u25b8'}
+              </button>
+            ) : (
+              <span
+                className="group-disclosure group-disclosure--spacer"
+                aria-hidden="true"
+              />
+            )}
+            <button
+              type="button"
+              className={
+                editorMode === 'animate' && attachPending
+                  ? 'group-row-label group-row-label--attach-target'
+                  : 'group-row-label'
+              }
+              style={{ paddingLeft: 3 }}
+              data-group-id={group.id}
+              data-attach-target={
+                editorMode === 'animate' && attachPending ? 'true' : undefined
+              }
+              data-parent-group={group.parentGroupId ?? ''}
+              data-position={formatVec(group.position)}
+              data-rotation={`${group.rotation.x},${group.rotation.y},${group.rotation.z},${group.rotation.w}`}
+              data-scale={formatVec(group.scale)}
+              data-pivot={formatVec(group.pivot)}
+              data-descendant-part-count={descendantPartCount}
+              aria-pressed={groupSelected}
+              ref={(node) => {
+                if (node === null) {
+                  groupLabelRefs.current.delete(group.id)
+                } else {
+                  groupLabelRefs.current.set(group.id, node)
+                }
+              }}
+              onClick={() => selectGroupOnly(group.id)}
+            >
+              <span className="group-name">{group.name}</span>
+              <span
+                className="group-count"
+                data-group-part-count={descendantPartCount}
+                title={`${descendantPartCount} ${
+                  descendantPartCount === 1 ? 'part' : 'parts'
+                } in this group`}
+              >
+                {descendantPartCount}
+              </span>
+              {editorMode === 'animate' && descendantPartCount === 0 && (
                 <span className="group-empty-badge" data-group-empty="">
                   Empty
                 </span>
               )}
-            {groupSelected && (
-              <span className="group-row-action" data-group-action="move">
-                Move
-              </span>
-            )}
-          </button>
+              {groupSelected && (
+                <span className="group-row-action" data-group-action="move">
+                  Move
+                </span>
+              )}
+            </button>
+          </div>
+          {expanded && hasChildren && (
+            <ul
+              id={childListId}
+              className="group-children"
+              role="group"
+              aria-label={`${group.name} contents`}
+            >
+              {childNodes}
+            </ul>
+          )}
         </li>,
       )
-      nodes.push(...renderLevel(group.id, depth + 1))
     }
 
     for (const part of partsByParent.get(parentId) ?? []) {
+      if (!isVisibleInPartsTree(part.id, 'part')) {
+        continue
+      }
       const selected = selectedPartIds.includes(part.id)
       const hidden = isPartHidden(part.id, partViewState)
       const locked = isPartLocked(part.id, partViewState)
@@ -2607,6 +3079,13 @@ export default function App() {
                 data-part-hidden={hidden ? 'true' : 'false'}
                 data-part-locked={locked ? 'true' : 'false'}
                 aria-pressed={selected}
+                ref={(node) => {
+                  if (node === null) {
+                    partRowRefs.current.delete(part.id)
+                  } else {
+                    partRowRefs.current.set(part.id, node)
+                  }
+                }}
                 onClick={(event) => handleSelectRow(event, part.id)}
               >
                 <span className="part-swatch" aria-hidden="true" />
@@ -2710,125 +3189,244 @@ export default function App() {
         </div>
 
         <div className="toolbar-controls">
-        <div className="toolbar-group" aria-label="Project files">
-          <button
-            type="button"
-            data-project-open=""
-            onClick={handleOpenProjectClick}
+          <div
+            className="toolbar-group toolbar-group--files"
+            aria-label="Project files"
           >
-            Open
-          </button>
-          <button
-            type="button"
-            data-import-model=""
-            aria-busy={importing}
-            title="Import an editable .glb, or a .gltf with its .bin and image files"
-            onClick={handleImportModelClick}
-          >
-            Import Model
-          </button>
-          <button
-            type="button"
-            data-project-save=""
-            onClick={handleSaveProject}
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            data-project-export=""
-            onClick={handleExportGlb}
-            disabled={exporting}
-          >
-            Export GLB
-          </button>
-          <input
-            ref={projectFileInputRef}
-            type="file"
-            accept=".lowpoly,application/zip"
-            hidden
-            data-project-file-input=""
-            onChange={handleProjectFileChange}
-          />
-          <input
-            ref={importFileInputRef}
-            type="file"
-            accept=".glb,.gltf,.bin,.png,.jpg,.jpeg"
-            multiple
-            hidden
-            aria-label="Import model files"
-            data-import-file-input=""
-            onChange={handleImportFileChange}
-          />
-          {importing && (
-            <span
-              className="import-progress"
-              role="status"
-              aria-live="polite"
-              data-import-progress=""
-              data-import-phase={importPhase ?? ''}
-            >
-              {importPhase === null
-                ? 'Importing…'
-                : `${importPhaseLabels[importPhase]}…`}
-            </span>
-          )}
-        </div>
-
-        <div className="toolbar-group" aria-label="Transform tools">
-          {transformTools.map((tool) => (
             <button
-              key={tool.id}
               type="button"
-              aria-pressed={
-                editorMode === 'animate'
-                  ? animateTool === tool.id
-                  : editorMode === 'object' && transformTool === tool.id
-              }
-              disabled={editorMode === 'animate' && tool.id === 'resize'}
-              onClick={() => chooseTransformTool(tool.id)}
+              data-project-open=""
+              onClick={handleOpenProjectClick}
             >
-              {tool.label}
+              Open
             </button>
-          ))}
-          <button
-            type="button"
-            aria-pressed={snapEnabled}
-            onClick={() => setSnapEnabled((enabled) => !enabled)}
+            <button
+              type="button"
+              data-import-model=""
+              aria-busy={importing}
+              title="Import an editable .glb, or a .gltf with its .bin and image files"
+              onClick={handleImportModelClick}
+            >
+              Import Model
+            </button>
+            <button
+              type="button"
+              data-project-save=""
+              onClick={handleSaveProject}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              data-project-export=""
+              onClick={handleExportGlb}
+              disabled={exporting}
+            >
+              Export GLB
+            </button>
+            <input
+              ref={projectFileInputRef}
+              type="file"
+              accept=".lowpoly,application/zip"
+              hidden
+              data-project-file-input=""
+              onChange={handleProjectFileChange}
+            />
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".glb,.gltf,.bin,.png,.jpg,.jpeg"
+              multiple
+              hidden
+              aria-label="Import model files"
+              data-import-file-input=""
+              onChange={handleImportFileChange}
+            />
+            {importing && (
+              <span
+                className="import-progress"
+                role="status"
+                aria-live="polite"
+                data-import-progress=""
+                data-import-phase={importPhase ?? ''}
+              >
+                {importPhase === null
+                  ? 'Importing…'
+                  : `${importPhaseLabels[importPhase]}…`}
+              </span>
+            )}
+          </div>
+
+          <div
+            className="toolbar-group toolbar-group--transform"
+            aria-label="Transform and Snap"
           >
-            Snap
-          </button>
-          <SnapSettingsPanel
-            settings={snapSettings}
-            onCommit={handleSnapSettingCommit}
-            onRestoreDefaults={handleRestoreSnapDefaults}
-          />
-          <button
-            type="button"
-            aria-pressed={editorMode === 'shape'}
-            data-tool="shape"
-            onClick={toggleShapeMode}
+            {transformTools.map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                aria-pressed={
+                  editorMode === 'animate'
+                    ? animateTool === tool.id
+                    : editorMode === 'object' && transformTool === tool.id
+                }
+                aria-keyshortcuts={
+                  tool.id === 'move' ? '1' : tool.id === 'rotate' ? '2' : '3'
+                }
+                title={`${tool.label} (${
+                  tool.id === 'move' ? 1 : tool.id === 'rotate' ? 2 : 3
+                })`}
+                disabled={editorMode === 'animate' && tool.id === 'resize'}
+                onClick={() => chooseTransformTool(tool.id)}
+              >
+                {tool.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-pressed={snapEnabled}
+              title="Toggle snapping for transform and shape drags"
+              onClick={() => setSnapEnabled((enabled) => !enabled)}
+            >
+              Snap
+            </button>
+            <SnapSettingsPanel
+              settings={snapSettings}
+              onCommit={handleSnapSettingCommit}
+              onRestoreDefaults={handleRestoreSnapDefaults}
+            />
+          </div>
+
+          <div
+            className="toolbar-group toolbar-group--modes"
+            aria-label="Edit modes"
           >
-            Shape
-          </button>
-          <button
-            type="button"
-            aria-pressed={editorMode === 'paint'}
-            data-tool="paint"
-            onClick={togglePaintMode}
+            <button
+              type="button"
+              aria-pressed={editorMode === 'shape'}
+              aria-keyshortcuts="4"
+              title="Shape (4)"
+              data-tool="shape"
+              onClick={toggleShapeMode}
+            >
+              Shape
+            </button>
+            <button
+              type="button"
+              aria-pressed={editorMode === 'paint'}
+              aria-keyshortcuts="5"
+              title="Paint (5)"
+              data-tool="paint"
+              onClick={togglePaintMode}
+            >
+              Paint
+            </button>
+            <button
+              type="button"
+              aria-pressed={editorMode === 'animate'}
+              aria-keyshortcuts="6"
+              title="Animate (6)"
+              data-tool="animate"
+              onClick={toggleAnimateMode}
+            >
+              Animate
+            </button>
+          </div>
+
+          <div
+            className="toolbar-group toolbar-group--view toolbar-group--right"
+            aria-label="View and history"
           >
-            Paint
-          </button>
-          <button
-            type="button"
-            aria-pressed={editorMode === 'animate'}
-            data-tool="animate"
-            onClick={toggleAnimateMode}
-          >
-            Animate
-          </button>
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Z Control+Z"
+              onClick={handleUndo}
+              disabled={!canUndo && !session.isEditing}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+              data-redo=""
+              onClick={handleRedo}
+              disabled={!canRedo || session.isEditing}
+            >
+              Redo
+            </button>
+            <button
+              type="button"
+              aria-pressed={ditheredLighting}
+              data-dithered-lighting-toggle=""
+              onClick={() => setDitheredLighting((enabled) => !enabled)}
+            >
+              Dithered lighting
+            </button>
+            <div
+              className="toolbar-group camera-group"
+              role="group"
+              aria-label="Camera views"
+            >
+              <span className="camera-group-label">View</span>
+              <button
+                type="button"
+                aria-pressed={cameraView === 'perspective'}
+                data-camera-view="3d"
+                onClick={() => viewportRef.current?.setPerspectiveView()}
+              >
+                3D
+              </button>
+              <button
+                type="button"
+                aria-pressed={cameraView === 'front'}
+                data-camera-view="front"
+                onClick={() => viewportRef.current?.setNamedView('front')}
+              >
+                Front
+              </button>
+              <button
+                type="button"
+                aria-pressed={cameraView === 'side'}
+                data-camera-view="side"
+                onClick={() => viewportRef.current?.setNamedView('side')}
+              >
+                Side
+              </button>
+              <button
+                type="button"
+                aria-pressed={cameraView === 'top'}
+                data-camera-view="top"
+                onClick={() => viewportRef.current?.setNamedView('top')}
+              >
+                Top
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-pressed={interactionMode === 'pan'}
+              onClick={() =>
+                setInteractionMode((mode) =>
+                  mode === 'pan' ? 'orbit' : 'pan',
+                )
+              }
+            >
+              Pan
+            </button>
+            <button
+              type="button"
+              onClick={() => viewportRef.current?.frameSelection()}
+              disabled={primaryPartId === null && selectedGroupId === null}
+            >
+              Frame Selection
+            </button>
+          </div>
+
           {editorMode === 'paint' && (
-            <div className="paint-controls" role="group" aria-label="Paint tools">
+            <div
+              className="toolbar-group toolbar-group--paint paint-controls"
+              role="group"
+              aria-label="Paint tools"
+            >
               <input
                 type="color"
                 aria-label="Paint color"
@@ -2938,81 +3536,6 @@ export default function App() {
             </div>
           )}
         </div>
-
-        <div className="toolbar-group toolbar-group--right">
-          <button
-            type="button"
-            aria-keyshortcuts="Meta+Z Control+Z"
-            onClick={handleUndo}
-            disabled={!canUndo && !session.isEditing}
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            aria-pressed={ditheredLighting}
-            data-dithered-lighting-toggle=""
-            onClick={() => setDitheredLighting((enabled) => !enabled)}
-          >
-            Dithered lighting
-          </button>
-          <div
-            className="toolbar-group camera-group"
-            role="group"
-            aria-label="Camera views"
-          >
-            <span className="camera-group-label">View</span>
-            <button
-              type="button"
-              aria-pressed={cameraView === 'perspective'}
-              data-camera-view="3d"
-              onClick={() => viewportRef.current?.setPerspectiveView()}
-            >
-              3D
-            </button>
-            <button
-              type="button"
-              aria-pressed={cameraView === 'front'}
-              data-camera-view="front"
-              onClick={() => viewportRef.current?.setNamedView('front')}
-            >
-              Front
-            </button>
-            <button
-              type="button"
-              aria-pressed={cameraView === 'side'}
-              data-camera-view="side"
-              onClick={() => viewportRef.current?.setNamedView('side')}
-            >
-              Side
-            </button>
-            <button
-              type="button"
-              aria-pressed={cameraView === 'top'}
-              data-camera-view="top"
-              onClick={() => viewportRef.current?.setNamedView('top')}
-            >
-              Top
-            </button>
-          </div>
-          <button
-            type="button"
-            aria-pressed={interactionMode === 'pan'}
-            onClick={() =>
-              setInteractionMode((mode) => (mode === 'pan' ? 'orbit' : 'pan'))
-            }
-          >
-            Pan
-          </button>
-          <button
-            type="button"
-            onClick={() => viewportRef.current?.frameSelection()}
-            disabled={primaryPartId === null && selectedGroupId === null}
-          >
-            Frame Selection
-          </button>
-        </div>
-        </div>
       </header>
 
       <main className="workspace">
@@ -3046,22 +3569,12 @@ export default function App() {
             onHoverFace={handleHoverFace}
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
-            onSelectPart={selectOnly}
+            onSelectPart={handleViewportSelectPart}
             onPickShape={handlePickShape}
             onJoinFaces={handleJoinFaces}
             onSimplifyModel={handleSimplifyModel}
             autoJoinOnPull={autoJoinOnPull}
-            onToggleAutoJoinOnPull={() => {
-              setAutoJoinOnPull((enabled) => {
-                const next = !enabled
-                setStatus(
-                  next
-                    ? 'Auto-Join on Pull on · coplanar new sides merge into their neighbours'
-                    : 'Auto-Join on Pull off · every pull keeps four new side faces',
-                )
-                return next
-              })
-            }}
+            onToggleAutoJoinOnPull={handleToggleAutoJoinOnPull}
             onToggleCorner={handleToggleCorner}
             onShapeDragStart={handleShapeDragStart}
             onCornerDragPreview={handleCornerDragPreview}
@@ -3112,7 +3625,76 @@ export default function App() {
           )}
         </section>
 
-        <aside className="parts-panel" aria-label="Parts panel">
+        <aside
+          className="parts-panel"
+          aria-label="Parts panel"
+          data-editor-mode={editorMode}
+          data-desktop-sidebar={desktopRuntime ? 'true' : undefined}
+        >
+          {desktopRuntime && (
+            <div
+              className="sidebar-tabs"
+              role="tablist"
+              aria-label="Sidebar views"
+            >
+              <button
+                type="button"
+                id="sidebar-tab-parts"
+                className="sidebar-tab"
+                role="tab"
+                aria-selected={sidebarTab === 'parts'}
+                aria-controls="sidebar-panel-parts"
+                tabIndex={sidebarTab === 'parts' ? 0 : -1}
+                data-sidebar-tab="parts"
+                ref={(node) => {
+                  sidebarTabRefs.current.parts = node
+                }}
+                onClick={() => setSidebarTab('parts')}
+                onKeyDown={handleSidebarTabKeyDown}
+              >
+                Parts
+              </button>
+              <button
+                type="button"
+                id="sidebar-tab-agent"
+                className="sidebar-tab"
+                role="tab"
+                aria-selected={sidebarTab === 'agent'}
+                aria-controls="sidebar-panel-agent"
+                tabIndex={sidebarTab === 'agent' ? 0 : -1}
+                data-sidebar-tab="agent"
+                data-agent-attention={
+                  agentPendingCount > 0 ? 'true' : undefined
+                }
+                ref={(node) => {
+                  sidebarTabRefs.current.agent = node
+                }}
+                onClick={() => setSidebarTab('agent')}
+                onKeyDown={handleSidebarTabKeyDown}
+              >
+                Agent
+                {agentPendingCount > 0 && (
+                  <span
+                    className="sidebar-tab-badge"
+                    data-agent-attention-count={agentPendingCount}
+                    aria-label={agentAttentionLabel(agentPendingCount)}
+                  >
+                    {agentPendingCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          <div
+            id="sidebar-panel-parts"
+            className="sidebar-tab-body"
+            role={desktopRuntime ? 'tabpanel' : undefined}
+            aria-labelledby={desktopRuntime ? 'sidebar-tab-parts' : undefined}
+            data-sidebar-panel="parts"
+            hidden={desktopRuntime ? sidebarTab !== 'parts' : undefined}
+            inert={desktopRuntime && sidebarTab !== 'parts'}
+          >
           <div className="panel-heading">
             <h2>Parts</h2>
             <div className="add-menu-wrap" ref={addMenuRef}>
@@ -3142,14 +3724,164 @@ export default function App() {
             </div>
           </div>
 
-          <ul className="parts-list">
-            {document.parts.length === 0 && document.groups.length === 0 && (
-              <li className="parts-empty">
-                No parts yet. Use Add to create one.
-              </li>
+          <div className="parts-navigation" data-parts-navigation="">
+            <label className="parts-search">
+              <span className="parts-search-label">Find</span>
+              <input
+                type="search"
+                className="parts-search-input"
+                value={partsSearch}
+                placeholder="Search parts"
+                aria-label="Search parts and groups by name"
+                data-parts-search=""
+                onChange={handlePartsSearchChange}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && partsSearch !== '') {
+                    event.preventDefault()
+                    handleClearPartsSearch()
+                  }
+                }}
+              />
+            </label>
+            {partsSearch !== '' && (
+              <button
+                type="button"
+                className="parts-search-clear"
+                data-parts-search-clear=""
+                aria-label="Clear parts search"
+                onClick={handleClearPartsSearch}
+              >
+                Clear
+              </button>
             )}
-            {renderLevel(null, 0)}
-          </ul>
+            <button
+              type="button"
+              className="parts-reveal"
+              data-reveal-selection=""
+              disabled={primaryPartId === null && selectedGroupId === null}
+              title="Expand the selected part's groups and scroll it into view"
+              onClick={handleRevealSelection}
+            >
+              Reveal
+            </button>
+            <span
+              className="parts-search-count"
+              data-parts-match-count={partsFilter.visiblePartIds.size}
+              aria-live="polite"
+            >
+              {partsSearchActive
+                ? `${partsFilter.visiblePartIds.size} of ${document.parts.length}`
+                : `${document.parts.length} ${document.parts.length === 1 ? 'part' : 'parts'}`}
+            </span>
+          </div>
+
+          <div className="parts-list-scroll" id="parts-list" data-parts-list-scroll="">
+            <ul className="parts-list" aria-label="Parts and groups">
+              {document.parts.length === 0 && document.groups.length === 0 && (
+                <li className="parts-empty">
+                  No parts yet. Use Add to create one.
+                </li>
+              )}
+              {partsSearchActive &&
+                !partsFilter.hasMatches &&
+                (document.parts.length > 0 || document.groups.length > 0) && (
+                  <li className="parts-empty" data-parts-no-matches="">
+                    No parts or groups match “{partsSearch.trim()}”.
+                  </li>
+                )}
+              {renderLevel(null, 0)}
+            </ul>
+          </div>
+
+          {editorMode === 'shape' && (
+            <section
+              className="panel-section shape-dock"
+              aria-label="Shape tools"
+              data-shape-hud=""
+            >
+              <div className="shape-dock-status" data-shape-status="">
+                {shapeStatus}
+              </div>
+              <div
+                className="shape-dock-actions"
+                role="group"
+                aria-label="Face actions"
+              >
+                <button
+                  type="button"
+                  aria-pressed={shapePointEditing}
+                  aria-label="Edit Points"
+                  data-edit-points=""
+                  onClick={toggleShapePointEditing}
+                  disabled={selectedPartLocked}
+                >
+                  Edit Points
+                </button>
+                <button
+                  type="button"
+                  data-join-faces=""
+                  aria-label="Join Faces"
+                  disabled={effectiveFaceIds.length < 2 || selectedPartLocked}
+                  onClick={handleJoinFaces}
+                >
+                  Join Faces
+                </button>
+                <button
+                  type="button"
+                  data-simplify-model=""
+                  aria-label="Simplify Model"
+                  title="Remove redundant coplanar seams inside visible, unlocked parts"
+                  disabled={!canSimplifyModel}
+                  onClick={handleSimplifyModel}
+                >
+                  Simplify Model
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autoJoinOnPull}
+                  data-auto-join-pull=""
+                  aria-label="Auto-Join on Pull"
+                  title="Merge new Pull Face side quads into coplanar neighbours · session only"
+                  onClick={handleToggleAutoJoinOnPull}
+                >
+                  Auto-Join on Pull
+                </button>
+                {insetControl.visible && (
+                  <button
+                    type="button"
+                    data-inset-face=""
+                    aria-label="Inset Face"
+                    title={insetControl.hint}
+                    disabled={insetControl.disabled}
+                    onClick={handleInsetFace}
+                  >
+                    Inset Face
+                  </button>
+                )}
+                {effectiveFaceIds.length < 2 &&
+                  SHAPE_FACE_ACTIONS.map((action) => (
+                    <button
+                      key={action.id}
+                      type="button"
+                      data-cap-scale={action.factor}
+                      data-face-action={action.id}
+                      aria-label={action.label}
+                      disabled={
+                        effectiveFaceId === null || selectedPartLocked
+                      }
+                      onClick={() => handleCapScale(action.factor)}
+                    >
+                      {action.label}
+                    </button>
+                  ))}
+              </div>
+              <p className="shape-dock-hint">
+                {shapePointEditing
+                  ? 'Click corners to add or remove · Shift-click also works · camera drags stay on empty space'
+                  : 'Click a face to replace the selection · Shift-click to toggle faces on the same part · Join Faces merges selected coplanar faces · Simplify Model removes redundant seams · drag the Pull arrow to lengthen one face'}
+              </p>
+            </section>
+          )}
 
           {editorMode === 'animate' && (
             <>
@@ -3216,6 +3948,13 @@ export default function App() {
                 {vertexSnapActive ? ' · Vertex Snap' : ''}
               </span>
             </div>
+            <p className="panel-hint" data-selection-count={selectedPartIds.length}>
+              {selectedGroupId !== null
+                ? 'Group selected · Shape and Paint still target individual parts'
+                : selectedPartIds.length === 0
+                  ? 'No part selected'
+                  : `${selectedPartIds.length} selected`}
+            </p>
             <div className="parts-actions" role="group" aria-label="Part actions">
               <button
                 type="button"
@@ -3261,6 +4000,52 @@ export default function App() {
                 Delete
               </button>
             </div>
+            {editorMode === 'object' && (
+              <div
+                className="join-parts-actions"
+                role="group"
+                aria-label="Join parts"
+                data-join-parts-panel=""
+              >
+                <span className="join-parts-label" data-join-destination-label="">
+                  Join into
+                </span>
+                <select
+                  data-join-destination=""
+                  aria-label="Join destination part"
+                  value={joinDestinationPart?.id ?? ''}
+                  disabled={selectedParts.length < 2}
+                  onChange={(event) =>
+                    setJoinDestinationId(event.target.value || null)
+                  }
+                >
+                  {selectedParts.length === 0 ? (
+                    <option value="">Select parts</option>
+                  ) : (
+                    selectedParts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  data-join-parts=""
+                  aria-label="Join Parts"
+                  title={
+                    joinPartsBlockReason ??
+                    `Join selected parts into ${
+                      joinDestinationPart?.name ?? 'the destination'
+                    }`
+                  }
+                  disabled={joinPartsBlockReason !== null}
+                  onClick={handleJoinParts}
+                >
+                  Join Parts
+                </button>
+              </div>
+            )}
             <div className="mirror-actions" role="group" aria-label="Mirror axis">
               <span className="mirror-label">Mirror</span>
               {mirrorAxes.map((axis) => (
@@ -3305,57 +4090,86 @@ export default function App() {
                 </button>
               ))}
             </div>
-            {desktopRuntime && desktopSceneClient !== null && (
-              <>
-                <AgentAccessPanel client={desktopSceneClient} />
-                <AgentSessionPanel scene={desktopSceneClient} />
-              </>
-            )}
-            {!desktopRuntime && <BridgePanel api={liveApi} />}
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
             </p>
-            <p className="panel-hint" data-selection-count={selectedPartIds.length}>
-              {selectedGroupId !== null
-                ? 'Group selected · Shape and Paint still target individual parts'
-                : selectedPartIds.length === 0
-                  ? 'No part selected'
-                  : `${selectedPartIds.length} selected`}
-            </p>
-            {status !== null && (
-              <p className="panel-status" role="status" aria-live="polite">
-                {status}
-              </p>
-            )}
-            {fileError !== null && (
-              <p
-                className="panel-status panel-status--error"
-                role="alert"
-                data-project-error=""
-              >
-                {fileError}
-              </p>
-            )}
-            {exportError !== null && (
-              <p
-                className="panel-status panel-status--error"
-                role="alert"
-                data-export-error=""
-              >
-                {exportError}
-              </p>
-            )}
-            {importError !== null && (
-              <p
-                className="panel-status panel-status--error"
-                role="alert"
-                data-import-error=""
-                data-import-missing={missingImportFiles.join(',')}
-              >
-                {importError}
-              </p>
-            )}
           </div>
+          </div>
+
+          {desktopRuntime && (
+            <div
+              id="sidebar-panel-agent"
+              className="sidebar-tab-body"
+              role="tabpanel"
+              aria-labelledby="sidebar-tab-agent"
+              data-sidebar-panel="agent"
+              hidden={sidebarTab !== 'agent'}
+              inert={sidebarTab !== 'agent'}
+            >
+              {desktopSceneClient !== null ? (
+                <>
+                  <AgentAccessPanel
+                    client={desktopSceneClient}
+                    onAttentionChange={setAccessAttention}
+                  />
+                  <AgentSessionPanel
+                    scene={desktopSceneClient}
+                    onAttentionChange={setAcpAttention}
+                  />
+                </>
+              ) : (
+                <p className="panel-hint">
+                  Agent tools load when the desktop scene bridge is ready.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!desktopRuntime && <BridgePanel api={liveApi} />}
+
+          {(status !== null ||
+            fileError !== null ||
+            exportError !== null ||
+            importError !== null) && (
+            <div
+              className="panel-section sidebar-global-status"
+              data-sidebar-status=""
+            >
+              {status !== null && (
+                <p className="panel-status" role="status" aria-live="polite">
+                  {status}
+                </p>
+              )}
+              {fileError !== null && (
+                <p
+                  className="panel-status panel-status--error"
+                  role="alert"
+                  data-project-error=""
+                >
+                  {fileError}
+                </p>
+              )}
+              {exportError !== null && (
+                <p
+                  className="panel-status panel-status--error"
+                  role="alert"
+                  data-export-error=""
+                >
+                  {exportError}
+                </p>
+              )}
+              {importError !== null && (
+                <p
+                  className="panel-status panel-status--error"
+                  role="alert"
+                  data-import-error=""
+                  data-import-missing={missingImportFiles.join(',')}
+                >
+                  {importError}
+                </p>
+              )}
+            </div>
+          )}
 
           <div
             className="panel-footer"

@@ -31,6 +31,7 @@ export interface AgentSessionPanelViewProps {
   onCancel: () => void
   onStop: () => void
   onPermission: (optionId: string | null) => void
+  onSelectModel: (configId: string, value: string) => void
   onSelectProfile: (profileId: string) => void
   onConsent: (consent: boolean) => void
 }
@@ -145,6 +146,7 @@ export function AgentSessionPanelView({
   onStop,
   onPermission,
   onSelectProfile,
+  onSelectModel,
   onConsent,
 }: AgentSessionPanelViewProps) {
   const [draft, setDraft] = useState('')
@@ -152,6 +154,7 @@ export function AgentSessionPanelView({
   const stickRef = useRef(true)
   const profile = selectedProfile(snapshot)
   const session = snapshot.session
+  const model = snapshot.configOptions?.find((option) => (option.category === 'model' || (!option.category && option.id === 'model')) && option.type === 'select')
   const canStart =
     snapshot.binding !== null &&
     profile !== null &&
@@ -160,7 +163,7 @@ export function AgentSessionPanelView({
     snapshot.status !== 'starting' &&
     snapshot.status !== 'prompting' &&
     snapshot.status !== 'cancelling'
-  const canPrompt = snapshot.status === 'ready' && session !== null
+  const canPrompt = snapshot.status === 'ready' && session !== null && !snapshot.configSubmitting
   const canCancel = snapshot.status === 'prompting' && snapshot.turnId !== null
   const canStop =
     session !== null &&
@@ -220,6 +223,7 @@ export function AgentSessionPanelView({
         </span>
       </div>
 
+      <div className="agent-session-controls" data-agent-session-controls="">
       {snapshot.error !== null && (
         <p
           className="panel-status panel-status--error"
@@ -260,7 +264,11 @@ export function AgentSessionPanelView({
                 ))}
               </select>
             </label>
-            <p className="panel-hint" data-agent-session-profile-path="">
+            <p
+              className="panel-hint agent-session-profile-path"
+              data-agent-session-profile-path=""
+              title={`${profile.displayName}: ${profile.executable || '(not selected)'}`}
+            >
               {profile.displayName}: <code>{profile.executable || '(not selected)'}</code>
             </p>
             {!profile.available && (
@@ -316,19 +324,55 @@ export function AgentSessionPanelView({
         </div>
       </div>
 
-      <p className="panel-hint">
-        This session receives the same bundled <code>inspect_scene</code> and{' '}
-        <code>apply_edits</code> tools as the standalone MCP host. Its ticket
-        is delivered only through the MCP child environment.
-      </p>
-
-      {session !== null && (
-        <p className="panel-hint" data-agent-session-workspace="">
-          Session workspace: <code>{session.workspace}</code>
-        </p>
+      {session !== null && model && (
+        <label
+          className="agent-session-profile-label agent-session-model"
+          data-agent-session-model=""
+        >
+          Model
+          <select
+            aria-label="Model"
+            value={model.currentValue}
+            disabled={snapshot.status !== 'ready' || snapshot.configSubmitting}
+            onChange={(event) => onSelectModel(model.id, event.target.value)}
+          >
+            {model.options.map((option) =>
+              'options' in option ? (
+                <optgroup key={option.name} label={option.name}>
+                  {option.options.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                <option key={option.value} value={option.value}>
+                  {option.name}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
       )}
 
-      {(snapshot.transcript.length > 0 || snapshot.tools.length > 0) && (
+      <details className="agent-session-details" data-agent-session-details="">
+        <summary>Session details</summary>
+        <p className="panel-hint">
+          This session receives the same bundled <code>inspect_scene</code> and{' '}
+          <code>apply_edits</code> tools as the standalone MCP host. Its ticket
+          is delivered only through the MCP child environment.
+        </p>
+        {session !== null && (
+          <p className="panel-hint" data-agent-session-workspace="">
+            Session workspace: <code>{session.workspace}</code>
+          </p>
+        )}
+      </details>
+      </div>
+
+      {(session !== null ||
+        snapshot.transcript.length > 0 ||
+        snapshot.tools.length > 0) && (
         <div
           className="agent-session-transcript"
           role="log"
@@ -338,6 +382,11 @@ export function AgentSessionPanelView({
           ref={transcriptRef}
           onScroll={handleTranscriptScroll}
         >
+          {snapshot.transcript.length === 0 && snapshot.tools.length === 0 && (
+            <p className="agent-session-empty">
+              No messages yet. Send a prompt when the session is ready.
+            </p>
+          )}
           {snapshot.transcript.map((entry) => (
             <p
               key={entry.id}
@@ -381,7 +430,7 @@ export function AgentSessionPanelView({
             id="agent-session-prompt"
             data-agent-session-input=""
             aria-label="Prompt"
-            rows={3}
+            rows={2}
             value={draft}
             disabled={!canPrompt}
             placeholder={canPrompt ? 'Ask the local agent…' : 'Waiting for the session…'}
@@ -451,38 +500,71 @@ function useSceneBindingState(scene: SceneBindingSource): DesktopSceneClientStat
 export interface AgentSessionPanelProps {
   scene: SceneBindingSource
   service?: DesktopAcpService
+  /** Reports whether a tool permission is waiting on the user. */
+  onAttentionChange?: (pending: boolean) => void
 }
 
-function useAgentSession(
+/**
+ * Create the client inside the effect that owns its teardown.
+ *
+ * React StrictMode replays mount effects: setup, cleanup, setup. A client held
+ * in state from before the replay would already be disposed by the cleanup and
+ * its publish calls would be silently ignored. Creating it in the effect makes
+ * every setup own a fresh client.
+ */
+function useOwnedAcpSession(
   service: DesktopAcpService,
-): [DesktopAcpSession, DesktopAcpState] {
-  const [client] = useState<DesktopAcpSession>(() =>
-    createDesktopAcpSession({ service }),
-  )
+): DesktopAcpSession | null {
+  const [client, setClient] = useState<DesktopAcpSession | null>(null)
+
+  useEffect(() => {
+    const owned = createDesktopAcpSession({ service })
+    setClient(owned)
+    return () => {
+      owned.dispose()
+      setClient((current) => (current === owned ? null : current))
+    }
+  }, [service])
+
+  return client
+}
+
+interface AgentSessionPanelSessionProps {
+  client: DesktopAcpSession
+  scene: SceneBindingSource
+  onAttentionChange?: (pending: boolean) => void
+}
+
+function AgentSessionPanelSession({
+  client,
+  scene,
+  onAttentionChange,
+}: AgentSessionPanelSessionProps) {
   const snapshot = useSyncExternalStore(
     client.subscribe,
     client.getState,
     client.getState,
   )
-  return [client, snapshot]
-}
-
-export default function AgentSessionPanel({
-  scene,
-  service,
-}: AgentSessionPanelProps) {
-  const [effectiveService] = useState<DesktopAcpService>(
-    () => service ?? createDesktopAcpService(),
-  )
-  const [client, snapshot] = useAgentSession(effectiveService)
   const sceneState = useSceneBindingState(scene)
-  const loadedRef = useRef(false)
+  const loadedClientRef = useRef<DesktopAcpSession | null>(null)
+  const permissionPending = snapshot.pendingPermission !== null
 
   useEffect(() => {
-    if (loadedRef.current) {
+    onAttentionChange?.(permissionPending)
+  }, [onAttentionChange, permissionPending])
+
+  useEffect(
+    () => () => {
+      onAttentionChange?.(false)
+    },
+    [onAttentionChange],
+  )
+
+  useEffect(() => {
+    if (loadedClientRef.current === client) {
       return
     }
-    loadedRef.current = true
+    loadedClientRef.current = client
     void client.refreshProfiles()
   }, [client])
 
@@ -496,12 +578,6 @@ export default function AgentSessionPanel({
           }
     void client.setBinding(binding)
   }, [client, sceneState.registrationId, sceneState.projectGeneration])
-
-  useEffect(() => {
-    return () => {
-      client.dispose()
-    }
-  }, [client])
 
   return (
     <AgentSessionPanelView
@@ -525,12 +601,36 @@ export default function AgentSessionPanel({
       onPermission={(optionId) => {
         void client.permission(optionId)
       }}
+      onSelectModel={(configId, value) => { void client.setConfig(configId, value) }}
       onSelectProfile={(profileId) => {
         client.selectProfile(profileId)
       }}
       onConsent={(consent) => {
         client.setConsent(consent)
       }}
+    />
+  )
+}
+
+export default function AgentSessionPanel({
+  scene,
+  service,
+  onAttentionChange,
+}: AgentSessionPanelProps) {
+  const [effectiveService] = useState<DesktopAcpService>(
+    () => service ?? createDesktopAcpService(),
+  )
+  const client = useOwnedAcpSession(effectiveService)
+
+  if (client === null) {
+    return null
+  }
+
+  return (
+    <AgentSessionPanelSession
+      client={client}
+      scene={scene}
+      onAttentionChange={onAttentionChange}
     />
   )
 }

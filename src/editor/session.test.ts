@@ -172,6 +172,55 @@ describe('EditorSession', () => {
     expect(session.undo()).toBe(false)
   })
 
+  it('redoes an undone edit until a new edit branches the history', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    expect(session.canRedo).toBe(false)
+    expect(
+      session.apply((document) => translatePartX(document, 'part-sign', 1)),
+    ).toBe(true)
+    const edited = session.document
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canRedo).toBe(true)
+
+    expect(session.redo()).toBe(true)
+    expect(session.document).toBe(edited)
+    expect(session.canRedo).toBe(false)
+    expect(session.redo()).toBe(false)
+
+    expect(session.undo()).toBe(true)
+    expect(
+      session.apply((document) => translatePartX(document, 'part-sign', 2)),
+    ).toBe(true)
+    expect(session.canRedo).toBe(false)
+
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(false)
+    expect(session.document).toBe(start)
+  })
+
+  it('keeps redo steps for a no-op commit but clears them on a real commit', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    session.undo()
+    expect(session.canRedo).toBe(true)
+
+    session.begin()
+    session.preview((document) => document)
+    expect(session.commit()).toBe(false)
+    expect(session.canRedo).toBe(true)
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 3))
+    expect(session.commit()).toBe(true)
+    expect(session.canRedo).toBe(false)
+  })
+
   it('starts a fresh history when replacing the open document', () => {
     const start = createSampleDocument()
     const replacement = createProject({ id: 'opened', name: 'Opened project' })

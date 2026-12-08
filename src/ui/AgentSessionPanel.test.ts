@@ -32,6 +32,8 @@ function snapshot(overrides: Partial<DesktopAcpState> = {}): DesktopAcpState {
     diagnostics: [],
     error: null,
     profilesLoading: false,
+    configOptions: [],
+    configSubmitting: false,
     consent: false,
     ...overrides,
   }
@@ -46,6 +48,7 @@ function render(overrides: Partial<DesktopAcpState> = {}) {
     onStop: vi.fn(),
     onPermission: vi.fn(),
     onSelectProfile: vi.fn(),
+    onSelectModel: vi.fn(),
     onConsent: vi.fn(),
   }
   const props: AgentSessionPanelViewProps = {
@@ -58,6 +61,36 @@ function render(overrides: Partial<DesktopAcpState> = {}) {
 }
 
 describe('agent session panel view', () => {
+  it('shows grouped model choices for a ready session', () => {
+    const { markup } = render({
+      status: 'ready',
+      session: { sessionId: 'session-1', profileId: 'opencode', displayName: 'OpenCode', workspace: '/workspace' },
+      configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'b', options: [{ name: 'Provider', options: [{ value: 'a', name: 'Model A' }, { value: 'b', name: 'Model B' }] }] }],
+    })
+    expect(markup).toContain('aria-label="Model"')
+    expect(markup).toContain('Model B')
+    expect(markup).toContain('selected')
+    // Model selection stays above the flexible transcript, not below it.
+    expect(markup.indexOf('aria-label="Model"')).toBeLessThan(
+      markup.indexOf('data-agent-session-transcript'),
+    )
+    const details =
+      markup.match(/<details[^>]*data-agent-session-details[^>]*>/)?.[0] ?? ''
+    expect(details).not.toContain('open')
+  })
+
+  it('reflects the consent state in the Allow checkbox', () => {
+    const unchecked =
+      render().markup.match(/<input[^>]*data-agent-session-consent[^>]*>/)?.[0] ?? ''
+    expect(unchecked).not.toContain('checked')
+
+    const checked =
+      render({ consent: true }).markup.match(
+        /<input[^>]*data-agent-session-consent[^>]*>/,
+      )?.[0] ?? ''
+    expect(checked).toContain('checked')
+  })
+
   it('requires explicit project consent before enabling a start', () => {
     const { markup } = render()
     expect(markup).toContain('OpenCode')

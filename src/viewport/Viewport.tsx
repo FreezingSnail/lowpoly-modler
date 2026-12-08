@@ -69,9 +69,7 @@ import { pickShapeFaceFromIntersections } from './shapePicking'
 import type { ShapeFaceHit } from './shapePicking'
 import {
   canHoverShapeFace,
-  insetFaceControlState,
   selectedCornersMovable,
-  SHAPE_FACE_ACTIONS,
   shapeOverlayVisibility,
 } from './shapeSelection'
 import { isPointOccluded } from './shapeVisibility'
@@ -1255,26 +1253,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       label: string,
       hint: string,
     ): void => {
-      let labelElement = element.querySelector<HTMLSpanElement>(
-        '.shape-pull-label',
-      )
-      let hintElement = element.querySelector<HTMLSpanElement>(
-        '.shape-pull-hint',
-      )
-
-      if (labelElement === null || hintElement === null) {
-        element.textContent = ''
-        labelElement = document.createElement('span')
-        labelElement.className = 'shape-pull-label'
-        hintElement = document.createElement('span')
-        hintElement.className = 'shape-pull-hint'
-        element.append(labelElement, hintElement)
-      }
-
-      labelElement.textContent = label
-      hintElement.textContent = hint
+      element.textContent = ''
       element.title = `${label} · ${hint}`
       element.setAttribute('aria-label', `${label}. ${hint}`)
+      element.dataset.pullLabel = label
+      element.dataset.pullHint = hint
     }
 
     const projectWorld = (
@@ -1685,8 +1668,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               placement.label,
               placement.hint,
             )
-            // The pull handle is a two-row CSS grid (label above hint); keep
-            // that layout instead of the generic block used by axis handles.
+            // The compact Pull arrow keeps the generic centered block layout.
             element.style.display = 'grid'
             element.style.left = `${
               centroidScreen.x +
@@ -2235,30 +2217,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     [],
   )
 
-  const selectedPartLocked =
-    props.selectedPartId !== null &&
-    props.lockedPartIds.has(props.selectedPartId)
-  const insetControl = insetFaceControlState({
-    selectedFaceCount: props.selectedFaceIds.length,
-    pointEditing: props.pointEditing,
-    partLocked: selectedPartLocked,
-  })
-  const shapeStatus =
-    props.selectedPartId === null
-      ? 'Select a part, then click a face'
-      : selectedPartLocked
-        ? 'Locked part · unlock it to reshape'
-        : props.pointEditing
-        ? props.selectedCornerIds.length > 0
-          ? `${props.selectedCornerIds.length} corner${
-              props.selectedCornerIds.length === 1 ? '' : 's'
-            } selected · drag X/Y/Z`
-          : 'Edit Points · click corners to select'
-        : props.selectedFaceIds.length > 1
-          ? `${props.selectedFaceIds.length} faces selected · click Join Faces to merge them`
-          : props.selectedFaceId !== null
-            ? 'Face selected · Shift-click another face to join, or drag Pull Face'
-            : 'Hover a face to preview · click to select · Shift-click adds faces'
+  const viewportHint =
+    props.mode === 'animate'
+      ? props.setPivotEnabled
+        ? 'Drag the amber pivot handle · Snap applies · Drag empty space to orbit'
+        : 'Select a part or group · Set Pivot shows the rig handle'
+      : props.mode === 'shape'
+        ? 'Click a face to select · drag the amber arrow to pull · drag empty space to orbit · scroll to zoom'
+        : props.mode === 'paint'
+          ? props.paintTool === 'fill'
+            ? 'Click a face to fill it · Drag empty space to orbit · Scroll to zoom'
+            : props.paintTool === 'eyedropper'
+              ? 'Click a pixel to pick its colour · Drag empty space to orbit · Scroll to zoom'
+              : props.paintTool === 'line' ||
+                  props.paintTool === 'rectangle'
+                ? 'Draw lines and rectangles in the 2D Texture panel · Drag empty space to orbit · Scroll to zoom'
+                : props.interactionMode === 'pan'
+                  ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
+                  : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
+          : props.interactionMode === 'pan'
+            ? 'Drag to pan · Scroll to zoom'
+            : 'Drag empty space to orbit · Scroll to zoom'
 
   return (
     <div
@@ -2280,114 +2259,60 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
     >
-      <p className="viewport-hint">
-        {props.mode === 'animate'
-          ? props.setPivotEnabled
-            ? 'Drag the amber pivot handle · Snap applies · Drag empty space to orbit'
-            : 'Select a part or group · Set Pivot shows the rig handle'
-          : props.mode === 'shape'
-          ? 'Drag empty space to orbit · Scroll to zoom'
-          : props.mode === 'paint'
-            ? props.paintTool === 'fill'
-              ? 'Click a face to fill it · Drag empty space to orbit · Scroll to zoom'
-              : props.paintTool === 'eyedropper'
-                ? 'Click a pixel to pick its colour · Drag empty space to orbit · Scroll to zoom'
-                : props.paintTool === 'line' || props.paintTool === 'rectangle'
-                  ? 'Draw lines and rectangles in the 2D Texture panel · Drag empty space to orbit · Scroll to zoom'
-                  : props.interactionMode === 'pan'
-                    ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
-                    : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
-            : props.interactionMode === 'pan'
-              ? 'Drag to pan · Scroll to zoom'
-              : 'Drag empty space to orbit · Scroll to zoom'}
-      </p>
-      {props.mode === 'shape' && (
-        <div className="shape-hud" data-shape-hud>
-          <div className="shape-hud-row">
-            <span className="shape-hud-status" data-shape-status>
-              {shapeStatus}
-            </span>
-            <button
-              type="button"
-              aria-pressed={props.pointEditing}
-              aria-label="Edit Points"
-              data-edit-points=""
-              onClick={props.onTogglePointEditing}
-              disabled={selectedPartLocked}
-            >
-              Edit Points
-            </button>
-            <button
-              type="button"
-              data-join-faces=""
-              aria-label="Join Faces"
-              disabled={props.selectedFaceIds.length < 2 || selectedPartLocked}
-              onClick={() => props.onJoinFaces?.()}
-            >
-              Join Faces
-            </button>
-            <button
-              type="button"
-              data-simplify-model=""
-              aria-label="Simplify Model"
-              title="Remove redundant coplanar seams inside visible, unlocked parts"
-              disabled={
-                !props.document.parts.some(
-                  (part) =>
-                    !props.hiddenPartIds.has(part.id) &&
-                    !props.lockedPartIds.has(part.id),
-                )
-              }
-              onClick={() => props.onSimplifyModel?.()}
-            >
-              Simplify Model
-            </button>
-            <button
-              type="button"
-              aria-pressed={props.autoJoinOnPull === true}
-              data-auto-join-pull=""
-              aria-label="Auto-Join on Pull"
-              title="Merge new Pull Face side quads into coplanar neighbours · session only"
-              onClick={() => props.onToggleAutoJoinOnPull?.()}
-            >
-              Auto-Join on Pull
-            </button>
-            {insetControl.visible && (
-              <button
-                type="button"
-                data-inset-face=""
-                aria-label="Inset Face"
-                title={insetControl.hint}
-                disabled={insetControl.disabled}
-                onClick={() => props.onInsetFace?.()}
-              >
-                Inset Face
-              </button>
-            )}
-            {props.selectedFaceIds.length < 2 &&
-              SHAPE_FACE_ACTIONS.map((action) => (
-                <button
-                  key={action.id}
-                  type="button"
-                  data-cap-scale={action.factor}
-                  data-face-action={action.id}
-                  aria-label={action.label}
-                  disabled={
-                    props.selectedFaceId === null || selectedPartLocked
-                  }
-                  onClick={() => props.onCapScale?.(action.factor)}
-                >
-                  {action.label}
-                </button>
-              ))}
-          </div>
-          <span className="shape-hud-hint">
-            {props.pointEditing
-              ? 'Click corners to add or remove · Shift-click also works · camera drags stay on empty space'
-              : 'Click a face to replace the selection · Shift-click to toggle faces on the same part · Join Faces merges selected coplanar faces · Simplify Model removes redundant seams · drag Pull Face to lengthen one face'}
-          </span>
+      <details className="viewport-help" data-viewport-help>
+        <summary
+          className="viewport-help-toggle"
+          aria-label="Viewport help"
+          title="Viewport help and keyboard shortcuts"
+        >
+          <span aria-hidden="true">?</span>
+        </summary>
+        <div
+          className="viewport-help-panel"
+          role="group"
+          aria-label="Viewport help"
+        >
+          <p className="viewport-help-hint">{viewportHint}</p>
+          <dl className="viewport-help-shortcuts">
+            <div>
+              <dt>1</dt>
+              <dd>Move</dd>
+            </div>
+            <div>
+              <dt>2</dt>
+              <dd>Rotate</dd>
+            </div>
+            <div>
+              <dt>3</dt>
+              <dd>Resize</dd>
+            </div>
+            <div>
+              <dt>4</dt>
+              <dd>Shape</dd>
+            </div>
+            <div>
+              <dt>5</dt>
+              <dd>Paint</dd>
+            </div>
+            <div>
+              <dt>6</dt>
+              <dd>Animate</dd>
+            </div>
+            <div>
+              <dt>⌘/Ctrl+Z</dt>
+              <dd>Undo</dd>
+            </div>
+            <div>
+              <dt>Esc</dt>
+              <dd>Cancel a Shape drag</dd>
+            </div>
+          </dl>
+          <p className="viewport-help-hint viewport-help-hint--muted">
+            Tab moves through the toolbar, Parts, Shape tools, and this help.
+            Number keys are ignored in fields and during drags.
+          </p>
         </div>
-      )}
+      </details>
     </div>
   )
 })

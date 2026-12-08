@@ -14,7 +14,8 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
     PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionNotification, TextContent,
+    SessionConfigOptionValue, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, ErrorCode, LineDirection};
 use tokio::sync::{mpsc, oneshot};
@@ -40,6 +41,11 @@ pub(crate) enum Command {
         permission_id: String,
         turn_id: Option<String>,
         option_id: Option<String>,
+        ack: std::sync::mpsc::Sender<Result<(), AcpError>>,
+    },
+    SetConfig {
+        config_id: String,
+        value: String,
         ack: std::sync::mpsc::Sender<Result<(), AcpError>>,
     },
     Stop,
@@ -546,6 +552,12 @@ async fn run_protocol(
                 )
             })?;
     }
+    state.emit(AcpEvent::ConfigOptions {
+        seq: 0,
+        session_id: state.session_id.clone(),
+        options: serde_json::to_value(session_response.config_options.unwrap_or_default())
+            .unwrap_or_default(),
+    });
     state.ready(&init_response.agent_capabilities);
 
     let mut active: Option<PromptRun> = None;
@@ -569,6 +581,18 @@ async fn run_protocol(
                             let _ = ack.send(Ok(()));
                             state.status(AcpStatus::Prompting, Some(turn_id.clone()), None);
                             active = Some(PromptRun { turn_id, future });
+                        }
+                        Some(Command::SetConfig { config_id, value, ack }) => {
+                            let request = SetSessionConfigOptionRequest::new(agent_session_id.clone(), config_id, SessionConfigOptionValue::ValueId { value: value.into() });
+                            let result = match tokio::time::timeout(Duration::from_secs(4), cx.send_request(request).block_task()).await {
+                                Ok(Ok(response)) => {
+                                    state.emit(AcpEvent::ConfigOptions { seq: 0, session_id: state.session_id.clone(), options: serde_json::to_value(response.config_options).unwrap_or_default() });
+                                    Ok(())
+                                },
+                                Ok(Err(error)) => Err(map_sdk_error(&state, error, "session/set_config_option")),
+                                Err(_) => Err(AcpError::new("command_timeout", "The agent did not change the model in time.")),
+                            };
+                            let _ = ack.send(result);
                         }
                         Some(Command::Cancel { .. }) => {
                             // No prompt is running: cancellation is idempotent.
@@ -676,7 +700,7 @@ async fn run_protocol(
                         let result = state.resolve_permission(&permission_id, turn_id.as_deref(), option_id.as_deref());
                         let _ = ack.send(result);
                     }
-                    Some(Command::Prompt { ack, .. }) => {
+                    Some(Command::Prompt { ack, .. }) | Some(Command::SetConfig { ack, .. }) => {
                         let _ = ack.send(Err(AcpError::new("prompt_in_progress", "Wait for the active prompt to finish or cancel it.")));
                     }
                     Some(Command::Stop) | None => {
@@ -715,6 +739,13 @@ struct PromptRun {
 fn handle_notification(state: Arc<RuntimeState>, notification: SessionNotification) {
     if state.agent_session().as_deref() != Some(notification.session_id.0.as_ref()) {
         return;
+    }
+    if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+        state.emit(AcpEvent::ConfigOptions {
+            seq: 0,
+            session_id: state.session_id.clone(),
+            options: serde_json::to_value(&update.config_options).unwrap_or_default(),
+        });
     }
     let turn_id = state.current_turn();
     if let Some((role, message_id, text)) = message_from_update(&notification.update) {

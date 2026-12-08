@@ -69,7 +69,6 @@ export function AgentAccessPanelView({
   const { scene } = snapshot
   const pending = visiblePending(scene.pending, snapshot.now)
   const grant = scene.activeGrant
-  const busy = pending.length > 0 || grant !== null
 
   return (
     <section
@@ -200,85 +199,103 @@ export function AgentAccessPanelView({
         </article>
       )}
 
-      {!busy && (
-        <div className="agent-access-setup">
-          <p className="panel-hint" data-agent-access-project="">
-            Project: {scene.projectName || 'this project'}
-          </p>
-          <p className="panel-hint">
-            Open OpenCode and try the <code>inspect_scene</code> tool. The first
-            call waits here for approval.
-          </p>
-
-          {snapshot.setup.status === 'loading' && (
-            <p className="panel-hint" role="status" aria-live="polite">
-              Reading the bundled MCP helper…
-            </p>
-          )}
-
-          {snapshot.setup.status === 'error' && (
-            <p className="panel-status panel-status--error" role="alert">
-              {snapshot.setup.message}
-            </p>
-          )}
-
-          {snapshot.setup.status === 'unavailable' && (
-            <p
-              className="panel-status panel-status--error"
-              role="alert"
-              data-agent-access-unavailable=""
-            >
-              {recoveryMessage(snapshot.setup.command)}
-            </p>
-          )}
-
+      <div className="agent-access-setup" data-agent-access-setup="">
+        <div className="agent-access-setup-bar">
+          <span className="agent-access-setup-title">
+            <span className="agent-access-setup-label">
+              External agent setup
+            </span>
+            <span className="agent-access-setup-project" data-agent-access-project="">
+              Project: {scene.projectName || 'this project'}
+            </span>
+          </span>
           {snapshot.setup.status === 'ready' && (
-            <>
-              <p className="panel-hint">
-                Add this local MCP server in OpenCode v2.3.2. It uses the helper
-                installed inside this app.
-              </p>
-              <pre className="agent-access-config" data-agent-access-config="">
-                {serializeOpenCodeConfig(snapshot.setup.command)}
-              </pre>
-              <div className="agent-access-actions">
-                <button type="button" data-agent-access-copy="" onClick={onCopy}>
-                  Copy setup
-                </button>
-              </div>
-              {snapshot.copied && (
-                <p className="panel-hint" role="status" aria-live="polite">
-                  Setup copied to the clipboard.
-                </p>
-              )}
-              <details className="agent-access-manual">
-                <summary>Manual setup fields</summary>
-                <dl>
-                  {setupFields(snapshot.setup.command).map((field) => (
-                    <div key={field.label}>
-                      <dt>{field.label}</dt>
-                      <dd>
-                        <code>{field.value}</code>
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </details>
-              <p className="panel-hint">
-                If you move the app, copy this setup again so OpenCode uses the
-                new helper path. After approval, run <code>inspect_scene</code>{' '}
-                again in OpenCode.
-              </p>
-            </>
+            <button type="button" data-agent-access-copy="" onClick={onCopy}>
+              Copy setup
+            </button>
           )}
         </div>
-      )}
+
+        {snapshot.copied && (
+          <p className="panel-hint" role="status" aria-live="polite">
+            Setup copied to the clipboard.
+          </p>
+        )}
+
+        {snapshot.setup.status === 'loading' && (
+          <p className="panel-hint" role="status" aria-live="polite">
+            Reading the bundled MCP helper…
+          </p>
+        )}
+
+        {snapshot.setup.status === 'error' && (
+          <p className="panel-status panel-status--error" role="alert">
+            {snapshot.setup.message}
+          </p>
+        )}
+
+        {snapshot.setup.status === 'unavailable' && (
+          <p
+            className="panel-status panel-status--error"
+            role="alert"
+            data-agent-access-unavailable=""
+          >
+            {recoveryMessage(snapshot.setup.command)}
+          </p>
+        )}
+
+        {snapshot.setup.status === 'ready' && (
+          <details
+            className="agent-access-setup-details"
+            data-agent-access-setup-details=""
+          >
+            <summary>Project access setup</summary>
+            <p className="panel-hint">
+              Open OpenCode and try the <code>inspect_scene</code> tool. The
+              first call waits here for approval.
+            </p>
+            <p className="panel-hint">
+              Add this local MCP server in OpenCode v2.3.2. It uses the helper
+              installed inside this app.
+            </p>
+            <details className="agent-access-config-details">
+              <summary>Configuration JSON</summary>
+              <pre
+                className="agent-access-config"
+                data-agent-access-config=""
+              >
+                {serializeOpenCodeConfig(snapshot.setup.command)}
+              </pre>
+            </details>
+            <details className="agent-access-manual">
+              <summary>Manual setup fields</summary>
+              <dl>
+                {setupFields(snapshot.setup.command).map((field) => (
+                  <div key={field.label}>
+                    <dt>{field.label}</dt>
+                    <dd>
+                      <code>{field.value}</code>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+            <p className="panel-hint">
+              If you move the app, copy this setup again so OpenCode uses the
+              new helper path. After approval, run <code>inspect_scene</code>{' '}
+              again in OpenCode.
+            </p>
+          </details>
+        )}
+      </div>
     </section>
   )
 }
 
 export interface AgentAccessPanelProps {
   client: SceneAccessClient
+  /** Reports whether an external client is waiting for approval. */
+  onAttentionChange?: (pending: boolean) => void
 }
 
 function useAgentAccessController(
@@ -295,7 +312,10 @@ function useAgentAccessController(
   return [controller, snapshot]
 }
 
-export default function AgentAccessPanel({ client }: AgentAccessPanelProps) {
+export default function AgentAccessPanel({
+  client,
+  onAttentionChange,
+}: AgentAccessPanelProps) {
   const [controller, snapshot] = useAgentAccessController(client)
   const loadedRef = useRef(false)
 
@@ -308,6 +328,18 @@ export default function AgentAccessPanel({ client }: AgentAccessPanelProps) {
   }, [controller])
 
   const pending = visiblePending(snapshot.scene.pending, snapshot.now)
+  const accessPending = pending.length > 0
+
+  useEffect(() => {
+    onAttentionChange?.(accessPending)
+  }, [onAttentionChange, accessPending])
+
+  useEffect(
+    () => () => {
+      onAttentionChange?.(false)
+    },
+    [onAttentionChange],
+  )
 
   useEffect(() => {
     controller.setNow(Date.now())

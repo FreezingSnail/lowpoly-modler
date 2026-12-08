@@ -37,6 +37,12 @@ pub enum AcpEvent {
         capabilities: Option<serde_json::Value>,
     },
     #[serde(rename_all = "camelCase")]
+    ConfigOptions {
+        seq: u64,
+        session_id: String,
+        options: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
     Message {
         seq: u64,
         session_id: String,
@@ -96,6 +102,7 @@ impl AcpEvent {
     pub fn set_seq(&mut self, value: u64) {
         match self {
             Self::Status { seq, .. }
+            | Self::ConfigOptions { seq, .. }
             | Self::Message { seq, .. }
             | Self::ToolCall { seq, .. }
             | Self::TurnEnded { seq, .. }
@@ -108,6 +115,7 @@ impl AcpEvent {
     pub fn seq(&self) -> u64 {
         match self {
             Self::Status { seq, .. }
+            | Self::ConfigOptions { seq, .. }
             | Self::Message { seq, .. }
             | Self::ToolCall { seq, .. }
             | Self::TurnEnded { seq, .. }
@@ -120,6 +128,7 @@ impl AcpEvent {
     pub fn session_id(&self) -> &str {
         match self {
             Self::Status { session_id, .. }
+            | Self::ConfigOptions { session_id, .. }
             | Self::Message { session_id, .. }
             | Self::ToolCall { session_id, .. }
             | Self::TurnEnded { session_id, .. }

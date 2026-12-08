@@ -76,7 +76,17 @@ export interface ProtocolError {
   message: string
 }
 
+export interface AcpConfigOption {
+  id: string
+  name: string
+  category?: string
+  type: string
+  currentValue: string
+  options: Array<{ value: string; name: string } | { name: string; options: Array<{ value: string; name: string }> }>
+}
+
 export type AcpEvent =
+  | { type: 'configOptions'; seq: number; sessionId: string; options: AcpConfigOption[] }
   | {
       type: 'status'
       seq: number
@@ -152,6 +162,7 @@ export interface DesktopAcpService {
     workspace: string | undefined,
     consent: boolean,
   ): Promise<AcpSessionInfo>
+  setConfig(binding: AcpBinding, sessionId: string, configId: string, value: string): Promise<void>
   prompt(binding: AcpBinding, sessionId: string, text: string): Promise<PromptStarted>
   cancel(binding: AcpBinding, sessionId: string, turnId: string): Promise<void>
   permission(
@@ -193,6 +204,8 @@ export interface DesktopAcpState {
   diagnostics: string[]
   error: string | null
   profilesLoading: boolean
+  configOptions: AcpConfigOption[]
+  configSubmitting: boolean
   /** Explicit permission for this harness to reach the current project. */
   consent: boolean
 }
@@ -206,6 +219,7 @@ export interface DesktopAcpSession {
   setConsent(consent: boolean): void
   setBinding(binding: AcpBinding | null): Promise<void>
   start(profileId?: string): Promise<void>
+  setConfig(configId: string, value: string): Promise<void>
   prompt(text: string): Promise<void>
   cancel(): Promise<void>
   permission(optionId: string | null): Promise<void>
@@ -296,6 +310,9 @@ export function createDesktopAcpService(
         workspace,
         consent,
       })) as AcpSessionInfo,
+    setConfig: async (binding, sessionId, configId, value) => {
+      await invoke('acp_set_config', { registrationId: binding.registrationId, projectGeneration: binding.projectGeneration, sessionId, configId, value })
+    },
     prompt: async (binding, sessionId, text) =>
       (await invoke('acp_prompt', {
         registrationId: binding.registrationId,
@@ -354,6 +371,8 @@ function initialState(): DesktopAcpState {
     diagnostics: [],
     error: null,
     profilesLoading: false,
+    configOptions: [],
+    configSubmitting: false,
     consent: false,
   }
 }
@@ -418,6 +437,8 @@ export function createDesktopAcpSession(
     promptToken = 0
     publish({
       session: null,
+      configOptions: [],
+      configSubmitting: false,
       turnId: null,
       pendingPermission: null,
       permissionSubmitting: false,
@@ -454,6 +475,10 @@ export function createDesktopAcpSession(
   }
 
   function applyEvent(event: AcpEvent): void {
+    if (event.type === 'configOptions') {
+      publish({ configOptions: event.options })
+      return
+    }
     if (event.type === 'diagnostic') {
       publish({
         diagnostics: [...state.diagnostics, ...event.lines].slice(-40),
@@ -738,6 +763,8 @@ export function createDesktopAcpSession(
     publish({
       status: 'starting',
       session: null,
+      configOptions: [],
+      configSubmitting: false,
       turnId: null,
       transcript: [],
       tools: [],
@@ -794,6 +821,21 @@ export function createDesktopAcpSession(
     applyEvent(event)
   }
 
+  async function setConfig(configId: string, value: string): Promise<void> {
+    const { binding, session } = state
+    if (!binding || !session || state.status !== 'ready' || state.configSubmitting) return
+    publish({ configSubmitting: true, error: null })
+    try {
+      await service.setConfig(binding, session.sessionId, configId, value)
+    } catch (cause) {
+      if (sameBinding(state.binding, binding) && state.session?.sessionId === session.sessionId)
+        publish({ error: acpErrorMessage(cause, 'Could not change the model.') })
+    } finally {
+      if (sameBinding(state.binding, binding) && state.session?.sessionId === session.sessionId)
+        publish({ configSubmitting: false })
+    }
+  }
+
   async function prompt(text: string): Promise<void> {
     const binding = state.binding
     const session = state.session
@@ -801,7 +843,7 @@ export function createDesktopAcpSession(
       publish({ error: 'Start an agent session before sending a prompt.' })
       return
     }
-    if (state.status !== 'ready') {
+    if (state.status !== 'ready' || state.configSubmitting) {
       publish({ error: 'Wait for the agent to be ready before sending another prompt.' })
       return
     }
@@ -917,6 +959,8 @@ export function createDesktopAcpSession(
     const clearing = {
       status: 'stopped' as const,
       session: null,
+      configOptions: [],
+      configSubmitting: false,
       turnId: null,
       pendingPermission: null,
       permissionSubmitting: false,
@@ -968,6 +1012,7 @@ export function createDesktopAcpSession(
     setConsent,
     setBinding,
     start,
+    setConfig,
     prompt,
     cancel,
     permission,

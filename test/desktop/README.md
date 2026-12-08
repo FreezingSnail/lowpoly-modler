@@ -37,8 +37,11 @@ in the packaged WKWebView. The test-only desktop binary reads
 `LOWPOLY_ACP_FIXTURE_EXECUTABLE` (feature-gated) and points the OpenCode profile
 at the scripted ACP v1 fixture. `normal` covers start, streamed reply, tool
 status, reject and allow, restart and project replacement while also approving
-and revoking a standalone MCP host. `cancel` covers a partial reply followed by
-turn cancel, then child stop.
+and revoking a standalone MCP host. The fixture advertises two model values, so
+`normal` also covers model selection, the 1024 × 768 layout, Agent-tab attention
+badges, draft/session preservation across Parts and Agent, and opening Agent for
+pending tool and external-access requests. `cancel` covers a partial reply
+followed by turn cancel, then child stop.
 
 ```sh
 npm run desktop:test:build
@@ -46,6 +49,39 @@ npm run desktop:test:acp
 ```
 
 Artifacts land under `evidence/lowpoly-modler-duv.2/`.
+
+## ACP panel StrictMode DOM probe
+
+`test/desktop/dom/run-agent-session-strictmode.mjs` mounts the real
+`AgentSessionPanel` in the Vite development server under React StrictMode with
+a mocked ACP service. It uses the installed Chrome through DevTools, so it needs
+no additional packages:
+
+```sh
+node test/desktop/dom/run-agent-session-strictmode.mjs
+```
+
+The probe checks that profiles load after effect replay, the Allow checkbox and
+its label toggle consent, Start stays disabled without consent, project and
+harness changes clear consent, Start forwards the current binding and explicit
+consent, and unmount stops the active child. Set `CHROME_PATH` if Chrome is not
+at the standard macOS location. Evidence is written to
+`evidence/lowpoly-modler-3ge/dom-strictmode.json`.
+
+## Parts tab Join Parts probe
+
+`test/desktop/dom/join-parts-flow.mjs` starts the Vite app in headless Chrome,
+opens the painted example project, and drives the Parts-tab Join Parts action.
+It covers locked, hidden, mixed-parent and primary-destination rules, the
+one-row result, one-step undo/redo, and the neighbouring Group action:
+
+```sh
+node test/desktop/dom/join-parts-flow.mjs
+```
+
+Placement, paint and GLB persistence are covered by the vitest
+`joinPartsRoundTrip.test.ts` suite. Evidence lands under
+`evidence/lowpoly-modler-e9g.5/`.
 
 ## ACP scene ticket smoke
 
