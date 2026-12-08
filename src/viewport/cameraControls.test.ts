@@ -65,8 +65,23 @@ describe('ViewportCamera', () => {
     expect(worldUp.z).toBeCloseTo(-1)
   })
 
-  it('restores the saved perspective pose after named views', () => {
+  it('reports the scene heading and tilt used by turntable capture', () => {
     const rig = createRig()
+
+    rig.setNamedView('front')
+    expect(rig.captureHeadingDegrees).toBeCloseTo(0)
+    expect(rig.captureTiltDegrees).toBeCloseTo(0)
+
+    rig.setNamedView('side')
+    expect(rig.captureHeadingDegrees).toBeCloseTo(-90)
+    expect(rig.captureTiltDegrees).toBeCloseTo(0)
+
+    rig.setNamedView('top')
+    expect(rig.captureHeadingDegrees).toBeCloseTo(0)
+    expect(rig.captureTiltDegrees).toBeCloseTo(-90)
+  })
+
+  it('restores the saved perspective pose after named views', () => {    const rig = createRig()
     rig.orbit(35, -18)
     rig.pan(24, -10)
     rig.zoom(-80)

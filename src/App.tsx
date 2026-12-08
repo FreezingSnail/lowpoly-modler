@@ -128,6 +128,7 @@ import {
   exportProjectGlbFileDesktop,
   openProjectFileDesktop,
   saveProjectFileDesktop,
+  saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
 import {
   openProjectFile,
@@ -153,6 +154,13 @@ import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
 import AgentSessionPanel from './ui/AgentSessionPanel'
+import TurntableDialog, {
+  type TurntableDialogSnapshot,
+} from './ui/TurntableDialog'
+import {
+  downloadSpriteSheetPng,
+  spriteSheetFileName,
+} from './ui/spriteSheetFile'
 import {
   agentAttentionCount,
   agentAttentionLabel,
@@ -393,6 +401,9 @@ export default function App() {
   const [fileError, setFileError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [turntableOpen, setTurntableOpen] = useState(false)
+  const [turntableSnapshot, setTurntableSnapshot] =
+    useState<TurntableDialogSnapshot | null>(null)
   const [importing, setImporting] = useState(false)
   const [importPhase, setImportPhase] = useState<ImportModelPhase | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
@@ -439,6 +450,14 @@ export default function App() {
   } | null>(null)
   const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
+  const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
+  const closeTurntableDialog = useCallback((): void => {
+    setTurntableOpen(false)
+    setTurntableSnapshot(null)
+    requestAnimationFrame(() => {
+      exportSpriteButtonRef.current?.focus()
+    })
+  }, [])
   const liveSelectionRef = useRef<LiveEditorSelection>({
     partIds: [],
     groupIds: [],
@@ -483,6 +502,18 @@ export default function App() {
   useEffect(() => {
     animationWorkspace.syncDocument(document, session.revision)
   }, [animationWorkspace, document, session])
+
+  // A project replacement invalidates the frozen turntable snapshot. Opening
+  // a project closes the dialog before the new identity is published.
+  useEffect(() => {
+    if (
+      turntableOpen &&
+      turntableSnapshot !== null &&
+      turntableSnapshot.document !== document
+    ) {
+      closeTurntableDialog()
+    }
+  }, [document, turntableOpen, turntableSnapshot, closeTurntableDialog])
 
   useEffect(() => {
     animationWorkspace.setActive(editorMode === 'animate')
@@ -598,6 +629,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
+        turntableOpen ||
         !(event.metaKey || event.ctrlKey) ||
         event.altKey ||
         event.defaultPrevented ||
@@ -632,7 +664,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [session])
+  }, [session, turntableOpen])
 
   const primaryPartId =
     selectedPartIds.length > 0
@@ -1945,6 +1977,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
+        turntableOpen ||
         event.defaultPrevented ||
         event.repeat ||
         event.metaKey ||
@@ -2002,7 +2035,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [session, editorMode, transformTool, primaryPart])
+  }, [session, editorMode, transformTool, primaryPart, turntableOpen])
 
   const handleSidebarTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -2111,7 +2144,45 @@ export default function App() {
     }
   }
 
+  const handleOpenTurntable = (): void => {
+    setExportError(null)
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before exporting')
+      return
+    }
+    const camera = viewportRef.current?.getCaptureCamera() ?? {
+      headingDegrees: 0,
+      tiltDegrees: 0,
+    }
+    setAddOpen(false)
+    setTurntableSnapshot({
+      document: session.document,
+      poseOverrides: new Map(animation.poseOverrides),
+      hiddenPartIds: new Set(hiddenPartIds),
+      headingDegrees: camera.headingDegrees,
+      tiltDegrees: camera.tiltDegrees,
+      ditheredLighting,
+    })
+    setTurntableOpen(true)
+  }
+
+  const handleSaveTurntablePng = async (
+    bytes: Uint8Array,
+  ): Promise<string | null> => {
+    const projectName =
+      turntableSnapshot?.document.name ?? session.document.name
+    if (desktopRuntime) {
+      const saved = await saveSpriteSheetPngDesktop(projectName, bytes)
+      return saved?.filename ?? null
+    }
+    const filename = spriteSheetFileName(projectName)
+    downloadSpriteSheetPng(bytes, filename)
+    return filename
+  }
+
   const applyOpenedProject = (opened: OpenedProjectFile): void => {
+    setTurntableOpen(false)
+    setTurntableSnapshot(null)
     if (paintStrokeRef.current !== null) {
       const stroke = paintStrokeRef.current
       paintStrokeRef.current = null
@@ -3174,6 +3245,7 @@ export default function App() {
       data-animation-frame={Math.round(animation.frame)}
       data-animation-playing={animation.playing ? 'true' : 'false'}
       data-animation-staged={animationStaged ? 'true' : 'false'}
+      data-turntable-open={turntableOpen ? 'true' : 'false'}
     >
       <header className="toolbar" aria-label="Toolbar">
         <div className="titlebar">
@@ -3223,6 +3295,16 @@ export default function App() {
               disabled={exporting}
             >
               Export GLB
+            </button>
+            <button
+              ref={exportSpriteButtonRef}
+              type="button"
+              data-project-export-sprites=""
+              aria-haspopup="dialog"
+              title="Render a transparent turntable sprite sheet"
+              onClick={handleOpenTurntable}
+            >
+              Export Sprite Sheet
             </button>
             <input
               ref={projectFileInputRef}
@@ -4191,6 +4273,16 @@ export default function App() {
           </div>
         </aside>
       </main>
+
+      {turntableOpen && turntableSnapshot !== null && (
+        <TurntableDialog
+          snapshot={turntableSnapshot}
+          projectName={turntableSnapshot.document.name}
+          onClose={closeTurntableDialog}
+          onStatus={setStatus}
+          savePng={handleSaveTurntablePng}
+        />
+      )}
     </div>
   )
 }

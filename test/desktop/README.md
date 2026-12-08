@@ -83,6 +83,50 @@ Placement, paint and GLB persistence are covered by the vitest
 `joinPartsRoundTrip.test.ts` suite. Evidence lands under
 `evidence/lowpoly-modler-e9g.5/`.
 
+## Sprite-sheet export dialog probe
+
+`test/desktop/dom/run-turntable-dialog.mjs` mounts the real sprite-sheet dialog
+under React StrictMode in headless Chrome at 1024 × 768. A deterministic
+capture stub covers modal focus, the full tab order, planner dimensions,
+superseded captures finishing late, looping playback, save cancellation and
+retry. The export-only WebGL renderer and PNG compositor stay covered by the
+vitest `turntable*` suites.
+
+```sh
+node test/desktop/dom/run-turntable-dialog.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-cv6.4/`.
+
+## Sprite-sheet export end-to-end probe
+
+`test/desktop/dom/turntable-export-e2e.mjs` runs the real Vite app in headless
+Chrome with SwiftShader, opens the painted animated desktop fixture through the
+normal project input, orbits away from the default view, scrubs `DoorSwing`,
+and exports from the toolbar. It decodes the downloaded PNG and compares it
+with the live preview, checks transparent gaps and a partial last row, and uses
+a magenta door marker to prove hidden parts are absent without a pixel golden.
+
+```sh
+node test/desktop/dom/turntable-export-e2e.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-cv6.5/`.
+
+`test/desktop/specs/turntable.e2e.mjs` covers the same flow through the packaged
+WKWebView and native save branch. Run it in the success and cancel file modes:
+
+```sh
+LOWPOLY_WDIO_FILE_MODE=success npx wdio run wdio.tauri.conf.mjs \
+  --spec test/desktop/specs/turntable.e2e.mjs
+LOWPOLY_WDIO_FILE_MODE=cancel npx wdio run wdio.tauri.conf.mjs \
+  --spec test/desktop/specs/turntable.e2e.mjs
+```
+
+The success run writes and decodes `success-sprites.png`; the cancel run proves
+the dialog keeps its preview, writes nothing, and reopens from the toolbar.
+Evidence lands under `evidence/lowpoly-modler-cv6.5/wdio/`.
+
 ## ACP scene ticket smoke
 
 The packaged ACP panel smoke now requires the explicit project consent box

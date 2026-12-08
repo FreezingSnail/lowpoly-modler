@@ -8,6 +8,7 @@ import {
   exportProjectGlbFileDesktop,
   openProjectFileDesktop,
   saveProjectFileDesktop,
+  saveSpriteSheetPngDesktop,
 } from './projectIo'
 
 const invokeMock = vi.hoisted(() => vi.fn())
@@ -128,5 +129,54 @@ describe('exportProjectGlbFileDesktop', () => {
     await expect(exportProjectGlbFileDesktop(project)).rejects.toThrow(
       'Could not write the selected file: denied',
     )
+  })
+})
+
+describe('saveSpriteSheetPngDesktop', () => {
+  const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3])
+
+  it('suggests a project-derived PNG name and returns the written file', async () => {
+    invokeMock.mockResolvedValue('Crate project-sprites.png')
+
+    const saved = await saveSpriteSheetPngDesktop(project.name, png)
+
+    expect(invokeMock).toHaveBeenCalledWith('save_sprites_file', {
+      suggestedName: 'Crate project-sprites.png',
+      bytes: Array.from(png),
+    })
+    expect(saved?.filename).toBe('Crate project-sprites.png')
+    expect(saved?.bytes).toBe(png)
+  })
+
+  it('keeps the caller able to recover when the dialog is cancelled', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      saveSpriteSheetPngDesktop(project.name, png),
+    ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_sprites_file',
+      expect.objectContaining({
+        suggestedName: 'Crate project-sprites.png',
+      }),
+    )
+  })
+
+  it('propagates a native write failure intact', async () => {
+    invokeMock.mockRejectedValue(
+      'Could not write the selected file: permission denied',
+    )
+
+    await expect(
+      saveSpriteSheetPngDesktop(project.name, png),
+    ).rejects.toThrow('Could not write the selected file: permission denied')
+  })
+
+  it('wraps a non-text native failure with a recoverable message', async () => {
+    invokeMock.mockRejectedValue({ unexpected: true })
+
+    await expect(
+      saveSpriteSheetPngDesktop(project.name, png),
+    ).rejects.toThrow('Could not export sprite sheet')
   })
 })

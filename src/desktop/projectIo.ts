@@ -16,6 +16,7 @@ import {
   type OpenedProjectFile,
 } from '../ui/projectFile'
 import { glbFileName, type ExportedGlbFile } from '../ui/exportFile'
+import { spriteSheetFileName } from '../ui/spriteSheetFile'
 
 interface PickedProjectFile {
   filename: string
@@ -84,6 +85,36 @@ export async function exportProjectGlbFileDesktop(
     })
   } catch (cause) {
     throw invokeError(cause, 'Could not export GLB')
+  }
+
+  return savedName === null ? null : { filename: savedName, bytes }
+}
+
+export interface SavedSpriteSheetPngFile {
+  filename: string
+  bytes: Uint8Array
+}
+
+/**
+ * Let the native PNG save dialog write finished sprite-sheet bytes.
+ *
+ * Cancellation returns null so the caller can keep the dialog open. Any
+ * dialog or write failure is rethrown with the native message intact.
+ */
+export async function saveSpriteSheetPngDesktop(
+  projectName: string,
+  bytes: Uint8Array,
+): Promise<SavedSpriteSheetPngFile | null> {
+  const filename = spriteSheetFileName(projectName)
+
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_sprites_file', {
+      suggestedName: filename,
+      bytes: Array.from(bytes),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not export sprite sheet')
   }
 
   return savedName === null ? null : { filename: savedName, bytes }

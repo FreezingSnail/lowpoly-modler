@@ -5,6 +5,7 @@ use tauri_plugin_dialog::DialogExt;
 
 const PROJECT_EXTENSION: &str = "lowpoly";
 const GLB_EXTENSION: &str = "glb";
+const SPRITE_SHEET_EXTENSION: &str = "png";
 
 #[derive(Serialize)]
 pub struct PickedProjectFile {
@@ -101,10 +102,10 @@ async fn save_file(
         "cancel" => return Ok(None),
         "fail" => return Err(format!("Injected WDIO {extension} save failure")),
         "success" => {
-            let variable = if extension == GLB_EXTENSION {
-                "LOWPOLY_WDIO_GLB_PATH"
-            } else {
-                "LOWPOLY_WDIO_SAVE_PATH"
+            let variable = match extension {
+                GLB_EXTENSION => "LOWPOLY_WDIO_GLB_PATH",
+                SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
+                _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             return write_selected(&wdio_path(variable)?, &bytes).map(Some);
         }
@@ -163,6 +164,23 @@ pub async fn save_glb_file(
     .await
 }
 
+#[tauri::command]
+pub async fn save_sprites_file(
+    app: tauri::AppHandle,
+    suggested_name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    save_file(
+        app,
+        "Export Sprite Sheet",
+        "PNG image",
+        SPRITE_SHEET_EXTENSION,
+        &suggested_name,
+        bytes,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +198,21 @@ mod tests {
         assert_eq!(
             keep_extension(PathBuf::from("/tmp/model"), PROJECT_EXTENSION),
             PathBuf::from("/tmp/model.lowpoly")
+        );
+    }
+
+    #[test]
+    fn keeps_a_suggested_sprite_sheet_png_name() {
+        assert_eq!(
+            keep_extension(
+                PathBuf::from("/tmp/model-sprites.png"),
+                SPRITE_SHEET_EXTENSION
+            ),
+            PathBuf::from("/tmp/model-sprites.png")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-sprites"), SPRITE_SHEET_EXTENSION),
+            PathBuf::from("/tmp/model-sprites.png")
         );
     }
 

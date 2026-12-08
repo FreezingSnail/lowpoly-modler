@@ -85,6 +85,19 @@ export class ViewportCamera {
     return this.activeView
   }
 
+  /**
+   * Scene +Y rotation that reproduces the current camera yaw with a fixed
+   * zero-yaw camera. Turntable export uses this as frame-zero heading.
+   */
+  get captureHeadingDegrees(): number {
+    return THREE.MathUtils.radToDeg(-this.yaw)
+  }
+
+  /** Current camera pitch in the viewport's pitch convention. */
+  get captureTiltDegrees(): number {
+    return THREE.MathUtils.radToDeg(this.pitch)
+  }
+
   /** Update both cameras for a new host size. */
   setViewportSize(width: number, height: number): void {
     this.width = Math.max(1, width)
