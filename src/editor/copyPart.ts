@@ -8,7 +8,9 @@
  * source faces reference are copied by value, so painting either part later
  * never changes the other. An imported image is copied once per action even
  * when its owner sits outside the copied part, and sharing inside the copy is
- * preserved.
+ * preserved. Atlas-mapped faces receive fresh project-wide slots; the source
+ * slot pixels are copied into each new slot and the copied UVs are translated
+ * to the same pixel offset, so paint stays placed as it was on the source.
  *
  * A mirror reflects the source across one axis plane through the parent
  * origin. The reflected parent-space positions are baked back into the copy's
@@ -41,6 +43,10 @@ import type { DocumentEdit } from './session'
 import {
   allocateUv,
   isProjectAtlasTexture,
+  PaintAllocationError,
+  PAINT_SLOT_SIZE,
+  paintSlotLocation,
+  type PaintRegionAllocation,
 } from '../paint/allocateUv'
 
 /** Axis plane used by a mirror; the plane always passes through parent zero. */
@@ -487,7 +493,15 @@ interface CopyMeshResult {
   vertexIdBySourceId: Map<string, string>
   faceIdBySourceId: Map<string, string>
   /** New faces that must receive fresh slots in the shared atlas. */
-  atlasFacesToAllocate: string[]
+  atlasFacesToAllocate: AtlasRegionRequest[]
+}
+
+/** One atlas-mapped source face and the fresh copy that needs a new region. */
+interface AtlasRegionRequest {
+  faceId: string
+  sourceFace: Face
+  /** Source UVs already in the copy's corner order (reversed for mirrors). */
+  uvs: Uv[]
 }
 
 function copyMesh(options: CopyMeshOptions): CopyMeshResult {
@@ -521,7 +535,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
   )
 
   const faceIdBySourceId = new Map<string, string>()
-  const atlasFacesToAllocate: string[] = []
+  const atlasFacesToAllocate: AtlasRegionRequest[] = []
   const faces: Face[] = source.mesh.faces.map((face, index) => {
     const id = claimId(`${newPart.id}-face-${index}`, takenFaceIds)
     faceIdBySourceId.set(face.id, id)
@@ -543,7 +557,14 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
       face.textureId !== null &&
       atlasTextureIds.has(face.textureId)
     ) {
-      atlasFacesToAllocate.push(id)
+      atlasFacesToAllocate.push({
+        faceId: id,
+        sourceFace: face,
+        uvs:
+          mirrorAxis === null
+            ? copyUvs(face.uvs)
+            : copyUvs(face.uvs).reverse(),
+      })
       return {
         id,
         vertexIds:
@@ -576,6 +597,149 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
     faceIdBySourceId,
     atlasFacesToAllocate,
   }
+}
+
+/**
+ * Carry every painted source atlas slot into its freshly allocated destination
+ * slot and translate the copied UVs by the same pixel offset. The pixel block
+ * is copied verbatim, so every texel keeps its face-local position; reversing
+ * the mirrored corner loop before this step therefore also carries its paint
+ * placement. The returned document is a new snapshot: the source pages and the
+ * allocator output are never mutated, which lets a later failure roll back the
+ * whole batch.
+ */
+function transferAtlasRegions(
+  nextDocument: ProjectDocument,
+  sourceDocument: ProjectDocument,
+  partId: string,
+  requests: readonly AtlasRegionRequest[],
+  allocations: readonly PaintRegionAllocation[],
+): ProjectDocument {
+  const allocationByFaceId = new Map(
+    allocations.map((allocation) => [allocation.faceId, allocation]),
+  )
+  const sourceTextureById = new Map(
+    sourceDocument.textures.map((texture) => [texture.id, texture]),
+  )
+  const destinationTextureById = new Map(
+    nextDocument.textures.map((texture) => [texture.id, texture]),
+  )
+  const pixelCopies = new Map<string, Uint8Array>()
+  const regionsByFaceId = new Map<string, { slot: number; uvs: Uv[] }>()
+  const rowBytes = PAINT_SLOT_SIZE * 4
+
+  for (const request of requests) {
+    const allocation = allocationByFaceId.get(request.faceId)
+    if (allocation === undefined) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${request.faceId}": no atlas region was allocated`,
+      )
+    }
+
+    const sourceFace = request.sourceFace
+    if (
+      sourceFace.textureId === null ||
+      sourceFace.slot === null ||
+      sourceFace.uvs === null
+    ) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${sourceFace.id}": missing atlas mapping`,
+      )
+    }
+
+    const sourceTexture = sourceTextureById.get(sourceFace.textureId)
+    if (sourceTexture === undefined) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${sourceFace.id}": missing texture "${sourceFace.textureId}"`,
+      )
+    }
+
+    const destinationTexture = destinationTextureById.get(allocation.textureId)
+    if (destinationTexture === undefined) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${sourceFace.id}": missing destination texture "${allocation.textureId}"`,
+      )
+    }
+
+    const sourceLocation = paintSlotLocation(
+      sourceFace.slot,
+      sourceTexture.width,
+      sourceTexture.height,
+    )
+    const destinationX = allocation.x
+    const destinationY = allocation.y
+
+    if (
+      sourceLocation.x + PAINT_SLOT_SIZE > sourceTexture.width ||
+      sourceLocation.y + PAINT_SLOT_SIZE > sourceTexture.height ||
+      destinationX + PAINT_SLOT_SIZE > destinationTexture.width ||
+      destinationY + PAINT_SLOT_SIZE > destinationTexture.height
+    ) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${sourceFace.id}": atlas slot is outside its page`,
+      )
+    }
+
+    const destinationPixels =
+      pixelCopies.get(destinationTexture.id) ??
+      destinationTexture.pixels.slice()
+
+    for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+      const sourceOffset =
+        ((sourceLocation.y + row) * sourceTexture.width + sourceLocation.x) * 4
+      const destinationOffset =
+        ((destinationY + row) * destinationTexture.width + destinationX) * 4
+      destinationPixels.set(
+        sourceTexture.pixels.subarray(
+          sourceOffset,
+          sourceOffset + rowBytes,
+        ),
+        destinationOffset,
+      )
+    }
+    pixelCopies.set(destinationTexture.id, destinationPixels)
+
+    regionsByFaceId.set(request.faceId, {
+      slot: allocation.slot,
+      uvs: request.uvs.map((uv) => ({
+        u:
+          (uv.u * sourceTexture.width - sourceLocation.x + destinationX) /
+          destinationTexture.width,
+        v:
+          (uv.v * sourceTexture.height - sourceLocation.y + destinationY) /
+          destinationTexture.height,
+      })),
+    })
+  }
+
+  const parts = nextDocument.parts.map((part) => {
+    if (part.id !== partId) {
+      return part
+    }
+    return {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        faces: part.mesh.faces.map((face) => {
+          const region = regionsByFaceId.get(face.id)
+          return region === undefined
+            ? face
+            : ({
+                ...(face as MappedFace),
+                slot: region.slot,
+                uvs: region.uvs,
+              } satisfies MappedFace)
+        }),
+      },
+    }
+  })
+
+  const textures = nextDocument.textures.map((texture) => {
+    const pixels = pixelCopies.get(texture.id)
+    return pixels === undefined ? texture : { ...texture, pixels }
+  })
+
+  return { ...nextDocument, parts, textures }
 }
 
 function copyPartStructure(
@@ -645,17 +809,18 @@ function copyPartStructure(
   }
 
   if (copy.atlasFacesToAllocate.length > 0) {
-    try {
-      nextDocument = allocateUv(
-        nextDocument,
-        partId,
-        copy.atlasFacesToAllocate,
-      ).document
-    } catch {
-      // Keep the duplicate usable even if a source face can no longer project
-      // (for example after a degenerate corner edit). The copy falls back to
-      // its solid base colour rather than failing the whole duplicate.
-    }
+    const allocated = allocateUv(
+      nextDocument,
+      partId,
+      copy.atlasFacesToAllocate.map((request) => request.faceId),
+    )
+    nextDocument = transferAtlasRegions(
+      allocated.document,
+      document,
+      partId,
+      copy.atlasFacesToAllocate,
+      allocated.allocations,
+    )
   }
 
   return {

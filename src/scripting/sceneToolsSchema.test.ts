@@ -181,7 +181,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all seventeen commands with canonical kinds and limits', () => {
+  it('documents all nineteen commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -191,6 +191,8 @@ describe('MCP scene tool schema', () => {
       'resizePart',
       'setPart',
       'setPivot',
+      'deletePart',
+      'duplicatePart',
       'fillFace',
       'createClip',
       'updateClip',
@@ -307,6 +309,32 @@ describe('MCP scene tool schema', () => {
     )
     expect(object(object(setPivot.properties).pivot).$ref).toBe('#/$defs/vec3')
     expect(setPivot.description).toContain('set-key')
+
+    const deletePart = object(definitions.deletePart)
+    expect(deletePart.required).toEqual(['type', 'partId'])
+    expect(object(object(deletePart.properties).type).const).toBe('delete-part')
+    expect(object(object(deletePart.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+
+    const duplicatePart = object(definitions.duplicatePart)
+    expect(duplicatePart.required).toEqual([
+      'type',
+      'partId',
+      'newPartId',
+    ])
+    expect(object(object(duplicatePart.properties).type).const).toBe(
+      'duplicate-part',
+    )
+    expect(object(object(duplicatePart.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(duplicatePart.properties).newPartId).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(duplicatePart.properties).mirrorAxis).toEqual({
+      enum: ['x', 'y', 'z'],
+    })
 
     const stableId = object(definitions.stableId)
     expect(stableId.maxLength).toBe(MAX_STABLE_ID_LENGTH)
@@ -440,7 +468,9 @@ describe('MCP scene tool schema', () => {
       'create-group',
       'delete-clip',
       'delete-key',
+      'delete-part',
       'draw-face-shape',
+      'duplicate-part',
       'fill-face',
       'make-face-paintable',
       'move-key',

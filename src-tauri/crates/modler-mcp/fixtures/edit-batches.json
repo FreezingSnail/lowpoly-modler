@@ -291,6 +291,32 @@
           }
         ]
       }
+    },
+    {
+      "name": "duplicate-and-delete-parts",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Mirror and remove",
+        "commands": [
+          {
+            "type": "duplicate-part",
+            "partId": "part-sign",
+            "newPartId": "part-sign-mirror",
+            "name": "Mirror sign",
+            "mirrorAxis": "x"
+          },
+          {
+            "type": "duplicate-part",
+            "partId": "part-sign",
+            "newPartId": "part-sign-copy"
+          },
+          {
+            "type": "delete-part",
+            "partId": "part-wall"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -738,6 +764,49 @@
             "type": "transform-group",
             "groupId": "group-body",
             "scale": { "x": 1, "y": 0, "z": 1 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-part-missing-new-id",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "duplicate-part",
+            "partId": "part-sign"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-part-invalid-mirror-axis",
+      "expectedCodes": ["invalid-axis"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "duplicate-part",
+            "partId": "part-sign",
+            "newPartId": "part-sign-mirror",
+            "mirrorAxis": "w"
+          }
+        ]
+      }
+    },
+    {
+      "name": "delete-part-missing-id",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "delete-part"
           }
         ]
       }

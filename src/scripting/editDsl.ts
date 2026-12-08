@@ -241,6 +241,33 @@ export interface SetPivotCommand {
   pivot: Vec3
 }
 
+/** Remove one part and every reference that only it owned. */
+export interface DeletePartCommand {
+  type: 'delete-part'
+  /** Exact stored id of an existing part. Groups are rejected. */
+  partId: string
+}
+
+/**
+ * Duplicate one part, optionally mirrored across a parent-origin axis plane.
+ *
+ * The caller chooses `newPartId` so later commands in the same batch can use
+ * the copy. The source keeps its ids, texture bytes and animation tracks; the
+ * copy gets fresh part, vertex, face and texture ids and starts with no
+ * animation tracks.
+ */
+export interface DuplicatePartCommand {
+  type: 'duplicate-part'
+  /** Exact stored id of an existing part. Groups are rejected. */
+  partId: string
+  /** New stable part id, unique across parts and groups. */
+  newPartId: string
+  /** Optional nonblank display name of at most 120 code points. */
+  name?: string
+  /** Optional mirror plane axis through the parent origin. */
+  mirrorAxis?: EditAxis
+}
+
 /** Raster shape kinds accepted by `draw-face-shape`. */
 export type DrawFaceShapeKind = 'line' | 'rectangle'
 const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] = [
@@ -371,6 +398,8 @@ export type EditCommand =
   | ResizePartCommand
   | SetPartCommand
   | SetPivotCommand
+  | DeletePartCommand
+  | DuplicatePartCommand
   | FillFaceCommand
   | CreateClipCommand
   | UpdateClipCommand
@@ -677,6 +706,7 @@ export type EditDslIssueCode =
   | 'key-collision'
   | 'clip-truncates-keys'
   | 'paint-allocation-failed'
+  | 'copy-failed'
   | 'edit-failed'
 
 /** One validation problem, addressed by path and command index. */
@@ -746,6 +776,14 @@ const TRANSFORM_GROUP_FIELDS = [
 const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
 const SET_PART_FIELDS = ['type', 'partId', 'name', 'baseColor'] as const
 const SET_PIVOT_FIELDS = ['type', 'partId', 'pivot'] as const
+const DELETE_PART_FIELDS = ['type', 'partId'] as const
+const DUPLICATE_PART_FIELDS = [
+  'type',
+  'partId',
+  'newPartId',
+  'name',
+  'mirrorAxis',
+] as const
 const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
 const CREATE_CLIP_FIELDS = [
   'type',
@@ -1787,6 +1825,73 @@ function validateSetPivot(
   }
 }
 
+function validateDeletePart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+}
+
+function validateDuplicatePart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    DUPLICATE_PART_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('newPartId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.newPartId`,
+        commandIndex,
+        'newPartId',
+        'missing newPartId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.newPartId,
+      `${path}.newPartId`,
+      commandIndex,
+      'newPartId',
+      issues,
+    )
+  }
+
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if ('mirrorAxis' in command) {
+    if (
+      typeof command.mirrorAxis !== 'string' ||
+      !EDIT_AXES.includes(command.mirrorAxis as EditAxis)
+    ) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.mirrorAxis`,
+          commandIndex,
+          'mirrorAxis',
+          'expected one of "x", "y", "z"',
+        ),
+      )
+    }
+  }
+}
+
 function validateCreateClip(
   command: Record<string, unknown>,
   path: string,
@@ -2173,6 +2278,12 @@ function validateCommand(
       return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)
+      return
+    case 'delete-part':
+      validateDeletePart(value, path, index, issues)
+      return
+    case 'duplicate-part':
+      validateDuplicatePart(value, path, index, issues)
       return
     case 'fill-face':
       validateFillFace(value, path, index, issues)

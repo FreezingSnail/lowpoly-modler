@@ -50,7 +50,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these seventeen command names.
+`type` is the required discriminant. V1 accepts these nineteen command names.
 
 ### `add-part`
 
@@ -290,6 +290,65 @@ before the first `set-key` for that part in a mixed batch, or remove the
 existing keys first. A compensation that would produce a non-finite transform
 is rejected as `pivot-not-representable` on `pivot`. The result reports the
 part in `partIds`.
+
+### `delete-part`
+
+Remove one mesh part. Groups are rejected; use the human editor for group
+deletion. The part, its vertices and its faces leave the document. Keyed tracks
+that targeted the part are removed in the same command. A texture owned by the
+part is removed when no surviving face references it; otherwise ownership moves
+to the first surviving part that references the texture, so retained texture
+bytes keep a valid owner.
+
+```json
+{ "type": "delete-part", "partId": "part-leg" }
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id is rejected as `unknown-part` on `partId`. |
+
+The result reports the removed part, its faces, every texture that was removed
+or re-owned and every clip whose track list changed.
+
+### `duplicate-part`
+
+Duplicate one part with fresh ids, or mirror it across a parent-origin axis
+plane. The caller chooses `newPartId` so later commands in the same batch can
+target the copy. The copy is inserted immediately after the source and starts
+without animation tracks.
+
+```json
+{
+  "type": "duplicate-part",
+  "partId": "part-fin-starboard",
+  "newPartId": "part-fin-port",
+  "name": "Port fin",
+  "mirrorAxis": "x"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id is rejected as `unknown-part` on `partId`. |
+| `newPartId` | Required new stable id, unique across parts and groups. A collision is `duplicate-id` on `newPartId`. |
+| `name` | Optional nonblank display name of at most 120 Unicode code points. Defaults to the source name plus ` copy` or ` mirror`. |
+| `mirrorAxis` | Optional `x`, `y` or `z`; reflects the copy across that plane through the parent origin. Any other value is `invalid-axis`. |
+
+Every copied vertex, face and owned or referenced imported texture receives a
+fresh id. Owned textures and referenced imported images are copied by value, so
+painting either part never changes the other. Atlas-mapped faces allocate fresh
+project-wide slots; each source slot's pixel block is copied into the new slot
+and the copied UVs are translated by the same pixel offset. The existing
+UV-to-pixel correspondence is therefore preserved. A mirror reverses each corner
+loop together with its UVs to restore outward winding while keeping each corner
+paired with its pixels.
+
+An atlas allocation or pixel-copy failure is `paint-allocation-failed` or
+`copy-failed` on `newPartId`. Because planning is atomic, an earlier command in
+the batch is rolled back and neither texture bytes nor Undo history change. The
+result reports the created part, all of its faces and every added or modified
+texture.
 
 ### `create-clip`
 
@@ -596,6 +655,8 @@ To paint a new primitive, split allocation from the mixed batch:
 | Update metadata | at least one of name, endFrame, loop | `invalid-clip-update` |
 | Part update | at least one of name, baseColor | `invalid-part-update` |
 | New group id | unique across parts and groups | `duplicate-id` |
+| Duplicate part id | new stable id, unique across parts and groups | `duplicate-id` |
+| Mirror axis | `x`, `y` or `z` | `invalid-axis` |
 | Parent group | exact stored group id or `null` | `unknown-group`, `invalid-parent` |
 | Group transform | at least one of position, rotation, scale | `invalid-transform` |
 | Pivot vector | exact `{ x, y, z }` with finite components | `invalid-transform` |
@@ -644,12 +705,16 @@ legacy command codes above.
 
 ### Part planning codes
 
-- `unknown-part` on `partId` for `set-part`, `set-pivot` and the transform
-  commands.
+- `unknown-part` on `partId` for `set-part`, `set-pivot`, `delete-part`,
+  `duplicate-part` and the transform commands.
 - `keyed-target` on `partId` for `set-pivot` when the part already has authored
   keys.
 - `pivot-not-representable` on `pivot` when the compensated transform is
   non-finite.
+- `duplicate-id` on `newPartId` when a duplicate reuses an existing part or
+  group id.
+- `paint-allocation-failed` or `copy-failed` on `newPartId` when the copy's
+  atlas region or pixels cannot be produced.
 
 ### Group planning codes
 
@@ -714,10 +779,11 @@ texture reference.
 
 `affected` always keeps `partIds` and `faceIds`. `groupIds` is present only when
 a group was created, transformed, or gained or lost a child. `clipIds` is
-present only when a clip or key changed. `textureIds` is present only when
-allocation or pixels changed through the new paint commands. Legacy `fill-face`
-continues to report its face, through which the texture can be found. IDs are
-unique and listed in first-effective-command order. A step that is reverted
+present only when a clip or key changed, including tracks removed by
+`delete-part`. `textureIds` is present only when allocation, pixels, ownership or
+texture records changed through paint, `delete-part` or `duplicate-part`.
+Legacy `fill-face` continues to report its face, through which the texture can
+be found. IDs are unique and listed in first-effective-command order. A step that is reverted
 later in a committed mixed batch may still appear, because affected ids are
 per-command touches, not a diff of the final document.
 

@@ -4074,6 +4074,477 @@ describe('live editor api set-pivot planner', () => {
   })
 })
 
+describe('live editor api part copy and delete planner', () => {
+  function atlasSource(): {
+    start: ProjectDocument
+    sourceFace: MappedFace
+    atlas: TextureRecord
+  } {
+    const { document } = clippingDocument()
+    return {
+      start: document,
+      sourceFace: findPart(document, 'part-a').mesh.faces[0] as MappedFace,
+      atlas: findTexture(document, projectAtlasTextureId(0)),
+    }
+  }
+
+  function slotBytes(
+    texture: TextureRecord,
+    slot: number,
+  ): number[] {
+    const location = paintSlotLocation(slot, texture.width, texture.height)
+    const bytes: number[] = []
+    for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+      const offset =
+        ((location.y + row) * texture.width + location.x) * 4
+      bytes.push(
+        ...texture.pixels.slice(offset, offset + PAINT_SLOT_SIZE * 4),
+      )
+    }
+    return bytes
+  }
+
+  it('duplicates an atlas-painted part with an independent paint region', () => {
+    const { start, sourceFace, atlas } = atlasSource()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const sourceLocation = paintSlotLocation(
+      sourceFace.slot!,
+      atlas.width,
+      atlas.height,
+    )
+    const sourceSlot = slotBytes(atlas, sourceFace.slot!)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'duplicate-part',
+          partId: 'part-a',
+          newPartId: 'part-b',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    const copyFace = findPart(session.document, 'part-b')
+      .mesh.faces[0] as MappedFace
+    expect(copyFace.id).not.toBe(sourceFace.id)
+    expect(copyFace.textureId).toBe(sourceFace.textureId)
+    expect(copyFace.slot).not.toBe(sourceFace.slot)
+    expect(copyFace.vertexIds).toHaveLength(sourceFace.vertexIds.length)
+    expect(result.affected.partIds).toEqual(['part-b'])
+    expect(result.affected.faceIds).toEqual([copyFace.id])
+    expect(result.affected.textureIds).toEqual([
+      atlas.id,
+      'part-b-texture',
+    ])
+
+    const current = findTexture(session.document, atlas.id)
+    const copyLocation = paintSlotLocation(
+      copyFace.slot!,
+      current.width,
+      current.height,
+    )
+    expect(slotBytes(current, copyFace.slot!)).toEqual(sourceSlot)
+    expect(
+      Array.from(
+        current.pixels.slice(
+          ((sourceLocation.y + 1) * current.width + sourceLocation.x) * 4,
+          ((sourceLocation.y + 1) * current.width +
+            sourceLocation.x +
+            PAINT_SLOT_SIZE) *
+            4,
+        ),
+      ),
+    ).toEqual(
+      Array.from(
+        atlas.pixels.slice(
+          ((sourceLocation.y + 1) * atlas.width + sourceLocation.x) * 4,
+          ((sourceLocation.y + 1) * atlas.width +
+            sourceLocation.x +
+            PAINT_SLOT_SIZE) *
+            4,
+        ),
+      ),
+    )
+
+    sourceFace.uvs!.forEach((uv, corner) => {
+      expect(copyFace.uvs![corner].u * current.width).toBeCloseTo(
+        uv.u * atlas.width - sourceLocation.x + copyLocation.x,
+        9,
+      )
+      expect(copyFace.uvs![corner].v * current.height).toBeCloseTo(
+        uv.v * atlas.height - sourceLocation.y + copyLocation.y,
+        9,
+      )
+    })
+
+    // Painting the copy leaves the source region byte-for-byte unchanged.
+    const sourceBefore = slotBytes(current, sourceFace.slot!)
+    const painted = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'fill-face', faceId: copyFace.id, color: FILL }],
+    })
+    expect(painted.ok).toBe(true)
+    const repainted = findTexture(session.document, atlas.id)
+    expect(slotBytes(repainted, sourceFace.slot!)).toEqual(sourceBefore)
+  })
+
+  it('mirrors atlas paint with reversed winding and matching corner pixels', () => {
+    const { start, sourceFace, atlas } = atlasSource()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const sourcePart = findPart(start, 'part-a')
+    const sourceLocation = paintSlotLocation(
+      sourceFace.slot!,
+      atlas.width,
+      atlas.height,
+    )
+    const sourceSlot = slotBytes(atlas, sourceFace.slot!)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'duplicate-part',
+          partId: 'part-a',
+          newPartId: 'part-b',
+          mirrorAxis: 'x',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    const copy = findPart(session.document, 'part-b')
+    const copyFace = copy.mesh.faces[0] as MappedFace
+    expect(copyFace.slot).not.toBe(sourceFace.slot)
+    const current = findTexture(session.document, atlas.id)
+    const copyLocation = paintSlotLocation(
+      copyFace.slot!,
+      current.width,
+      current.height,
+    )
+    expect(slotBytes(current, copyFace.slot!)).toEqual(sourceSlot)
+
+    // The reflected copy reverses the corner order and every corner keeps
+    // its source UV translated by the slot offset.
+    const cornerCount = sourceFace.vertexIds.length
+    sourceFace.vertexIds.forEach((sourceVertexId, index) => {
+      const mappedCorner = copyFace.vertexIds[cornerCount - 1 - index]
+      const copyVertex = copy.mesh.vertices.find(
+        (vertex) => vertex.id === mappedCorner,
+      )!
+      const sourceVertex = sourcePart.mesh.vertices.find(
+        (vertex) => vertex.id === sourceVertexId,
+      )!
+      expect(copyVertex.position.x).toBeCloseTo(-sourceVertex.position.x)
+      expect(copyVertex.position.y).toBeCloseTo(sourceVertex.position.y)
+      expect(copyVertex.position.z).toBeCloseTo(sourceVertex.position.z)
+
+      const sourceUv = sourceFace.uvs![cornerCount - 1 - index]
+      expect(copyFace.uvs![index].u * current.width).toBeCloseTo(
+        sourceUv.u * atlas.width - sourceLocation.x + copyLocation.x,
+        9,
+      )
+      expect(copyFace.uvs![index].v * current.height).toBeCloseTo(
+        sourceUv.v * atlas.height - sourceLocation.y + copyLocation.y,
+        9,
+      )
+    })
+
+    const positions = copyFace.vertexIds.map((vertexId) => {
+      const vertex = copy.mesh.vertices.find(
+        (candidate) => candidate.id === vertexId,
+      )!
+      return vertex.position
+    })
+    const normal = new THREE.Vector3()
+      .subVectors(positions[1], positions[0])
+      .cross(new THREE.Vector3().subVectors(positions[2], positions[0]))
+    expect(normal.z).toBeGreaterThan(0)
+  })
+
+  it('copies imported texture bytes into a fresh independent record', () => {
+    const { document: start, textureId } = importedDocument(
+      'face-imported',
+      [
+        { u: 0, v: 0 },
+        { u: 1, v: 0 },
+        { u: 0, v: 1 },
+      ],
+    )
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const original = findTexture(start, textureId)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'duplicate-part',
+          partId: 'part-a',
+          newPartId: 'part-b',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    const copyFace = findPart(session.document, 'part-b')
+      .mesh.faces[0] as MappedFace
+    expect(copyFace.textureId).not.toBe(textureId)
+    const copied = findTexture(session.document, copyFace.textureId!)
+    expect(copied.ownerPartId).toBe('part-b')
+    expect(copied.kind).toBe('imported')
+    expect(Array.from(copied.pixels)).toEqual(Array.from(original.pixels))
+    expect(copied.pixels).not.toBe(original.pixels)
+    expect(findTexture(session.document, textureId).ownerPartId).toBe('part-a')
+    expect(result.affected.textureIds).toEqual([copied.id])
+    expect(result.affected.faceIds).toEqual([copyFace.id])
+  })
+
+  it('deletes a keyed part, re-owns shared texture and keeps other tracks', () => {
+    const shared: TextureRecord = {
+      id: 'texture-shared',
+      ownerPartId: 'part-owner',
+      width: 2,
+      height: 2,
+      pixels: Uint8Array.of(
+        10, 20, 30, 255,
+        40, 50, 60, 255,
+        70, 80, 90, 255,
+        1, 2, 3, 255,
+      ),
+    }
+    const owner = createPart({
+      id: 'part-owner',
+      name: 'Owner',
+      mesh: {
+        vertices: [
+          { id: 'owner-v0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'owner-v1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'owner-v2', position: { x: 0, y: 1, z: 0 } },
+        ],
+        faces: [
+          {
+            id: 'face-owner',
+            vertexIds: ['owner-v0', 'owner-v1', 'owner-v2'],
+            baseColor: [1, 1, 1, 255],
+            textureId: shared.id,
+            slot: 0,
+            uvs: [
+              { u: 0, v: 0 },
+              { u: 1, v: 0 },
+              { u: 0, v: 1 },
+            ],
+          },
+        ],
+      },
+    })
+    const survivor = createPart({
+      id: 'part-survivor',
+      name: 'Survivor',
+      mesh: {
+        vertices: [
+          { id: 'survivor-v0', position: { x: 2, y: 0, z: 0 } },
+          { id: 'survivor-v1', position: { x: 3, y: 0, z: 0 } },
+          { id: 'survivor-v2', position: { x: 2, y: 1, z: 0 } },
+        ],
+        faces: [
+          {
+            id: 'face-survivor',
+            vertexIds: ['survivor-v0', 'survivor-v1', 'survivor-v2'],
+            baseColor: [2, 2, 2, 255],
+            textureId: shared.id,
+            slot: 1,
+            uvs: [
+              { u: 0, v: 0 },
+              { u: 1, v: 0 },
+              { u: 0, v: 1 },
+            ],
+          },
+        ],
+      },
+    })
+    const start = createProject({
+      parts: [owner, survivor],
+      textures: [shared],
+      clips: [makeClip('clip-shared', [[owner.id, [0]], [survivor.id, [0]]])],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'delete-part', partId: owner.id }],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      return
+    }
+    expect(result.affected).toEqual({
+      partIds: ['part-owner'],
+      faceIds: ['face-owner'],
+      textureIds: ['texture-shared'],
+      clipIds: ['clip-shared'],
+    })
+    expect(session.document.parts.map((part) => part.id)).toEqual([
+      'part-survivor',
+    ])
+    expect(findTexture(session.document, shared.id).ownerPartId).toBe(
+      'part-survivor',
+    )
+    const clip = session.document.clips[0]
+    expect(clip.tracks.map((track) => track.nodeId)).toEqual([
+      'part-survivor',
+    ])
+    expect(session.canUndo).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rejects unknown, group and colliding targets without history', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const cases: Array<{
+      command: unknown
+      code: string
+      path: string
+      field: string
+    }> = [
+      {
+        command: {
+          type: 'duplicate-part',
+          partId: 'part-missing',
+          newPartId: 'part-copy',
+        },
+        code: 'unknown-part',
+        path: 'commands[0].partId',
+        field: 'partId',
+      },
+      {
+        command: {
+          type: 'duplicate-part',
+          partId: 'group-building',
+          newPartId: 'part-copy',
+        },
+        code: 'unknown-part',
+        path: 'commands[0].partId',
+        field: 'partId',
+      },
+      {
+        command: {
+          type: 'duplicate-part',
+          partId: 'part-sign',
+          newPartId: 'part-wall',
+        },
+        code: 'duplicate-id',
+        path: 'commands[0].newPartId',
+        field: 'newPartId',
+      },
+      {
+        command: { type: 'delete-part', partId: 'group-building' },
+        code: 'unknown-part',
+        path: 'commands[0].partId',
+        field: 'partId',
+      },
+      {
+        command: { type: 'delete-part', partId: 'part-missing' },
+        code: 'unknown-part',
+        path: 'commands[0].partId',
+        field: 'partId',
+      },
+    ]
+
+    for (const entry of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [entry.command],
+      })
+      expect(result.ok).toBe(false)
+      expect(result.ok ? [] : result.issues).toContainEqual(
+        expect.objectContaining({
+          code: entry.code,
+          path: entry.path,
+          commandIndex: 0,
+          field: entry.field,
+        }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
+  it('rolls back an earlier command when the atlas copy cannot allocate', () => {
+    const { start, atlas } = atlasSource()
+    const part = findPart(start, 'part-a')
+    const degenerate = {
+      ...part,
+      mesh: {
+        vertices: part.mesh.vertices.map((vertex, index) => ({
+          ...vertex,
+          position: { x: index, y: 0, z: 0 },
+        })),
+        faces: part.mesh.faces,
+      },
+    }
+    const broken = {
+      ...start,
+      parts: [degenerate],
+    }
+    const session = new EditorSession(broken)
+    const api = createLiveEditorApi({ session })
+    const beforePixels = Array.from(atlas.pixels)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-a',
+          position: { x: 5, y: 6, z: 7 },
+        },
+        {
+          type: 'duplicate-part',
+          partId: 'part-a',
+          newPartId: 'part-b',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'paint-allocation-failed',
+        path: 'commands[1].newPartId',
+        commandIndex: 1,
+        field: 'newPartId',
+      }),
+    )
+    expect(session.document).toBe(broken)
+    expect(session.canUndo).toBe(false)
+    expect(Array.from(findTexture(broken, atlas.id).pixels)).toEqual(
+      beforePixels,
+    )
+  })
+})
+
 describe('live editor api installation', () => {
   it('publishes and cleans up the global property', () => {
     const host: Record<string, unknown> = {}

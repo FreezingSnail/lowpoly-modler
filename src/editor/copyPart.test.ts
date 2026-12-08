@@ -26,7 +26,7 @@ import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
 } from '../viewport/meshGeometry'
-import { allocateUv, paintSlotLocation } from '../paint/allocateUv'
+import { allocateUv, PAINT_SLOT_SIZE, paintSlotLocation } from '../paint/allocateUv'
 
 const SOURCE_ID = 'part-fin'
 const SOURCE_NAME = 'Fin'
@@ -590,9 +590,12 @@ describe('copyPart with a shared atlas', () => {
     const atlas = allocated.document.textures[0]
     const location = paintSlotLocation(0)
     const pixels = atlas.pixels.slice()
-    for (let row = 0; row < 32; row += 1) {
-      const offset = ((location.y + row) * atlas.width + location.x) * 4
-      pixels.set([1, 2, 3, 255], offset)
+    for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+      for (let column = 0; column < PAINT_SLOT_SIZE; column += 1) {
+        const offset =
+          ((location.y + row) * atlas.width + location.x + column) * 4
+        pixels.set([1, row, column, 255], offset)
+      }
     }
     const painted: ProjectDocument = {
       ...allocated.document,
@@ -623,6 +626,65 @@ describe('copyPart with a shared atlas', () => {
     expect(
       copyMapped.map((face) => face.slot).sort((left, right) => left - right),
     ).toEqual([6, 7, 8, 9, 10, 11])
+
+    // Each copied slot carries the source slot's pixels verbatim, and the
+    // copied UVs shift by the same pixel offset from source to destination.
+    const copiedTexture = result.document.textures[0]
+    const paintedAtlas = findTexture(painted, atlas.id)
+    for (const sourceFace of beforeSource as MappedFace[]) {
+      const copiedFace = findPart(
+        result.document,
+        'atlas-copy',
+      ).mesh.faces.find(
+        (face) => face.id === result.faceIdBySourceId.get(sourceFace.id),
+      ) as MappedFace
+      expect(copiedFace).toBeDefined()
+      const sourceLocation = paintSlotLocation(
+        sourceFace.slot!,
+        atlas.width,
+        atlas.height,
+      )
+      const copiedLocation = paintSlotLocation(
+        copiedFace.slot!,
+        copiedTexture.width,
+        copiedTexture.height,
+      )
+
+      for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+        const sourceOffset =
+          ((sourceLocation.y + row) * atlas.width + sourceLocation.x) * 4
+        const copiedOffset =
+          ((copiedLocation.y + row) * copiedTexture.width +
+            copiedLocation.x) *
+          4
+        expect(
+          Array.from(
+            copiedTexture.pixels.slice(
+              copiedOffset,
+              copiedOffset + PAINT_SLOT_SIZE * 4,
+            ),
+          ),
+        ).toEqual(
+          Array.from(
+            paintedAtlas.pixels.slice(
+              sourceOffset,
+              sourceOffset + PAINT_SLOT_SIZE * 4,
+            ),
+          ),
+        )
+      }
+
+      sourceFace.uvs!.forEach((uv, corner) => {
+        expect(copiedFace.uvs![corner].u * copiedTexture.width).toBeCloseTo(
+          uv.u * atlas.width - sourceLocation.x + copiedLocation.x,
+          9,
+        )
+        expect(copiedFace.uvs![corner].v * copiedTexture.height).toBeCloseTo(
+          uv.v * atlas.height - sourceLocation.y + copiedLocation.y,
+          9,
+        )
+      })
+    }
   })
 })
 

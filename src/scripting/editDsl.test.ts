@@ -480,6 +480,98 @@ describe('edit DSL set-pivot command', () => {
   })
 })
 
+describe('edit DSL delete-part and duplicate-part commands', () => {
+  function batch(command: unknown): unknown {
+    return { dslVersion: 1, baseRevision: 0, commands: [command] }
+  }
+
+  it('accepts stored ids, an explicit new id and optional mirror name/axis', () => {
+    expect(
+      validateEditBatch(
+        batch({ type: 'delete-part', partId: 'part with space' }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'duplicate-part',
+          partId: 'part-fin',
+          newPartId: 'part-fin-port',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'duplicate-part',
+          partId: 'part-fin',
+          newPartId: 'part-fin-port',
+          name: 'Port fin',
+          mirrorAxis: 'x',
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires the referenced part and an explicit stable new id', () => {
+    expect(codes(batch({ type: 'delete-part' }))).toContain('missing-field')
+    expect(codes(batch({ type: 'duplicate-part', partId: 'part-fin' }))).toContain(
+      'missing-field',
+    )
+    expect(
+      codes(batch({ type: 'duplicate-part', newPartId: 'part-fin-port' })),
+    ).toContain('missing-field')
+    expect(
+      codes(
+        batch({
+          type: 'duplicate-part',
+          partId: 'part-fin',
+          newPartId: '-bad',
+        }),
+      ),
+    ).toContain('invalid-id')
+  })
+
+  it('rejects a bad mirror axis, blank name and unknown fields', () => {
+    expect(
+      codes(
+        batch({
+          type: 'duplicate-part',
+          partId: 'part-fin',
+          newPartId: 'part-fin-port',
+          mirrorAxis: 'w',
+        }),
+      ),
+    ).toContain('invalid-axis')
+    expect(
+      codes(
+        batch({
+          type: 'duplicate-part',
+          partId: 'part-fin',
+          newPartId: 'part-fin-port',
+          name: '   ',
+        }),
+      ),
+    ).toContain('invalid-name')
+
+    const issues = validateEditBatch(
+      batch({
+        type: 'duplicate-part',
+        partId: 'part-fin',
+        newPartId: 'part-fin-port',
+        speed: 2,
+      }),
+    )
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].speed',
+        field: 'speed',
+      }),
+    )
+  })
+})
+
 describe('edit DSL fill-face command', () => {
   it('accepts channel values at both limits', () => {
     expect(

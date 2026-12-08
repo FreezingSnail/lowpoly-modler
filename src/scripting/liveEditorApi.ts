@@ -56,6 +56,8 @@ import type {
 } from '../editor/document'
 import { createGroup, isImportedTexture } from '../editor/document'
 import { reparentNode, setNodePivot } from '../editor/rigEdits'
+import { deleteNode } from '../editor/partEdits'
+import { duplicatePart, mirrorPart } from '../editor/copyPart'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
@@ -150,6 +152,8 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'transform-group',
   'set-part',
   'set-pivot',
+  'delete-part',
+  'duplicate-part',
   'create-clip',
   'update-clip',
   'delete-clip',
@@ -1187,6 +1191,234 @@ function applySetPivot(
   return next
 }
 
+/**
+ * Report textures whose record was removed, added, re-owned or repainted.
+ * Identity comparison is deliberate: helpers clone bytes only when a change
+ * actually touches that page.
+ */
+function recordTextureChanges(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  affected: MutableAffected,
+): void {
+  const beforeById = new Map(
+    before.textures.map((texture) => [texture.id, texture]),
+  )
+  const afterById = new Map(
+    after.textures.map((texture) => [texture.id, texture]),
+  )
+
+  for (const texture of before.textures) {
+    const next = afterById.get(texture.id)
+    if (
+      next === undefined ||
+      next.ownerPartId !== texture.ownerPartId ||
+      next.pixels !== texture.pixels
+    ) {
+      recordAffected(affected, 'texture', texture.id)
+    }
+  }
+
+  for (const texture of after.textures) {
+    if (!beforeById.has(texture.id)) {
+      recordAffected(affected, 'texture', texture.id)
+    }
+  }
+}
+
+/** Report clips whose identity changed, including newly created clips. */
+function recordClipChanges(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  affected: MutableAffected,
+): void {
+  const beforeById = new Map(before.clips.map((clip) => [clip.id, clip]))
+
+  for (const clip of before.clips) {
+    if (after.clips.find((candidate) => candidate.id === clip.id) !== clip) {
+      recordAffected(affected, 'clip', clip.id)
+    }
+  }
+
+  for (const clip of after.clips) {
+    if (!beforeById.has(clip.id)) {
+      recordAffected(affected, 'clip', clip.id)
+    }
+  }
+}
+
+/**
+ * Delete one part through the editor's `deleteNode` helper so texture
+ * ownership and animation tracks are cleaned up exactly like the human editor.
+ * Groups are rejected: this command only removes mesh parts.
+ */
+function applyDeletePart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-part' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some(
+      (group) => group.id === command.partId,
+    )
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  const next = deleteNode(working, part.id)
+
+  recordAffected(affected, 'part', part.id)
+  for (const face of part.mesh.faces) {
+    recordAffected(affected, 'face', face.id)
+  }
+  recordTextureChanges(working, next, affected)
+  recordClipChanges(working, next, affected)
+
+  return next
+}
+
+/**
+ * Duplicate or mirror one part with fresh ids and an independent paint
+ * region. The source part, its pixels and its tracks are untouched, and the
+ * copy starts without animation tracks. Allocation or copy failures surface as
+ * structured issues, so the planner never commits a partial batch.
+ */
+function applyDuplicatePart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'duplicate-part' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some(
+      (group) => group.id === command.partId,
+    )
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  if (takenNodeIds.has(command.newPartId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.newPartId`,
+        index,
+        'newPartId',
+        `id "${command.newPartId}" is already used by another node`,
+      ),
+    )
+  }
+
+  const options = {
+    id: command.newPartId,
+    ...(command.name === undefined ? {} : { name: command.name }),
+  }
+
+  let result: ReturnType<typeof duplicatePart>
+  try {
+    result =
+      command.mirrorAxis === undefined
+        ? duplicatePart(working, part.id, options)
+        : mirrorPart(working, part.id, command.mirrorAxis, options)
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.newPartId`,
+          index,
+          'newPartId',
+          `could not allocate a paint region for the copy "${command.newPartId}"`,
+        ),
+      )
+    }
+
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('already exists')) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.newPartId`,
+          index,
+          'newPartId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown node')) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'copy-failed',
+        `${commandPath}.newPartId`,
+        index,
+        'newPartId',
+        message || 'failed to duplicate the part',
+      ),
+    )
+  }
+
+  const copy = result.document.parts.find(
+    (candidate) => candidate.id === result.partId,
+  )
+  if (copy === undefined) {
+    fail(
+      issue(
+        'copy-failed',
+        `${commandPath}.newPartId`,
+        index,
+        'newPartId',
+        'the copy was not added to the document',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', result.partId)
+  for (const face of copy.mesh.faces) {
+    recordAffected(affected, 'face', face.id)
+  }
+  recordTextureChanges(working, result.document, affected)
+  recordClipChanges(working, result.document, affected)
+
+  return result.document
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -1857,6 +2089,12 @@ function planBatch(
         return
       case 'set-pivot':
         working = applySetPivot(working, command, index, affected)
+        return
+      case 'delete-part':
+        working = applyDeletePart(working, command, index, affected)
+        return
+      case 'duplicate-part':
+        working = applyDuplicatePart(working, command, index, affected)
         return
       case 'fill-face':
         working = applyFillFace(working, command, index, affected)
