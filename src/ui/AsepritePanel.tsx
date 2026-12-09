@@ -10,6 +10,7 @@ export interface AsepritePanelProps {
   targetSize: { width: number; height: number } | null
   sharedParts: number
   busy: boolean
+  lastApply: { seq: number; changedBytes: number; latencyMs: number } | null
   onStart: () => void
   onCopyCode: () => void
   onDisconnect: () => void
@@ -56,6 +57,7 @@ export default function AsepritePanel({
   targetSize,
   sharedParts,
   busy,
+  lastApply,
   onStart,
   onCopyCode,
   onDisconnect,
@@ -64,7 +66,13 @@ export default function AsepritePanel({
   const linked = status.state === 'linked' || status.state === 'paused'
   const hint = asepriteTargetHint(targetLabel, targetSize, sharedParts)
   return (
-    <div className="aseprite-panel" data-aseprite-state={status.state}>
+    <div className="aseprite-panel" data-aseprite-state={status.state}
+      data-aseprite-last-apply={
+        lastApply === null
+          ? undefined
+          : `${lastApply.seq}:${lastApply.changedBytes}:${lastApply.latencyMs}`
+      }
+    >
       <div className="aseprite-panel__header">
         <span>Edit in Aseprite</span>
         <span className="aseprite-panel__status">

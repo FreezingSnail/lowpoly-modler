@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { createSampleDocument } from '../editor/document.fixtures'
 import { createProject, type ProjectDocument } from '../editor/document'
+import { EditorSession } from '../editor/session'
 import {
   applyAsepriteFrame,
   createAsepriteLinkTarget,
+  planAsepriteUpdate,
   textureReferencingParts,
   textureUvSignature,
 } from './asepriteLink'
@@ -195,5 +197,126 @@ describe('Aseprite link target', () => {
     expect(result).toMatchObject({ status: 'unchanged', reason: 'identical' })
     if (result.status !== 'unchanged') return
     expect(result.document).toBe(document)
+  })
+
+  it('targets one page of a multi-page project and leaves the other page alone', () => {
+    const base = createSampleDocument()
+    const second = {
+      ...base.textures[0],
+      id: 'texture-second',
+      pixels: Uint8Array.from(new Array(16).fill(9)),
+    }
+    const document: ProjectDocument = {
+      ...base,
+      textures: [base.textures[0], second],
+      parts: base.parts.map((part) =>
+        part.id !== 'part-sign'
+          ? part
+          : {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) =>
+                  face.id === 'face-sign-front'
+                    ? {
+                        ...face,
+                        textureId: 'texture-second',
+                        slot: 0,
+                        uvs: [
+                          { u: 0, v: 0 },
+                          { u: 1, v: 0 },
+                          { u: 1, v: 1 },
+                          { u: 0, v: 1 },
+                        ],
+                      }
+                    : face,
+                ),
+              },
+            },
+      ),
+    }
+    const target = createAsepriteLinkTarget(document, second, 2)
+    const result = applyAsepriteFrame(
+      document,
+      target,
+      frame(second, new Array(16).fill(4)),
+    )
+    expect(result.status).toBe('apply')
+    if (result.status !== 'apply') return
+    expect(result.document.textures[0]).toBe(document.textures[0])
+    expect(result.document.textures[1].pixels).toEqual(
+      new Uint8Array(16).fill(4),
+    )
+  })
+
+  it('defers updates during a Modler gesture without touching the document', () => {
+    const { document, texture, target } = fixture()
+    const update = frame(texture, new Array(16).fill(8))
+    const deferred = planAsepriteUpdate(document, target, update, {
+      isEditing: true,
+    })
+    expect(deferred).toEqual({ status: 'defer', reason: 'modler-gesture' })
+    expect(document.textures[0].pixels).toEqual(texture.pixels)
+    expect(planAsepriteUpdate(document, target, update)).toMatchObject({
+      status: 'apply',
+    })
+  })
+
+  it('records one undo step and restores pixels through EditorSession', () => {
+    const { document, texture, target } = fixture()
+    const session = new EditorSession(document)
+    const result = applyAsepriteFrame(
+      document,
+      target,
+      frame(texture, new Array(16).fill(6)),
+    )
+    expect(result.status).toBe('apply')
+    if (result.status !== 'apply') return
+    expect(session.apply(() => result.document)).toBe(true)
+    expect(session.canUndo).toBe(true)
+    expect(session.document.textures[0].pixels).toEqual(
+      new Uint8Array(16).fill(6),
+    )
+    expect(session.undo()).toBe(true)
+    expect(session.document.textures[0].pixels).toEqual(texture.pixels)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('reports every part sharing the linked atlas page', () => {
+    const base = createSampleDocument()
+    const document: ProjectDocument = {
+      ...base,
+      parts: base.parts.map((part) =>
+        part.id !== 'part-sign'
+          ? part
+          : {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) => ({
+                  ...face,
+                  textureId: 'texture-sign',
+                  slot: 1,
+                  uvs: [
+                    { u: 0, v: 0 },
+                    { u: 1, v: 0 },
+                    { u: 1, v: 1 },
+                    { u: 0, v: 1 },
+                  ],
+                })),
+              },
+            },
+      ),
+    }
+    expect(textureReferencingParts(document, 'texture-sign')).toEqual([
+      'part-sign',
+      'part-wall',
+    ])
+    const target = createAsepriteLinkTarget(
+      document,
+      document.textures[0],
+      1,
+    )
+    expect(target.referencingPartIds).toHaveLength(2)
   })
 })

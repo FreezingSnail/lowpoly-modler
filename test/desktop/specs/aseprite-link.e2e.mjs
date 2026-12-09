@@ -89,6 +89,10 @@ async function appState() {  return browser.execute(() => {
         document.querySelector('[data-texture-name]')?.getAttribute('data-texture-name') ?? '',
       linkState: panel?.getAttribute('data-aseprite-state') ?? null,
       code: document.querySelector('[data-aseprite-code]')?.textContent?.trim() ?? null,
+      lastApply:
+        document.querySelector('.aseprite-panel')?.getAttribute(
+          'data-aseprite-last-apply',
+        ) ?? null,
       status: panel?.textContent?.trim() ?? '',
       globalStatus:
         document.querySelector('.panel-status:not(.panel-status--error)')
@@ -172,16 +176,22 @@ describe('Aseprite live texture link', function () {
     }
     expect((await appState()).status).toContain('Linked')
 
+    await clickButton('Paint')
+    await waitFor(async () => (await appState()).mode === 'object', { label: 'object mode' })
+    await clickButton('Paint')
+    await waitFor(async () => (await appState()).mode === 'paint', { label: 'paint mode again' })
+    expect((await appState()).linkState).toBe('linked')
+
     let updated
     try {
       updated = await waitFor(
         async () => {
           const snapshot = await appState()
-          return /Aseprite update \d+ · \d+ bytes · \d+ms/.test(
-            snapshot.globalStatus,
-          )
-            ? snapshot
-            : null
+          if (snapshot.lastApply === null) return null
+          const [seq, changedBytes, latencyMs] = snapshot.lastApply
+            .split(':')
+            .map(Number)
+          return changedBytes > 0 ? { seq, changedBytes, latencyMs } : null
         },
         { label: 'applied Aseprite stroke', timeout: 30000 },
       )
@@ -194,15 +204,15 @@ describe('Aseprite live texture link', function () {
       throw error
     }
     const updatedState = updated
-    const latency = /· (\d+)ms/.exec(updatedState.globalStatus)
-    expect(latency).not.toBeNull()
-    expect(Number(latency[1])).toBeLessThan(250)
+    expect(updatedState.changedBytes).toBeGreaterThan(0)
+    expect(updatedState.latencyMs).toBeLessThan(250)
     await writeFile(
       path.join(EVIDENCE, 'stroke-applied.json'),
       `${JSON.stringify(
         {
-          status: updatedState.globalStatus,
-          latencyMs: Number(latency[1]),
+          seq: updatedState.seq,
+          changedBytes: updatedState.changedBytes,
+          latencyMs: updatedState.latencyMs,
           spriteComposeNote:
             'extension log records the Aseprite composite checksum change',
         },

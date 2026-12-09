@@ -127,6 +127,21 @@ covered by Rust tests and the final smoke.
 
 ## Open verification
 
+- The Aseprite `Connect to Lowpoly Modler` dialog is implemented but the
+  smoke launches Aseprite with the test env endpoint instead of typing the
+  code into the GUI. Wrong-code denial and Save As still need an interactive
+  pass.
+- Multi-page and shared-page targeting is covered by pure tests, not a
+  two-app run with two pages.
+- Active Modler gesture deferral, competing local edits, protected parts,
+  atlas repack and project replacement are covered by coordinator/Rust tests;
+  an interactive edge-case pass is still open.
+- Retained undo memory is a byte estimate (~271 KB per applied atlas frame),
+  not a heap measurement. Large imported textures and a 1.3.17+ build remain
+  unmeasured.
+
+## Original open items
+
 - Aseprite 1.3.17+ is not installed. The design note's minimum supported build
   remains unproven until a stable 1.3.17 or newer build runs this harness.
 - First-connect allow, deny and retry still need a GUI run on a clean

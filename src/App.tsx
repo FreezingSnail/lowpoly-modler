@@ -98,8 +98,8 @@ import {
 } from './desktop/asepriteClient'
 import AsepritePanel from './ui/AsepritePanel'
 import {
-  applyAsepriteFrame,
   createAsepriteLinkTarget,
+  planAsepriteUpdate,
   type AsepriteLinkTarget,
 } from './paint/asepriteLink'
 import { allocateUv } from './paint/allocateUv'
@@ -464,6 +464,13 @@ export default function App() {
   const [asepritePairing, setAsepritePairing] =
     useState<AsepritePairingInfo | null>(null)
   const [asepriteBusy, setAsepriteBusy] = useState(false)
+  const [asepritePinnedTarget, setAsepritePinnedTarget] =
+    useState<AsepriteLinkTarget | null>(null)
+  const [asepriteLastApply, setAsepriteLastApply] = useState<{
+    seq: number
+    changedBytes: number
+    latencyMs: number
+  } | null>(null)
   const asepriteClientRef = useRef<AsepriteClient | null>(null)
   const asepriteTargetRef = useRef<AsepriteLinkTarget | null>(null)
   const asepriteLastSeqRef = useRef(0)
@@ -2004,17 +2011,13 @@ export default function App() {
 
   asepritePauseRef.current = pauseAsepriteLink
 
-  asepriteApplyRef.current = (update: AsepriteUpdate): void => {    const target = asepriteTargetRef.current
+  asepriteApplyRef.current = (update: AsepriteUpdate): void => {
+    const target = asepriteTargetRef.current
     const client = asepriteClientRef.current
     if (target === null || client === null) {
       return
     }
-    if (session.isEditing) {
-      asepritePendingRef.current = update
-      pauseAsepriteLink('finish the current edit first')
-      return
-    }
-    const result = applyAsepriteFrame(
+    const result = planAsepriteUpdate(
       session.document,
       target,
       {
@@ -2024,11 +2027,17 @@ export default function App() {
         pixels: Uint8Array.from(update.bytes),
       },
       {
+        isEditing: session.isEditing,
         lastAcceptedSeq: asepriteLastSeqRef.current,
         projectGeneration: projectGenerationRef.current,
         protectedPartIds: new Set([...hiddenPartIds, ...lockedPartIds]),
       },
     )
+    if (result.status === 'defer') {
+      asepritePendingRef.current = update
+      pauseAsepriteLink('finish the current edit first')
+      return
+    }
     const latencyMs =
       update.receivedAtMs > 0 ? Math.max(0, Date.now() - update.receivedAtMs) : 0
     if (result.status === 'reject') {
@@ -2043,6 +2052,13 @@ export default function App() {
       return
     }
     const applied = session.apply(() => result.document)
+    if (applied) {
+      setAsepriteLastApply({
+        seq: update.seq,
+        changedBytes: result.changedBytes,
+        latencyMs,
+      })
+    }
     setStatus(
       applied
         ? `Aseprite update ${update.seq} · ${result.changedBytes} bytes · ${latencyMs}ms · Cmd/Ctrl+Z to undo`
@@ -2114,6 +2130,8 @@ export default function App() {
     }
 
     asepriteTargetRef.current = target
+    setAsepritePinnedTarget(target)
+    setAsepriteLastApply(null)
     asepriteLastSeqRef.current = 0
     asepritePendingRef.current = null
     setAsepriteBusy(true)
@@ -2149,6 +2167,8 @@ export default function App() {
   const handleDisconnectAseprite = (): void => {
     const client = asepriteClientRef.current
     asepriteTargetRef.current = null
+    setAsepritePinnedTarget(null)
+    setAsepriteLastApply(null)
     asepriteLastSeqRef.current = 0
     asepritePendingRef.current = null
     setAsepritePairing(null)
@@ -2185,6 +2205,7 @@ export default function App() {
         }
         if (event.status.state === 'disconnected') {
           asepriteTargetRef.current = null
+          setAsepritePinnedTarget(null)
           asepriteLastSeqRef.current = 0
           asepritePendingRef.current = null
         }
@@ -4282,18 +4303,26 @@ export default function App() {
               <AsepritePanel
                 status={asepriteStatus}
                 pairing={asepritePairing}
-                targetLabel={asepriteTexture?.id ?? null}
+                targetLabel={asepritePinnedTarget?.textureId ?? asepriteTexture?.id ?? null}
                 targetSize={
-                  asepriteTexture === null
-                    ? null
-                    : {
-                        width: asepriteTexture.width,
-                        height: asepriteTexture.height,
+                  asepritePinnedTarget !== null
+                    ? {
+                        width: asepritePinnedTarget.width,
+                        height: asepritePinnedTarget.height,
                       }
+                    : asepriteTexture === null
+                      ? null
+                      : {
+                          width: asepriteTexture.width,
+                          height: asepriteTexture.height,
+                        }
                 }
                 sharedParts={
-                  asepriteTargetPreview?.referencingPartIds.length ?? 0
+                  asepritePinnedTarget?.referencingPartIds.length ??
+                  asepriteTargetPreview?.referencingPartIds.length ??
+                  0
                 }
+                lastApply={asepriteLastApply}
                 busy={asepriteBusy}
                 onStart={() => {
                   void handleStartAseprite()
