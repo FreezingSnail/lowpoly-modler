@@ -1,7 +1,7 @@
 import { Vector3, type Vector2 } from 'three'
 import { allocateUv } from '../paint/allocateUv'
 import { copyJoinedFacePaint } from '../paint/joinFacePaint'
-import type { Face, ProjectDocument, SolidFace } from './document'
+import type { Face, PartRecord, ProjectDocument, SolidFace, Vec3 } from './document'
 import { faceNormal, faceProjection, turn } from './faceGeometry'
 
 const DISTANCE_EPSILON = 1e-6
@@ -115,12 +115,25 @@ function validateOutline(points: readonly Vector2[]): void {
   }
 }
 
-/** Replace adjacent coplanar faces with one face and bake its shared paint region. */
-export function joinFaces(
+/** Geometry and outline shared by every coplanar face merge. */
+export interface JoinedFacePlan {
+  part: PartRecord
+  selected: Face[]
+  normal: Vector3
+  positions: Map<string, Vector3>
+  project: (point: Vec3) => Vector2
+  boundary: string[]
+  outline: Vector2[]
+  vertexIds: string[]
+  keptVertices: Set<string>
+}
+
+/** Validate a coplanar selection and compute the merged outline geometry. */
+export function planJoinedFace(
   document: ProjectDocument,
   partId: string,
   faceIds: readonly string[],
-): ProjectDocument {
+): JoinedFacePlan {
   const ids = new Set(faceIds)
   const part = document.parts.find((candidate) => candidate.id === partId)
   const selected = part?.mesh.faces.filter((face) => ids.has(face.id)) ?? []
@@ -163,33 +176,79 @@ export function joinFaces(
   if (vertexIds.length < 3) throw new Error(BOUNDARY_ERROR)
   vertexIds.forEach((id) => keptVertices.add(id))
 
-  const anchor = selected.find((face) => face.id === faceIds[0])!
-  const joined: SolidFace = {
-    id: anchor.id,
+  return {
+    part,
+    selected,
+    normal,
+    positions,
+    project,
+    boundary,
+    outline,
     vertexIds,
-    baseColor: anchor.baseColor,
-    textureId: null,
-    slot: null,
-    uvs: null,
+    keptVertices,
   }
-  const consumedVertices = new Set(selected.flatMap((face) => face.vertexIds))
-  const withJoinedFace: ProjectDocument = {
+}
+
+/** Replace a validated selection with one already-built face record. */
+export function applyJoinedFace(
+  document: ProjectDocument,
+  plan: JoinedFacePlan,
+  joined: Face,
+): ProjectDocument {
+  const ids = new Set(plan.selected.map((face) => face.id))
+  const consumedVertices = new Set(
+    plan.selected.flatMap((face) => face.vertexIds),
+  )
+  return {
     ...document,
-    parts: document.parts.map((candidate) => candidate.id === part.id
+    parts: document.parts.map((candidate) => candidate.id === plan.part.id
       ? {
-          ...part,
+          ...candidate,
           mesh: {
-            faces: part.mesh.faces.flatMap((face) =>
-              face.id === joined.id ? [joined] : ids.has(face.id) ? [] : [face],
+            faces: candidate.mesh.faces.flatMap((face) =>
+              face.id === joined.id
+                ? [joined]
+                : ids.has(face.id)
+                  ? []
+                  : [face],
             ),
-            vertices: part.mesh.vertices.filter(
-              ({ id }) => keptVertices.has(id) || !consumedVertices.has(id),
+            vertices: candidate.mesh.vertices.filter(
+              ({ id }) =>
+                plan.keptVertices.has(id) || !consumedVertices.has(id),
             ),
           },
         }
       : candidate),
   }
+}
+
+/** Replace adjacent coplanar faces with one face and bake its shared paint region. */
+export function joinFaces(
+  document: ProjectDocument,
+  partId: string,
+  faceIds: readonly string[],
+): ProjectDocument {
+  const plan = planJoinedFace(document, partId, faceIds)
+  const anchor = plan.selected.find((face) => face.id === faceIds[0])
+  if (anchor === undefined) throw new Error('Select two or more faces on the same part')
+
+  const joined: SolidFace = {
+    id: anchor.id,
+    vertexIds: plan.vertexIds,
+    baseColor: anchor.baseColor,
+    textureId: null,
+    slot: null,
+    uvs: null,
+  }
+  const withJoinedFace = applyJoinedFace(document, plan, joined)
 
   const allocated = allocateUv(withJoinedFace, partId, [joined.id])
-  return copyJoinedFacePaint(document, allocated, positions, selected, vertexIds, normal)
+  return copyJoinedFacePaint(
+    document,
+    allocated,
+    plan.positions,
+    plan.selected,
+    plan.vertexIds,
+    plan.normal,
+  )
 }

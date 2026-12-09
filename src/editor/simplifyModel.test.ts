@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { Triangle, Vector3 } from 'three'
 import { encodeProjectArchive, decodeProjectArchive } from '../storage/projectArchive'
 import { allocateUv, paintSlotLocation, PAINT_SLOT_SIZE } from '../paint/allocateUv'
-import type { Face } from './document'
+import type { Face, TextureRecord, Uv } from './document'
 import {
   assertValidProjectDocument,
   createPart,
@@ -11,6 +12,7 @@ import {
   type ProjectDocument,
 } from './document'
 import { createPartViewState } from './editability'
+import { faceNormal, triangulateFace } from './faceGeometry'
 import { createBoxMesh, createPlaneMesh } from './primitives'
 import { pullFace } from './pullFace'
 import { EditorSession } from './session'
@@ -472,5 +474,438 @@ describe('runSimplifyModelAction', () => {
     })
     expect(result.applied).toBe(false)
     expect(session.document).toBe(start)
+  })
+})
+
+const SIDE_TEXTURE_ID = 'tex-camper-side'
+const FRONT_TEXTURE_ID = 'tex-camper-front'
+
+type UvMap = (x: number, y: number) => Uv
+
+function importedTexture(
+  id: string,
+  name: string,
+  width: number,
+  height: number,
+): TextureRecord {
+  const pixels = new Uint8Array(width * height * 4)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4
+      pixels[offset] = (x * 29 + y * 7 + 11) & 255
+      pixels[offset + 1] = (x * 5 + y * 31 + 23) & 255
+      pixels[offset + 2] = (x * 17 + y * 13 + 47) & 255
+      pixels[offset + 3] = 255
+    }
+  }
+  return {
+    id,
+    ownerPartId: 'part-paint',
+    width,
+    height,
+    pixels,
+    kind: 'imported',
+    source: {
+      name,
+      uri: `${name}.png`,
+      mimeType: 'image/png',
+      width,
+      height,
+      wrap: 'clamp',
+    },
+  }
+}
+
+/** Camper side evidence: raw UVs run outside the image and clamp. */
+const camperSideMap: UvMap = (x, y) => ({
+  u: -2.1 + (4.76 / 6) * x + 0.01 * y,
+  v: -0.62 + 0.05 * x + (1.62 / 2) * y,
+})
+
+const camperFrontMap: UvMap = (x, y) => ({ u: x / 2, v: y })
+
+interface SplitPaintOptions {
+  leftMap?: UvMap
+  rightMap?: UvMap
+  leftTextureId?: string
+  rightTextureId?: string
+}
+
+/**
+ * Two coplanar quads split at x = 1 with separate seam vertex ids, matching the
+ * imported split-face layout that Simplify Model must weld and remap.
+ */
+function splitPaintedRectangle(
+  options: SplitPaintOptions = {},
+): PartRecord {
+  const leftMap = options.leftMap ?? camperSideMap
+  const rightMap = options.rightMap ?? leftMap
+  const leftTextureId = options.leftTextureId ?? SIDE_TEXTURE_ID
+  const rightTextureId = options.rightTextureId ?? leftTextureId
+
+  const leftCorners = [
+    ['left-0', 0, 0],
+    ['left-1', 1, 0],
+    ['left-2', 1, 1],
+    ['left-3', 0, 1],
+  ] as const
+  const rightCorners = [
+    ['right-0', 1, 0],
+    ['right-1', 2, 0],
+    ['right-2', 2, 1],
+    ['right-3', 1, 1],
+  ] as const
+
+  return createPart({
+    id: 'painted-rect',
+    name: 'Painted rectangle',
+    mesh: {
+      vertices: [...leftCorners, ...rightCorners].map(([id, x, y]) => ({
+        id,
+        position: { x, y, z: 0 },
+      })),
+      faces: [
+        {
+          id: 'left-face',
+          vertexIds: leftCorners.map(([id]) => id),
+          baseColor: NEUTRAL,
+          textureId: leftTextureId,
+          slot: 3,
+          uvs: leftCorners.map(([, x, y]) => leftMap(x, y)),
+        },
+        {
+          id: 'right-face',
+          vertexIds: rightCorners.map(([id]) => id),
+          baseColor: NEUTRAL,
+          textureId: rightTextureId,
+          slot: 7,
+          uvs: rightCorners.map(([, x, y]) => rightMap(x, y)),
+        },
+      ],
+    },
+  })
+}
+
+function paintedDocument(
+  part: PartRecord,
+  textures: readonly TextureRecord[] = [
+    importedTexture(SIDE_TEXTURE_ID, 'bosozoku-camper-side', 16, 8),
+  ],
+): ProjectDocument {
+  return createProject({
+    id: 'project-painted',
+    name: 'Painted',
+    parts: [part],
+    textures: textures.map((texture) => ({
+      ...texture,
+      ownerPartId: part.id,
+    })),
+  })
+}
+
+/** An affine-mapped grid part, such as the 12-face camper side. */
+function affineGrid(
+  id: string,
+  columns: number,
+  rows: number,
+  textureId: string,
+  map: UvMap,
+): PartRecord {
+  const vertexId = (x: number, y: number) => `${id}-v-${x}-${y}`
+  const vertices = []
+  for (let y = 0; y <= rows; y += 1) {
+    for (let x = 0; x <= columns; x += 1) {
+      vertices.push({ id: vertexId(x, y), position: { x, y, z: 0 } })
+    }
+  }
+
+  const faces: Face[] = []
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < columns; x += 1) {
+      const corners = [
+        [x, y],
+        [x + 1, y],
+        [x + 1, y + 1],
+        [x, y + 1],
+      ] as const
+      faces.push({
+        id: `${id}-face-${x}-${y}`,
+        vertexIds: corners.map(([cx, cy]) => vertexId(cx, cy)),
+        baseColor: NEUTRAL,
+        textureId,
+        slot: 5,
+        uvs: corners.map(([cx, cy]) => map(cx, cy)),
+      })
+    }
+  }
+
+  return createPart({ id, name: id, mesh: { vertices, faces } })
+}
+
+function sampleFaceColor(
+  document: ProjectDocument,
+  part: PartRecord,
+  face: Face,
+  point: { x: number; y: number },
+): readonly [number, number, number, number] | null {
+  const positions = new Map(
+    part.mesh.vertices.map((vertex) => [
+      vertex.id,
+      new Vector3(vertex.position.x, vertex.position.y, vertex.position.z),
+    ]),
+  )
+  const corners = face.vertexIds.map((id) => positions.get(id)!)
+  const normal = faceNormal(
+    corners.map((corner) => ({ x: corner.x, y: corner.y, z: corner.z })),
+  )
+  if (normal === null) {
+    return null
+  }
+
+  const target = new Vector3(point.x, point.y, 0)
+  for (const [a, b, c] of triangulateFace(
+    corners.map((corner) => ({ x: corner.x, y: corner.y, z: corner.z })),
+    normal,
+  )) {
+    const triangle = new Triangle(corners[a], corners[b], corners[c])
+    const weights = triangle.getBarycoord(target, new Vector3())
+    if (
+      weights === null ||
+      weights.x < -1e-9 ||
+      weights.y < -1e-9 ||
+      weights.z < -1e-9
+    ) {
+      continue
+    }
+
+    if (face.textureId === null) {
+      return face.baseColor
+    }
+    const texture = document.textures.find(
+      (candidate) => candidate.id === face.textureId,
+    )!
+    const u =
+      face.uvs[a].u * weights.x +
+      face.uvs[b].u * weights.y +
+      face.uvs[c].u * weights.z
+    const v =
+      face.uvs[a].v * weights.x +
+      face.uvs[b].v * weights.y +
+      face.uvs[c].v * weights.z
+    const x = Math.min(texture.width - 1, Math.max(0, Math.floor(u * texture.width)))
+    const y = Math.min(texture.height - 1, Math.max(0, Math.floor(v * texture.height)))
+    const offset = (y * texture.width + x) * 4
+    return [
+      texture.pixels[offset],
+      texture.pixels[offset + 1],
+      texture.pixels[offset + 2],
+      texture.pixels[offset + 3],
+    ]
+  }
+
+  return null
+}
+
+function sampleFacesAt(
+  document: ProjectDocument,
+  part: PartRecord,
+  faceIds: readonly string[],
+  point: { x: number; y: number },
+): readonly [number, number, number, number] {
+  for (const id of faceIds) {
+    const face = part.mesh.faces.find((candidate) => candidate.id === id)!
+    const color = sampleFaceColor(document, part, face, point)
+    if (color !== null) {
+      return color
+    }
+  }
+  throw new Error(`No face covers ${point.x},${point.y}`)
+}
+
+const SAMPLE_POINTS = [
+  { x: 0.2, y: 0.2 },
+  { x: 0.45, y: 0.8 },
+  { x: 0.9, y: 0.5 },
+  { x: 1.1, y: 0.5 },
+  { x: 1.5, y: 0.25 },
+  { x: 1.8, y: 0.9 },
+]
+
+describe('simplifyModel imported affine paint', () => {
+  it('merges a split rectangle with affine imported UVs without resampling', () => {
+    const start = paintedDocument(splitPaintedRectangle())
+    const sourcePart = findPart(start, 'painted-rect')
+    const sourceTextures = start.textures
+
+    const result = simplifyModel(start, createPartViewState())
+    assertValidProjectDocument(result.document)
+
+    const part = findPart(result.document, 'painted-rect')
+    expect(part.mesh.faces).toHaveLength(1)
+    expect(part.mesh.vertices).toHaveLength(4)
+    const joined = mappedFace(part, 'left-face')
+    expect(joined.textureId).toBe(SIDE_TEXTURE_ID)
+    expect(joined.slot).toBe(3)
+    expect(result.faceRemap.get('right-face')).toBe('left-face')
+    expect(result.document.textures).toEqual(sourceTextures)
+
+    const positions = new Map(
+      part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+    )
+    joined.vertexIds.forEach((id, index) => {
+      const point = positions.get(id)!
+      const expected = camperSideMap(point.x, point.y)
+      expect(joined.uvs[index].u).toBeCloseTo(expected.u, 9)
+      expect(joined.uvs[index].v).toBeCloseTo(expected.v, 9)
+    })
+
+    for (const point of SAMPLE_POINTS) {
+      const before = sampleFacesAt(
+        start,
+        sourcePart,
+        ['left-face', 'right-face'],
+        point,
+      )
+      expect(sampleFaceColor(result.document, part, joined, point)).toEqual(before)
+    }
+
+    const rerun = simplifyModel(result.document, createPartViewState())
+    expect(rerun.changed).toBe(false)
+    expect(rerun.document).toBe(result.document)
+  })
+
+  it('keeps different textures, non-affine UVs and UV seams separate', () => {
+    const other = importedTexture('tex-other', 'other', 16, 8)
+    const differentTexture = paintedDocument(
+      splitPaintedRectangle({
+        leftTextureId: SIDE_TEXTURE_ID,
+        rightTextureId: 'tex-other',
+      }),
+      [importedTexture(SIDE_TEXTURE_ID, 'side', 16, 8), other],
+    )
+    const nonAffine = paintedDocument(
+      splitPaintedRectangle({
+        rightMap: (x, y) => {
+          const mapped = camperSideMap(x, y)
+          return x === 2 && y === 1
+            ? { u: mapped.u + 0.08, v: mapped.v }
+            : mapped
+        },
+      }),
+    )
+    const seam = paintedDocument(
+      splitPaintedRectangle({
+        rightMap: (x, y) => {
+          const mapped = camperSideMap(x, y)
+          return { u: mapped.u + 0.3, v: mapped.v }
+        },
+      }),
+    )
+
+    for (const document of [differentTexture, nonAffine, seam]) {
+      const result = simplifyModel(document, createPartViewState())
+      expect(result.changed).toBe(false)
+      expect(findPart(result.document, 'painted-rect').mesh.faces).toHaveLength(2)
+    }
+  })
+
+  it('merges solid faces only with exactly equal base colours', () => {
+    const equal = simplifyModel(
+      documentWith(splitRectangle(false)),
+      createPartViewState(),
+    )
+    const solid = findPart(equal.document, 'rect').mesh.faces[0]
+    expect(equal.changed).toBe(true)
+    expect(solid.textureId).toBeNull()
+    expect(solid.slot).toBeNull()
+    expect(solid.uvs).toBeNull()
+
+    const split = splitRectangle(false)
+    const different = createProject({
+      id: 'project-different-colors',
+      name: 'Different colours',
+      parts: [
+        {
+          ...split,
+          mesh: {
+            ...split.mesh,
+            faces: split.mesh.faces.map((face, index) =>
+              index === 1
+                ? { ...face, baseColor: INK }
+                : face,
+            ),
+          },
+        },
+      ],
+    })
+    const result = simplifyModel(different, createPartViewState())
+    expect(result.changed).toBe(false)
+    expect(findPart(result.document, 'rect').mesh.faces).toHaveLength(2)
+  })
+
+  it('merges the 12-face camper side with raw clamp UVs preserved', () => {
+    const side = affineGrid(
+      'camper-side',
+      6,
+      2,
+      SIDE_TEXTURE_ID,
+      camperSideMap,
+    )
+    const start = paintedDocument(side, [
+      importedTexture(SIDE_TEXTURE_ID, 'bosozoku-camper-side', 512, 256),
+    ])
+    const result = simplifyModel(start, createPartViewState())
+    assertValidProjectDocument(result.document)
+
+    const part = findPart(result.document, 'camper-side')
+    expect(part.mesh.faces).toHaveLength(1)
+    expect(result.removedFaces).toBe(11)
+    const joined = mappedFace(part, 'camper-side-face-0-0')
+    expect(joined.textureId).toBe(SIDE_TEXTURE_ID)
+    expect(result.document.textures).toEqual(start.textures)
+
+    const positions = new Map(
+      part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+    )
+    joined.vertexIds.forEach((id, index) => {
+      const point = positions.get(id)!
+      const expected = camperSideMap(point.x, point.y)
+      expect(joined.uvs[index].u).toBeCloseTo(expected.u, 9)
+      expect(joined.uvs[index].v).toBeCloseTo(expected.v, 9)
+    })
+    expect(joined.uvs.some((uv) => uv.u < 0 || uv.u > 1)).toBe(true)
+    expect(joined.uvs.some((uv) => uv.v < 0 || uv.v > 1)).toBe(true)
+  })
+
+  it('merges the front full 0-1 UV pair and round-trips through the archive', () => {
+    const front = affineGrid(
+      'camper-front',
+      2,
+      1,
+      FRONT_TEXTURE_ID,
+      camperFrontMap,
+    )
+    const start = paintedDocument(front, [
+      importedTexture(FRONT_TEXTURE_ID, 'bosozoku-camper-front', 8, 4),
+    ])
+    const result = simplifyModel(start, createPartViewState())
+    const reopened = decodeProjectArchive(encodeProjectArchive(result.document))
+    assertValidProjectDocument(reopened)
+
+    const part = findPart(reopened, 'camper-front')
+    expect(part.mesh.faces).toHaveLength(1)
+    const joined = mappedFace(part, 'camper-front-face-0-0')
+    const positions = new Map(
+      part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+    )
+    joined.vertexIds.forEach((id, index) => {
+      const point = positions.get(id)!
+      expect(joined.uvs[index].u).toBeCloseTo(point.x / 2, 9)
+      expect(joined.uvs[index].v).toBeCloseTo(point.y, 9)
+    })
+    expect(
+      part.mesh.faces.every((face) => face.textureId === FRONT_TEXTURE_ID),
+    ).toBe(true)
+    expect(reopened.textures[0].pixels).toEqual(start.textures[0].pixels)
   })
 })

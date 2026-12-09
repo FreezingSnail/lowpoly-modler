@@ -19,10 +19,22 @@
 
 import { Vector3 } from 'three'
 import { facesAllowAutomaticPaintMerge } from '../paint/facePaintUniformity'
-import type { Face, PartRecord, ProjectDocument, Vec3 } from './document'
+import type {
+  Face,
+  MappedFace,
+  PartRecord,
+  ProjectDocument,
+  Vec3,
+} from './document'
 import { isPartEditable, type PartViewState } from './editability'
 import { faceNormal } from './faceGeometry'
 import { joinFaces } from './joinFaces'
+import {
+  joinAffineMappedFaces,
+  joinSolidFaces,
+  sharedAffineUvMap,
+  type AffineUvMap,
+} from './joinFacesPreservingPaint'
 
 const POSITION_EPSILON = 1e-6
 const NORMAL_EPSILON = 1e-6
@@ -60,6 +72,84 @@ interface Component {
 
 interface PartAnalysis {
   components: Component[]
+}
+
+type MergeStrategy =
+  | { kind: 'solid' }
+  | {
+      kind: 'affine'
+      map: AffineUvMap
+      textureId: string
+      slot: number
+    }
+  | { kind: 'legacy' }
+
+function sameColor(a: Face['baseColor'], b: Face['baseColor']): boolean {
+  return (
+    a[0] === b[0] &&
+    a[1] === b[1] &&
+    a[2] === b[2] &&
+    a[3] === b[3]
+  )
+}
+
+/**
+ * Decide how one adjacency component may merge without losing appearance.
+ *
+ * Solid faces need exactly equal base colours. Mapped faces need one texture
+ * and either a shared affine plane-to-UV map (exact, no resampling) or the
+ * legacy uniform-slot case where Join Faces can safely bake paint. Mixed
+ * components and mismatched textures stay separate.
+ */
+function chooseMergeStrategy(
+  document: ProjectDocument,
+  part: PartRecord,
+  component: Component,
+): MergeStrategy | null {
+  const faces = component.faces
+  if (faces.every((face) => face.textureId === null)) {
+    const [first] = faces
+    if (first === undefined) {
+      return null
+    }
+    return faces.every((face) => sameColor(face.baseColor, first.baseColor))
+      ? { kind: 'solid' }
+      : null
+  }
+
+  const mapped: MappedFace[] = []
+  for (const face of faces) {
+    if (face.textureId === null) {
+      return null
+    }
+    mapped.push(face)
+  }
+  const textureId = mapped[0]?.textureId
+  if (
+    textureId === undefined ||
+    mapped.some((face) => face.textureId !== textureId)
+  ) {
+    return null
+  }
+  if (!document.textures.some((texture) => texture.id === textureId)) {
+    return null
+  }
+
+  const map = sharedAffineUvMap(part, mapped)
+  if (map !== null) {
+    return {
+      kind: 'affine',
+      map,
+      textureId,
+      slot: mapped[0].slot,
+    }
+  }
+
+  // Keep the legacy behaviour for genuinely uniform slot paint; imported
+  // images never reach this branch because they are always detailed.
+  return facesAllowAutomaticPaintMerge(document, faces)
+    ? { kind: 'legacy' }
+    : null
 }
 
 /** Result of simplifying one part. */
@@ -412,6 +502,7 @@ function mergeComponent(
   document: ProjectDocument,
   partId: string,
   component: Component,
+  strategy: MergeStrategy,
 ): ProjectDocument {
   const part = document.parts.find((candidate) => candidate.id === partId)
   if (part === undefined) {
@@ -421,7 +512,18 @@ function mergeComponent(
   const keys = vertexKeys(part)
   const weld = buildWeldMap(part, keys, component)
   const welded = weldComponent(document, partId, weld)
-  const joined = joinFaces(welded, partId, component.faceIds)
+  let joined: ProjectDocument
+  if (strategy.kind === 'solid') {
+    joined = joinSolidFaces(welded, partId, component.faceIds)
+  } else if (strategy.kind === 'affine') {
+    joined = joinAffineMappedFaces(welded, partId, component.faceIds, {
+      map: strategy.map,
+      textureId: strategy.textureId,
+      slot: strategy.slot,
+    })
+  } else {
+    joined = joinFaces(welded, partId, component.faceIds)
+  }
   return pruneOrphanedVertices(joined, partId)
 }
 
@@ -455,13 +557,14 @@ export function simplifyPart(
         continue
       }
 
-      if (!facesAllowAutomaticPaintMerge(current, component.faces)) {
+      const strategy = chooseMergeStrategy(current, part, component)
+      if (strategy === null) {
         skipped.add(signature)
         continue
       }
 
       try {
-        const next = mergeComponent(current, partId, component)
+        const next = mergeComponent(current, partId, component, strategy)
         const anchor = component.faceIds[0]
         for (const id of component.faceIds) {
           faceRemap.set(id, anchor)
