@@ -622,11 +622,18 @@ export function remapFaceSelection(
 /**
  * Remove redundant seams across every part that is visible and unlocked.
  * Parts are independent, so part boundaries never merge.
+ *
+ * Pass `scopePartIds` to restrict the pass to an explicit subset, such as the
+ * freshly imported parts for Simplify on Import. Scoped-out parts, including
+ * any existing project parts, are never inspected or changed.
  */
 export function simplifyModel(
   document: ProjectDocument,
   viewState: PartViewState,
+  scopePartIds?: readonly string[],
 ): SimplifyModelResult {
+  const scope =
+    scopePartIds === undefined ? null : new Set(scopePartIds)
   let current = document
   const changedParts: string[] = []
   const faceRemap = new Map<string, string>()
@@ -634,6 +641,9 @@ export function simplifyModel(
   let removedFaces = 0
 
   for (const part of document.parts) {
+    if (scope !== null && !scope.has(part.id)) {
+      continue
+    }
     if (!isPartEditable(part.id, viewState)) {
       continue
     }

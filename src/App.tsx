@@ -140,13 +140,19 @@ import {
   type OpenedProjectFile,
 } from './ui/projectFile'
 import {
-  appendImportedModel,
   canApplyImportedModel,
   importedSelection,
   importModelFiles,
   mergeCompanionSelection,
   type ImportModelPhase,
+  type ImportedModel,
 } from './import/modelImport'
+import {
+  importedFaceCount,
+  planImportedModel,
+  type PlanImportedModelResult,
+} from './import/simplifyImport'
+import type { PackTextureSheetFailure } from './paint/packTextureSheet'
 import Viewport, {
   type EditorMode,
   type PaintTool,
@@ -409,6 +415,17 @@ export default function App() {
   const [importing, setImporting] = useState(false)
   const [importPhase, setImportPhase] = useState<ImportModelPhase | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
+  /** Session-only; never saved, never enabled unless the user opts in. */
+  const [simplifyOnImport, setSimplifyOnImport] = useState(false)
+  /**
+   * A candidate that failed Simplify on Import preflight. Keeping the decoded
+   * model lets the user retry the pack or commit the same import unsimplified
+   * without reopening the files; the project is still untouched.
+   */
+  const [pendingSimplifyImport, setPendingSimplifyImport] = useState<{
+    model: ImportedModel
+    failure: PackTextureSheetFailure
+  } | null>(null)
   const [simplifyOverflow, setSimplifyOverflow] = useState<
     SimplifyModelActionResult['failure']
   >(null)
@@ -2244,6 +2261,7 @@ export default function App() {
     setImportPhase(null)
     setImportError(null)
     setMissingImportFiles([])
+    setPendingSimplifyImport(null)
     retainedImportFilesRef.current = []
     setFileError(null)
 
@@ -2289,7 +2307,150 @@ export default function App() {
   }
 
   const handleImportModelClick = (): void => {
+    setPendingSimplifyImport(null)
     importFileInputRef.current?.click()
+  }
+
+  type SuccessfulImportPlan = Extract<PlanImportedModelResult, { ok: true }>
+
+  /**
+   * Commit a planned candidate as exactly one undo step. The plan already
+   * contains the appended import and, when enabled, its simplify/pack result,
+   * so Undo removes both together.
+   */
+  const finishImportedModel = (
+    model: ImportedModel,
+    plan: SuccessfulImportPlan,
+  ): boolean => {
+    let applied = false
+    try {
+      applied = session.apply(() => plan.document)
+    } catch (error) {
+      setImportError(
+        error instanceof Error ? error.message : 'Could not import the model',
+      )
+      setStatus('Import failed · current project preserved')
+      return false
+    }
+
+    if (!applied) {
+      setStatus('Import produced no changes · project preserved')
+      return false
+    }
+
+    const rootGroup = model.groups.find(
+      (group) => group.id === model.rootGroupId,
+    )
+    const selection = importedSelection(model)
+    const faceCount = importedFaceCount(plan.document, model)
+    const warningCount = model.warnings.length
+    const simplifyNote =
+      plan.simplified && plan.report !== null
+        ? ` · simplified to ${plan.report.width}x${plan.report.height} sheet` +
+          (plan.merge === null
+            ? ''
+            : ` · removed ${plan.merge.removedFaces} face${
+                plan.merge.removedFaces === 1 ? '' : 's'
+              }`)
+        : ''
+
+    setSelectedGroupId(selection.groupId)
+    setSelectedPartIds(selection.partId === null ? [] : [selection.partId])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    setEditorMode('object')
+    setAddOpen(false)
+    setRenamingId(null)
+    setRenameValue('')
+    importFrameRef.current = model.parts.map((part) => part.id)
+    setStatus(
+      `Imported ${rootGroup?.name ?? 'model'} · ${model.parts.length} part${
+        model.parts.length === 1 ? '' : 's'
+      } · ${faceCount} face${faceCount === 1 ? '' : 's'}${simplifyNote}${
+        warningCount > 0
+          ? ` · ${warningCount} warning${warningCount === 1 ? '' : 's'}`
+          : ''
+      } · Cmd/Ctrl+Z to undo`,
+    )
+    return true
+  }
+
+  const simplifyImportFailureMessage = (
+    failure: PackTextureSheetFailure,
+  ): string =>
+    `${failure.message} The current project, history and selection are unchanged. ` +
+    'Retry with smaller solid islands, reduce scope, or import without Simplify on Import.'
+
+  const handleImportWithoutSimplify = (): void => {
+    const pending = pendingSimplifyImport
+    if (pending === null) {
+      return
+    }
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before importing')
+      return
+    }
+
+    try {
+      const plan = planImportedModel({
+        document: session.document,
+        model: pending.model,
+        simplifyOnImport: false,
+      })
+      if (!plan.ok) {
+        setPendingSimplifyImport({
+          model: pending.model,
+          failure: plan.failure,
+        })
+        setImportError(simplifyImportFailureMessage(plan.failure))
+        return
+      }
+
+      setImportError(null)
+      setPendingSimplifyImport(null)
+      finishImportedModel(pending.model, plan)
+    } catch (error) {
+      setImportError(
+        error instanceof Error ? error.message : 'Could not import the model',
+      )
+    }
+  }
+
+  const handleRetrySimplifyImport = (solidIslandSize: number): void => {
+    const pending = pendingSimplifyImport
+    if (pending === null) {
+      return
+    }
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before importing')
+      return
+    }
+
+    try {
+      const plan = planImportedModel({
+        document: session.document,
+        model: pending.model,
+        simplifyOnImport: true,
+        packOptions: { solidIslandSize },
+      })
+      if (!plan.ok) {
+        setPendingSimplifyImport({
+          model: pending.model,
+          failure: plan.failure,
+        })
+        setImportError(simplifyImportFailureMessage(plan.failure))
+        return
+      }
+
+      setImportError(null)
+      setPendingSimplifyImport(null)
+      finishImportedModel(pending.model, plan)
+    } catch (error) {
+      setImportError(
+        error instanceof Error ? error.message : 'Could not import the model',
+      )
+    }
   }
 
   const handleImportFileChange = async (
@@ -2318,6 +2479,7 @@ export default function App() {
 
     setImportError(null)
     setMissingImportFiles([])
+    setPendingSimplifyImport(null)
     setImporting(true)
     setImportPhase('validating')
     setStatus('Importing model · checking files')
@@ -2386,55 +2548,48 @@ export default function App() {
       return
     }
 
-    let applied = false
+    let plan: PlanImportedModelResult
     try {
-      applied = session.apply((current) =>
-        appendImportedModel(current, result.model),
-      )
+      plan = planImportedModel({
+        document: session.document,
+        model: result.model,
+        simplifyOnImport,
+      })
     } catch (error) {
       setImporting(false)
       setImportPhase(null)
+      retainedImportFilesRef.current = []
       setImportError(
         error instanceof Error ? error.message : 'Could not import the model',
       )
       setStatus('Import failed · current project preserved')
       return
     }
+
     setImporting(false)
     setImportPhase(null)
-    setImportError(null)
-    setMissingImportFiles([])
     retainedImportFilesRef.current = []
 
-    if (!applied) {
-      setStatus('Import produced no changes · project preserved')
+    if (!plan.ok) {
+      // Atomic failure: no session.apply ran, so the open project, history,
+      // selection and existing textures are untouched.
+      setPendingSimplifyImport({
+        model: result.model,
+        failure: plan.failure,
+      })
+      setImportError(simplifyImportFailureMessage(plan.failure))
+      setStatus(
+        plan.failure.code === 'overflow'
+          ? 'Import paused · simplify sheet overflow · choose a retry'
+          : 'Import paused · simplify could not pack · choose a retry',
+      )
       return
     }
 
-    const rootGroup = result.model.groups.find(
-      (group) => group.id === result.model.rootGroupId,
-    )
-    const selection = importedSelection(result.model)
-    const faceCount = result.model.sceneStats.faceCount
-    const warningCount = result.model.warnings.length
-
-    setSelectedGroupId(selection.groupId)
-    setSelectedPartIds(selection.partId === null ? [] : [selection.partId])
-    setSelectedFaceIds([])
-    setSelectedCornerIds([])
-    setHoveredFace(null)
-    setEditorMode('object')
-    setAddOpen(false)
-    setRenamingId(null)
-    setRenameValue('')
-    importFrameRef.current = result.model.parts.map((part) => part.id)
-    setStatus(
-      `Imported ${rootGroup?.name ?? 'model'} · ${result.model.parts.length} part${
-        result.model.parts.length === 1 ? '' : 's'
-      } · ${faceCount} face${faceCount === 1 ? '' : 's'}${
-        warningCount > 0 ? ` · ${warningCount} warning${warningCount === 1 ? '' : 's'}` : ''
-      } · Cmd/Ctrl+Z to undo`,
-    )
+    setImportError(null)
+    setMissingImportFiles([])
+    setPendingSimplifyImport(null)
+    finishImportedModel(result.model, plan)
   }
 
   const startRename = (part: PartRecord): void => {
@@ -3281,6 +3436,22 @@ export default function App() {
             >
               Import Model
             </button>
+            <label
+              className="import-simplify-toggle"
+              title="Merge and pack only the newly imported parts into one editable texture sheet as part of the import"
+            >
+              <input
+                type="checkbox"
+                data-simplify-on-import=""
+                checked={simplifyOnImport}
+                disabled={importing}
+                onChange={(event) => {
+                  setSimplifyOnImport(event.currentTarget.checked)
+                  setPendingSimplifyImport(null)
+                }}
+              />
+              Simplify on Import
+            </label>
             <button
               type="button"
               data-project-save=""
@@ -3316,6 +3487,40 @@ export default function App() {
             >
               Simplify Model
             </button>
+            {pendingSimplifyImport !== null && (
+              <>
+                <button
+                  type="button"
+                  data-import-without-simplify=""
+                  aria-label="Import the pending model without Simplify on Import"
+                  title="Import the same model unsimplified"
+                  disabled={importing}
+                  onClick={handleImportWithoutSimplify}
+                >
+                  Import without Simplify
+                </button>
+                <button
+                  type="button"
+                  data-import-simplify-retry="16"
+                  aria-label="Retry the pending import with 16 pixel solid islands"
+                  title="Retry the import with 16 px solid islands"
+                  disabled={importing}
+                  onClick={() => handleRetrySimplifyImport(16)}
+                >
+                  Retry import 16 px
+                </button>
+                <button
+                  type="button"
+                  data-import-simplify-retry="8"
+                  aria-label="Retry the pending import with 8 pixel solid islands"
+                  title="Retry the import with 8 px solid islands"
+                  disabled={importing}
+                  onClick={() => handleRetrySimplifyImport(8)}
+                >
+                  Retry import 8 px
+                </button>
+              </>
+            )}
             {simplifyOverflow !== null && (
               <>
                 <button

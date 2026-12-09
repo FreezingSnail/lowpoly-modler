@@ -191,6 +191,27 @@
   min-height: 22px;
 }
 
+.import-simplify-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 4px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.import-simplify-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #a8d96b;
+}
+
 .import-progress {
   padding-left: 8px;
   margin-left: 2px;
