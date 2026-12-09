@@ -393,6 +393,22 @@ describe('simplifyModel', () => {
 })
 
 describe('runSimplifyModelAction', () => {
+  function solidPlane(id: string) {
+    return createPart({
+      id,
+      name: id,
+      mesh: createPlaneMesh({ idPrefix: id }),
+    })
+  }
+
+  function overflowDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-overflow',
+      name: 'Overflow',
+      parts: ['a', 'b', 'c', 'd'].map((suffix) => solidPlane(`block-${suffix}`)),
+    })
+  }
+
   it('commits all parts as one undo step and exposes the face remap', () => {
     const session = new EditorSession(documentWith(splitRectangle(false)))
     const before = session.document
@@ -405,6 +421,8 @@ describe('runSimplifyModelAction', () => {
 
     expect(result.applied).toBe(true)
     expect(result.status).toContain('Simplified 1 region')
+    expect(result.status).toContain('removed 1 face')
+    expect(result.status).toContain('Cmd/Ctrl+Z to undo')
     expect(result.result?.faceRemap.get('right-face')).toBe('left-face')
     expect(
       remapFaceSelection(
@@ -412,6 +430,18 @@ describe('runSimplifyModelAction', () => {
         result.result!.faceRemap,
       ),
     ).toEqual(['left-face'])
+
+    const report = result.report!
+    expect(report.solidIslands).toBe(1)
+    expect(report.sourceRegions).toBe(0)
+    expect(result.status).toContain(
+      `${report.width}x${report.height} sheet`,
+    )
+    const sheet = session.document.textures.find(
+      (texture) => texture.id === report.sheetTextureId,
+    )
+    expect(sheet?.source?.name).toBe('Packed simplify sheet')
+
     expect(session.revision).toBe(revisionBefore + 1)
     expect(session.canUndo).toBe(true)
     expect(session.undo()).toBe(true)
@@ -436,13 +466,48 @@ describe('runSimplifyModelAction', () => {
       }).applied,
     ).toBe(true)
 
+    const revisionAfterFirst = session.revision
     const again = runSimplifyModelAction({
       session,
       viewState: createPartViewState(),
     })
     expect(again.applied).toBe(false)
-    expect(again.status).toBe('No redundant seams to simplify')
+    expect(again.status).toContain('Already simplified')
+    expect(again.report).toBeNull()
+    expect(session.revision).toBe(revisionAfterFirst)
     expect(session.canUndo).toBe(true)
+  })
+
+  it('scopes out hidden and locked parts and leaves them byte-identical', () => {
+    const visible = solidPlane('visible')
+    const hidden = solidPlane('hidden')
+    const locked = solidPlane('locked')
+    const document = createProject({
+      id: 'project-view-state',
+      name: 'View state',
+      parts: [visible, hidden, locked],
+    })
+    const beforeHidden = document.parts.find((part) => part.id === 'hidden')!
+    const beforeLocked = document.parts.find((part) => part.id === 'locked')!
+    const session = new EditorSession(document)
+
+    const result = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState({
+        hiddenPartIds: ['hidden'],
+        lockedPartIds: ['locked'],
+      }),
+    })
+
+    expect(result.applied).toBe(true)
+    expect(result.scopePartIds).toEqual(['visible'])
+    expect(result.report?.solidIslands).toBe(1)
+    expect(
+      session.document.parts.find((part) => part.id === 'hidden'),
+    ).toBe(beforeHidden)
+    expect(
+      session.document.parts.find((part) => part.id === 'locked'),
+    ).toBe(beforeLocked)
   })
 
   it('refuses during an active gesture', () => {
@@ -459,21 +524,91 @@ describe('runSimplifyModelAction', () => {
     session.cancel()
   })
 
-  it('keeps a flat plane unchanged', () => {
-    const start = documentWith(
-      createPart({
-        id: 'quad',
-        name: 'Quad',
-        mesh: createPlaneMesh({ idPrefix: 'quad' }),
-      }),
-    )
+  it('packs a flat plane into one sheet instead of doing nothing', () => {
+    const start = documentWith(solidPlane('quad'))
     const session = new EditorSession(start)
     const result = runSimplifyModelAction({
       session,
       viewState: createPartViewState(),
     })
-    expect(result.applied).toBe(false)
+    expect(result.applied).toBe(true)
+    expect(result.report?.solidIslands).toBe(1)
+    expect(session.document).not.toBe(start)
+    expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
+  })
+
+  it('fails overflow before any pixels, textures or history change', () => {
+    const document = overflowDocument()
+    const beforeParts = document.parts
+    const beforeTextures = document.textures
+    const session = new EditorSession(document)
+
+    const result = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+      options: { maxAxis: 128, maxPixels: 4096 },
+    })
+
+    expect(result.applied).toBe(false)
+    expect(result.report).toBeNull()
+    expect(result.failure?.code).toBe('overflow')
+    if (result.failure?.code !== 'overflow') {
+      return
+    }
+    expect(result.failure.required.height).toBeGreaterThan(128)
+    expect(result.failure.limits).toEqual({
+      maxAxis: 128,
+      maxPixels: 4096,
+    })
+    expect(result.failure.retry).toContain('Retry with solidIslandSize 16')
+    expect(result.failure.retry).toContain('Retry with solidIslandSize 8')
+    expect(result.failure.retry).toContain(
+      'Reduce scope by hiding or locking parts',
+    )
+    expect(result.failure.retry).toContain(
+      'Import without Simplify on Import',
+    )
+    expect(result.status).toContain('at least')
+    expect(result.status).toContain('nothing changed')
+
+    expect(session.document).toBe(document)
+    expect(session.document.parts).toBe(beforeParts)
+    expect(session.document.textures).toBe(beforeTextures)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('can retry overflow with 16 or 8 px solid islands as a fresh plan', () => {
+    for (const solidIslandSize of [16, 8] as const) {
+      const session = new EditorSession(overflowDocument())
+      const before = session.document
+
+      const overflow = runSimplifyModelAction({
+        session,
+        viewState: createPartViewState(),
+        options: { maxAxis: 128, maxPixels: 4096 },
+      })
+      expect(overflow.applied).toBe(false)
+      expect(session.revision).toBe(0)
+
+      const retried = runSimplifyModelAction({
+        session,
+        viewState: createPartViewState(),
+        options: { solidIslandSize, maxAxis: 128, maxPixels: 4096 },
+      })
+      expect(retried.applied).toBe(true)
+      expect(retried.failure).toBeNull()
+      expect(retried.report?.solidIslands).toBe(4)
+      expect(retried.report!.width).toBeLessThanOrEqual(128)
+      expect(retried.report!.height).toBeLessThanOrEqual(128)
+      expect(
+        retried.report!.width * retried.report!.height,
+      ).toBeLessThanOrEqual(4096)
+      expect(session.revision).toBe(1)
+      expect(session.undo()).toBe(true)
+      expect(session.document).toBe(before)
+    }
   })
 })
 
@@ -907,5 +1042,40 @@ describe('simplifyModel imported affine paint', () => {
       part.mesh.faces.every((face) => face.textureId === FRONT_TEXTURE_ID),
     ).toBe(true)
     expect(reopened.textures[0].pixels).toEqual(start.textures[0].pixels)
+  })
+})
+
+describe('runSimplifyModelAction imported paint', () => {
+  it('merges imported faces and packs them into one undoable sheet', () => {
+    const start = paintedDocument(splitPaintedRectangle())
+    const session = new EditorSession(start)
+
+    const result = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+
+    expect(result.applied).toBe(true)
+    expect(result.result?.removedFaces).toBe(1)
+    expect(result.report?.sourceRegions).toBe(1)
+    expect(result.report?.solidIslands).toBe(0)
+    expect(result.report?.inScopeFaces).toBe(1)
+    expect(result.status).toContain('removed 1 face')
+    expect(result.status).toContain(
+      `${result.report!.width}x${result.report!.height} sheet`,
+    )
+
+    const part = findPart(session.document, 'painted-rect')
+    expect(part.mesh.faces).toHaveLength(1)
+    expect(part.mesh.faces[0].textureId).toBe(
+      result.report!.sheetTextureId,
+    )
+    const sheet = session.document.textures.find(
+      (texture) => texture.id === result.report!.sheetTextureId,
+    )
+    expect(sheet?.source?.name).toBe('Packed simplify sheet')
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
   })
 })

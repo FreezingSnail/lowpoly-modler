@@ -52,8 +52,12 @@ import {
   runJoinPartsAction,
 } from './editor/joinPartsAction'
 import { runInsetFaceAction } from './editor/insetFaceAction'
-import { runSimplifyModelAction } from './editor/simplifyModelAction'
+import {
+  runSimplifyModelAction,
+  type SimplifyModelActionResult,
+} from './editor/simplifyModelAction'
 import { remapFaceSelection } from './editor/simplifyModel'
+import { simplifyModelControlState } from './ui/simplifyModelControl'
 import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
@@ -405,6 +409,9 @@ export default function App() {
   const [importing, setImporting] = useState(false)
   const [importPhase, setImportPhase] = useState<ImportModelPhase | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
+  const [simplifyOverflow, setSimplifyOverflow] = useState<
+    SimplifyModelActionResult['failure']
+  >(null)
   const [missingImportFiles, setMissingImportFiles] = useState<string[]>([])
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
@@ -829,6 +836,12 @@ export default function App() {
   const canSimplifyModel = document.parts.some(
     (part) => !hiddenPartIds.has(part.id) && !lockedPartIds.has(part.id),
   )
+  const simplifyModelControl = simplifyModelControlState({
+    mode: editorMode,
+    isEditing: session.isEditing,
+    hasEditableParts: canSimplifyModel,
+    busy: importing || exporting,
+  })
 
   const applyAction = (action: () => void): void => {
     try {
@@ -1545,11 +1558,13 @@ export default function App() {
     })
   }
 
-  const handleSimplifyModel = (): void => {
+  const handleSimplifyModel = (solidIslandSize?: number): void => {
     applyAction(() => {
       const action = runSimplifyModelAction({
         session,
         viewState: partViewState,
+        options:
+          solidIslandSize === undefined ? undefined : { solidIslandSize },
       })
 
       if (action.applied && action.result !== null) {
@@ -1568,6 +1583,9 @@ export default function App() {
         )
       }
 
+      setSimplifyOverflow(
+        action.failure?.code === 'overflow' ? action.failure : null,
+      )
       setStatus(action.status)
     })
   }
@@ -3288,6 +3306,40 @@ export default function App() {
             >
               Export Sprite Sheet
             </button>
+            <button
+              type="button"
+              data-simplify-model=""
+              aria-label="Simplify Model"
+              title="Merge visible unlocked parts and pack them into one editable texture sheet"
+              disabled={simplifyModelControl.disabled}
+              onClick={() => handleSimplifyModel()}
+            >
+              Simplify Model
+            </button>
+            {simplifyOverflow !== null && (
+              <>
+                <button
+                  type="button"
+                  data-simplify-retry="16"
+                  aria-label="Retry Simplify Model with 16 pixel solid islands"
+                  title="Retry with 16 px solid islands"
+                  disabled={simplifyModelControl.disabled}
+                  onClick={() => handleSimplifyModel(16)}
+                >
+                  Retry 16 px
+                </button>
+                <button
+                  type="button"
+                  data-simplify-retry="8"
+                  aria-label="Retry Simplify Model with 8 pixel solid islands"
+                  title="Retry with 8 px solid islands"
+                  disabled={simplifyModelControl.disabled}
+                  onClick={() => handleSimplifyModel(8)}
+                >
+                  Retry 8 px
+                </button>
+              </>
+            )}
             <input
               ref={projectFileInputRef}
               type="file"
@@ -3889,16 +3941,6 @@ export default function App() {
                   onClick={handleJoinFaces}
                 >
                   Join Faces
-                </button>
-                <button
-                  type="button"
-                  data-simplify-model=""
-                  aria-label="Simplify Model"
-                  title="Remove redundant coplanar seams inside visible, unlocked parts"
-                  disabled={!canSimplifyModel}
-                  onClick={handleSimplifyModel}
-                >
-                  Simplify Model
                 </button>
                 <button
                   type="button"
