@@ -346,22 +346,40 @@ function faceNormal(corners: readonly Vec3[]): Vec3 {
   return { x: x / normalLength, y: y / normalLength, z: z / normalLength }
 }
 
-interface FaceProjection {
+/**
+ * One face projected onto its plane and fitted into a square region.
+ *
+ * `localUvs` are normalized inside the square's outermost texel centres:
+ * `0` maps to the first texel centre and `1` to the last, so callers can place
+ * the face in any square slot size without bleeding.
+ */
+export interface FaceProjection {
   face: SolidFace
   corners: Vec3[]
-  /** Corner positions on the face plane, normalized inside the slot. */
+  /** Corner positions on the face plane, normalized inside the square. */
   localUvs: Array<{ x: number; y: number }>
 }
 
 /**
  * Project an ordered face loop onto a face-local plane and fit the result into
- * a unit slot. The projection keeps the loop's aspect ratio and centres the
+ * a square. The projection keeps the loop's aspect ratio and centres the
  * shorter axis so every face receives an undistorted region.
+ *
+ * The default size matches a shared paint slot. Pass an explicit size to fit
+ * the same projection discipline into a packed solid island.
  */
-function projectFace(
+export function projectFace(
   part: PartRecord,
   face: SolidFace,
+  squareSize: number = PAINT_SLOT_SIZE,
 ): FaceProjection {
+  if (!Number.isSafeInteger(squareSize) || squareSize < 2) {
+    throw new PaintAllocationError(
+      'Cannot project a face into a square smaller than two pixels',
+    )
+  }
+  const span = squareSize - 1
+
   const positions = new Map(
     part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
   )
@@ -433,21 +451,18 @@ function projectFace(
     throw new PaintAllocationError('Cannot map a degenerate face with no projected area')
   }
 
-  const fit = Math.min(
-    SLOT_CENTRE_SPAN / width,
-    SLOT_CENTRE_SPAN / height,
-  )
+  const fit = Math.min(span / width, span / height)
   const fittedWidth = width * fit
   const fittedHeight = height * fit
-  const padX = (SLOT_CENTRE_SPAN - fittedWidth) / 2
-  const padY = (SLOT_CENTRE_SPAN - fittedHeight) / 2
+  const padX = (span - fittedWidth) / 2
+  const padY = (span - fittedHeight) / 2
 
   return {
     face,
     corners,
     localUvs: planePoints.map((point) => ({
-      x: (padX + (point.x - minX) * fit) / SLOT_CENTRE_SPAN,
-      y: (padY + (point.y - minY) * fit) / SLOT_CENTRE_SPAN,
+      x: (padX + (point.x - minX) * fit) / span,
+      y: (padY + (point.y - minY) * fit) / span,
     })),
   }
 }
