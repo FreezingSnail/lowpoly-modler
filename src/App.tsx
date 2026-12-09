@@ -6,7 +6,9 @@ import {
   useState,
   useSyncExternalStore,
   type ChangeEvent,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
@@ -176,6 +178,13 @@ import {
   resolveSidebarTabKey,
   type SidebarTab,
 } from './ui/sidebarTabs'
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_KEYBOARD_STEP,
+  clampSidebarWidth,
+  sidebarWidthBounds,
+  sidebarWidthForKey,
+} from './ui/sidebarLayout'
 import {
   expandAncestorsForNodeIds,
   filterPartsTree,
@@ -439,6 +448,25 @@ export default function App() {
     parts: null,
     agent: null,
   })
+  /** Requested width survives a temporary window shrink; live width is clamped. */
+  const [requestedSidebarWidth, setRequestedSidebarWidth] = useState(
+    SIDEBAR_DEFAULT_WIDTH,
+  )
+  const [workspaceWidth, setWorkspaceWidth] = useState(0)
+  const [sidebarResizing, setSidebarResizing] = useState(false)
+  const workspaceRef = useRef<HTMLElement | null>(null)
+  const sidebarDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+  } | null>(null)
+  const sidebarBounds = sidebarWidthBounds(
+    workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
+  )
+  const sidebarWidth =
+    workspaceWidth > 0
+      ? clampSidebarWidth(requestedSidebarWidth, workspaceWidth)
+      : requestedSidebarWidth
   const [acpPermissionPending, setAcpAttention] = useState(false)
   const agentPendingCount = acpPermissionPending ? 1 : 0
   const [partsSearch, setPartsSearch] = useState('')
@@ -2064,6 +2092,121 @@ export default function App() {
     event.preventDefault()
     setSidebarTab(next)
     sidebarTabRefs.current[next]?.focus()
+  }
+
+  // Measure the workspace for width clamping. The viewport owns its own
+  // ResizeObserver, so resizing the sidebar naturally re-sizes the renderer
+  // and camera through the existing viewport host observer.
+  useEffect(() => {
+    const node = workspaceRef.current
+    if (node === null) {
+      return
+    }
+    const measure = (): void => {
+      setWorkspaceWidth(node.clientWidth)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
+  const finishSidebarDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    releaseCapture: boolean,
+  ): void => {
+    const drag = sidebarDragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) {
+      return
+    }
+    if (releaseCapture && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    sidebarDragRef.current = null
+    setSidebarResizing(false)
+  }
+
+  const handleSidebarSeparatorPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    sidebarDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: sidebarWidth,
+    }
+    setSidebarResizing(true)
+  }
+
+  const handleSidebarSeparatorPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const drag = sidebarDragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) {
+      return
+    }
+    event.preventDefault()
+    const next = clampSidebarWidth(
+      drag.startWidth + (drag.startX - event.clientX),
+      workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
+    )
+    setRequestedSidebarWidth(next)
+  }
+
+  const handleSidebarSeparatorPointerUp = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    finishSidebarDrag(event, true)
+  }
+
+  const handleSidebarSeparatorPointerCancel = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const drag = sidebarDragRef.current
+    if (drag !== null && drag.pointerId === event.pointerId) {
+      // A cancelled drag keeps the width it reached, matching the pointer-up
+      // path; the important part is releasing capture and ending the session.
+      finishSidebarDrag(event, true)
+    }
+  }
+
+  const handleSidebarSeparatorLostPointerCapture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    finishSidebarDrag(event, false)
+  }
+
+  const handleSidebarSeparatorKeyDown = (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ): void => {
+    if (event.key === 'Escape' && sidebarDragRef.current !== null) {
+      event.preventDefault()
+      setRequestedSidebarWidth(sidebarDragRef.current.startWidth)
+      sidebarDragRef.current = null
+      setSidebarResizing(false)
+      return
+    }
+    const next = sidebarWidthForKey(
+      event.key,
+      sidebarWidth,
+      workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
+      event.shiftKey ? SIDEBAR_KEYBOARD_STEP * 4 : SIDEBAR_KEYBOARD_STEP,
+    )
+    if (next === null) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    setRequestedSidebarWidth(next)
   }
 
   // Opening Agent for a pending request brings the card into view without
@@ -3859,8 +4002,17 @@ export default function App() {
         </div>
       </header>
 
-      <main className="workspace">
-        <section className="viewport" aria-label="3D viewport">
+      <main
+        className="workspace"
+        ref={workspaceRef}
+        style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
+        data-sidebar-width={sidebarWidth}
+        data-sidebar-requested-width={requestedSidebarWidth}
+        data-sidebar-min={sidebarBounds.min}
+        data-sidebar-max={sidebarBounds.max}
+        data-sidebar-resizing={sidebarResizing ? 'true' : undefined}
+      >
+        <section className="viewport" id="workspace-viewport" aria-label="3D viewport">
           <Viewport
             ref={viewportRef}
             document={document}
@@ -3946,8 +4098,29 @@ export default function App() {
           )}
         </section>
 
+        <div
+          className="sidebar-separator"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-controls="workspace-viewport workspace-sidebar"
+          aria-valuemin={sidebarBounds.min}
+          aria-valuemax={sidebarBounds.max}
+          aria-valuenow={sidebarWidth}
+          aria-valuetext={`${sidebarWidth} pixels`}
+          tabIndex={0}
+          data-sidebar-separator=""
+          onPointerDown={handleSidebarSeparatorPointerDown}
+          onPointerMove={handleSidebarSeparatorPointerMove}
+          onPointerUp={handleSidebarSeparatorPointerUp}
+          onPointerCancel={handleSidebarSeparatorPointerCancel}
+          onLostPointerCapture={handleSidebarSeparatorLostPointerCapture}
+          onKeyDown={handleSidebarSeparatorKeyDown}
+        />
+
         <aside
           className="parts-panel"
+          id="workspace-sidebar"
           aria-label="Parts panel"
           data-editor-mode={editorMode}
           data-desktop-sidebar={desktopRuntime ? 'true' : undefined}

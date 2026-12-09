@@ -68,6 +68,24 @@ consent, and unmount stops the active child. Set `CHROME_PATH` if Chrome is not
 at the standard macOS location. Evidence is written to
 `evidence/lowpoly-modler-3ge/dom-strictmode.json`.
 
+## Resizable sidebar layout probe
+
+`test/desktop/dom/sidebar-resize-layout.mjs` runs the real app in headless
+Chrome and checks the right sidebar at 1440 × 900, 1280 × 800, 1024 × 700 and
+360 × 700. It measures panel-wide overflow in Object, Shape, Paint and Animate,
+drives the separator with pointer and keyboard input (limits, drag ending
+outside, cancellation, window shrink/grow), and loads a long parts list, a
+selected part with a long name, and a populated Agent transcript at the minimum
+sidebar width. The desktop Agent tab is mocked with the same `isTauri` flag
+Tauri injects; the live ACP session remains covered by the packaged desktop
+suite.
+
+```sh
+node test/desktop/dom/sidebar-resize-layout.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-yyl/`.
+
 ## Parts tab Join Parts probe
 
 `test/desktop/dom/join-parts-flow.mjs` starts the Vite app in headless Chrome,

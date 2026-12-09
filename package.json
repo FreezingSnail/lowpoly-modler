@@ -24,7 +24,8 @@
     "desktop:test:acp:opencode": "LOWPOLY_ACP_OPENCODE_EVIDENCE=\"$PWD/evidence/lowpoly-modler-duv.3/acp-opencode.json\" wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/acp-opencode-flow.e2e.mjs",
     "cli": "node scripts/bridge/cli.mjs",
     "bridge": "node scripts/bridge/server.mjs",
-    "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs"
+    "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs",
+    "sidebar:layout": "node test/desktop/dom/sidebar-resize-layout.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
