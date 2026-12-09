@@ -7,6 +7,7 @@
 //! `edit-outcome-unknown` until a later inspection succeeds.
 
 use std::io;
+use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,7 +39,19 @@ struct ClientState {
     connection: Option<Connection>,
     terminal: Option<SceneTransportError>,
     unknown_outcome: bool,
+    /// Set only after Modler positively identifies a project replacement.
+    /// A full `inspect_scene({})` may open a fresh grant; every other request
+    /// stays rejected so an edit or a revoke can never be replayed by accident.
+    replacement_pending: bool,
     next_request: u64,
+}
+
+/// What an idle connection check found before a request is written.
+enum ExistingConnection {
+    /// The socket is still open and holds no pending frame.
+    Usable,
+    /// A project-replaced end signal was consumed; the connection is gone.
+    Replaced,
 }
 
 /// Socket-backed transport used by the production stdio command.
@@ -69,6 +82,7 @@ impl SocketTransport {
                 connection: None,
                 terminal: None,
                 unknown_outcome: false,
+                replacement_pending: false,
                 next_request: 0,
             }),
         }
@@ -93,10 +107,28 @@ impl SocketTransport {
         &self.endpoint
     }
 
-    fn connect(&self, state: &mut ClientState) -> Result<(), SceneTransportError> {
+    fn connect(
+        &self,
+        state: &mut ClientState,
+        allow_replacement_reattach: bool,
+    ) -> Result<(), SceneTransportError> {
         if let Some(error) = &state.terminal {
             return Err(error.clone());
         }
+
+        if state.connection.is_some() {
+            if let ExistingConnection::Usable = self.check_existing(state)? {
+                return Ok(());
+            }
+        }
+
+        if state.replacement_pending && !allow_replacement_reattach {
+            return Err(SceneTransportError::new(
+                codes::PROJECT_REPLACED,
+                "The project was replaced. Run a full inspect_scene before another request.",
+            ));
+        }
+
         if state.connection.is_some() {
             return Ok(());
         }
@@ -132,6 +164,8 @@ impl SocketTransport {
         let hello = Envelope::Hello(HelloFrame {
             version: PROTOCOL_VERSION,
             client_name: CLIENT_NAME.to_owned(),
+            // A consumed ACP ticket is presented again unchanged. It must never
+            // silently fall back to a standalone grant after replacement.
             attach_ticket: self.attach_ticket.clone(),
         });
         write_envelope(&stream, &hello).map_err(io_error)?;
@@ -174,10 +208,143 @@ impl SocketTransport {
         }
     }
 
+    /// Inspect an already-open connection without sending anything.
+    ///
+    /// An idle replacement leaves an `Ended` attachment frame buffered on the
+    /// socket before the shutdown. Reading it here keeps the machine-readable
+    /// reason available across the idle path. A bare EOF has no reason and is
+    /// therefore treated as a terminal session end, never as a replacement.
+    fn check_existing(
+        &self,
+        state: &mut ClientState,
+    ) -> Result<ExistingConnection, SceneTransportError> {
+        let Some(mut connection) = state.connection.take() else {
+            return Ok(ExistingConnection::Replaced);
+        };
+
+        match self.probe_stream(&mut connection.stream) {
+            Ok(ExistingConnection::Usable) => {
+                state.connection = Some(connection);
+                Ok(ExistingConnection::Usable)
+            }
+            Ok(ExistingConnection::Replaced) => {
+                state.replacement_pending = true;
+                Ok(ExistingConnection::Replaced)
+            }
+            Err(error) => Err(self.terminal(state, error)),
+        }
+    }
+
+    fn probe_stream(
+        &self,
+        stream: &mut UnixStream,
+    ) -> Result<ExistingConnection, SceneTransportError> {
+        stream.set_nonblocking(true).map_err(io_error)?;
+        let mut first = [0u8; 1];
+        let read = stream.read(&mut first);
+        stream.set_nonblocking(false).map_err(io_error)?;
+
+        match read {
+            Err(error) if is_timeout(&error) => return Ok(ExistingConnection::Usable),
+            Err(error) if is_eof(&error) => return Err(probe_closed()),
+            Err(error) => return Err(io_error(error)),
+            Ok(0) => return Err(probe_closed()),
+            Ok(_) => {}
+        }
+        let mut header = [0u8; 4];
+        header[0] = first[0];
+        if let Err(error) = stream.read_exact(&mut header[1..]) {
+            return Err(if is_timeout(&error) {
+                probe_closed()
+            } else {
+                io_error(error)
+            });
+        }
+        let declared = u32::from_be_bytes(header) as usize;
+        if declared == 0 || declared > MAX_RESPONSE_BYTES {
+            return Err(SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "Modler sent an invalid frame on an idle scene connection.",
+            ));
+        }
+        let mut payload = vec![0u8; declared];
+        if let Err(error) = stream.read_exact(&mut payload) {
+            return Err(if is_timeout(&error) {
+                probe_closed()
+            } else {
+                io_error(error)
+            });
+        }
+        match modler_scene_ipc::decode_envelope(&payload, MAX_RESPONSE_BYTES) {
+            Ok(envelope) => self.classify_end(envelope),
+            Err(error) => Err(frame_error(error)),
+        }
+    }
+
+    fn classify_end(&self, envelope: Envelope) -> Result<ExistingConnection, SceneTransportError> {
+        match envelope {
+            Envelope::Attachment(attachment) if attachment.state == AttachmentState::Ended => {
+                match attachment.code.as_deref() {
+                    Some(codes::PROJECT_REPLACED) => Ok(ExistingConnection::Replaced),
+                    Some(codes::ACCESS_DENIED) => Err(SceneTransportError::new(
+                        codes::ACCESS_DENIED,
+                        attachment.message.unwrap_or_else(|| {
+                            "The user disconnected this scene connection.".to_owned()
+                        }),
+                    )),
+                    _ => Err(SceneTransportError::new(
+                        codes::SESSION_ENDED,
+                        "The scene attachment ended.".to_owned(),
+                    )),
+                }
+            }
+            Envelope::Error(error) if error.code == codes::PROJECT_REPLACED => {
+                Ok(ExistingConnection::Replaced)
+            }
+            Envelope::Error(error) => Err(self.convert_error(error)),
+            _ => Err(SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "Modler sent an unexpected frame on an idle scene connection.",
+            )),
+        }
+    }
+
+    fn convert_error(&self, error: ErrorFrame) -> SceneTransportError {
+        SceneTransportError::new(error.code, error.message)
+    }
+
     fn terminal(&self, state: &mut ClientState, error: SceneTransportError) -> SceneTransportError {
         state.terminal = Some(error.clone());
         state.connection = None;
         error
+    }
+
+    /// A replacement was positively identified while a request was in flight.
+    /// The request is never replayed. An apply whose result may have been lost
+    /// becomes `edit-outcome-unknown`; other actions ask for a full inspection.
+    fn handle_replacement(
+        &self,
+        state: &mut ClientState,
+        action: RequestAction,
+        message: Option<String>,
+    ) -> SceneTransportError {
+        state.replacement_pending = true;
+        state.connection = None;
+        if action == RequestAction::Apply {
+            state.unknown_outcome = true;
+            SceneTransportError::new(
+                codes::EDIT_OUTCOME_UNKNOWN,
+                "The edit may have committed before the project was replaced. Inspect the scene before editing again.",
+            )
+        } else {
+            SceneTransportError::new(
+                codes::PROJECT_REPLACED,
+                message.unwrap_or_else(|| {
+                    "The project was replaced. Run a full inspect_scene before another request."
+                        .to_owned()
+                }),
+            )
+        }
     }
 
     fn from_error(&self, state: &mut ClientState, error: ErrorFrame) -> SceneTransportError {
@@ -205,9 +372,9 @@ impl SocketTransport {
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
             ));
         }
-        self.connect(state)?;
 
         let full_inspect = action == RequestAction::Inspect && query.is_none();
+        self.connect(state, full_inspect)?;
 
         state.next_request += 1;
         let request_id = format!("modler-mcp-{}", state.next_request);
@@ -277,6 +444,7 @@ impl SocketTransport {
                     state.connection = Some(connection);
                     if full_inspect {
                         state.unknown_outcome = false;
+                        state.replacement_pending = false;
                     }
                     return Ok(Value::Object(data));
                 }
@@ -285,6 +453,10 @@ impl SocketTransport {
                         continue;
                     }
                     let converted = SceneTransportError::new(error.code, error.message);
+                    if converted.code == codes::PROJECT_REPLACED {
+                        let message = converted.message;
+                        return Err(self.handle_replacement(state, action, Some(message)));
+                    }
                     if action == RequestAction::Apply
                         && converted.code == codes::EDIT_OUTCOME_UNKNOWN
                     {
@@ -304,16 +476,26 @@ impl SocketTransport {
                     AttachmentState::Approved => {
                         connection.pending = false;
                     }
-                    AttachmentState::Denied | AttachmentState::Ended => {
-                        let code = if attachment.state == AttachmentState::Denied {
-                            codes::ACCESS_DENIED
-                        } else {
-                            codes::SESSION_ENDED
-                        };
+                    AttachmentState::Denied => {
                         let error = self.terminal(
                             state,
                             SceneTransportError::new(
-                                code,
+                                codes::ACCESS_DENIED,
+                                attachment
+                                    .message
+                                    .unwrap_or_else(|| "The scene attachment ended.".to_owned()),
+                            ),
+                        );
+                        return Err(error);
+                    }
+                    AttachmentState::Ended => {
+                        if attachment.code.as_deref() == Some(codes::PROJECT_REPLACED) {
+                            return Err(self.handle_replacement(state, action, attachment.message));
+                        }
+                        let error = self.terminal(
+                            state,
+                            SceneTransportError::new(
+                                codes::SESSION_ENDED,
                                 attachment
                                     .message
                                     .unwrap_or_else(|| "The scene attachment ended.".to_owned()),
@@ -461,6 +643,13 @@ fn is_eof(error: &io::Error) -> bool {
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::NotConnected
+    )
+}
+
+fn probe_closed() -> SceneTransportError {
+    SceneTransportError::new(
+        codes::SESSION_ENDED,
+        "The Modler scene connection closed. Restart the MCP server to reconnect.",
     )
 }
 
@@ -1021,6 +1210,284 @@ mod tests {
         let transport = transport(&fixture.path);
         let error = transport.inspect(None).await.unwrap_err();
         assert_eq!(error.code, codes::SCENE_TOO_LARGE);
+        server.join().unwrap();
+    }
+
+    fn write_attachment(stream: &mut UnixStream, state: AttachmentState, code: Option<&str>) {
+        write_envelope(
+            stream,
+            &Envelope::Attachment(AttachmentFrame {
+                state,
+                attachment_id: "attachment-1".to_owned(),
+                code: code.map(str::to_owned),
+                message: None,
+            }),
+        )
+        .unwrap();
+    }
+
+    fn write_result(stream: &mut UnixStream, id: String, revision: u64) {
+        write_envelope(
+            stream,
+            &Envelope::Result(ResultFrame {
+                id,
+                data: Map::from_iter([("revision".to_owned(), Value::from(revision))]),
+            }),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_project_replacement_reattaches_only_on_a_full_inspection() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let accepts = Arc::new(AtomicU64::new(0));
+        let accepts_by_server = accepts.clone();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let Envelope::Hello(_) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap() else {
+                panic!("expected hello");
+            };
+            write_attachment(&mut first, AttachmentState::Pending, None);
+            let Envelope::Request(request) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected first inspect");
+            };
+            write_result(&mut first, request.id, 1);
+            // The project is replaced while the helper is idle. The reason is
+            // left buffered before the socket is torn down.
+            write_attachment(
+                &mut first,
+                AttachmentState::Ended,
+                Some(codes::PROJECT_REPLACED),
+            );
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let Envelope::Hello(_) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap() else {
+                panic!("expected replacement hello");
+            };
+            write_attachment(&mut second, AttachmentState::Approved, None);
+            let Envelope::Request(request) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected replacement inspect");
+            };
+            write_result(&mut second, request.id, 2);
+        });
+
+        let transport = transport(&fixture.path);
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 1);
+        // Let the idle replacement frame land before the next tool call, as it
+        // does when the user finishes opening the replacement project.
+        std::thread::sleep(Duration::from_millis(40));
+
+        // Detail reads and edits must not open a replacement grant.
+        let detail = Map::from_iter([("kind".to_owned(), Value::String("clips".to_owned()))]);
+        assert_eq!(
+            transport.inspect(Some(detail)).await.unwrap_err().code,
+            codes::PROJECT_REPLACED
+        );
+        let mut batch = Map::new();
+        batch.insert("dslVersion".to_owned(), Value::from(1));
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch))
+                .await
+                .unwrap_err()
+                .code,
+            codes::PROJECT_REPLACED
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        // The next explicit full inspection establishes a fresh grant.
+        let replacement = transport.inspect(None).await.unwrap();
+        assert_eq!(replacement["revision"], 2);
+        server.join().unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn in_flight_replacement_makes_an_apply_unknown_and_never_replays_it() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let accepts = Arc::new(AtomicU64::new(0));
+        let accepts_by_server = accepts.clone();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let _ = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap();
+            write_attachment(&mut first, AttachmentState::Pending, None);
+            let Envelope::Request(_apply) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected apply");
+            };
+            // Replace the project without answering the in-flight apply.
+            write_attachment(
+                &mut first,
+                AttachmentState::Ended,
+                Some(codes::PROJECT_REPLACED),
+            );
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let _ = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap();
+            write_attachment(&mut second, AttachmentState::Approved, None);
+            let Envelope::Request(inspect) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected recovery inspect");
+            };
+            write_result(&mut second, inspect.id, 5);
+            let Envelope::Request(apply) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected recovered apply");
+            };
+            write_envelope(
+                &mut second,
+                &Envelope::Result(ResultFrame {
+                    id: apply.id,
+                    data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),
+                }),
+            )
+            .unwrap();
+        });
+
+        let transport = transport(&fixture.path);
+        let mut batch = Map::new();
+        batch.insert("dslVersion".to_owned(), Value::from(1));
+
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch.clone()))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+        // The lost edit is not replayed; the local barrier holds.
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch.clone()))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 5);
+        assert_eq!(
+            transport.apply(Value::Object(batch)).await.unwrap()["ok"],
+            true
+        );
+        server.join().unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn explicit_disconnect_is_terminal_and_never_reattaches() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let accepts = Arc::new(AtomicU64::new(0));
+        let accepts_by_server = accepts.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let _ = read_envelope(&mut stream, MAX_REQUEST_BYTES).unwrap();
+            write_attachment(&mut stream, AttachmentState::Pending, None);
+            let Envelope::Request(request) = read_envelope(&mut stream, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected inspect");
+            };
+            write_result(&mut stream, request.id, 1);
+            write_attachment(
+                &mut stream,
+                AttachmentState::Ended,
+                Some(codes::ACCESS_DENIED),
+            );
+        });
+
+        let transport = transport(&fixture.path);
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 1);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            transport.inspect(None).await.unwrap_err().code,
+            codes::ACCESS_DENIED
+        );
+        assert_eq!(
+            transport.inspect(None).await.unwrap_err().code,
+            codes::ACCESS_DENIED
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_consumed_ticket_cannot_rebind_or_fall_back_to_standalone() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let accepts = Arc::new(AtomicU64::new(0));
+        let accepts_by_server = accepts.clone();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let Envelope::Hello(hello) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected hello");
+            };
+            assert_eq!(hello.attach_ticket.as_deref(), Some("ticket-1"));
+            write_attachment(&mut first, AttachmentState::Approved, None);
+            let Envelope::Request(request) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected inspect");
+            };
+            write_result(&mut first, request.id, 1);
+            write_attachment(
+                &mut first,
+                AttachmentState::Ended,
+                Some(codes::PROJECT_REPLACED),
+            );
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let Envelope::Hello(hello) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected replacement hello");
+            };
+            // The same consumed ticket is presented; it must not become a
+            // standalone hello without a ticket.
+            assert_eq!(hello.attach_ticket.as_deref(), Some("ticket-1"));
+            write_envelope(
+                &mut second,
+                &Envelope::Error(ErrorFrame {
+                    id: None,
+                    code: codes::ACCESS_DENIED.to_owned(),
+                    message: "That in-app agent ticket is invalid, stale or already used."
+                        .to_owned(),
+                }),
+            )
+            .unwrap();
+        });
+
+        let transport = transport(&fixture.path).with_attach_ticket(Some("ticket-1".to_owned()));
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 1);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            transport.inspect(None).await.unwrap_err().code,
+            codes::ACCESS_DENIED
+        );
+        assert_eq!(
+            transport.inspect(None).await.unwrap_err().code,
+            codes::ACCESS_DENIED
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
         server.join().unwrap();
     }
 }

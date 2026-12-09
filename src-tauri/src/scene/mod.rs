@@ -134,6 +134,11 @@ impl SceneEventSink for ChannelSink {
 
 /// Closes a socket when its grant is revoked or its window disappears.
 pub trait AttachmentControl: Send + Sync {
+    /// Best-effort machine-readable end signal written before the socket is
+    /// closed. The code distinguishes a deliberate revoke from a project
+    /// replacement so the helper never treats an opaque EOF as recoverable.
+    fn signal_end(&self, _attachment_id: &str, _code: &str) {}
+
     fn close(&self);
 }
 
@@ -320,8 +325,13 @@ impl Router {
         let Some(attachment) = self.attachments.remove(attachment_id) else {
             return;
         };
-        attachment.control.close();
+        // Tell the helper why this attachment ended before the socket is torn
+        // down. The signal is written for idle and in-flight shutdown alike so
+        // a positively identified replacement stays recoverable and a revoke
+        // or generic close stays terminal.
+        attachment.control.signal_end(attachment_id, reason);
         self.fail_dispatches_for(attachment_id, reason);
+        attachment.control.close();
         self.grants.remove(&attachment.grant_id);
     }
 
@@ -550,7 +560,7 @@ impl SceneManager {
                 .collect();
             for grant_id in grants {
                 if let Some(grant) = router.grants.remove(&grant_id) {
-                    router.close_attachment(&grant.attachment_id, codes::SESSION_ENDED);
+                    router.close_attachment(&grant.attachment_id, codes::PROJECT_REPLACED);
                 }
             }
         }

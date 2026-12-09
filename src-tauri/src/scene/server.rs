@@ -25,6 +25,25 @@ struct SocketControl {
 }
 
 impl AttachmentControl for SocketControl {
+    fn signal_end(&self, attachment_id: &str, code: &str) {
+        let message = match code {
+            modler_scene_ipc::codes::PROJECT_REPLACED => {
+                "The project was replaced. A full inspection may reconnect."
+            }
+            modler_scene_ipc::codes::ACCESS_DENIED => "The scene connection was disconnected.",
+            _ => "The scene attachment ended.",
+        };
+        let _ = write_value(
+            &self.writer,
+            &Envelope::Attachment(AttachmentFrame {
+                state: modler_scene_ipc::AttachmentState::Ended,
+                attachment_id: attachment_id.to_owned(),
+                code: Some(code.to_owned()),
+                message: Some(message.to_owned()),
+            }),
+        );
+    }
+
     fn close(&self) {
         if let Ok(writer) = self.writer.lock() {
             let _ = writer.shutdown(std::net::Shutdown::Both);
@@ -457,7 +476,11 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 Ok(receiver) => receiver,
                 Err(error) => {
                     send_error(&writer, Some(request_id), error.code, error.message);
-                    if error.code == modler_scene_ipc::codes::SESSION_ENDED {
+                    if matches!(
+                        error.code,
+                        modler_scene_ipc::codes::SESSION_ENDED
+                            | modler_scene_ipc::codes::PROJECT_REPLACED
+                    ) {
                         return Ok(());
                     }
                     continue;
@@ -479,14 +502,18 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     }
                 }
                 Ok(super::ReplyOutcome::Error { code, message }) => {
-                    let session_ended = code == modler_scene_ipc::codes::SESSION_ENDED;
+                    let terminal = matches!(
+                        code.as_str(),
+                        modler_scene_ipc::codes::SESSION_ENDED
+                            | modler_scene_ipc::codes::PROJECT_REPLACED
+                    );
                     let envelope = Envelope::Error(ErrorFrame {
                         id: Some(request_id.clone()),
                         code,
                         message,
                     });
                     let _ = write_reply(&writer, &request_id, &envelope);
-                    if session_ended {
+                    if terminal {
                         return Ok(());
                     }
                 }
@@ -1449,6 +1476,104 @@ mod tests {
             panic!("expected apply result");
         };
         assert_eq!(result.data["ok"], true);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn project_replacement_signals_reason_and_serves_a_fresh_grant() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let initial = manager.register("main", 1, "First project".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut old = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame {
+            state,
+            attachment_id: old_attachment,
+            ..
+        }) = hello(&mut old, PROTOCOL_VERSION)
+        else {
+            panic!("expected first attachment");
+        };
+        assert_eq!(state, modler_scene_ipc::AttachmentState::Approved);
+
+        manager
+            .project_changed(
+                "main",
+                &initial.registration_id,
+                2,
+                "Replacement project".to_owned(),
+            )
+            .unwrap();
+
+        // The idle old attachment learns the machine-readable reason before
+        // the socket is torn down, so a helper can distinguish replacement
+        // from a deliberate disconnect or a bare EOF.
+        let Envelope::Attachment(ended) = receive(&mut old) else {
+            panic!("expected replacement end signal");
+        };
+        assert_eq!(ended.state, modler_scene_ipc::AttachmentState::Ended);
+        assert_eq!(
+            ended.code.as_deref(),
+            Some(modler_scene_ipc::codes::PROJECT_REPLACED)
+        );
+        assert!(manager
+            .snapshot("main", &initial.registration_id)
+            .unwrap()
+            .active_grant
+            .is_none());
+
+        // A fresh connection establishes the replacement grant and inspects
+        // the new project generation.
+        let mut replacement = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame {
+            state,
+            attachment_id: new_attachment,
+            ..
+        }) = hello(&mut replacement, PROTOCOL_VERSION)
+        else {
+            panic!("expected replacement attachment");
+        };
+        assert_eq!(state, modler_scene_ipc::AttachmentState::Approved);
+        assert_ne!(new_attachment, old_attachment);
+
+        write_envelope(
+            &mut replacement,
+            &Envelope::Request(RequestFrame {
+                id: "inspect-replacement".to_owned(),
+                action: RequestAction::Inspect,
+                batch: None,
+                query: None,
+                render: None,
+                export: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let forwarded = next_request(&sink);
+        assert_eq!(forwarded.request_id, "inspect-replacement");
+        assert_eq!(forwarded.attachment_id, new_attachment);
+        manager
+            .reply(
+                "main",
+                &initial.registration_id,
+                2,
+                &new_attachment,
+                "inspect-replacement",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(12),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = receive(&mut replacement) else {
+            panic!("expected replacement inspection");
+        };
+        assert_eq!(result.data["revision"], 12);
 
         manager.shutdown();
     }

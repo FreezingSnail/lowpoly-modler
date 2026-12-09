@@ -169,6 +169,32 @@ Confirmed recovery: a killed helper child reports `failed` until `opencode
 reload`, then reconnects with all four tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
+### Recover after a project replacement
+
+Replacing the open project invalidates the old grant and closes its socket, but
+the standalone helper process and its stdio MCP session stay alive. Modler
+sends a machine-readable `project-replaced` end reason before the close, so the
+same helper can tell a replacement from a deliberate Disconnect or an opaque
+failure.
+
+The replacement is recovered by the next *full* inspection:
+
+1. Call `inspect_scene({})` again through the original MCP session. It opens a
+   fresh grant for the replacement window and returns the new project's current
+   `revision`, which becomes the new edit basis.
+2. A detail inspection, `render_scene`, `export_scene` or `apply_edits` sent
+   before that full inspection fails with `project-replaced` and deliberately
+   does not open a grant.
+3. An edit already in flight when the project is replaced is never replayed. If
+   its result may have been lost, it returns `edit-outcome-unknown`; complete a
+   successful full inspection before editing again.
+
+An explicit **Disconnect** is not a replacement. It reports `access-denied` and
+stays terminal. A bare EOF or broken pipe carries no replacement reason; it is
+reported as `session-ended` and also stays terminal. For those cases replace or
+restart the helper/MCP session instead of waiting for the old grant to revive.
+The old grant never reaches the replacement project.
+
 ### Other MCP hosts
 
 The helper is a plain stdio server. Any host that accepts a local command and
@@ -218,7 +244,10 @@ silently sharing the project. Tickets and grants are cleared on failed startup,
 stop, revoke, project replacement, window close, and abnormal child exit.
 
 If the ACP host restarts the MCP subprocess after it stopped, start a fresh
-in-app agent session. The old ticket cannot be reused.
+in-app agent session. The old ticket cannot be reused. A project replacement
+also stops the in-app session and consumes its ticket, so a helper relaunched
+with that environment is denied instead of silently falling back to standalone
+access.
 
 ### Verification for ACP sessions
 
@@ -542,7 +571,8 @@ Common results:
 | --- | --- | --- |
 | `access-denied` | The attachment was revoked or the in-app ticket is invalid. | Reconnect the host or start a fresh in-app agent session. |
 | `agent-starting` | An in-app ACP session reserved this ticket but is not live yet. | Retry the tool when the session panel shows **Ready**. |
-| `session-ended` | The app, project or host closed the connection. | Reopen the project and start a new MCP session. |
+| `session-ended` | The app, project or host closed the connection with no recoverable replacement reason. | Replace or restart the MCP host/session. |
+| `project-replaced` | The open project was replaced. Only a full `inspect_scene({})` may establish the replacement grant. | Call full `inspect_scene({})` in the same MCP session, then use its returned revision. |
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
@@ -573,8 +603,12 @@ A grant is also invalidated when:
 - the MCP host exits,
 - the project is replaced with **Open** (the project generation advances).
 
-Opening a different project ends the previous MCP session. Reconnect the host
-to work on the newly opened project.
+Opening a different project ends the previous attachment with the
+machine-readable `project-replaced` reason. The same helper recovers when the
+next request is a full `inspect_scene({})`; that call establishes a fresh grant
+for the new project and returns its current revision. An explicit
+**Disconnect** is different: it revokes the grant with `access-denied`, and a
+bare EOF or broken pipe stays terminal as `session-ended`. Neither reattaches.
 
 ## Recovery
 

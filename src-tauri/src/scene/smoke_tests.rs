@@ -333,13 +333,14 @@ fn real_stdio_mcp_edits_the_open_project_without_approval_and_sees_undo() {
     assert_eq!(after_undo["structuredContent"]["revision"], 9);
     assert_eq!(after_undo["structuredContent"]["parts"], json!([]));
 
-    // Disconnect ends the existing MCP session.
+    // Disconnect ends the existing MCP session and reports the machine-readable
+    // revoke reason rather than an opaque EOF.
     let grant = grant_id(&manager, &initial.registration_id);
     manager
         .revoke("main", &initial.registration_id, 1, &grant)
         .unwrap();
     let revoked = mcp.call("inspect_scene", json!({}));
-    assert_eq!(revoked["structuredContent"]["code"], codes::SESSION_ENDED);
+    assert_eq!(revoked["structuredContent"]["code"], codes::ACCESS_DENIED);
     mcp.finish();
 
     // A lost edit result becomes edit-outcome-unknown, then a successful

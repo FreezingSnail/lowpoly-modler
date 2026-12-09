@@ -732,7 +732,7 @@ describe('independent installed MCP client', function () {
     evidence.revoke.inspect = resultValue(revokedInspect)
     evidence.revoke.isError = revokedInspect.isError
     expect(revokedInspect.isError).toBe(true)
-    expect(resultValue(revokedInspect).code).toBe('session-ended')
+    expect(resultValue(revokedInspect).code).toBe('access-denied')
     evidence.revoke.cleanExit = await client.close()
 
     // A fresh connection gets a fresh grant for the next session. Every helper
@@ -758,32 +758,45 @@ describe('independent installed MCP client', function () {
       async () => (await panelSnapshot()).status === 'disconnected',
       { label: 'project replacement disconnect' },
     )
+
+    // A detail read is not a full inspection: it must not open a replacement
+    // grant and must not replay anything.
+    const prematureInspect = await fresh.callTool('inspect_scene', {
+      query: { kind: 'clips' },
+    })
+    evidence.replacement.premature = resultValue(prematureInspect)
+    evidence.replacement.prematureIsError = prematureInspect.isError
+    expect(prematureInspect.isError).toBe(true)
+    expect(resultValue(prematureInspect).code).toBe('project-replaced')
+
+    // The same long-lived helper recovers on its next full inspection and
+    // receives the replacement project's current revision.
     const replacedInspect = await fresh.callTool('inspect_scene', {})
     evidence.replacement.inspect = resultValue(replacedInspect)
     evidence.replacement.isError = replacedInspect.isError
-    expect(replacedInspect.isError).toBe(true)
-    expect(resultValue(replacedInspect).code).toBe('session-ended')
-
-    // The replacement accepts a different fresh helper on its first inspect,
-    // again with the same deterministic first wire id. The old grant stays out.
-    const successor = new McpClient(HELPER)
-    await successor.initialize()
-    const successorInspect = await successor.callTool('inspect_scene', {})
-    evidence.replacement.successor = {
-      reusedWireId: 'modler-mcp-1',
-      inspect: resultValue(successorInspect),
-      isError: successorInspect.isError,
-    }
-    expect(successorInspect.isError).toBe(false)
-    const successorGrant = await waitFor(
+    expect(replacedInspect.isError).toBe(false)
+    expect(resultValue(replacedInspect).revision).toBe((await inspect()).revision)
+    const replacementGrant = await waitFor(
       async () => (await panelSnapshot()).grant,
-      { label: 'replacement successor connection' },
+      { label: 'replacement grant' },
     )
-    evidence.replacement.successor.grant = successorGrant
-    expect(successorGrant).not.toBe(evidence.freshGrant.grant)
-    expect(successorGrant).not.toBe(evidence.connected.grant)
+    evidence.replacement.grant = replacementGrant
+    expect(replacementGrant).not.toBe(evidence.freshGrant.grant)
+    expect(replacementGrant).not.toBe(evidence.connected.grant)
+
+    // The replacement project is held by the recovered attachment, so a
+    // second host is rejected rather than displacing it.
+    const competingReplacement = new McpClient(HELPER)
+    await competingReplacement.initialize()
+    const replacementBusy = await competingReplacement.callTool(
+      'inspect_scene',
+      {},
+    )
+    evidence.replacement.busy = resultValue(replacementBusy)
+    expect(replacementBusy.isError).toBe(true)
+    expect(resultValue(replacementBusy).code).toBe('busy')
+    evidence.replacement.competingCleanExit = await competingReplacement.close()
     evidence.replacement.cleanExit = await fresh.close()
-    evidence.replacement.successor.cleanExit = await successor.close()
 
     // A separate host exit closes the socket; the window returns to
     // disconnected without an explicit Disconnect click.

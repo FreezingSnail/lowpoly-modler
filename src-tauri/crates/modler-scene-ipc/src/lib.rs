@@ -239,6 +239,10 @@ pub mod codes {
     pub const APPROVAL_REQUIRED: &str = "approval-required";
     pub const ACCESS_DENIED: &str = "access-denied";
     pub const SESSION_ENDED: &str = "session-ended";
+    /// The project was replaced. Unlike a deliberate disconnect or an opaque
+    /// transport failure, a later explicitly requested full inspection may
+    /// establish a fresh grant for the replacement.
+    pub const PROJECT_REPLACED: &str = "project-replaced";
     pub const BUSY: &str = "busy";
     pub const INCOMPATIBLE: &str = "incompatible";
     pub const SCENE_TOO_LARGE: &str = "scene-too-large";
@@ -693,6 +697,7 @@ mod tests {
         assert_eq!(codes::APPROVAL_REQUIRED, "approval-required");
         assert_eq!(codes::ACCESS_DENIED, "access-denied");
         assert_eq!(codes::SESSION_ENDED, "session-ended");
+        assert_eq!(codes::PROJECT_REPLACED, "project-replaced");
         assert_eq!(codes::BUSY, "busy");
         assert_eq!(codes::INCOMPATIBLE, "incompatible");
         assert_eq!(codes::SCENE_TOO_LARGE, "scene-too-large");

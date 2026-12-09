@@ -265,10 +265,12 @@ path. The older note that a *fresh helper attach after a UI revoke* could defer
 the state and request channel events beyond the 10-second scene deadline no
 longer reproduces after attachment-scoped request correlation
 (`lowpoly-modler-7w9`). The packaged `independent-client.e2e.mjs` run now
-verifies both fresh-helper sequences on their first `inspect_scene`: after
-Disconnect and after project replacement, each new helper reuses its
-deterministic first wire id `modler-mcp-1` and succeeds immediately. The old
-grant remains isolated (`session-ended`) from the replacement grant.
+verifies the disconnect fresh-helper sequence on its first `inspect_scene`: the
+new helper reuses its deterministic first wire id `modler-mcp-1` and succeeds
+immediately. After a project replacement the *same* long-lived helper recovers
+on its next full `inspect_scene({})` and receives a new grant, while a detail
+read before that full inspection reports `project-replaced`. The old grant
+remains isolated from the replacement grant.
 
 ## Bundled MCP setup probe
 
