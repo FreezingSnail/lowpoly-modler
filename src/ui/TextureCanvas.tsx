@@ -94,6 +94,8 @@ export interface TextureCanvasProps {
   onPaintSample: (sample: StrokeSample) => void
   onPaintEnd: () => void
   onPaintCancel: () => void
+  /** Report the visible 2D texture page so Paint can target it explicitly. */
+  onActiveTextureChange?: (textureId: string | null) => void
 }
 
 export default function TextureCanvas({
@@ -115,6 +117,7 @@ export default function TextureCanvas({
   onPaintSample,
   onPaintEnd,
   onPaintCancel,
+  onActiveTextureChange,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -137,6 +140,7 @@ export default function TextureCanvas({
   const onPaintSampleRef = useRef(onPaintSample)
   const onPaintEndRef = useRef(onPaintEnd)
   const onPaintCancelRef = useRef(onPaintCancel)
+  const onActiveTextureChangeRef = useRef(onActiveTextureChange)
   const cleanupRef = useRef<(() => void) | null>(null)
   const paintingRef = useRef<number | null>(null)
   const [shapePreview, setShapePreview] = useState<ShapePreview | null>(null)
@@ -162,6 +166,7 @@ export default function TextureCanvas({
   onPaintSampleRef.current = onPaintSample
   onPaintEndRef.current = onPaintEnd
   onPaintCancelRef.current = onPaintCancel
+  onActiveTextureChangeRef.current = onActiveTextureChange
 
   const pages = partId === null ? [] : texturePagesForPart(document, partId)
   const pageLabels = texturePageLabels(pages)
@@ -190,6 +195,10 @@ export default function TextureCanvas({
       return pages[0]?.id ?? null
     })
   }, [pageKey])
+
+  useEffect(() => {
+    onActiveTextureChangeRef.current?.(activeTexture?.id ?? null)
+  }, [activeTexture?.id])
 
   useEffect(() => {
     setZoom(1)

@@ -3188,3 +3188,55 @@
     inset 1px 1px 0 rgba(255, 255, 255, 0.35);
 }
 
+
+.aseprite-panel {
+  flex-basis: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.aseprite-panel__header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.aseprite-panel__status {
+  color: rgba(255, 255, 255, 0.66);
+  font-weight: 400;
+}
+
+.aseprite-panel[data-aseprite-state='linked'] .aseprite-panel__status {
+  color: #7bd88f;
+}
+
+.aseprite-panel[data-aseprite-state='paused'] .aseprite-panel__status,
+.aseprite-panel[data-aseprite-state='disconnected'] .aseprite-panel__status {
+  color: #f0b866;
+}
+
+.aseprite-panel__hint {
+  margin: 0;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.aseprite-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.aseprite-panel__code {
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  overflow-wrap: anywhere;
+  user-select: all;
+}

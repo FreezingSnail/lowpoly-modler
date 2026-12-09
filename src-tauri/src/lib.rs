@@ -1,6 +1,7 @@
 mod files;
 pub mod mcp_setup;
 pub mod scene;
+pub mod texture;
 
 pub mod acp;
 
@@ -44,6 +45,7 @@ pub fn run() {
                 .unwrap_or_else(|_| app.path().app_local_data_dir().unwrap_or_default());
             let data_dir = app.path().app_local_data_dir().unwrap_or_default();
             app.manage(acp::AcpManager::for_app(&config_dir, &data_dir, manager));
+            app.manage(texture::TextureManager::new(texture::TextureConfig::default()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -75,7 +77,14 @@ pub fn run() {
             acp::acp_set_config,
             acp::acp_cancel,
             acp::acp_permission,
-            acp::acp_stop
+            acp::acp_stop,
+            texture::texture_start_pairing,
+            texture::texture_stop_pairing,
+            texture::texture_status,
+            texture::texture_send_seed,
+            texture::texture_take_update,
+            texture::texture_set_paused,
+            texture::texture_subscribe
         ]);
 
     #[cfg(feature = "wdio-webdriver")]
@@ -93,6 +102,9 @@ pub fn run() {
                 manager.shutdown();
             }
             if let Some(manager) = app_handle.try_state::<acp::AcpManager>() {
+                manager.shutdown();
+            }
+            if let Some(manager) = app_handle.try_state::<texture::TextureManager>() {
                 manager.shutdown();
             }
         }

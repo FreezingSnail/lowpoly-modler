@@ -89,6 +89,19 @@ import {
   createDesktopSceneClient,
   type DesktopSceneClient,
 } from './scripting/desktopSceneClient'
+import {
+  createAsepriteClient,
+  type AsepriteClient,
+  type AsepritePairingInfo,
+  type AsepriteStatus,
+  type AsepriteUpdate,
+} from './desktop/asepriteClient'
+import AsepritePanel from './ui/AsepritePanel'
+import {
+  applyAsepriteFrame,
+  createAsepriteLinkTarget,
+  type AsepriteLinkTarget,
+} from './paint/asepriteLink'
 import { allocateUv } from './paint/allocateUv'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
@@ -442,6 +455,22 @@ export default function App() {
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
+  const [asepriteTextureId, setAsepriteTextureId] = useState<string | null>(
+    null,
+  )
+  const [asepriteStatus, setAsepriteStatus] = useState<AsepriteStatus>({
+    state: 'idle',
+  })
+  const [asepritePairing, setAsepritePairing] =
+    useState<AsepritePairingInfo | null>(null)
+  const [asepriteBusy, setAsepriteBusy] = useState(false)
+  const asepriteClientRef = useRef<AsepriteClient | null>(null)
+  const asepriteTargetRef = useRef<AsepriteLinkTarget | null>(null)
+  const asepriteLastSeqRef = useRef(0)
+  const asepritePendingRef = useRef<AsepriteUpdate | null>(null)
+  const asepriteApplyRef = useRef<(update: AsepriteUpdate) => void>(() => {})
+  const asepriteSeedRef = useRef<() => Promise<void>>(async () => {})
+  const asepritePauseRef = useRef<(reason: string) => void>(() => {})
   /** Desktop-only sidebar view. Both bodies stay mounted across switches. */
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
@@ -675,6 +704,7 @@ export default function App() {
 
       event.preventDefault()
       if (event.shiftKey) {
+        asepritePauseRef.current('local redo')
         if (session.redo()) {
           setStatus('Redo')
         } else {
@@ -690,6 +720,7 @@ export default function App() {
         return
       }
       if (session.undo()) {
+        asepritePauseRef.current('local undo')
         setStatus('Undo')
       } else {
         setStatus('Nothing to undo')
@@ -723,6 +754,20 @@ export default function App() {
       ? null
       : editableBlockReason(primaryPartId, partViewState)
   const currentTextureSize = projectTextureSize(document)
+  const asepriteTexture =
+    asepriteTextureId === null
+      ? null
+      : document.textures.find(
+          (texture) => texture.id === asepriteTextureId,
+        ) ?? null
+  const asepriteTargetPreview =
+    asepriteTexture === null
+      ? null
+      : createAsepriteLinkTarget(
+          document,
+          asepriteTexture,
+          projectGenerationRef.current,
+        )
   const selectedNodeId = selectedGroupId ?? primaryPartId
   const selectedNode =
     selectedNodeId === null
@@ -1711,6 +1756,7 @@ export default function App() {
 
     let stroke: StrokeTransaction | null = null
     try {
+      asepritePauseRef.current('local paint')
       stroke = beginStroke(session, {
         tool: paintTool,
         color: parseHexColor(paintColor),
@@ -1789,6 +1835,7 @@ export default function App() {
     }
 
     try {
+      asepritePauseRef.current('local fill')
       const recorded = fillFaceInSession(
         session,
         sample.faceId,
@@ -1853,6 +1900,7 @@ export default function App() {
       setStatus('Finish the current edit before resizing the texture.')
       return
     }
+    asepritePauseRef.current('texture resize')
 
     try {
       const resized = resizeProjectTexture(document, width, height)
@@ -1905,6 +1953,7 @@ export default function App() {
     }
 
     try {
+      asepritePauseRef.current('local shape')
       const recorded = drawShapeInSession(
         session,
         { ...request, color: parseHexColor(paintColor) },
@@ -1938,6 +1987,217 @@ export default function App() {
     setPaintTool('pencil')
     setStatus(`Picked ${hex} · Pencil`)
   }
+
+  const pauseAsepriteLink = (reason: string): void => {
+    const client = asepriteClientRef.current
+    if (
+      client === null ||
+      (asepriteStatus.state !== 'linked' &&
+        asepriteStatus.state !== 'connected')
+    ) {
+      return
+    }
+    void client.setPaused(true).catch(() => undefined)
+    setAsepriteStatus((current) => ({ ...current, state: 'paused', reason }))
+    setStatus(`Aseprite link paused · ${reason}`)
+  }
+
+  asepritePauseRef.current = pauseAsepriteLink
+
+  asepriteApplyRef.current = (update: AsepriteUpdate): void => {    const target = asepriteTargetRef.current
+    const client = asepriteClientRef.current
+    if (target === null || client === null) {
+      return
+    }
+    if (session.isEditing) {
+      asepritePendingRef.current = update
+      pauseAsepriteLink('finish the current edit first')
+      return
+    }
+    const result = applyAsepriteFrame(
+      session.document,
+      target,
+      {
+        seq: update.seq,
+        width: update.width,
+        height: update.height,
+        pixels: Uint8Array.from(update.bytes),
+      },
+      {
+        lastAcceptedSeq: asepriteLastSeqRef.current,
+        protectedPartIds: new Set([...hiddenPartIds, ...lockedPartIds]),
+      },
+    )
+    if (result.status === 'reject') {
+      pauseAsepriteLink(result.message)
+      return
+    }
+    asepriteLastSeqRef.current = update.seq
+    if (result.status === 'unchanged') {
+      setStatus(`Aseprite update ${update.seq} unchanged`)
+      return
+    }
+    const applied = session.apply(() => result.document)
+    setStatus(
+      applied
+        ? `Aseprite update ${update.seq} · ${result.changedBytes} bytes · Cmd/Ctrl+Z to undo`
+        : `Aseprite update ${update.seq} already visible`,
+    )
+  }
+
+  asepriteSeedRef.current = async (): Promise<void> => {
+    const client = asepriteClientRef.current
+    const target = asepriteTargetRef.current
+    if (client === null || target === null) {
+      return
+    }
+    const texture = session.document.textures.find(
+      (candidate) => candidate.id === target.textureId,
+    )
+    if (
+      texture === undefined ||
+      texture.width !== target.width ||
+      texture.height !== target.height
+    ) {
+      await client.stopPairing().catch(() => undefined)
+      setAsepriteStatus({ state: 'disconnected', reason: 'target-changed' })
+      setStatus('Aseprite link ended · texture changed')
+      return
+    }
+    try {
+      await client.sendSeed(texture.width, texture.height, texture.pixels)
+      setStatus('Aseprite · opening linked sprite')
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : 'Could not seed Aseprite',
+      )
+    }
+  }
+
+  const handleStartAseprite = async (): Promise<void> => {
+    const client = asepriteClientRef.current
+    if (client === null) {
+      setStatus('Aseprite linking requires the desktop app')
+      return
+    }
+    const texture =
+      asepriteTextureId === null
+        ? undefined
+        : session.document.textures.find(
+            (candidate) => candidate.id === asepriteTextureId,
+          )
+    if (texture === undefined) {
+      setStatus('Select a texture page in Paint first')
+      return
+    }
+    const target = createAsepriteLinkTarget(
+      session.document,
+      texture,
+      projectGenerationRef.current,
+    )
+    if (target.referencingPartIds.length === 0) {
+      setStatus('The selected texture has no mapped faces')
+      return
+    }
+    if (
+      target.referencingPartIds.some((partId) =>
+        hiddenPartIds.has(partId) || lockedPartIds.has(partId),
+      )
+    ) {
+      setStatus('Unlock or show every part that uses this texture first')
+      return
+    }
+
+    asepriteTargetRef.current = target
+    asepriteLastSeqRef.current = 0
+    asepritePendingRef.current = null
+    setAsepriteBusy(true)
+    try {
+      const info = await client.startPairing()
+      setAsepritePairing(info)
+      setAsepriteStatus({ state: 'pairing' })
+      setStatus(`Aseprite pairing · ${info.code}`)
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : 'Could not start pairing',
+      )
+    } finally {
+      setAsepriteBusy(false)
+    }
+  }
+
+  const handleCopyAsepriteCode = (): void => {
+    const code = asepritePairing?.code
+    if (code === undefined) {
+      return
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      void navigator.clipboard
+        .writeText(code)
+        .then(() => setStatus('Aseprite connection code copied'))
+        .catch(() => setStatus(`Connection code · ${code}`))
+      return
+    }
+    setStatus(`Connection code · ${code}`)
+  }
+
+  const handleDisconnectAseprite = (): void => {
+    const client = asepriteClientRef.current
+    asepriteTargetRef.current = null
+    asepriteLastSeqRef.current = 0
+    asepritePendingRef.current = null
+    setAsepritePairing(null)
+    setAsepriteStatus({ state: 'idle' })
+    setStatus('Aseprite disconnected')
+    void client?.stopPairing().catch(() => undefined)
+  }
+
+  useEffect(() => {
+    if (!desktopRuntime) {
+      return
+    }
+    const client = createAsepriteClient({
+      onUpdate: (update) => asepriteApplyRef.current(update),
+      onError: (code, message) => {
+        if (code !== 'paused') {
+          setStatus(`Aseprite · ${message}`)
+        }
+      },
+    })
+    asepriteClientRef.current = client
+    const unsubscribe = client.subscribe((event) => {
+      if (event.type === 'status') {
+        setAsepriteStatus(event.status)
+        if (event.status.state === 'connected') {
+          void asepriteSeedRef.current()
+        }
+        if (event.status.state === 'disconnected') {
+          asepriteTargetRef.current = null
+          asepriteLastSeqRef.current = 0
+          asepritePendingRef.current = null
+        }
+      }
+    })
+    void client.status().then(setAsepriteStatus).catch(() => undefined)
+    return () => {
+      unsubscribe()
+      asepriteClientRef.current = null
+      void client.dispose()
+    }
+  }, [desktopRuntime])
+
+  useEffect(() => {
+    if (
+      asepritePendingRef.current === null ||
+      session.isEditing ||
+      asepriteStatus.state !== 'paused'
+    ) {
+      return
+    }
+    const pending = asepritePendingRef.current
+    asepritePendingRef.current = null
+    asepriteApplyRef.current(pending)
+  }, [document, asepriteStatus.state, session])
 
   const togglePaintMode = (): void => {
     if (editorMode === 'paint') {
@@ -3997,6 +4257,28 @@ export default function App() {
                   ))}
                 </select>
               </label>
+              <AsepritePanel
+                status={asepriteStatus}
+                pairing={asepritePairing}
+                targetLabel={asepriteTexture?.id ?? null}
+                targetSize={
+                  asepriteTexture === null
+                    ? null
+                    : {
+                        width: asepriteTexture.width,
+                        height: asepriteTexture.height,
+                      }
+                }
+                sharedParts={
+                  asepriteTargetPreview?.referencingPartIds.length ?? 0
+                }
+                busy={asepriteBusy}
+                onStart={() => {
+                  void handleStartAseprite()
+                }}
+                onCopyCode={handleCopyAsepriteCode}
+                onDisconnect={handleDisconnectAseprite}
+              />
             </div>
           )}
         </div>
@@ -4094,6 +4376,7 @@ export default function App() {
               onPaintSample={handlePaintSample}
               onPaintEnd={handlePaintEnd}
               onPaintCancel={handlePaintCancel}
+              onActiveTextureChange={setAsepriteTextureId}
             />
           )}
         </section>

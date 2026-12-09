@@ -59,6 +59,40 @@ Observed results:
 - `Image(sprite)` / `Image:drawSprite(sprite, 1)` composites frame 1 with
   visible layers and layer opacity. Tests cover both.
 
+## Desktop endpoint (implemented, proof harness not yet wired)
+
+The Tauri core now owns a texture-only loopback WebSocket endpoint in
+`src-tauri/src/texture/`:
+
+- `texture_start_pairing` binds `127.0.0.1:0`, creates a 48-hex-character
+  single-use token, and returns `ws://127.0.0.1:<port>/texture` plus a compact
+  `lpm1:<port>:<token>` connection code. The token expires after 120 seconds
+  and is never broadcast in status events.
+- The WebSocket upgrade is hand-written against RFC 6455 with no extension,
+  compression or fragmentation negotiation. Client frames must be masked.
+- The first text frame must be
+  `{"type":"hello","protocol":1,"token":"..."}`. A wrong token does not consume
+  the pairing session; a second authenticated connection is impossible because
+  the listener serves one connection and then stops.
+- `texture_send_seed` sends `{"type":"link",...}` plus one binary RGBA seed.
+  The extension replies with `linked`. Only then are `frame` metadata and
+  binary snapshots accepted.
+- Frames must match the linked dimensions and byte length, carry a strictly
+  increasing sequence, and fit the 4 MiB first-release bound. Accepted frames
+  replace one pending snapshot; `texture_take_update` drains only the newest.
+  Every accepted frame is acknowledged after storage.
+- Commands: `texture_stop_pairing`, `texture_status`, `texture_set_paused`,
+  `texture_take_update`, `texture_subscribe`. App exit stops the listener.
+- Rust tests cover token misuse/expiry, one-connection lifecycle, wrong
+  size/dimensions, stale sequence, coalescing, pause rejection, 404 upgrades
+  and close cleanup.
+
+The Paint panel now exposes Start pairing / Copy connection code / Disconnect,
+target name + dimensions + shared-atlas warning, and applies accepted frames
+through `EditorSession.apply` with project/texture/UV pinning and transparent
+byte preservation. Aseprite-side connect-by-code entry and the full multi-page
+and gesture acceptance suite remain open in child beads.
+
 ## Open verification
 
 - Aseprite 1.3.17+ is not installed. The design note's minimum supported build
