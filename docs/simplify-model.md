@@ -106,6 +106,15 @@ with no face on the selected part remains inspectable but not paintable until a
 face using it is selected. This work must land before the pack pass so the
 Bosozoku source images can be inspected before they are replaced.
 
+Implemented by `texturePagesForPart` in `src/ui/textureCanvasGeometry.ts`: the
+picker orders shared atlas pages first, then every `kind: "imported"` texture in
+document order, then the selected part's legacy pages. Imported labels use
+`source.name` with an `Image N` fallback, and repeated names get a stable numeric
+suffix so each entry stays distinguishable. Selecting a page only changes local
+canvas state; it never edits the document, pixels, or undo history. The selected
+part still gates painting, so an image it does not use shows UV guides for the
+visible parts that do use it but rejects paint.
+
 ### General Simplify Model
 
 - Available in every editor mode, not only Shape. Place it as a global action

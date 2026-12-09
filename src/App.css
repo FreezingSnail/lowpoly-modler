@@ -605,11 +605,19 @@
 }
 
 .texture-canvas-size,
+.texture-canvas-name,
 .texture-canvas-page-label {
   color: var(--putty-dark);
   font-family: 'Lucida Console', 'Courier New', monospace;
   font-size: 10px;
   white-space: nowrap;
+}
+
+.texture-canvas-name {
+  overflow: hidden;
+  max-width: 50%;
+  text-overflow: ellipsis;
+  color: var(--cream);
 }
 
 .texture-canvas-page-label {

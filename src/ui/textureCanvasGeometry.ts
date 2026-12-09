@@ -125,9 +125,11 @@ export function imagePointToDisplayPoint(
 
 /**
  * Texture pages to show for a part. The shared atlas pages come first so the
- * canvas keeps the same image when the selection moves between parts; legacy
- * per-part pages follow in first-reference order. Falls back to pages owned by
- * the part when it has no legacy mapped faces yet.
+ * canvas keeps the same image when the selection moves between parts. Every
+ * imported source image in the project follows in document order, so an image
+ * stays discoverable by name even when the selected part has no face on it.
+ * Legacy per-part pages follow in first-reference order. Falls back to pages
+ * owned by the part when it has no mapped faces yet.
  */
 export function texturePagesForPart(
   document: ProjectDocument,
@@ -150,17 +152,30 @@ export function texturePagesForPart(
     records.push(texture)
   }
 
+  for (const texture of document.textures) {
+    if (isImportedTexture(texture)) {
+      append(texture)
+    }
+  }
+
+  let referencedLegacyCount = 0
   for (const face of part.mesh.faces) {
     if (face.textureId === null) {
       continue
     }
-    append(
-      document.textures.find((texture) => texture.id === face.textureId),
+    const texture = document.textures.find(
+      (candidate) => candidate.id === face.textureId,
     )
+    if (texture === undefined) {
+      continue
+    }
+    if (!isImportedTexture(texture) && !seen.has(texture.id)) {
+      referencedLegacyCount += 1
+    }
+    append(texture)
   }
 
-  const legacyPageCount = records.length - atlasPages.length
-  if (legacyPageCount === 0) {
+  if (referencedLegacyCount === 0) {
     for (const texture of document.textures) {
       if (texture.ownerPartId === partId) {
         append(texture)
@@ -169,6 +184,41 @@ export function texturePagesForPart(
   }
 
   return records
+}
+
+/**
+ * Display label for one paint page. Imported images use their source name and
+ * fall back to a generated `Image N` name; slot pages keep their 1-based page
+ * number.
+ */
+export function texturePageLabel(
+  texture: TextureRecord,
+  index: number,
+): string {
+  if (isImportedTexture(texture)) {
+    const name = texture.source?.name.trim()
+    if (name !== undefined && name.length > 0) {
+      return name
+    }
+    return `Image ${index + 1}`
+  }
+  return String(index + 1)
+}
+
+/**
+ * Labels for a page list in order. Repeated imported source names get a stable
+ * numeric suffix so every picker entry stays distinguishable.
+ */
+export function texturePageLabels(
+  pages: readonly TextureRecord[],
+): string[] {
+  const used = new Map<string, number>()
+  return pages.map((texture, index) => {
+    const base = texturePageLabel(texture, index)
+    const count = (used.get(base) ?? 0) + 1
+    used.set(base, count)
+    return count === 1 ? base : `${base} (${count})`
+  })
 }
 
 /** A mapped face together with the part that owns it. */

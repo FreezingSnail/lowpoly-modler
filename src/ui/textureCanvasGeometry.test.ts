@@ -5,6 +5,7 @@ import {
   type MappedFace,
   type ProjectDocument,
   type SolidFace,
+  type TextureRecord,
 } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
 import {
@@ -26,6 +27,8 @@ import {
   mappedFacesOnTexture,
   resolveFaceAtImagePixel,
   resolveMappedFaceAtImagePixel,
+  texturePageLabel,
+  texturePageLabels,
   texturePagesForPart,
   TEXTURE_ZOOM_MAX,
   TEXTURE_ZOOM_MIN,
@@ -49,6 +52,31 @@ function createMappedBox() {
     partId: part.id,
     texture: allocated.document.textures[0],
     allocations: allocated.allocations,
+  }
+}
+
+function importedTexture(
+  id: string,
+  name: string,
+  width = 512,
+  height = 256,
+  ownerPartId = 'part-unrelated',
+): TextureRecord {
+  return {
+    id,
+    ownerPartId,
+    width,
+    height,
+    pixels: new Uint8Array(width * height * 4),
+    kind: 'imported',
+    source: {
+      name,
+      uri: `${name}.png`,
+      mimeType: 'image/png',
+      width,
+      height,
+      wrap: 'clamp',
+    },
   }
 }
 
@@ -241,6 +269,114 @@ describe('texture page lookup', () => {
     expect(
       resolveFaceAtImagePixel(document, part.id, pageB.id, 40, 40),
     ).toBeNull()
+  })
+
+  it('lists every imported source image for a part that uses none', () => {
+    const part = createPrimitivePart({
+      id: 'part-unrelated',
+      name: 'Unrelated box',
+      kind: 'box',
+    })
+    const side = importedTexture(
+      'tex-side',
+      'bosozoku-camper-side',
+      512,
+      256,
+    )
+    const front = importedTexture(
+      'tex-front',
+      'bosozoku-camper-front',
+      256,
+      128,
+    )
+    const document = createProject({
+      parts: [part],
+      textures: [side, front],
+    })
+
+    const pages = texturePagesForPart(document, part.id)
+    expect(pages.map((page) => page.id)).toEqual([side.id, front.id])
+    expect(
+      pages.map((page) => [
+        page.source?.name,
+        page.width,
+        page.height,
+      ]),
+    ).toEqual([
+      ['bosozoku-camper-side', 512, 256],
+      ['bosozoku-camper-front', 256, 128],
+    ])
+    expect(texturePageLabels(pages)).toEqual([
+      'bosozoku-camper-side',
+      'bosozoku-camper-front',
+    ])
+  })
+
+  it('keeps imported images after the shared atlas and before legacy pages', () => {
+    const { document, partId } = createMappedBox()
+    const side = importedTexture('tex-side', 'side', 512, 256, partId)
+    const front = importedTexture('tex-front', 'front', 256, 128, partId)
+    const combined = createProject({
+      ...document,
+      textures: [...document.textures, side, front],
+    })
+
+    const pages = texturePagesForPart(combined, partId)
+    expect(pages.map((page) => page.id)).toEqual([
+      PROJECT_ATLAS_TEXTURE_ID,
+      side.id,
+      front.id,
+    ])
+  })
+
+  it('keeps a part-referenced imported page selectable after the picker list', () => {
+    const base = createPrimitivePart({
+      id: 'part-map-front',
+      name: 'Mapped front',
+      kind: 'box',
+    })
+    const [front, back, ...rest] = base.mesh.faces
+    const side = importedTexture('tex-side', 'side', 512, 256, base.id)
+    const frontImage = importedTexture(
+      'tex-front',
+      'front',
+      256,
+      128,
+      base.id,
+    )
+    const mapped: MappedFace = {
+      ...front,
+      textureId: frontImage.id,
+      slot: 0,
+      uvs: front.vertexIds.map(() => ({ u: 0.5, v: 0.5 })),
+    }
+    const document = createProject({
+      parts: [
+        {
+          ...base,
+          mesh: { ...base.mesh, faces: [mapped, back, ...rest] },
+        },
+      ],
+      textures: [side, frontImage],
+    })
+
+    const pages = texturePagesForPart(document, base.id)
+    expect(pages.map((page) => page.id)).toEqual([side.id, frontImage.id])
+    expect(texturePageLabels(pages)[1]).toBe('front')
+  })
+
+  it('labels imported images from source names and disambiguates repeats', () => {
+    const wallA = importedTexture('tex-wall-a', 'wall')
+    const wallB = importedTexture('tex-wall-b', 'wall')
+    const blank = importedTexture('tex-blank', '   ', 64, 64)
+
+    expect(texturePageLabels([wallA, wallB])).toEqual([
+      'wall',
+      'wall (2)',
+    ])
+    expect(texturePageLabel(blank, 0)).toBe('Image 1')
+    expect(texturePageLabel(wallA, 0)).toBe('wall')
+    expect(texturePageLabel({ ...wallB, kind: 'slot' }, 4)).toBe('5')
   })
 })
 
@@ -592,6 +728,42 @@ describe('imported texture canvas', () => {
         50,
       )?.face.id,
     ).toBe('face-imported')
+  })
+
+  it('keeps an imported image inspectable but unpaintable for an unrelated part', () => {
+    const face = importedFace('face-side', 'imported-0', {
+      left: 60,
+      top: 40,
+      right: 80,
+      bottom: 60,
+    })
+    const imported = importedMeshDocument([face])
+    const unrelated = createPrimitivePart({
+      id: 'part-unrelated-paint',
+      name: 'Unrelated',
+      kind: 'box',
+    })
+    const document = createProject({
+      ...imported,
+      parts: [...imported.parts, unrelated],
+    })
+    const side = imported.textures[0]
+
+    // The unrelated part still lists and can inspect the imported image.
+    expect(
+      texturePagesForPart(document, unrelated.id).map((page) => page.id),
+    ).toEqual([side.id])
+    expect(mappedFacesOnTexture(document, side.id)).toEqual([
+      { partId: 'part-imported', face },
+    ])
+    expect(
+      resolveFaceAtImagePixel(document, unrelated.id, side.id, 70, 50),
+    ).toBeNull()
+
+    // A part with a mapped face on the image can paint it.
+    expect(
+      resolveFaceAtImagePixel(document, 'part-imported', side.id, 70, 50)?.id,
+    ).toBe(face.id)
   })
 
   it('detects UV loops that share pixels across faces', () => {

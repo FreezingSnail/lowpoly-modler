@@ -39,6 +39,7 @@ import {
   mappedFacesOnTexture,
   resolveFaceAtImagePixel,
   resolveMappedFaceAtImagePixel,
+  texturePageLabels,
   texturePagesForPart,
 } from './textureCanvasGeometry'
 
@@ -163,6 +164,7 @@ export default function TextureCanvas({
   onPaintCancelRef.current = onPaintCancel
 
   const pages = partId === null ? [] : texturePagesForPart(document, partId)
+  const pageLabels = texturePageLabels(pages)
   const pageKey = pages.map((page) => page.id).join('\u0000')
   const [activeTextureId, setActiveTextureId] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
@@ -177,6 +179,8 @@ export default function TextureCanvas({
     activeTexture === null
       ? -1
       : pages.findIndex((page) => page.id === activeTexture.id)
+  const activePageLabel =
+    activePageIndex >= 0 ? pageLabels[activePageIndex] : null
 
   useEffect(() => {
     setActiveTextureId((current) => {
@@ -352,6 +356,13 @@ export default function TextureCanvas({
   const activePartEditable =
     partId !== null &&
     isPartEditable(partId, { hiddenPartIds, lockedPartIds })
+  const partHasFaceOnActiveTexture =
+    partId !== null &&
+    activeTexture !== null &&
+    (document.parts
+      .find((part) => part.id === partId)
+      ?.mesh.faces.some((face) => face.textureId === activeTexture.id) ??
+      false)
 
   const imagePointAt = (
     clientX: number,
@@ -827,6 +838,7 @@ export default function TextureCanvas({
       aria-label="2D texture canvas"
       data-texture-canvas=""
       data-texture-id={activeTexture?.id ?? ''}
+      data-texture-name={activePageLabel ?? ''}
       data-page-index={activePageIndex}
       data-page-count={pages.length}
       data-zoom={zoom}
@@ -842,6 +854,7 @@ export default function TextureCanvas({
       data-shape-cursor-x={shapeCursor?.x ?? ''}
       data-shape-cursor-y={shapeCursor?.y ?? ''}
       data-part-editable={activePartEditable ? 'true' : 'false'}
+      data-part-mapped-on-page={partHasFaceOnActiveTexture ? 'true' : 'false'}
       data-part-locked={partId !== null && lockedPartIds.has(partId) ? 'true' : 'false'}
       data-part-hidden={partId !== null && hiddenPartIds.has(partId) ? 'true' : 'false'}
       data-guide-count={mappedFaces.length}
@@ -855,6 +868,11 @@ export default function TextureCanvas({
     >
       <div className="texture-canvas-heading">
         <h2>2D Texture</h2>
+        {activeTexture !== null && importedTexture && activePageLabel !== null && (
+          <span className="texture-canvas-name" title="Imported source image">
+            {activePageLabel}
+          </span>
+        )}
         {activeTexture !== null && (
           <span className="texture-canvas-size">
             {activeTexture.width} × {activeTexture.height}
@@ -883,11 +901,14 @@ export default function TextureCanvas({
                 <button
                   key={page.id}
                   type="button"
+                  aria-label={`Show ${pageLabels[index]}`}
                   aria-pressed={page.id === activeTexture.id}
                   data-texture-page={index}
+                  data-texture-page-name={pageLabels[index]}
+                  title={`${pageLabels[index]} · ${page.width} × ${page.height}`}
                   onClick={() => setActiveTextureId(page.id)}
                 >
-                  {index + 1}
+                  {pageLabels[index]}
                 </button>
               ))}
             </div>
@@ -1047,7 +1068,9 @@ export default function TextureCanvas({
                 ? 'Locked part · unlock it to paint in 2D or 3D'
                 : partId !== null && hiddenPartIds.has(partId)
                   ? 'Hidden part · show it to paint'
-                  : tool === 'line'
+                  : importedTexture && !partHasFaceOnActiveTexture
+                    ? 'No face on this image · select a face that uses it to paint'
+                    : tool === 'line'
                     ? shapePreview === null
                       ? 'Line · click a mapped face, then click the endpoint'
                       : 'Line · click the endpoint · Esc cancels'
