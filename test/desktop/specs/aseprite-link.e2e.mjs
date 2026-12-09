@@ -4,8 +4,9 @@
  * Gated by LOWPOLY_ASEPRITE_E2E=1 because it installs the development Aseprite
  * extension and launches the real app. The spec adds a paintable box, starts
  * pairing from Paint, reads the connection code, launches Aseprite with the
- * same endpoint and token through the test-only environment path, and waits
- * for the linked status. The proof harness separately covers compositing.
+ * test-only native code auto-submit (same parser/dialog path as a typed code),
+ * and waits for the linked status. The proof harness separately covers the
+ * connect dialog, Save As, wrong-token, wrong-size and cleanup cases.
  */
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { closeSync, existsSync, openSync } from 'node:fs'
@@ -152,8 +153,9 @@ describe('Aseprite live texture link', function () {
     aseprite = spawn(ASEPRITE_BINARY, [], {
       env: {
         ...process.env,
-        LOWPOLY_MODLER_WS_URL: url,
-        LOWPOLY_MODLER_TOKEN: token,
+        LOWPOLY_MODLER_TEST_CODE: code,
+        LOWPOLY_MODLER_HARNESS: '1',
+        LOWPOLY_MODLER_TEST_NO_ALERT: '1',
         LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
         LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, 'extension-desktop.log'),
         LOWPOLY_MODLER_TEST_STROKE: '30,30,220,230',

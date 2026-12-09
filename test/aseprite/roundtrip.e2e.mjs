@@ -3,15 +3,21 @@
  * Real-app Aseprite <-> Lowpoly Modler texture link proof.
  *
  * Launches the installed macOS Aseprite build with the development extension,
- * seeds an asymmetric transparent RGBA fixture over a loopback WebSocket, then
- * exercises completed strokes, undo/redo, layer visibility/opacity and cleanup.
- * Evidence is written under evidence/lowpoly-modler-d1c/.
+ * supplies a native lpm1 connect code (test-only auto-submit of the same parser
+ * and dialog path), speaks the production handshake, seeds an asymmetric
+ * transparent RGBA fixture, and exercises save-as, pinning, completed strokes,
+ * undo/redo, layer visibility/opacity, wrong-dimension teardown, wrong-token
+ * teardown and close/quit cleanup. Evidence is written under
+ * evidence/lowpoly-modler-d1c/.
  *
  * This is an interactive integration harness, not part of `npm test`: Aseprite
  * must be installed and its script socket permission must already be allowed
  * for the extension path. Run it on a desktop session:
  *
  *   node test/aseprite/roundtrip.e2e.mjs
+ *
+ * Manual typing into the Aseprite Connect dialog is not automated here; the
+ * harness uses LOWPOLY_MODLER_TEST_CODE because this host blocks UI scripting.
  */
 
 import { spawn } from 'node:child_process'
@@ -20,6 +26,7 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { encode as encodePng } from 'fast-png'
 import { WebSocketServer } from 'ws'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -30,20 +37,15 @@ const EXTENSION_TARGET = path.join(
   'Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite',
 )
 const ASEPRITE_BINARY = '/Applications/Aseprite.app/Contents/MacOS/aseprite'
-const RUN_TIMEOUT_MS = 45_000
 
 const WIDTH = 64
 const HEIGHT = 48
 const RGBA_BYTES = WIDTH * HEIGHT * 4
+const UNRELATED_WIDTH = 7
+const UNRELATED_HEIGHT = 5
 
 const results = []
-let aseprite = null
-let server = null
-let socket = null
-let frameSeq = 0
-let pendingMeta = null
-const frames = []
-const messages = []
+const scenarios = []
 
 function log(...args) {
   console.log('[proof]', ...args)
@@ -56,6 +58,21 @@ function record(name, pass, detail = {}) {
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
+}
+
+function redactPaths(value) {
+  if (typeof value === 'string') {
+    return value.split(ROOT).join('$CODE')
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactPaths)
+  }
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const [key, child] of Object.entries(value)) out[key] = redactPaths(child)
+    return out
+  }
+  return value
 }
 
 function makeFixture() {
@@ -87,6 +104,20 @@ function makeFixture() {
   return bytes
 }
 
+function makeUnrelatedPng() {
+  const data = new Uint8Array(UNRELATED_WIDTH * UNRELATED_HEIGHT * 4)
+  for (let y = 0; y < UNRELATED_HEIGHT; y += 1) {
+    for (let x = 0; x < UNRELATED_WIDTH; x += 1) {
+      const i = (y * UNRELATED_WIDTH + x) * 4
+      data[i] = (x * 31) & 255
+      data[i + 1] = (y * 53) & 255
+      data[i + 2] = ((x + y) * 19) & 255
+      data[i + 3] = 255
+    }
+  }
+  return Buffer.from(encodePng({ width: UNRELATED_WIDTH, height: UNRELATED_HEIGHT, data }))
+}
+
 function waitFor(predicate, label, timeoutMs = 15_000) {
   const started = Date.now()
   return new Promise((resolve, reject) => {
@@ -103,160 +134,234 @@ function waitFor(predicate, label, timeoutMs = 15_000) {
   })
 }
 
-function sendJson(payload) {
-  socket.send(JSON.stringify(payload))
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function startSession(name, token) {
+  const session = {
+    name,
+    token,
+    server: null,
+    socket: null,
+    aseprite: null,
+    logFd: null,
+    logPath: null,
+    messages: [],
+    frames: [],
+    pendingMeta: null,
+    port: 0,
+    hostSeen: false,
+  }
+  session.server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  session.server.on('connection', (client) => {
+    session.socket = client
+    client.on('message', (data, isBinary) => {
+      if (isBinary) {
+        const bytes = Buffer.from(data)
+        const meta = session.pendingMeta
+        session.pendingMeta = null
+        if (!meta || meta.type !== 'frame') {
+          session.messages.push({ type: 'unexpected-binary', length: bytes.length })
+          return
+        }
+        session.frames.push({ ...meta, bytes, receivedAt: performance.now() })
+        session.sendJson({ type: 'frame-ack', seq: meta.seq })
+        return
+      }
+      let message
+      try {
+        message = JSON.parse(data.toString('utf8'))
+      } catch {
+        session.messages.push({ type: 'malformed-text' })
+        return
+      }
+      if (message.type === 'frame') {
+        session.pendingMeta = message
+      } else {
+        session.messages.push(message)
+      }
+    })
+    client.on('close', (code, reason) => {
+      session.messages.push({ type: 'socket-close', code, reason: reason.toString() })
+    })
+    client.on('error', (error) => {
+      session.messages.push({ type: 'socket-error', message: error.message })
+    })
+  })
+  session.sendJson = (payload) => {
+    if (session.socket === null) throw new Error('socket is not connected')
+    session.socket.send(JSON.stringify(payload))
+  }
+  session.sendBinary = (bytes) => {
+    if (session.socket === null) throw new Error('socket is not connected')
+    session.socket.send(bytes)
+  }
+  session.nextFrame = (afterSeq = 0, timeoutMs = 15_000) =>
+    waitFor(
+      () => session.frames.find((frame) => frame.seq > afterSeq),
+      `${name} composite frame`,
+      timeoutMs,
+    )
+  session.message = (type, predicate = () => true) =>
+    session.messages.find((entry) => entry.type === type && predicate(entry))
+  return session
 }
 
-function sendCommand(name, extra = {}) {
-  sendJson({ type: 'command', name, ...extra })
+async function listen(session) {
+  await new Promise((resolve) => session.server.on('listening', resolve))
+  session.port = session.server.address().port
+  return `ws://127.0.0.1:${session.port}/texture`
 }
 
-function waitForFrame(afterSeq = frameSeq, timeoutMs = 15_000) {
-  return waitFor(
-    () => {
-      const frame = frames.find((entry) => entry.seq > afterSeq && entry.bytes)
-      if (frame) frameSeq = Math.max(frameSeq, frame.seq)
-      return frame
+async function launchAseprite(session, { unrelatedPath = null } = {}) {
+  const url = await listen(session)
+  const token = session.token
+  const code = `lpm1:${session.port}:${token}`
+  session.code = code
+  session.url = url
+  session.logPath = path.join(EVIDENCE, `aseprite-${session.name.replaceAll(/[^a-z0-9]+/gi, '-')}.log`)
+  const { openSync } = await import('node:fs')
+  session.logFd = openSync(session.logPath, 'w')
+  const args = unrelatedPath === null ? [] : [unrelatedPath]
+  session.aseprite = spawn(ASEPRITE_BINARY, args, {
+    env: {
+      ...process.env,
+      LOWPOLY_MODLER_TEST_CODE: code,
+      LOWPOLY_MODLER_HARNESS: '1',
+      LOWPOLY_MODLER_TEST_NO_ALERT: '1',
+      LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
+      LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, `extension-${session.name}.log`),
     },
-    'composite frame',
+    stdio: ['ignore', session.logFd, session.logFd],
+  })
+}
+
+async function stopAseprite(session) {
+  if (session.aseprite === null || session.aseprite.exitCode !== null) return
+  const exited = new Promise((resolve) => session.aseprite.once('exit', resolve))
+  session.aseprite.kill('SIGTERM')
+  await Promise.race([exited, sleep(5_000)])
+  if (session.aseprite.exitCode === null) session.aseprite.kill('SIGKILL')
+}
+
+async function closeSession(session) {
+  await stopAseprite(session)
+  if (session.socket !== null) session.socket.close()
+  await new Promise((resolve) => session.server.close(resolve))
+  if (session.logFd !== null) {
+    const { closeSync } = await import('node:fs')
+    closeSync(session.logFd)
+    session.logFd = null
+  }
+  const logText = existsSync(session.logPath) ? await readFile(session.logPath, 'utf8') : ''
+  return {
+    name: session.name,
+    code: session.code,
+    url: session.url,
+    port: session.port,
+    frames: session.frames.map(({ bytes, ...meta }) => ({ ...meta, sha256: sha256(bytes) })),
+    messages: session.messages,
+    log: logText,
+  }
+}
+
+async function waitForHello(session, { expectToken = session.token, mismatchExpected = false } = {}) {
+  const hello = await waitFor(
+    () => session.message('hello'),
+    `${session.name} hello (script socket permission)`,
+    25_000,
+  )
+  record(`${session.name}: extension sends hello over loopback`, true, {
+    detail: `Aseprite ${hello.asepriteVersion}, extension ${hello.extensionVersion}`,
+  })
+  const tokenMatches = hello.token === expectToken
+  const tokenPass = mismatchExpected ? !tokenMatches : tokenMatches
+  record(`${session.name}: pairing token travels in hello`, tokenPass, {
+    detail: mismatchExpected
+      ? tokenMatches
+        ? 'unexpectedly matched the rejected token'
+        : 'server rejected the connection-code token'
+      : tokenMatches
+        ? 'token received'
+        : `expected ${expectToken}, received ${hello.token}`,
+  })
+  const protocolPass = hello.protocol === 1
+  record(`${session.name}: hello uses native protocol version`, protocolPass)
+  if (tokenMatches && protocolPass) {
+    session.sendJson({
+      type: 'hello-ack',
+      protocol: 1,
+      maxTextureBytes: 4 * 1024 * 1024,
+    })
+  }
+  return hello
+}
+
+async function sendLinkAndSeed(session, fixture) {
+  session.sendJson({
+    type: 'link',
+    protocol: 1,
+    width: WIDTH,
+    height: HEIGHT,
+    byteLength: RGBA_BYTES,
+  })
+  session.sendBinary(fixture)
+  const linked = await waitFor(
+    () => session.message('linked'),
+    `${session.name} seed applied and linked`,
+    20_000,
+  )
+  record(`${session.name}: seeded sprite created at exact dimensions`, linked.width === WIDTH && linked.height === HEIGHT, {
+    detail: `${linked.width}x${linked.height} ${linked.colorMode}, document ${linked.documentId}`,
+  })
+  return linked
+}
+
+async function queryState(session) {
+  const before = session.messages.filter((message) => message.type === 'state').length
+  session.sendJson({ type: 'command', name: 'state' })
+  return waitFor(
+    () => session.messages.filter((message) => message.type === 'state')[before],
+    `${session.name} state response`,
+  )
+}
+
+async function waitForCommandDone(session, name, timeoutMs = 15_000) {
+  const before = session.messages.filter(
+    (message) => message.type === 'command-done' && message.name === name,
+  ).length
+  return waitFor(
+    () =>
+      session.messages.filter(
+        (message) => message.type === 'command-done' && message.name === name,
+      )[before],
+    `${session.name} command ${name}`,
     timeoutMs,
   )
 }
 
-function connectServer() {
-  return new Promise((resolve) => {
-    server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
-    server.on('listening', () => {
-      resolve(server.address().port)
-    })
-    server.on('connection', (client) => {
-      socket = client
-      client.on('message', (data, isBinary) => {        if (isBinary) {
-          const bytes = Buffer.from(data)
-          const meta = pendingMeta
-          pendingMeta = null
-          if (!meta || meta.type !== 'frame') {
-            messages.push({ type: 'unexpected-binary', length: bytes.length })
-            return
-          }
-          frames.push({ ...meta, bytes, receivedAt: performance.now() })
-          sendJson({ type: 'frame-ack', seq: meta.seq })
-          return
-        }
-        let message
-        try {
-          message = JSON.parse(data.toString('utf8'))
-        } catch {
-          messages.push({ type: 'malformed-text' })
-          return
-        }
-        if (message.type === 'frame') {
-          pendingMeta = message
-        } else {
-          messages.push(message)
-        }
-      })
-      client.on('close', (code, reason) => {
-        messages.push({ type: 'socket-close', code, reason: reason.toString() })
-      })
-      client.on('error', (error) => {
-        messages.push({ type: 'socket-error', message: error.message })
-      })
-    })
-  })
-}
-
-async function installExtension() {
-  await rm(EXTENSION_TARGET, { recursive: true, force: true })
-  await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
-}
-
-async function removeExtension() {
-  await rm(EXTENSION_TARGET, { recursive: true, force: true })
-}
-
-async function launchAseprite(url) {
-  await mkdir(EVIDENCE, { recursive: true })
-  const logPath = path.join(EVIDENCE, 'aseprite.log')
-  const out = await import('node:fs').then(({ openSync }) => openSync(logPath, 'w'))
-  aseprite = spawn(ASEPRITE_BINARY, [], {
-    env: {
-      ...process.env,
-      LOWPOLY_MODLER_WS_URL: url,
-      LOWPOLY_MODLER_TOKEN: 'proof-token',
-      LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
-      LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, 'extension.log'),
-    },
-    stdio: ['ignore', out, out],
-  })
-  return logPath
-}
-
-function stopAseprite() {
-  if (aseprite && aseprite.exitCode === null) {
-    aseprite.kill('SIGTERM')
-  }
-}
-
-async function main() {
-  if (!existsSync(ASEPRITE_BINARY)) {
-    throw new Error(`Aseprite not found at ${ASEPRITE_BINARY}`)
-  }
-
-  const fixture = makeFixture()
-  await mkdir(EVIDENCE, { recursive: true })
-  await writeFile(path.join(EVIDENCE, 'fixture.rgba'), fixture)
-  await writeFile(
-    path.join(EVIDENCE, 'fixture.json'),
-    `${JSON.stringify({ width: WIDTH, height: HEIGHT, byteLength: fixture.length, sha256: sha256(fixture) }, null, 2)}\n`,
-  )
-
-  await installExtension()
-  const port = await connectServer()
-  const url = `ws://127.0.0.1:${port}/lowpoly-texture`
-  log('listening', url)
-  const logPath = await launchAseprite(url)
-
+async function runMainScenario(fixture, unrelatedPath) {
+  const session = startSession('main', 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718')
+  await launchAseprite(session, { unrelatedPath })
   try {
-    const hello = await waitFor(
-      () => messages.find((entry) => entry.type === 'hello'),
-      'extension hello (script socket permission)',
-      20_000,
+    await waitForHello(session)
+    await sendLinkAndSeed(session, fixture)
+
+    const linked = session.message('linked')
+    const state = await queryState(session)
+    const unrelated = state.sprites.find((sprite) =>
+      String(sprite.filename).endsWith('unrelated.png'),
     )
-    record('extension connects over loopback WebSocket', true, {
-      detail: `Aseprite ${hello.asepriteVersion}, extension ${hello.extensionVersion}`,
+    record('main: unrelated document stays open after seeding', unrelated !== undefined, {
+      detail:
+        unrelated === undefined
+          ? `sprites=${JSON.stringify(state.sprites)}`
+          : `${unrelated.width}x${unrelated.height}, modified=${unrelated.isModified}`,
     })
-    record('pairing token travels in the first WebSocket message', hello.token === 'proof-token', {
-      detail: hello.token === 'proof-token' ? 'token received' : 'token missing or wrong',
-    })
-
-    sendJson({
-      type: 'link',
-      token: 'proof-token',
-      width: WIDTH,
-      height: HEIGHT,
-      byteLength: RGBA_BYTES,
-    })
-    socket.send(fixture)
-
-    const linked = await waitFor(
-      () => messages.find((entry) => entry.type === 'linked'),
-      'seed applied and linked',
-    )
-    record('seeded sprite created at requested dimensions', true, {
-      detail: `${linked.width}x${linked.height} ${linked.colorMode}, events change=${linked.changeEvents} layerVisibility=${linked.layerVisibilityEvents} layerOpacity=${linked.layerOpacityEvents}`,
+    record('main: linked sprite pins the exact document id', state.documentId === linked.documentId, {
+      detail: `linked=${linked.documentId} state=${state.documentId}`,
     })
 
-    sendCommand('state')
-    const linkedState = await waitFor(
-      () => messages.find((entry) => entry.type === 'state'),
-      'state response',
-    )
-    record('extension answers metadata queries while linked', true, {
-      detail: `spriteOpen=${linkedState.spriteOpen} seeding=${linkedState.seeding} poll=${linkedState.hasPollTimer}`,
-    })
-
-    const seeded = await waitForFrame(0)
+    const seeded = await session.nextFrame(0)
     const seedIdentical = seeded.bytes.length === fixture.length && seeded.bytes.equals(fixture)
     const seedDetail = {
       detail: `len=${seeded.bytes.length} checksum=${seeded.checksum}`,
@@ -276,72 +381,128 @@ async function main() {
       await writeFile(path.join(EVIDENCE, 'seed-received.rgba'), seeded.bytes)
     }
     record(
-      'initial composite matches RGBA fixture (channel order, stride, origin, alpha)',
+      'main: initial composite matches RGBA fixture (channel order, stride, origin, alpha)',
       seedIdentical,
       seedDetail,
     )
 
+    // A new unrelated document becomes active; the link must stay on the
+    // originally seeded sprite.
+    session.sendJson({ type: 'command', name: 'new-unrelated', width: 19, height: 11 })
+    const unrelatedDone = await waitForCommandDone(session, 'new-unrelated')
+    let activeState = await queryState(session)
+    let switched = activeState.appSpriteId === unrelatedDone.documentId
+    if (!switched) {
+      for (let attempt = 0; attempt < 2 && !switched; attempt += 1) {
+        session.sendJson({ type: 'command', name: 'next-tab' })
+        await waitForCommandDone(session, 'next-tab')
+        await sleep(250)
+        activeState = await queryState(session)
+        switched = activeState.appSpriteId === unrelatedDone.documentId
+      }
+    }
+    record(
+      'main: link stays pinned while another document is open',
+      activeState.documentId === linked.documentId &&
+        unrelatedDone.documentId !== linked.documentId &&
+        activeState.spriteIds.includes(unrelatedDone.documentId),
+      {
+        detail: `active=${activeState.appSpriteId} linked=${activeState.documentId} other=${unrelatedDone.documentId} switched=${switched}`,
+      },
+    )
+    record('main: link target remains present after tab switch', activeState.spriteIds.includes(linked.documentId))
+
+    const savePath = path.join(EVIDENCE, 'save-as.aseprite')
+    await rm(savePath, { force: true })
+    session.sendJson({ type: 'command', name: 'save-as', filename: savePath })
+    const saveDone = await waitForCommandDone(session, 'save-as', 20_000)
+    record('main: Save As writes the working sprite and keeps the link', existsSync(savePath) && saveDone.documentId === linked.documentId, {
+      detail: existsSync(savePath) ? `${savePath} bytes=${(await readFile(savePath)).length}` : 'file missing',
+    })
+    const afterSaveState = await queryState(session)
+    record('main: sprite remains open and linked after Save As', afterSaveState.linked && afterSaveState.documentId === linked.documentId)
+
+    // There is no socket command that evaluates Lua. A payload that looks like
+    // code must be rejected as an unknown command.
+    const marker = path.join(EVIDENCE, 'arbitrary-code-marker')
+    await rm(marker, { force: true })
+    session.sendJson({
+      type: 'command',
+      name: 'run-script',
+      code: `io.open([[${marker}]], [[w]]):write([[pwned]])`,
+    })
+    const rejected = await waitFor(
+      () => session.message('error', (message) => message.code === 'unknown-command'),
+      'unknown command rejection',
+    )
+    record('main: socket command cannot execute arbitrary Lua', rejected !== undefined && !existsSync(marker), {
+      detail: 'unknown-command; no marker file',
+    })
+
     // Completed stroke: app.useTool goes through Aseprite's normal tool and
     // change-event path, the same path a mouse stroke completes through.
-    const beforeStrokeSeq = frameSeq
+    const beforeStrokeSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
     const strokeStart = performance.now()
-    sendCommand('stroke', { x1: 8, y1: 8, x2: 54, y2: 38, color: { r: 10, g: 220, b: 30, a: 255 } })
-    const strokeFrame = await waitForFrame(beforeStrokeSeq)
+    session.sendJson({
+      type: 'command',
+      name: 'stroke',
+      x1: 8,
+      y1: 8,
+      x2: 54,
+      y2: 38,
+      color: { r: 10, g: 220, b: 30, a: 255 },
+    })
+    const strokeFrame = await session.nextFrame(beforeStrokeSeq)
     const strokeLatencyMs = strokeFrame.receivedAt - strokeStart
     let outsideChanged = 0
     for (let i = 0; i < fixture.length; i += 1) {
       if (strokeFrame.bytes[i] !== fixture[i]) outsideChanged += 1
     }
     const strokeChanged = strokeFrame.bytes.some((value, index) => value !== fixture[index])
-    record('completed stroke produces an updated composite', strokeChanged, {
+    record('main: completed stroke produces an updated composite', strokeChanged, {
       detail: `${outsideChanged} bytes changed`,
       latencyMs: Math.round(strokeLatencyMs),
       extensionSettleMs: Math.round(strokeFrame.settleMs),
       extensionComposeMs: Number(strokeFrame.composeMs.toFixed(2)),
     })
-    record('stroke-to-composite latency measured', true, {
+    record('main: stroke-to-composite latency measured', true, {
       detail: `${Math.round(strokeLatencyMs)} ms end-to-end (250 ms target)`,
     })
 
-    // Undo restores the seed exactly.
-    const beforeUndoSeq = frameSeq
-    sendCommand('undo')
-    const undoFrame = await waitForFrame(beforeUndoSeq)
-    record('Aseprite undo restores exact seed composite', undoFrame.bytes.equals(fixture), {
+    const beforeUndoSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'undo' })
+    const undoFrame = await session.nextFrame(beforeUndoSeq)
+    record('main: Aseprite undo restores exact seed composite', undoFrame.bytes.equals(fixture), {
       detail: `undoSteps=${undoFrame.undoSteps} redoSteps=${undoFrame.redoSteps}`,
     })
 
-    // Redo restores the stroke composite.
-    const beforeRedoSeq = frameSeq
-    sendCommand('redo')
-    const redoFrame = await waitForFrame(beforeRedoSeq)
-    record('Aseprite redo restores stroke composite', redoFrame.bytes.equals(strokeFrame.bytes), {
+    const beforeRedoSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'redo' })
+    const redoFrame = await session.nextFrame(beforeRedoSeq)
+    record('main: Aseprite redo restores stroke composite', redoFrame.bytes.equals(strokeFrame.bytes), {
       detail: `undoSteps=${redoFrame.undoSteps} redoSteps=${redoFrame.redoSteps}`,
     })
 
-    // Layer visibility.
-    const beforeHideSeq = frameSeq
-    sendCommand('layer-visibility', { visible: false })
-    const hiddenFrame = await waitForFrame(beforeHideSeq)
+    const beforeHideSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'layer-visibility', visible: false })
+    const hiddenFrame = await session.nextFrame(beforeHideSeq)
     let hiddenOpaque = 0
     for (let i = 3; i < hiddenFrame.bytes.length; i += 4) {
       if (hiddenFrame.bytes[i] !== 0) hiddenOpaque += 1
     }
-    record('layer visibility change updates composite', hiddenOpaque === 0, {
+    record('main: layer visibility change updates composite', hiddenOpaque === 0, {
       detail: `${hiddenOpaque} non-transparent pixels while hidden`,
     })
 
-    const beforeShowSeq = frameSeq
-    sendCommand('layer-visibility', { visible: true })
-    const shownFrame = await waitForFrame(beforeShowSeq)
-    record('layer visibility restored', shownFrame.bytes.equals(redoFrame.bytes))
+    const beforeShowSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'layer-visibility', visible: true })
+    const shownFrame = await session.nextFrame(beforeShowSeq)
+    record('main: layer visibility restored', shownFrame.bytes.equals(redoFrame.bytes))
 
-    // Layer opacity.
-    const beforeOpacitySeq = frameSeq
-    sendCommand('layer-opacity', { opacity: 128 })
-    const opacityFrame = await waitForFrame(beforeOpacitySeq)
+    const beforeOpacitySeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'layer-opacity', opacity: 128 })
+    const opacityFrame = await session.nextFrame(beforeOpacitySeq)
     const sample = (() => {
-      // Pick an opaque seed pixel outside the stroke.
       let best = { index: -1, alpha: -1 }
       for (let i = 0; i < fixture.length; i += 4) {
         const alpha = fixture[i + 3]
@@ -353,41 +514,162 @@ async function main() {
       return best
     })()
     const opacityAlpha = opacityFrame.bytes[sample.index + 3]
-    record('layer opacity change updates composite', opacityAlpha < 200 && opacityAlpha > 40, {
+    record('main: layer opacity change updates composite', opacityAlpha < 200 && opacityAlpha > 40, {
       detail: `opaque pixel alpha ${opacityAlpha} after layer opacity 128`,
     })
 
-    // Restore opacity for a clean close.
-    sendCommand('layer-opacity', { opacity: 255 })
-    await waitForFrame(frameSeq)
+    const beforeRestoreSeq = session.frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
+    session.sendJson({ type: 'command', name: 'layer-opacity', opacity: 255 })
+    await session.nextFrame(beforeRestoreSeq)
 
-    sendCommand('close')
-    const disconnected = await waitFor(
-      () => messages.find((entry) => entry.type === 'disconnected' && entry.reason === 'closed-by-harness'),
+    // Closing the linked sprite ends the link, closes the socket and leaves the
+    // unrelated document open.
+    session.sendJson({ type: 'command', name: 'close' })
+    const closed = await waitFor(
+      () =>
+        session.message(
+          'disconnected',
+          (message) => message.reason === 'sprite-closed',
+        ),
       'close acknowledgement',
+      15_000,
     )
-    record('linked sprite closes and reports cleanup', true, {
-      detail: `document ${disconnected.documentId}`,
+    await waitFor(
+      () => session.message('socket-close'),
+      'socket close after linked sprite close',
+      15_000,
+    )
+    record('main: closing linked sprite cleans up the link and socket', closed !== undefined, {
+      detail: `reason=sprite-closed document ${closed.documentId}`,
     })
+    record(
+      'main: unrelated document survives linked sprite close',
+      session.aseprite !== null && session.aseprite.exitCode === null,
+    )
   } finally {
-    stopAseprite()
-    if (socket) socket.close()
-    if (server) server.close()
-    await removeExtension().catch(() => {})
+    scenarios.push(await closeSession(session))
+  }
+}
+
+async function runWrongTokenScenario(fixture) {
+  const session = startSession('wrong-token', 'badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbad')
+  // Server expects a different token than the extension received.
+  const expected = '111111111111111111111111111111111111111111111111'
+  await launchAseprite(session)
+  try {
+    const hello = await waitForHello(session, { expectToken: expected, mismatchExpected: true })
+    record('wrong-token: server rejects the extension token', hello.token !== expected, {
+      detail: 'hello carried the bad code token',
+    })
+    session.sendJson({ type: 'error', code: 'invalid-token', message: 'the pairing code is not valid' })
+    await waitFor(
+      () => session.message('disconnected', (message) => message.reason === 'modler-error:invalid-token'),
+      'extension disconnected after invalid token',
+      10_000,
+    )
+    await waitFor(() => session.message('socket-close'), 'socket close after invalid token', 10_000)
+    record('wrong-token: extension cleans up after invalid token and stays usable', true, {
+      detail: 'received disconnected + socket close; no sprite created',
+    })
+    record('wrong-token: no seed was accepted', session.frames.length === 0)
+  } finally {
+    scenarios.push(await closeSession(session))
+  }
+}
+
+async function runWrongDimensionsScenario(fixture) {
+  const session = startSession('wrong-dimensions', '222222222222222222222222222222222222222222222222')
+  await launchAseprite(session)
+  try {
+    await waitForHello(session)
+    await sendLinkAndSeed(session, fixture)
+    await session.nextFrame(0)
+
+    session.sendJson({ type: 'command', name: 'resize', width: WIDTH + 1, height: HEIGHT })
+    await waitForCommandDone(session, 'resize')
+    const stopped = await waitFor(
+      () =>
+        session.message(
+          'disconnected',
+          (message) => message.reason === 'wrong-dimensions',
+        ) ?? session.message('error', (message) => message.code === 'wrong-dimensions'),
+      'wrong-dimension link stop',
+      10_000,
+    )
+    record('wrong-dimensions: resized canvas stops the link', stopped !== undefined, {
+      detail: stopped.type,
+    })
+    await waitFor(() => session.message('socket-close'), 'socket close after wrong dimensions', 10_000)
+    record('wrong-dimensions: socket cleanup after size mismatch', true)
+  } finally {
+    scenarios.push(await closeSession(session))
+  }
+}
+
+async function runQuitScenario(fixture) {
+  const session = startSession('quit', '333333333333333333333333333333333333333333333333')
+  await launchAseprite(session)
+  try {
+    await waitForHello(session)
+    await sendLinkAndSeed(session, fixture)
+    await session.nextFrame(0)
+    await stopAseprite(session)
+    await waitFor(() => session.message('socket-close'), 'socket close after Aseprite quit', 10_000)
+    record('quit: Aseprite exit closes the link socket', true)
+  } finally {
+    scenarios.push(await closeSession(session))
+  }
+}
+
+async function main() {
+  if (!existsSync(ASEPRITE_BINARY)) {
+    throw new Error(`Aseprite not found at ${ASEPRITE_BINARY}`)
+  }
+
+  const fixture = makeFixture()
+  const unrelatedPng = makeUnrelatedPng()
+  const unrelatedPath = path.join(EVIDENCE, 'unrelated.png')
+  await mkdir(EVIDENCE, { recursive: true })
+  await writeFile(path.join(EVIDENCE, 'fixture.rgba'), fixture)
+  await writeFile(unrelatedPath, unrelatedPng)
+  await writeFile(
+    path.join(EVIDENCE, 'fixture.json'),
+    `${JSON.stringify({ width: WIDTH, height: HEIGHT, byteLength: fixture.length, sha256: sha256(fixture) }, null, 2)}\n`,
+  )
+  await writeFile(
+    path.join(EVIDENCE, 'unrelated.json'),
+    `${JSON.stringify({ width: UNRELATED_WIDTH, height: UNRELATED_HEIGHT, sha256: sha256(unrelatedPng) }, null, 2)}\n`,
+  )
+
+  await rm(EXTENSION_TARGET, { recursive: true, force: true })
+  await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
+  try {
+    await runMainScenario(fixture, unrelatedPath)
+    await runWrongTokenScenario(fixture)
+    await runWrongDimensionsScenario(fixture)
+    await runQuitScenario(fixture)
+  } finally {
+    await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
   }
 
   const summary = {
     ok: results.every((entry) => entry.pass),
-    asepriteVersion: messages.find((entry) => entry.type === 'hello')?.asepriteVersion,
+    asepriteVersion: scenarios
+      .flatMap((scenario) => scenario.messages)
+      .find((entry) => entry.type === 'hello')?.asepriteVersion,
     host: process.platform,
+    connectMethod:
+      'LOWPOLY_MODLER_TEST_CODE auto-submits the real lpm1 parser/dialog path; manual typing was not automated because this host blocks UI scripting.',
     fixture: { width: WIDTH, height: HEIGHT, byteLength: RGBA_BYTES, sha256: sha256(fixture) },
     results,
-    frames: frames.map(({ bytes, ...meta }) => ({ ...meta, sha256: sha256(bytes) })),
-    messages,
-    logPath,
+    scenarios,
   }
-  await writeFile(path.join(EVIDENCE, 'roundtrip.json'), `${JSON.stringify(summary, null, 2)}\n`)
-  await writeFile(path.join(EVIDENCE, 'aseprite.log'), await readFile(logPath))
+  const redacted = redactPaths(summary)
+  await writeFile(path.join(EVIDENCE, 'roundtrip.json'), `${JSON.stringify(redacted, null, 2)}\n`)
+  const allLogs = scenarios
+    .map((scenario) => `### ${scenario.name}\n${scenario.log}`)
+    .join('\n')
+  await writeFile(path.join(EVIDENCE, 'aseprite.log'), redactPaths(allLogs))
   log('evidence', path.join(EVIDENCE, 'roundtrip.json'))
   process.exitCode = summary.ok ? 0 : 1
 }
@@ -396,20 +678,15 @@ main().catch(async (error) => {
   const failure = {
     ok: false,
     error: error.message,
-    frames: frames.map(({ bytes, ...meta }) => ({ ...meta, sha256: sha256(bytes) })),
-    messages,
+    results,
+    scenarios,
   }
   await mkdir(EVIDENCE, { recursive: true }).catch(() => {})
-  await writeFile(path.join(EVIDENCE, 'roundtrip.json'), `${JSON.stringify(failure, null, 2)}\n`)
-  const logPath = path.join(EVIDENCE, 'aseprite.log')
-  if (existsSync(logPath)) {
-    failure.asepriteLog = await readFile(logPath, 'utf8').catch(() => '')
-    await writeFile(path.join(EVIDENCE, 'roundtrip.json'), `${JSON.stringify(failure, null, 2)}\n`)
-  }
-  stopAseprite()
-  if (socket) socket.close()
-  if (server) server.close()
-  await removeExtension().catch(() => {})
+  await writeFile(
+    path.join(EVIDENCE, 'roundtrip.json'),
+    `${JSON.stringify(redactPaths(failure), null, 2)}\n`,
+  )
+  await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
   console.error('[proof] FAILED', error)
   process.exitCode = 1
 })

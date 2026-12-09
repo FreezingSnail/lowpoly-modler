@@ -3,7 +3,9 @@
 -- The Modler desktop backend owns the loopback WebSocket listener and pairing
 -- token. This extension is a client: it opens one sprite from the seeded page,
 -- watches completed changes, composites frame 1, and returns compact RGBA
--- bytes. It never saves, exports or runs arbitrary Lua from the socket.
+-- bytes. Production commands never save, export or run arbitrary Lua from the
+-- socket; Save As stays a normal user action. Harness-only commands are gated
+-- behind LOWPOLY_MODLER_HARNESS=1.
 --
 -- Aseprite 1.3.x json.decode returns a JsonObj userdata, so protocol fields are
 -- read through guarded accessors.
@@ -11,9 +13,11 @@
 local PROTOCOL = 1
 local EXTENSION_VERSION = "0.1.0"
 local MAX_SEED_BYTES = 64 * 1024 * 1024
+local MAX_DIMENSION = 8192
 local COMPOSITE_DEBOUNCE_SECONDS = 0.05
 
 local state = nil
+local stop_link
 
 local function parse_connection_code(code)
   local value = tostring(code or ""):gsub("%s+", "")
@@ -56,6 +60,19 @@ local function env(name)
     return value
   end
   return nil
+end
+
+local function notify_user(message)
+  log("notify: " .. tostring(message))
+  if env("LOWPOLY_MODLER_TEST_NO_ALERT") == "1" then
+    return
+  end
+  if app == nil or app.isUIAvailable ~= true then
+    return
+  end
+  pcall(function()
+    app.alert({ title = "Lowpoly Modler", text = tostring(message) })
+  end)
 end
 
 local function json_field(value, key)
@@ -165,12 +182,20 @@ local function new_sprite_document(width, height)
     })
   end)
   local sprite = app.sprite
-  if ok and created ~= false and sprite ~= nil and document_id(sprite) ~= before then
+  if
+    ok
+    and created ~= false
+    and sprite ~= nil
+    and document_id(sprite) ~= before
+    and sprite.width == width
+    and sprite.height == height
+  then
     return sprite
   end
 
   -- Fallback for builds where the NewFile parameters change: write the seed as
   -- a PNG into a harness-provided directory and open it as a normal document.
+  -- This path only runs when NewFile cannot produce the exact requested size.
   local dir = env("LOWPOLY_MODLER_TEMP_DIR") or app.fs.tempPath
   local filename = app.fs.joinPath(dir, "lowpoly-modler-seed-" ..
     tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999)) .. ".png")
@@ -181,8 +206,8 @@ local function new_sprite_document(width, height)
   seedSprite:newCel(layer, 1, image)
   seedSprite:saveAs(filename)
   local opened = app.open(filename)
-  if opened == nil then
-    error("could not create a sprite document")
+  if opened == nil or opened.width ~= width or opened.height ~= height then
+    error("could not create a sprite document at the linked size")
   end
   state.seedTempFile = filename
   return opened
@@ -273,13 +298,39 @@ local function undo_steps(sprite)
   return okUndo and undo or nil, okRedo and redo or nil
 end
 
+local function cancel_composite_timer()
+  if state ~= nil and state.compositeTimer ~= nil then
+    pcall(function()
+      state.compositeTimer:stop()
+    end)
+    state.compositeTimer = nil
+  end
+  if state ~= nil then
+    state.pendingReason = nil
+    state.changedAt = nil
+  end
+end
+
 local function composite_now(reason)
   if state == nil or state.sprite == nil or state.seeding or state.paused then
     return
   end
   local sprite = state.sprite
   if not sprite_open(sprite) then
-    send_text({ type = "disconnected", reason = "sprite-closed" })
+    stop_link("sprite-closed")
+    return
+  end
+  if sprite.width ~= state.width or sprite.height ~= state.height then
+    stop_link(
+      "wrong-dimensions",
+      "The Aseprite sprite is no longer " .. tostring(state.width) .. " x " ..
+        tostring(state.height) .. "; the link stopped."
+    )
+    return
+  end
+  if state.inFlightSeq ~= nil then
+    state.unsent = true
+    state.unsentReason = reason or "change"
     return
   end
 
@@ -292,15 +343,17 @@ local function composite_now(reason)
   end)
   if not ok then
     log("composite failed: " .. tostring(bytesOrError))
-    send_error("composite-failed", tostring(bytesOrError))
+    stop_link("composite-failed", "Aseprite could not composite the linked sprite.")
     return
   end
   local bytes = bytesOrError
   local encodeMs = (os.clock() - started) * 1000
   local expected = sprite.width * sprite.height * 4
   if #bytes ~= expected then
-    send_error("invalid-composite", "composite byte length " .. #bytes ..
-      " does not match " .. expected)
+    stop_link(
+      "invalid-composite",
+      "The composited Aseprite image size does not match the linked texture."
+    )
     return
   end
 
@@ -308,7 +361,9 @@ local function composite_now(reason)
   local seq = state.seq
   local changedAt = state.changedAt or os.clock()
   local settleMs = (os.clock() - changedAt) * 1000
-  state.pendingFrame = seq
+  state.inFlightSeq = seq
+  state.unsent = false
+  state.unsentReason = nil
   local undoCount, redoCount = undo_steps(sprite)
   send_text({
     type = "frame",
@@ -329,9 +384,8 @@ local function composite_now(reason)
     state.ws:sendBinary(bytes)
   end)
   if not sent then
-    state.pendingFrame = nil
     log("sendBinary failed: " .. tostring(failure))
-    send_error("send-failed", tostring(failure))
+    stop_link("send-failed", "Could not send the Aseprite composite to Lowpoly Modler.")
     return
   end
   log("composite sent seq=" .. tostring(seq) .. " bytes=" .. tostring(#bytes) .. " checksum=" .. tostring(checksum32(bytes)))
@@ -339,6 +393,11 @@ end
 
 local function schedule_composite(reason)
   if state == nil or state.paused then
+    return
+  end
+  if state.inFlightSeq ~= nil then
+    state.unsent = true
+    state.unsentReason = reason or state.unsentReason or "change"
     return
   end
   state.changedAt = state.changedAt or os.clock()
@@ -405,10 +464,14 @@ local function start_poll(sprite)
   local ok, timer = pcall(Timer, {
     interval = 0.1,
     ontick = function()
-      if state == nil or state.stopped or state.sprite ~= sprite or state.seeding then
+      if state == nil or state.stopped or state.sprite ~= sprite then
         return
       end
       if not sprite_open(sprite) then
+        stop_link("sprite-closed")
+        return
+      end
+      if state.seeding then
         return
       end
       local okSig, signature = pcall(layer_signature, sprite)
@@ -436,6 +499,62 @@ local function stop_poll()
     end)
     state.pollTimer = nil
   end
+end
+
+-- Stop the link while preserving any sprite the user is editing. Fatal path:
+-- detach events, timers, credentials and the socket; the sprite stays open so
+-- it can still be saved with Save As. A new pairing starts from a clean state.
+stop_link = function(reason, message, options)
+  if state == nil or state.closing then
+    return
+  end
+  options = options or {}
+  state.closing = true
+  local sprite = state.sprite
+  local docId = sprite ~= nil and document_id(sprite) or nil
+  if docId == nil then
+    docId = state.closedDocumentId
+  end
+  state.closedDocumentId = nil
+  if state.ws ~= nil and not options.silent then
+    send_text({
+      type = "disconnected",
+      reason = reason or "stopped",
+      documentId = docId,
+    })
+  end
+  detach_listeners()
+  stop_poll()
+  cancel_composite_timer()
+  if state.ws ~= nil then
+    local ws = state.ws
+    state.ws = nil
+    pcall(function()
+      ws:close()
+    end)
+  end
+  state.connected = false
+  state.paused = false
+  state.sprite = nil
+  state.seq = 0
+  state.inFlightSeq = nil
+  state.unsent = false
+  state.unsentReason = nil
+  state.expectedSeed = nil
+  state.seeding = false
+  state.token = nil
+  state.url = nil
+  state.pendingReason = nil
+  state.changedAt = nil
+  log("link stopped: " .. tostring(reason))
+  if message ~= nil then
+    notify_user(message)
+  end
+end
+
+local function fail_link(code, message)
+  send_error(code, message)
+  stop_link(code, message)
 end
 
 local function attach_listeners(sprite)
@@ -473,20 +592,31 @@ local function link_seed(message)
   local height = json_field(message, "height")
   local byteLength = json_field(message, "byteLength")
   if type(width) ~= "number" or type(height) ~= "number" then
-    send_error("invalid-link", "link needs width and height")
+    fail_link("invalid-link", "Aseprite received link metadata without a size.")
     return
   end
-  if width < 1 or height < 1 or width > 8192 or height > 8192 then
-    send_error("invalid-size", "unsupported linked dimensions")
+  width = math.floor(width)
+  height = math.floor(height)
+  if width < 1 or height < 1 or width > MAX_DIMENSION or height > MAX_DIMENSION then
+    fail_link("invalid-size", "Aseprite cannot link a sprite at that size.")
     return
   end
   local expected = width * height * 4
-  if type(byteLength) ~= "number" or byteLength ~= expected or expected > MAX_SEED_BYTES then
-    send_error("invalid-seed", "seed byte length must be " .. expected)
+  if type(byteLength) ~= "number" or byteLength ~= expected then
+    fail_link(
+      "invalid-seed",
+      "Aseprite received a seed byte length that does not match the linked size."
+    )
+    return
+  end
+  if expected > MAX_SEED_BYTES then
+    fail_link("invalid-seed", "The linked texture is too large for this extension.")
     return
   end
 
-  state.token = type(token) == "string" and token or state.token
+  if type(token) == "string" then
+    state.token = token
+  end
   state.width = width
   state.height = height
   state.expectedSeed = expected
@@ -495,8 +625,14 @@ local function link_seed(message)
   local ok, sprite = pcall(new_sprite_document, width, height)
   log("sprite create ok=" .. tostring(ok))
   if not ok then
-    state.seeding = false
-    send_error("sprite-create-failed", tostring(sprite))
+    fail_link("sprite-create-failed", "Aseprite could not open the linked sprite.")
+    return
+  end
+  if sprite.width ~= width or sprite.height ~= height then
+    pcall(function()
+      sprite:close()
+    end)
+    fail_link("invalid-size", "Aseprite opened a sprite at the wrong size.")
     return
   end
   state.sprite = sprite
@@ -516,10 +652,9 @@ local function apply_seed(data)
     return
   end
   if #data ~= state.expectedSeed then
-    send_error("wrong-seed-size", "received " .. #data .. " seed bytes, expected " ..
-      state.expectedSeed)
     state.seeding = false
     state.expectedSeed = nil
+    fail_link("wrong-seed-size", "Aseprite received the wrong number of seed bytes.")
     return
   end
 
@@ -532,7 +667,7 @@ local function apply_seed(data)
   state.seeding = false
   state.expectedSeed = nil
   if not ok then
-    send_error("seed-apply-failed", tostring(failure))
+    fail_link("seed-apply-failed", "Aseprite could not write the seeded texture.")
     return
   end
 
@@ -541,7 +676,6 @@ local function apply_seed(data)
   state.seq = 0
   send_text({
     type = "linked",
-    token = state.token,
     documentId = document_id(sprite),
     width = sprite.width,
     height = sprite.height,
@@ -553,15 +687,42 @@ local function apply_seed(data)
     asepriteVersion = tostring(app.version),
     apiVersion = tostring(app.apiVersion),
   })
-  local okComposite, compositeError = pcall(schedule_composite, "seed")  if not okComposite then
-    send_error("composite-crash", tostring(compositeError))
+  local okComposite, compositeError = pcall(schedule_composite, "seed")
+  if not okComposite then
+    fail_link("composite-crash", "Aseprite could not start compositing the linked sprite.")
+    return
   end
 end
 
 local function describe_state()
   local sprite = state and state.sprite or nil
   if sprite == nil then
-    return { type = "state", linked = false }
+    local spriteIds = {}
+    local sprites = {}
+    for _, candidate in ipairs(app.sprites or {}) do
+      local id = document_id(candidate)
+      spriteIds[#spriteIds + 1] = id
+      local filename = nil
+      pcall(function()
+        filename = candidate.filename
+      end)
+      sprites[#sprites + 1] = {
+        id = id,
+        width = candidate.width,
+        height = candidate.height,
+        filename = filename,
+        isModified = candidate.isModified and true or false,
+      }
+    end
+    return {
+      type = "state",
+      linked = false,
+      harness = state ~= nil and state.harness or false,
+      appSpriteId = app.sprite ~= nil and document_id(app.sprite) or nil,
+      spriteIds = spriteIds,
+      sprites = sprites,
+      lastError = state ~= nil and state.lastError or nil,
+    }
   end
   local layers = {}
   for index, layer in ipairs(sprite.layers) do
@@ -572,12 +733,32 @@ local function describe_state()
       isImage = layer.isImage and true or false,
     }
   end
+  local spriteIds = {}
+  local sprites = {}
+  for _, candidate in ipairs(app.sprites or {}) do
+    local id = document_id(candidate)
+    spriteIds[#spriteIds + 1] = id
+    local filename = nil
+    pcall(function()
+      filename = candidate.filename
+    end)
+    sprites[#sprites + 1] = {
+      id = id,
+      width = candidate.width,
+      height = candidate.height,
+      filename = filename,
+      isModified = candidate.isModified and true or false,
+    }
+  end
   local undoCount, redoCount = undo_steps(sprite)
   return {
     type = "state",
     linked = true,
-    token = state.token,
+    harness = state.harness and true or false,
     documentId = document_id(sprite),
+    appSpriteId = app.sprite ~= nil and document_id(app.sprite) or nil,
+    spriteIds = spriteIds,
+    sprites = sprites,
     width = sprite.width,
     height = sprite.height,
     colorMode = tostring(sprite.colorMode),
@@ -585,24 +766,35 @@ local function describe_state()
     undoSteps = undoCount,
     redoSteps = redoCount,
     seq = state.seq,
+    inFlightSeq = state.inFlightSeq,
+    unsent = state.unsent and true or false,
     seeding = state.seeding,
+    paused = state.paused and true or false,
     hasCompositeTimer = state.compositeTimer ~= nil,
     hasPollTimer = state.pollTimer ~= nil,
     spriteOpen = sprite_open(sprite) and true or false,
+    lastError = state.lastError,
   }
 end
 
 local function run_command(message)
   local name = json_field(message, "name")
+  if name == "state" then
+    send_text(describe_state())
+    return
+  end
   if state == nil or state.sprite == nil then
     send_error("not-linked", "no linked sprite")
     return
   end
   local sprite = state.sprite
 
-  if name == "state" then
-    send_text(describe_state())
-  elseif name == "stroke" then
+  if not state.harness then
+    send_error("unknown-command", "unsupported command")
+    return
+  end
+
+  if name == "stroke" then
     local x1 = json_field(message, "x1")
     local y1 = json_field(message, "y1")
     local x2 = json_field(message, "x2")
@@ -658,30 +850,113 @@ local function run_command(message)
     layer.opacity = math.max(0, math.min(255, math.floor(opacity)))
     app.refresh()
     send_text({ type = "command-done", name = "layer-opacity" })
+  elseif name == "save-as" then
+    local filename = json_field(message, "filename")
+    if type(filename) ~= "string" or filename == "" then
+      send_error("invalid-filename", "save-as needs a filename")
+      return
+    end
+    local ok, failure = pcall(function()
+      sprite:saveAs(filename)
+    end)
+    if not ok then
+      send_error("save-as-failed", tostring(failure))
+    else
+      send_text({
+        type = "command-done",
+        name = "save-as",
+        documentId = document_id(sprite),
+        filename = filename,
+        isModified = sprite.isModified and true or false,
+      })
+    end
+  elseif name == "new-unrelated" then
+    local width = json_field(message, "width") or 16
+    local height = json_field(message, "height") or 16
+    local ok, created = pcall(function()
+      return app.command.NewFile({
+        ui = false,
+        width = math.floor(width),
+        height = math.floor(height),
+        colorMode = ColorMode.RGB,
+      })
+    end)
+    local other = app.sprite
+    if not ok or created == false or other == nil or document_id(other) == document_id(sprite) then
+      -- The new tab may be created without taking focus in some UI states.
+      for _ = 1, math.max(1, #(app.sprites or {})) do
+        if app.sprite ~= nil and document_id(app.sprite) ~= document_id(sprite) then
+          break
+        end
+        pcall(function()
+          app.command.GotoNextTab()
+        end)
+      end
+      other = app.sprite
+    end
+    if not ok or created == false or other == nil or document_id(other) == document_id(sprite) then
+      send_error("unrelated-create-failed", "could not open an unrelated document")
+    else
+      send_text({
+        type = "command-done",
+        name = "new-unrelated",
+        documentId = document_id(other),
+        width = other.width,
+        height = other.height,
+      })
+    end
+  elseif name == "next-tab" then
+    local ok, failure = pcall(function()
+      app.command.GotoNextTab()
+    end)
+    if not ok then
+      send_error("tab-failed", tostring(failure))
+    else
+      send_text({
+        type = "command-done",
+        name = "next-tab",
+        appSpriteId = app.sprite ~= nil and document_id(app.sprite) or nil,
+      })
+    end
+  elseif name == "resize" then
+    local width = json_field(message, "width")
+    local height = json_field(message, "height")
+    if type(width) ~= "number" or type(height) ~= "number" or width < 1 or height < 1 then
+      send_error("invalid-size", "resize needs positive width and height")
+      return
+    end
+    local ok, failure = pcall(function()
+      sprite:resize(math.floor(width), math.floor(height))
+    end)
+    if not ok then
+      send_error("resize-failed", tostring(failure))
+    else
+      send_text({ type = "command-done", name = "resize" })
+    end
   elseif name == "close" then
-    detach_listeners()
-    stop_poll()
+    -- Simulate the user closing the linked tab. The poll timer notices the
+    -- closed document, sends disconnected and tears the link down.
     local docId = document_id(sprite)
+    state.closedDocumentId = docId
     sprite:close()
-    state.sprite = nil
-    state.seq = 0
-    send_text({
-      type = "disconnected",
-      reason = "closed-by-harness",
-      documentId = docId,
-      tempFile = state.seedTempFile,
-    })
-    state.seedTempFile = nil
+    send_text({ type = "command-done", name = "close", documentId = docId })
   else
     send_error("unknown-command", tostring(name))
   end
 end
 
 local function maybe_test_stroke()
-  local spec = env("LOWPOLY_MODLER_TEST_STROKE")
-  if spec == nil or state == nil or app.isUIAvailable ~= true then
+  if state == nil or not state.harness then
     return
   end
+  local spec = env("LOWPOLY_MODLER_TEST_STROKE")
+  if spec == nil or app.isUIAvailable ~= true then
+    return
+  end
+  if state.testStrokeScheduled then
+    return
+  end
+  state.testStrokeScheduled = true
   local x1, y1, x2, y2 = spec:match("^(%d+),(%d+),(%d+),(%d+)$")
   if x1 == nil then
     log("ignored malformed LOWPOLY_MODLER_TEST_STROKE")
@@ -766,28 +1041,52 @@ local function handle_text(data)
     run_command(message)
   elseif messageType == "hello-ack" or messageType == "hello_ack" then
     log("paired with Modler")
+    if state ~= nil then
+      state.helloAcked = true
+    end
   elseif messageType == "linked-ack" then
     log("modler accepted linked sprite")
     maybe_test_stroke()
   elseif messageType == "paused" then
-    state.paused = json_field(message, "paused") == true
-    log("modler paused=" .. tostring(state.paused))
+    local paused = json_field(message, "paused") == true
+    state.paused = paused
+    log("modler paused=" .. tostring(paused))
+    if paused then
+      cancel_composite_timer()
+      state.inFlightSeq = nil
+      state.unsent = false
+      state.unsentReason = nil
+    else
+      schedule_composite("resume")
+    end
   elseif messageType == "disconnected" then
-    state.paused = false
     log(
       "modler disconnected: "
         .. tostring(json_field(message, "reason") or "")
     )
+    stop_link("modler-disconnected")
   elseif messageType == "error" then
-    log(
-      "modler error "
-        .. tostring(json_field(message, "code") or "unknown")
-        .. ": "
-        .. tostring(json_field(message, "message") or "")
-    )
+    local code = tostring(json_field(message, "code") or "unknown")
+    local description = tostring(json_field(message, "message") or "")
+    state.lastError = code .. ": " .. description
+    log("modler error " .. code .. ": " .. description)
+    local recoverable =
+      code == "unknown-command" or
+      code == "invalid-stroke" or
+      code == "invalid-opacity" or
+      code == "invalid-filename"
+    if not recoverable then
+      stop_link("modler-error:" .. code, "Aseprite link ended: " .. description)
+    end
   elseif messageType == "frame-ack" then
-    if state ~= nil then
-      state.pendingFrame = nil
+    local ackSeq = json_field(message, "seq")
+    if state ~= nil and type(ackSeq) == "number" and ackSeq == state.inFlightSeq then
+      state.inFlightSeq = nil
+      if state.unsent and not state.paused then
+        state.unsent = false
+        schedule_composite(state.unsentReason or "coalesced")
+        state.unsentReason = nil
+      end
     end
   else
     log("ignored unknown message type " .. tostring(messageType))
@@ -795,7 +1094,7 @@ local function handle_text(data)
 end
 
 local function dispatch_message(messageType, data, errorMessage)
-  if state == nil or state.stopped then
+  if state == nil or state.stopped or state.closing then
     return
   end
   log("receive type=" .. tostring(messageType))
@@ -821,10 +1120,14 @@ local function dispatch_message(messageType, data, errorMessage)
     apply_seed(data)
   elseif messageType == WebSocketMessageType.ERROR then
     state.connected = false
-    log("connection error: " .. tostring(errorMessage or ""))
+    local detail = tostring(errorMessage or "connection error")
+    log("connection error: " .. detail)
+    notify_user("Aseprite could not connect to Lowpoly Modler: " .. detail)
+    stop_link("connection-error")
   elseif messageType == WebSocketMessageType.CLOSE then
     state.connected = false
     log("connection closed")
+    stop_link("connection-closed")
   end
 end
 
@@ -845,14 +1148,10 @@ local function teardown()
     return
   end
   state.stopped = true
+  state.closing = true
   detach_listeners()
   stop_poll()
-  if state.compositeTimer ~= nil then
-    pcall(function()
-      state.compositeTimer:stop()
-    end)
-    state.compositeTimer = nil
-  end
+  cancel_composite_timer()
   if state.ws ~= nil then
     local ws = state.ws
     state.ws = nil
@@ -866,40 +1165,35 @@ local function teardown()
     end)
     state.seedTempFile = nil
   end
-end
-
-local function close_socket()
-  if state == nil then
-    return
-  end
-  state.connected = false
-  if state.compositeTimer ~= nil then
-    pcall(function()
-      state.compositeTimer:stop()
-    end)
-    state.compositeTimer = nil
-  end
-  stop_poll()
-  detach_listeners()
-  if state.ws ~= nil then
-    local ws = state.ws
-    state.ws = nil
-    pcall(function()
-      ws:close()
-    end)
-  end
+  state.sprite = nil
+  state.token = nil
+  state.url = nil
 end
 
 local function start_socket(url, token)
   if state == nil then
-    return
+    return false
   end
-  close_socket()
+  stop_link("reconnect")
+  state.closing = false
+  state.stopped = false
+  state.connected = false
+  state.paused = false
+  state.sprite = nil
   state.url = url
   state.token = token
-  state.paused = false
-  state.stopped = false
-  state.sprite = nil
+  state.width = nil
+  state.height = nil
+  state.seq = 0
+  state.inFlightSeq = nil
+  state.unsent = false
+  state.unsentReason = nil
+  state.expectedSeed = nil
+  state.seeding = false
+  state.lastError = nil
+  state.closedDocumentId = nil
+  state.testStrokeScheduled = false
+  state.helloAcked = false
   local wsOk, ws = pcall(WebSocket, {
     url = url,
     onreceive = on_receive,
@@ -909,7 +1203,13 @@ local function start_socket(url, token)
   })
   if not wsOk then
     log("could not create WebSocket: " .. tostring(ws))
-    return
+    state.closing = true
+    state.token = nil
+    state.url = nil
+    notify_user(
+      "Aseprite blocked the Lowpoly Modler connection. Allow socket access and retry."
+    )
+    return false
   end
   state.ws = ws
   log("extension " .. EXTENSION_VERSION .. " connecting to " .. url)
@@ -918,7 +1218,37 @@ local function start_socket(url, token)
   end)
   if not connected then
     log("could not connect WebSocket: " .. tostring(failure))
+    pcall(function()
+      ws:close()
+    end)
+    state.ws = nil
+    state.closing = true
+    state.token = nil
+    state.url = nil
+    notify_user("Aseprite could not start the Lowpoly Modler connection. Retry the connection code.")
+    return false
   end
+  return true
+end
+
+local function connect_with_code(plugin, rawCode, quiet)
+  local url, token = parse_connection_code(rawCode)
+  if url == nil then
+    if not quiet then
+      app.alert("That connection code is not valid.")
+    end
+    return false
+  end
+  pcall(function()
+    plugin.preferences.lastCode = rawCode
+  end)
+  local started = start_socket(url, token)
+  if started and not quiet and app.isUIAvailable then
+    pcall(function()
+      app.tip("Connecting to Lowpoly Modler", 2)
+    end)
+  end
+  return started
 end
 
 local function ask_connect(plugin)
@@ -929,7 +1259,10 @@ local function ask_connect(plugin)
   if dlg == nil then
     return
   end
-  local last = plugin.preferences.lastCode
+  local last = nil
+  pcall(function()
+    last = plugin.preferences.lastCode
+  end)
   dlg:entry({
     id = "code",
     label = "Connection code",
@@ -941,13 +1274,7 @@ local function ask_connect(plugin)
   dlg:show()
   local data = dlg.data
   if data.connect then
-    local url, token = parse_connection_code(data.code)
-    if url == nil then
-      app.alert("That connection code is not valid.")
-      return
-    end
-    plugin.preferences.lastCode = data.code
-    start_socket(url, token)
+    connect_with_code(plugin, data.code, false)
   end
 end
 
@@ -955,6 +1282,7 @@ function init(plugin)
   if _G.lowpoly_modler_link ~= nil then
     local previous = _G.lowpoly_modler_link
     previous.stopped = true
+    previous.closing = true
     if previous.ws ~= nil then
       pcall(function()
         previous.ws:close()
@@ -964,20 +1292,27 @@ function init(plugin)
 
   state = {
     plugin = plugin,
-    url = env("LOWPOLY_MODLER_WS_URL") or "ws://127.0.0.1:47322/lowpoly-texture",
-    token = env("LOWPOLY_MODLER_TOKEN"),
+    url = nil,
+    token = nil,
     ws = nil,
     timer = nil,
     connected = false,
     stopped = false,
+    closing = false,
     paused = false,
     sprite = nil,
     listeners = {},
     seq = 0,
-    pendingFrame = nil,
+    inFlightSeq = nil,
+    unsent = false,
+    unsentReason = nil,
     expectedSeed = nil,
     seeding = false,
     seedTempFile = nil,
+    harness = env("LOWPOLY_MODLER_HARNESS") == "1",
+    lastError = nil,
+    testStrokeScheduled = false,
+    helloAcked = false,
   }
   _G.lowpoly_modler_link = state
 
@@ -997,16 +1332,45 @@ function init(plugin)
       if state == nil then
         return
       end
-      send_text({ type = "disconnect" })
-      close_socket()
+      if state.ws ~= nil and state.sprite ~= nil then
+        send_text({ type = "disconnect" })
+      end
+      stop_link("user-disconnect", nil, { silent = true })
       log("disconnected from Modler")
     end,
   })
 
-  -- The proof harness and local tests pass an explicit endpoint. The shipped
-  -- flow connects only after the user enters a connection code.
+  -- Test-only entry points. The shipped flow connects only after the user
+  -- enters a connection code in the dialog above; typing is not simulated by
+  -- production code. LOWPOLY_MODLER_TEST_CODE auto-submits the same parser for
+  -- automation on hosts where UI scripting is unavailable.
+  local testCode = env("LOWPOLY_MODLER_TEST_CODE")
   local explicitUrl = env("LOWPOLY_MODLER_WS_URL")
-  if explicitUrl ~= nil then
+  if testCode ~= nil then
+    log("harness auto-submitting connection code")
+    local ok, timer = pcall(Timer, {
+      interval = 0.5,
+      ontick = function()
+        if state == nil or state.testCodeTimer == nil then
+          return
+        end
+        pcall(function()
+          state.testCodeTimer:stop()
+        end)
+        state.testCodeTimer = nil
+        connect_with_code(plugin, testCode, true)
+      end,
+    })
+    if ok then
+      state.testCodeTimer = timer
+      pcall(function()
+        timer:start()
+      end)
+    end
+  elseif explicitUrl ~= nil then
+    -- Legacy fixture endpoint. Kept only for local harnesses; it is not used
+    -- by the installed user flow.
+    log("harness using explicit endpoint")
     start_socket(explicitUrl, env("LOWPOLY_MODLER_TOKEN"))
   end
 end
