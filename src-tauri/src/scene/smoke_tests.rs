@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use modler_scene_ipc::endpoint::effective_uid;
 use serde_json::{json, Value};
@@ -372,6 +372,64 @@ fn real_stdio_mcp_edits_the_open_project_without_approval_and_sees_undo() {
     assert_eq!(recovered["isError"], false);
     lost.finish();
 
+    stop.store(true, Ordering::SeqCst);
+    renderer.join().unwrap();
+    manager.shutdown();
+}
+
+#[test]
+fn cold_listener_reports_app_unavailable_then_first_unsaved_inspection_is_revision_zero() {
+    let fixture = Fixture::new();
+    let manager = SceneManager::new(config(&fixture.path));
+    start_server(manager.clone()).unwrap();
+
+    let mut mcp = Mcp::spawn(&fixture.path);
+    mcp.initialize();
+
+    // The listener is reachable before the renderer registers. The helper must
+    // get an immediate structured failure, not a timeout that depends on the
+    // renderer's startup time.
+    let before_started = Instant::now();
+    let before_registration = mcp.call("inspect_scene", json!({}));
+    let before_latency = before_started.elapsed();
+    assert_eq!(before_registration["isError"], true);
+    assert_eq!(
+        before_registration["structuredContent"]["code"],
+        codes::APP_UNAVAILABLE
+    );
+    assert!(
+        before_latency < Duration::from_secs(2),
+        "pre-registration inspection took {before_latency:?}"
+    );
+
+    // The ordinary packaged app registers its unsaved Untitled project as
+    // generation 1. The first successful inspection after that must be the
+    // empty revision-0 snapshot; no saved file is opened.
+    let sink = Arc::new(Sink::default());
+    let registration = manager.register("main", 1, "Untitled project".to_owned(), sink.clone());
+    let scene = Arc::new(Mutex::new(FakeScene {
+        revision: 0,
+        has_part: false,
+    }));
+    let suppress_apply = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let renderer = spawn_renderer(
+        manager.clone(),
+        registration.registration_id.clone(),
+        sink,
+        scene,
+        suppress_apply,
+        stop.clone(),
+    );
+
+    let first = mcp.call("inspect_scene", json!({}));
+    assert_eq!(first["isError"], false);
+    assert_eq!(first["structuredContent"]["revision"], 0);
+    assert_eq!(first["structuredContent"]["parts"], json!([]));
+    assert_eq!(first["structuredContent"]["groups"], json!([]));
+    assert_eq!(first["structuredContent"]["faces"], json!([]));
+
+    mcp.finish();
     stop.store(true, Ordering::SeqCst);
     renderer.join().unwrap();
     manager.shutdown();

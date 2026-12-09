@@ -592,6 +592,30 @@ outcome by itself.
 project, then run the tool again. `initialize` and `tools/list` still work
 without the app; only scene calls need the open project.
 
+### The first tool call runs during startup
+
+The native listener is created before the editor webview registers its Unsaved
+`Untitled project`. A scene call in that short window returns
+`app-unavailable` promptly; it does not wait for or time out against a renderer
+that does not exist yet. The same MCP process can retry without restarting.
+Once registration completes, the first inspection of the Unsaved project
+returns an empty `revision: 0` snapshot (`parts`, `groups` and `faces` empty)
+without opening a saved file.
+
+A cold packaged launch has been measured repeatedly with one helper, an
+isolated `MODLER_SCENE_SOCKET` and no previous grant: the listener appeared
+within 0.2-0.4 s, pre-registration attempts returned `app-unavailable` in
+3-64 ms, and the first empty inspection completed within 0.3-0.6 s of process
+start. No `timeout` was observed. The probe and raw results are in
+[`evidence/lowpoly-modler-fvo/`](../evidence/lowpoly-modler-fvo/).
+
+If a normal launch reports `timeout` while startup is still in progress, first
+check that the call reached the intended app instance. Only one Modler process
+can own the per-user endpoint; a second instance logs
+`scene bridge unavailable` and the helper keeps talking to the existing
+process. Use one foreground app or set an explicit isolated
+`MODLER_SCENE_SOCKET` for diagnostics.
+
 ### The app bundle was moved
 
 The helper still works inside the moved bundle, but the absolute path in the
@@ -614,6 +638,18 @@ invent a path or run the editor without the helper.
 5. Open a project in the app and call `inspect_scene`.
 
 ## Verification evidence
+
+### Cold-start readiness
+
+`src-tauri/src/scene/smoke_tests.rs` includes
+`cold_listener_reports_app_unavailable_then_first_unsaved_inspection_is_revision_zero`.
+It starts the real native listener with no registered renderer, drives the real
+stdio helper to the prompt `app-unavailable` result, then registers an Unsaved
+`Untitled project` and asserts the first inspection is an empty revision-0
+snapshot. `evidence/lowpoly-modler-fvo/cold-start-probe.mjs` records the same
+sequence against a packaged foreground app, including LaunchServices (`open`)
+and direct-executable launches; `cold-start.json`, `cold-start-open.json` and
+`repeatability.json` hold the raw timings.
 
 ### Painted-hinge and DSL smoke
 
