@@ -1,0 +1,160 @@
+/**
+ * Installed-app Aseprite link smoke (macOS).
+ *
+ * Gated by LOWPOLY_ASEPRITE_E2E=1 because it installs the development Aseprite
+ * extension and launches the real app. The spec adds a paintable box, starts
+ * pairing from Paint, reads the connection code, launches Aseprite with the
+ * same endpoint and token through the test-only environment path, and waits
+ * for the linked status. The proof harness separately covers compositing.
+ */
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { closeSync, existsSync, openSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { homedir } from 'node:os'
+import path from 'node:path'
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..')
+const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-d1c', 'desktop')
+const EXTENSION_SOURCE = path.join(ROOT, 'integrations', 'aseprite')
+const EXTENSION_TARGET = path.join(
+  homedir(),
+  'Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite',
+)
+const ASEPRITE_BINARY = '/Applications/Aseprite.app/Contents/MacOS/aseprite'
+const RUN = process.env.LOWPOLY_ASEPRITE_E2E === '1'
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(fn, { timeout = 30000, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeout
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn()
+      if (value) return value
+    } catch (error) {
+      last = error
+    }
+    await sleep(150)
+  }
+  throw new Error(`timeout waiting for ${label}${last ? `: ${last.message}` : ''}`)
+}
+
+async function clickButton(label) {
+  const buttons = await $$('button')
+  for (const button of buttons) {
+    if (!(await button.isDisplayed())) continue
+    if ((await button.getText()).trim() !== label) continue
+    if (!(await button.isEnabled())) continue
+    await button.click()
+    return
+  }
+  throw new Error(`enabled button not found: ${label}`)
+}
+
+async function clickAdd(label) {
+  await $('.add-button').click()
+  await waitFor(async () => (await $$('.add-menu button')).length > 0, { label: 'add menu' })
+  for (const item of await $$('.add-menu button')) {
+    if ((await item.getText()).trim() === label) {
+      await item.click()
+      return
+    }
+  }
+  throw new Error(`add menu item not found: ${label}`)
+}
+
+async function appState() {
+  return browser.execute(() => {
+    const panel = document.querySelector('.aseprite-panel')
+    return {
+      mode: document.querySelector('.app')?.dataset.editorMode ?? '',
+      partCount: Number(document.querySelector('.app')?.dataset.partCount ?? 0),
+      textureName:
+        document.querySelector('[data-texture-name]')?.getAttribute('data-texture-name') ?? '',
+      linkState: panel?.getAttribute('data-aseprite-state') ?? null,
+      code: document.querySelector('[data-aseprite-code]')?.textContent?.trim() ?? null,
+      status: panel?.textContent?.trim() ?? '',
+    }
+  })
+}
+
+describe('Aseprite live texture link', function () {
+  this.timeout(240000)
+  if (!RUN) {
+    it.skip('requires LOWPOLY_ASEPRITE_E2E=1 and a desktop session', () => {})
+    return
+  }
+
+  let aseprite = null
+  let logFd = null
+
+  before(async () => {
+    expect(existsSync(ASEPRITE_BINARY)).toBe(true)
+    await mkdir(EVIDENCE, { recursive: true })
+    await rm(EXTENSION_TARGET, { recursive: true, force: true })
+    await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
+  })
+
+  after(async () => {
+    if (aseprite && aseprite.exitCode === null) aseprite.kill('SIGTERM')
+    if (logFd !== null) closeSync(logFd)
+    await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
+  })
+
+  it('seeds a new Aseprite sprite from the Paint page and reports linked', async () => {
+    await clickAdd('Box')
+    await waitFor(async () => (await appState()).partCount === 1, { label: 'added box' })
+    await clickButton('Paint')
+    await waitFor(async () => (await appState()).mode === 'paint', { label: 'paint mode' })
+    await waitFor(async () => (await appState()).textureName !== '', { label: 'texture page' })
+
+    await $('[data-aseprite-action="start"]').click()
+    const code = await waitFor(
+      async () => (await appState()).code,
+      { label: 'connection code' },
+    )
+    const match = /^lpm1:(\d+):([0-9a-f]+)$/.exec(code)
+    expect(match).not.toBeNull()
+    const [, port, token] = match
+    const url = `ws://127.0.0.1:${port}/texture`
+    await writeFile(
+      path.join(EVIDENCE, 'pairing.json'),
+      `${JSON.stringify({ code, url, token }, null, 2)}\n`,
+    )
+
+    const logPath = path.join(EVIDENCE, 'aseprite-desktop.log')
+    logFd = openSync(logPath, 'w')
+    aseprite = spawn(ASEPRITE_BINARY, [], {
+      env: {
+        ...process.env,
+        LOWPOLY_MODLER_WS_URL: url,
+        LOWPOLY_MODLER_TOKEN: token,
+        LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
+        LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, 'extension-desktop.log'),
+      },
+      stdio: ['ignore', logFd, logFd],
+    })
+
+    try {
+      await waitFor(
+        async () => (await appState()).linkState === 'linked',
+        { label: 'linked Aseprite sprite', timeout: 45000 },
+      )
+    } catch (error) {
+      const state = await appState()
+      await writeFile(
+        path.join(EVIDENCE, 'timeout-state.json'),
+        `${JSON.stringify(state, null, 2)}\n`,
+      )
+      throw error
+    }
+    expect((await appState()).status).toContain('Linked')
+
+    aseprite.kill('SIGTERM')
+    await waitFor(
+      async () => (await appState()).linkState === 'disconnected',
+      { label: 'disconnect after Aseprite quits', timeout: 15000 },
+    )
+  })
+})

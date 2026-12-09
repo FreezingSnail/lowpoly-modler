@@ -92,6 +92,7 @@ local function send_text(payload)
 end
 
 local function send_error(code, message)
+  log("sending error " .. tostring(code) .. ": " .. tostring(message))
   send_text({
     type = "error",
     code = code,
@@ -471,8 +472,8 @@ local function link_seed(message)
   local width = json_field(message, "width")
   local height = json_field(message, "height")
   local byteLength = json_field(message, "byteLength")
-  if type(token) ~= "string" or type(width) ~= "number" or type(height) ~= "number" then
-    send_error("invalid-link", "link needs token, width and height")
+  if type(width) ~= "number" or type(height) ~= "number" then
+    send_error("invalid-link", "link needs width and height")
     return
   end
   if width < 1 or height < 1 or width > 8192 or height > 8192 then
@@ -485,7 +486,7 @@ local function link_seed(message)
     return
   end
 
-  state.token = token
+  state.token = type(token) == "string" and token or state.token
   state.width = width
   state.height = height
   state.expectedSeed = expected
@@ -499,15 +500,14 @@ local function link_seed(message)
     return
   end
   state.sprite = sprite
-  send_text({
-    type = "seed-ready",
-    token = token,
-    width = width,
-    height = height,
-    documentId = document_id(sprite),
-    colorMode = tostring(sprite.colorMode),
-    rowStride = sprite.width * 4,
-  })
+  log(
+    "created sprite document "
+      .. tostring(document_id(sprite))
+      .. " "
+      .. tostring(sprite.width)
+      .. "x"
+      .. tostring(sprite.height)
+  )
 end
 
 local function apply_seed(data)
@@ -706,6 +706,13 @@ local function handle_text(data)
     log(
       "modler disconnected: "
         .. tostring(json_field(message, "reason") or "")
+    )
+  elseif messageType == "error" then
+    log(
+      "modler error "
+        .. tostring(json_field(message, "code") or "unknown")
+        .. ": "
+        .. tostring(json_field(message, "message") or "")
     )
   elseif messageType == "frame-ack" then
     if state ~= nil then

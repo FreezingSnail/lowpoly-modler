@@ -100,6 +100,21 @@ the first `hello` message, and leaves unrelated documents untouched. The
 proof harness still supplies an explicit endpoint through environment
 variables and now verifies that the token is present in `hello`.
 
+## Desktop pairing smoke (verified)
+
+`npm run desktop:test:build` then `npm run desktop:test:aseprite` launched the
+real packaged app and the real Aseprite 1.3.6 build. The spec added a box,
+opened Paint, started pairing, read the `lpm1` code, launched Aseprite with the
+same endpoint/token, and observed the Modler status move to `linked`. Extension
+logs confirm the seed was applied at 256 x 265 and Modler accepted the linked
+sprite. The spec stops Aseprite and verifies disconnect. Evidence:
+`evidence/lowpoly-modler-d1c/desktop/`.
+
+The first smoke attempt exposed two protocol mismatches that the unit tests did
+not: link metadata did not need to repeat the token, and the server's
+`Sec-WebSocket-Extensions` rejection could fail an otherwise valid upgrade.
+Both are fixed; the extension now logs rejected protocol messages explicitly.
+
 ## Open verification
 
 - Aseprite 1.3.17+ is not installed. The design note's minimum supported build

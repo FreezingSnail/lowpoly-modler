@@ -116,11 +116,9 @@ pub fn accept_handshake(stream: &mut TcpStream, expected_path: &str) -> Result<(
             key = Some(value.to_owned());
         } else if name.eq_ignore_ascii_case("sec-websocket-version") {
             protocol_version = Some(value.to_owned());
-        } else if name.eq_ignore_ascii_case("sec-websocket-extensions") {
-            // No extensions are negotiated. Reject rather than silently
-            // accepting an offer we cannot honor.
-            return Err(FrameError::Protocol("extensions are not supported"));
         }
+        // Extensions are not negotiated; omit them from the response. A client
+        // offer is harmless, so do not fail the upgrade over it.
     }
 
     if !upgrade || !connection {
