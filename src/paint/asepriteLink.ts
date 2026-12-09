@@ -46,6 +46,8 @@ export interface AsepriteFrame {
 }
 
 export interface AsepriteApplyOptions {
+  /** Current desktop replacement generation, rechecked before every frame. */
+  projectGeneration?: number
   /** Parts that must reject paint because of locks or hidden state. */
   protectedPartIds?: ReadonlySet<string>
   /** Last accepted sequence for this link, if any. */
@@ -134,6 +136,16 @@ export function applyAsepriteFrame(
   options: AsepriteApplyOptions = {},
 ): AsepriteApplyResult {
   if (document.id !== target.projectId) {
+    return reject(
+      'project-replaced',
+      'The project was replaced; pair Aseprite again.',
+    )
+  }
+
+  if (
+    options.projectGeneration !== undefined &&
+    options.projectGeneration !== target.projectGeneration
+  ) {
     return reject(
       'project-replaced',
       'The project was replaced; pair Aseprite again.',

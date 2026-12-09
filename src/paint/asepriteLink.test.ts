@@ -76,6 +76,18 @@ describe('Aseprite link target', () => {
     ).toMatchObject({ status: 'reject', code: 'stale-sequence' })
   })
 
+  it('refuses a stale replacement generation', () => {
+    const { document, texture, target } = fixture()
+    expect(
+      applyAsepriteFrame(
+        document,
+        target,
+        frame(texture, new Array(16).fill(2)),
+        { projectGeneration: target.projectGeneration + 1 },
+      ),
+    ).toMatchObject({ status: 'reject', code: 'project-replaced' })
+  })
+
   it('refuses UV changes and protected parts without touching pixels', () => {
     const { document, texture, target } = fixture()
     const moved = {

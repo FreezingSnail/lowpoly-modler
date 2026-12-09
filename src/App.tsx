@@ -2025,6 +2025,7 @@ export default function App() {
       },
       {
         lastAcceptedSeq: asepriteLastSeqRef.current,
+        projectGeneration: projectGenerationRef.current,
         protectedPartIds: new Set([...hiddenPartIds, ...lockedPartIds]),
       },
     )
@@ -2160,6 +2161,13 @@ export default function App() {
       onUpdate: (update) => asepriteApplyRef.current(update),
       onError: (code, message) => {
         if (code !== 'paused') {
+          if (
+            code === 'wrong-size' ||
+            code === 'wrong-dimensions' ||
+            code === 'stale-sequence'
+          ) {
+            asepritePauseRef.current(message)
+          }
           setStatus(`Aseprite · ${message}`)
         }
       },
@@ -2626,6 +2634,10 @@ export default function App() {
     )
     const generation = projectGenerationRef.current
     const projectName = projectIdentityName(session.document.name, opened)
+    if (asepriteTargetRef.current !== null) {
+      handleDisconnectAseprite()
+      setStatus('Aseprite disconnected · project replaced')
+    }
     const sceneClient = desktopSceneRef.current
     if (sceneClient !== null) {
       void sceneClient
