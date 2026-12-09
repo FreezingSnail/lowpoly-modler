@@ -1,7 +1,8 @@
 # Aseprite live texture link
 
-Status: proof milestone verified on the development Mac; pairing UI and the
-Modler desktop endpoint are not implemented yet.
+Status: the real two-app round trip, secure desktop endpoint, Paint pairing
+panel, extension connect command and one-step apply/undo path are implemented.
+Remaining acceptance gaps are listed under Open verification.
 
 ## Verified round trip (2026-12-09)
 
