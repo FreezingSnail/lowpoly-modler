@@ -161,19 +161,80 @@ pub fn reject_handshake(stream: &mut TcpStream, status: &str) {
     let _ = stream.flush();
 }
 
-/// Read one client frame. Control frames are bounded; data frames obey
-/// `max_payload`.
+/// Read one complete client message. Fragmented text/binary messages are
+/// reassembled (Aseprite fragments large RGBA payloads); control frames must
+/// still be single-frame.
 pub fn read_frame(stream: &mut TcpStream, max_payload: usize) -> Result<ClientFrame, FrameError> {
+    let (first, fin) = read_one_frame(stream, max_payload)?;
+    let was_text_message = matches!(&first, RawFrame::Text(_));
+    match first {
+        RawFrame::Text(payload) if fin => Ok(ClientFrame::Text(
+            String::from_utf8(payload)
+                .map_err(|_| FrameError::Protocol("text frame is not utf-8"))?,
+        )),
+        RawFrame::Binary(payload) if fin => Ok(ClientFrame::Binary(payload)),
+        RawFrame::Text(payload) | RawFrame::Binary(payload) => {
+            let mut data = payload;
+            loop {
+                let remaining = max_payload.saturating_sub(data.len());
+                let (next, last) = read_one_frame(stream, remaining)?;
+                match next {
+                    RawFrame::Continuation(payload) => {
+                        data.extend_from_slice(&payload);
+                        if data.len() > max_payload {
+                            return Err(FrameError::TooLarge);
+                        }
+                        if last {
+                            if was_text_message {
+                                let text = String::from_utf8(data).map_err(|_| {
+                                    FrameError::Protocol("text frame is not utf-8")
+                                })?;
+                                return Ok(ClientFrame::Text(text));
+                            }
+                            return Ok(ClientFrame::Binary(data));
+                        }
+                    }
+                    RawFrame::Close => return Ok(ClientFrame::Close),
+                    _ => {
+                        return Err(FrameError::Protocol(
+                            "control or new data frame inside a fragmented message",
+                        ))
+                    }
+                }
+            }
+        }
+        RawFrame::Ping(payload) => Ok(ClientFrame::Ping(payload)),
+        RawFrame::Pong(payload) => Ok(ClientFrame::Pong(payload)),
+        RawFrame::Close => Ok(ClientFrame::Close),
+        RawFrame::Continuation(_) => Err(FrameError::Protocol(
+            "continuation frame without a first fragment",
+        )),
+    }
+}
+
+enum RawFrame {
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+    Continuation(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close,
+}
+
+fn read_one_frame(
+    stream: &mut TcpStream,
+    max_payload: usize,
+) -> Result<(RawFrame, bool), FrameError> {
     let mut header = [0u8; 2];
     read_exact_or_closed(stream, &mut header)?;
     let fin = header[0] & 0x80 != 0;
     let opcode = header[0] & 0x0f;
     let masked = header[1] & 0x80 != 0;
-    if !fin {
-        return Err(FrameError::Protocol("fragmented frames are not supported"));
-    }
     if !masked {
         return Err(FrameError::Protocol("client frames must be masked"));
+    }
+    if opcode >= 0x8 && !fin {
+        return Err(FrameError::Protocol("control frames cannot be fragmented"));
     }
 
     let length_code = header[1] & 0x7f;
@@ -198,7 +259,11 @@ pub fn read_frame(stream: &mut TcpStream, max_payload: usize) -> Result<ClientFr
         value => value as usize,
     };
 
-    let data_limit = if opcode >= 0x8 { MAX_CONTROL_PAYLOAD } else { max_payload };
+    let data_limit = if opcode >= 0x8 {
+        MAX_CONTROL_PAYLOAD
+    } else {
+        max_payload
+    };
     if length > data_limit {
         return Err(FrameError::TooLarge);
     }
@@ -211,18 +276,16 @@ pub fn read_frame(stream: &mut TcpStream, max_payload: usize) -> Result<ClientFr
         *byte ^= mask[index % 4];
     }
 
-    match opcode {
-        0x1 => {
-            let text = String::from_utf8(payload)
-                .map_err(|_| FrameError::Protocol("text frame is not utf-8"))?;
-            Ok(ClientFrame::Text(text))
-        }
-        0x2 => Ok(ClientFrame::Binary(payload)),
-        0x8 => Ok(ClientFrame::Close),
-        0x9 => Ok(ClientFrame::Ping(payload)),
-        0xA => Ok(ClientFrame::Pong(payload)),
-        _ => Err(FrameError::Protocol("unsupported opcode")),
-    }
+    let frame = match opcode {
+        0x0 => RawFrame::Continuation(payload),
+        0x1 => RawFrame::Text(payload),
+        0x2 => RawFrame::Binary(payload),
+        0x8 => RawFrame::Close,
+        0x9 => RawFrame::Ping(payload),
+        0xA => RawFrame::Pong(payload),
+        _ => return Err(FrameError::Protocol("unsupported opcode")),
+    };
+    Ok((frame, fin))
 }
 
 /// Write one unmasked server frame.
@@ -414,5 +477,48 @@ mod tests {
         assert_eq!(first.len(), 32);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn fragmented_binary_messages_are_reassembled() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let payload: Vec<u8> = (0..300_000).map(|index| (index % 251) as u8).collect();
+        let writer_payload = payload.clone();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            write_masked(&mut stream, 0x2, false, &writer_payload[..100_000]);
+            write_masked(&mut stream, 0x0, false, &writer_payload[100_000..200_000]);
+            write_masked(&mut stream, 0x0, true, &writer_payload[200_000..]);
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        match read_frame(&mut stream, 1_000_000).unwrap() {
+            ClientFrame::Binary(bytes) => assert_eq!(bytes, payload),
+            other => panic!("expected binary, received {other:?}"),
+        }
+        writer.join().unwrap();
+    }
+
+    fn write_masked(stream: &mut std::net::TcpStream, opcode: u8, fin: bool, payload: &[u8]) {
+        use std::io::Write;
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push((if fin { 0x80 } else { 0 }) | opcode);
+        let length = payload.len();
+        if length < 126 {
+            frame.push(0x80 | length as u8);
+        } else if length <= u16::MAX as usize {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(length as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(length as u64).to_be_bytes());
+        }
+        let mask = [1u8, 2, 3, 4];
+        frame.extend_from_slice(&mask);
+        for (index, byte) in payload.iter().enumerate() {
+            frame.push(byte ^ mask[index % 4]);
+        }
+        stream.write_all(&frame).unwrap();
     }
 }

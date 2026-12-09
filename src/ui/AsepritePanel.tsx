@@ -34,6 +34,21 @@ export function asepriteStatusLabel(status: AsepriteStatus): string {
   }
 }
 
+export function asepriteTargetHint(
+  label: string | null,
+  size: { width: number; height: number } | null,
+  sharedParts: number,
+): string | null {
+  if (label === null) {
+    return null
+  }
+  const dimensions =
+    size === null ? '' : ` · ${size.width} × ${size.height}`
+  const shared =
+    sharedParts > 1 ? ` · shared atlas (${sharedParts} parts)` : ''
+  return `${label}${dimensions}${shared}`
+}
+
 export default function AsepritePanel({
   status,
   pairing,
@@ -47,6 +62,7 @@ export default function AsepritePanel({
 }: AsepritePanelProps) {
   const active = status.state === 'pairing' || status.state === 'connected'
   const linked = status.state === 'linked' || status.state === 'paused'
+  const hint = asepriteTargetHint(targetLabel, targetSize, sharedParts)
   return (
     <div className="aseprite-panel" data-aseprite-state={status.state}>
       <div className="aseprite-panel__header">
@@ -61,13 +77,7 @@ export default function AsepritePanel({
         </p>
       ) : (
         <p className="aseprite-panel__hint" data-aseprite-target={targetLabel}>
-          {targetLabel}
-          {targetSize === null
-            ? ''
-            : ` · ${targetSize.width} × ${targetSize.height}`}
-          {sharedParts > 1
-            ? ` · shared atlas (${sharedParts} parts)`
-            : ''}
+          {hint}
         </p>
       )}
       <div className="aseprite-panel__actions">

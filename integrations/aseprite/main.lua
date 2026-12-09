@@ -334,7 +334,7 @@ local function composite_now(reason)
     send_error("send-failed", tostring(failure))
     return
   end
-  log("composite sent seq=" .. tostring(seq) .. " bytes=" .. tostring(#bytes))
+  log("composite sent seq=" .. tostring(seq) .. " bytes=" .. tostring(#bytes) .. " checksum=" .. tostring(checksum32(bytes)))
 end
 
 local function schedule_composite(reason)
@@ -677,6 +677,76 @@ local function run_command(message)
   end
 end
 
+local function maybe_test_stroke()
+  local spec = env("LOWPOLY_MODLER_TEST_STROKE")
+  if spec == nil or state == nil or app.isUIAvailable ~= true then
+    return
+  end
+  local x1, y1, x2, y2 = spec:match("^(%d+),(%d+),(%d+),(%d+)$")
+  if x1 == nil then
+    log("ignored malformed LOWPOLY_MODLER_TEST_STROKE")
+    return
+  end
+  local ok, timer = pcall(Timer, {
+    interval = 0.4,
+    ontick = function()
+      if state ~= nil and state.testStrokeTimer ~= nil then
+        pcall(function()
+          state.testStrokeTimer:stop()
+        end)
+        state.testStrokeTimer = nil
+      end
+      if state == nil or state.sprite == nil then
+        return
+      end
+      local started = os.clock()
+      local before = nil
+      pcall(function()
+        local image = Image(state.sprite.width, state.sprite.height, ColorMode.RGB)
+        image:drawSprite(state.sprite, 1)
+        before = checksum32(compact_rgba(image))
+      end)
+      local drawn, failure = pcall(function()
+        app.useTool({
+          tool = "pencil",
+          color = Color(255, 0, 255, 255),
+          layer = active_layer(state.sprite),
+          frame = 1,
+          points = {
+            Point(tonumber(x1), tonumber(y1)),
+            Point(tonumber(x2), tonumber(y2)),
+          },
+        })
+      end)
+      log(
+        "test stroke "
+          .. (drawn and "drawn" or ("failed: " .. tostring(failure)))
+          .. " in "
+          .. tostring(math.floor((os.clock() - started) * 1000))
+          .. "ms"
+      )
+      if drawn then
+        pcall(function()
+          local image = Image(state.sprite.width, state.sprite.height, ColorMode.RGB)
+          image:drawSprite(state.sprite, 1)
+          log(
+            "test stroke checksum "
+              .. tostring(before)
+              .. " -> "
+              .. tostring(checksum32(compact_rgba(image)))
+          )
+        end)
+      end
+    end,
+  })
+  if ok then
+    state.testStrokeTimer = timer
+    pcall(function()
+      timer:start()
+    end)
+  end
+end
+
 local function handle_text(data)
   if type(data) ~= "string" or #data > 1024 * 1024 then
     return
@@ -698,6 +768,7 @@ local function handle_text(data)
     log("paired with Modler")
   elseif messageType == "linked-ack" then
     log("modler accepted linked sprite")
+    maybe_test_stroke()
   elseif messageType == "paused" then
     state.paused = json_field(message, "paused") == true
     log("modler paused=" .. tostring(state.paused))

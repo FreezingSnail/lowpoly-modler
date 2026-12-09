@@ -2029,20 +2029,24 @@ export default function App() {
         protectedPartIds: new Set([...hiddenPartIds, ...lockedPartIds]),
       },
     )
+    const latencyMs =
+      update.receivedAtMs > 0 ? Math.max(0, Date.now() - update.receivedAtMs) : 0
     if (result.status === 'reject') {
       pauseAsepriteLink(result.message)
       return
     }
     asepriteLastSeqRef.current = update.seq
     if (result.status === 'unchanged') {
-      setStatus(`Aseprite update ${update.seq} unchanged`)
+      setStatus(
+        `Aseprite update ${update.seq} unchanged · checksum ${update.checksum} · ${latencyMs}ms`,
+      )
       return
     }
     const applied = session.apply(() => result.document)
     setStatus(
       applied
-        ? `Aseprite update ${update.seq} · ${result.changedBytes} bytes · Cmd/Ctrl+Z to undo`
-        : `Aseprite update ${update.seq} already visible`,
+        ? `Aseprite update ${update.seq} · ${result.changedBytes} bytes · ${latencyMs}ms · Cmd/Ctrl+Z to undo`
+        : `Aseprite update ${update.seq} already visible · ${latencyMs}ms`,
     )
   }
 
@@ -2184,6 +2188,12 @@ export default function App() {
           asepriteLastSeqRef.current = 0
           asepritePendingRef.current = null
         }
+      } else if (event.type === 'frame') {
+        setAsepriteStatus((current) => ({
+          ...current,
+          state: current.state === 'paused' ? 'paused' : 'linked',
+          lastSeq: event.seq,
+        }))
       }
     })
     void client.status().then(setAsepriteStatus).catch(() => undefined)

@@ -64,8 +64,23 @@ async function clickAdd(label) {
   throw new Error(`add menu item not found: ${label}`)
 }
 
-async function appState() {
+async function textureHash() {
   return browser.execute(() => {
+    const canvas = document.querySelector('canvas.texture-canvas-image')
+    if (!(canvas instanceof HTMLCanvasElement)) return null
+    const context = canvas.getContext('2d')
+    if (context === null) return null
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data
+    let hash = 2166136261
+    for (const byte of data) {
+      hash ^= byte
+      hash = Math.imul(hash, 16777619)
+    }
+    return hash >>> 0
+  })
+}
+
+async function appState() {  return browser.execute(() => {
     const panel = document.querySelector('.aseprite-panel')
     return {
       mode: document.querySelector('.app')?.dataset.editorMode ?? '',
@@ -75,6 +90,9 @@ async function appState() {
       linkState: panel?.getAttribute('data-aseprite-state') ?? null,
       code: document.querySelector('[data-aseprite-code]')?.textContent?.trim() ?? null,
       status: panel?.textContent?.trim() ?? '',
+      globalStatus:
+        document.querySelector('.panel-status:not(.panel-status--error)')
+          ?.textContent?.trim() ?? '',
     }
   })
 }
@@ -108,6 +126,8 @@ describe('Aseprite live texture link', function () {
     await clickButton('Paint')
     await waitFor(async () => (await appState()).mode === 'paint', { label: 'paint mode' })
     await waitFor(async () => (await appState()).textureName !== '', { label: 'texture page' })
+    const before = await textureHash()
+    expect(before).not.toBeNull()
 
     await $('[data-aseprite-action="start"]').click()
     const code = await waitFor(
@@ -132,6 +152,7 @@ describe('Aseprite live texture link', function () {
         LOWPOLY_MODLER_TOKEN: token,
         LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
         LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, 'extension-desktop.log'),
+        LOWPOLY_MODLER_TEST_STROKE: '30,30,220,230',
       },
       stdio: ['ignore', logFd, logFd],
     })
@@ -150,6 +171,64 @@ describe('Aseprite live texture link', function () {
       throw error
     }
     expect((await appState()).status).toContain('Linked')
+
+    let updated
+    try {
+      updated = await waitFor(
+        async () => {
+          const snapshot = await appState()
+          return /Aseprite update \d+ · \d+ bytes · \d+ms/.test(
+            snapshot.globalStatus,
+          )
+            ? snapshot
+            : null
+        },
+        { label: 'applied Aseprite stroke', timeout: 30000 },
+      )
+    } catch (error) {
+      const state = await appState()
+      await writeFile(
+        path.join(EVIDENCE, 'stroke-timeout.json'),
+        `${JSON.stringify({ state }, null, 2)}\n`,
+      )
+      throw error
+    }
+    const updatedState = updated
+    const latency = /· (\d+)ms/.exec(updatedState.globalStatus)
+    expect(latency).not.toBeNull()
+    expect(Number(latency[1])).toBeLessThan(250)
+    await writeFile(
+      path.join(EVIDENCE, 'stroke-applied.json'),
+      `${JSON.stringify(
+        {
+          status: updatedState.globalStatus,
+          latencyMs: Number(latency[1]),
+          spriteComposeNote:
+            'extension log records the Aseprite composite checksum change',
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    await clickButton('Undo')
+    await waitFor(async () => (await textureHash()) !== null, {
+      label: 'texture canvas after undo',
+    }).catch(async (error) => {
+      const state = await appState()
+      const dom = await browser.execute(() => ({
+        canvases: document.querySelectorAll('canvas').length,
+        texturePanels: document.querySelectorAll('[data-texture-canvas]').length,
+        appMode: document.querySelector('.app')?.dataset.editorMode ?? null,
+        partCount: document.querySelector('.app')?.dataset.partCount ?? null,
+        textureCount: document.querySelector('.app')?.dataset.textureCount ?? null,
+      }))
+      await writeFile(
+        path.join(EVIDENCE, 'undo-state.json'),
+        `${JSON.stringify({ state, dom }, null, 2)}\n`,
+      )
+      throw error
+    })
+    expect(await textureHash()).toBe(before)
 
     aseprite.kill('SIGTERM')
     await waitFor(
