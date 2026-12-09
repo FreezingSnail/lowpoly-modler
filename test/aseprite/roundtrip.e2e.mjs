@@ -183,6 +183,7 @@ async function launchAseprite(url) {
     env: {
       ...process.env,
       LOWPOLY_MODLER_WS_URL: url,
+      LOWPOLY_MODLER_TOKEN: 'proof-token',
       LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
       LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, 'extension.log'),
     },
@@ -224,6 +225,9 @@ async function main() {
     )
     record('extension connects over loopback WebSocket', true, {
       detail: `Aseprite ${hello.asepriteVersion}, extension ${hello.extensionVersion}`,
+    })
+    record('pairing token travels in the first WebSocket message', hello.token === 'proof-token', {
+      detail: hello.token === 'proof-token' ? 'token received' : 'token missing or wrong',
     })
 
     sendJson({

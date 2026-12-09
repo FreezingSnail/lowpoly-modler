@@ -93,6 +93,13 @@ through `EditorSession.apply` with project/texture/UV pinning and transparent
 byte preservation. Aseprite-side connect-by-code entry and the full multi-page
 and gesture acceptance suite remain open in child beads.
 
+The extension now exposes `Connect to Lowpoly Modler` and
+`Disconnect from Lowpoly Modler` in Aseprite's Scripts menu. Connect accepts a
+compact `lpm1:<port>:<token>` code, opens the loopback socket with the token in
+the first `hello` message, and leaves unrelated documents untouched. The
+proof harness still supplies an explicit endpoint through environment
+variables and now verifies that the token is present in `hello`.
+
 ## Open verification
 
 - Aseprite 1.3.17+ is not installed. The design note's minimum supported build

@@ -15,9 +15,10 @@ cp -R integrations/aseprite \
   "$HOME/Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite"
 ```
 
-Aseprite loads extension scripts at startup. `LOWPOLY_MODLER_WS_URL` overrides
-the listener URL for local tests only; the shipped extension uses the endpoint
-opened by the Modler pairing flow.
+Aseprite loads extension scripts at startup. Use *Scripts > Connect to Lowpoly
+Modler* and paste the connection code shown in Paint. `LOWPOLY_MODLER_WS_URL`
+and `LOWPOLY_MODLER_TOKEN` override the endpoint for local tests only; the
+shipped extension connects only after the user enters a code.
 
 ## Protocol (development preview)
 

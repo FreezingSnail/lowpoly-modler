@@ -15,6 +15,19 @@ local COMPOSITE_DEBOUNCE_SECONDS = 0.05
 
 local state = nil
 
+local function parse_connection_code(code)
+  local value = tostring(code or ""):gsub("%s+", "")
+  local port, token = value:match("^lpm1:(%d+):([0-9a-fA-F]+)$")
+  if port ~= nil and token ~= nil then
+    return "ws://127.0.0.1:" .. port .. "/texture", token
+  end
+  local url = value:match("^(ws://127%.0%.0%.1:%d+/texture)$")
+  if url ~= nil then
+    return url, nil
+  end
+  return nil, nil
+end
+
 local function log(message)
   print("[lowpoly-modler] " .. tostring(message))
   local okFile, file = pcall(function()
@@ -260,7 +273,7 @@ local function undo_steps(sprite)
 end
 
 local function composite_now(reason)
-  if state == nil or state.sprite == nil or state.seeding then
+  if state == nil or state.sprite == nil or state.seeding or state.paused then
     return
   end
   local sprite = state.sprite
@@ -324,7 +337,7 @@ local function composite_now(reason)
 end
 
 local function schedule_composite(reason)
-  if state == nil then
+  if state == nil or state.paused then
     return
   end
   state.changedAt = state.changedAt or os.clock()
@@ -681,6 +694,19 @@ local function handle_text(data)
     link_seed(message)
   elseif messageType == "command" then
     run_command(message)
+  elseif messageType == "hello-ack" or messageType == "hello_ack" then
+    log("paired with Modler")
+  elseif messageType == "linked-ack" then
+    log("modler accepted linked sprite")
+  elseif messageType == "paused" then
+    state.paused = json_field(message, "paused") == true
+    log("modler paused=" .. tostring(state.paused))
+  elseif messageType == "disconnected" then
+    state.paused = false
+    log(
+      "modler disconnected: "
+        .. tostring(json_field(message, "reason") or "")
+    )
   elseif messageType == "frame-ack" then
     if state ~= nil then
       state.pendingFrame = nil
@@ -697,14 +723,18 @@ local function dispatch_message(messageType, data, errorMessage)
   log("receive type=" .. tostring(messageType))
   if messageType == WebSocketMessageType.OPEN then
     state.connected = true
-    send_text({
+    local hello = {
       type = "hello",
       protocol = PROTOCOL,
       extensionVersion = EXTENSION_VERSION,
       asepriteVersion = tostring(app.version),
       apiVersion = tostring(app.apiVersion),
       uiAvailable = app.isUIAvailable and true or false,
-    })
+    }
+    if state.token ~= nil then
+      hello.token = state.token
+    end
+    send_text(hello)
   elseif messageType == WebSocketMessageType.TEXT then
     log("text frame " .. tostring(#data))
     handle_text(data)
@@ -760,6 +790,89 @@ local function teardown()
   end
 end
 
+local function close_socket()
+  if state == nil then
+    return
+  end
+  state.connected = false
+  if state.compositeTimer ~= nil then
+    pcall(function()
+      state.compositeTimer:stop()
+    end)
+    state.compositeTimer = nil
+  end
+  stop_poll()
+  detach_listeners()
+  if state.ws ~= nil then
+    local ws = state.ws
+    state.ws = nil
+    pcall(function()
+      ws:close()
+    end)
+  end
+end
+
+local function start_socket(url, token)
+  if state == nil then
+    return
+  end
+  close_socket()
+  state.url = url
+  state.token = token
+  state.paused = false
+  state.stopped = false
+  state.sprite = nil
+  local wsOk, ws = pcall(WebSocket, {
+    url = url,
+    onreceive = on_receive,
+    deflate = false,
+    minreconnectwait = 1,
+    maxreconnectwait = 5,
+  })
+  if not wsOk then
+    log("could not create WebSocket: " .. tostring(ws))
+    return
+  end
+  state.ws = ws
+  log("extension " .. EXTENSION_VERSION .. " connecting to " .. url)
+  local connected, failure = pcall(function()
+    ws:connect()
+  end)
+  if not connected then
+    log("could not connect WebSocket: " .. tostring(failure))
+  end
+end
+
+local function ask_connect(plugin)
+  if not app.isUIAvailable then
+    return
+  end
+  local dlg = Dialog({ title = "Connect to Lowpoly Modler" })
+  if dlg == nil then
+    return
+  end
+  local last = plugin.preferences.lastCode
+  dlg:entry({
+    id = "code",
+    label = "Connection code",
+    text = type(last) == "string" and last or "",
+    focus = true,
+  })
+  dlg:button({ id = "connect", text = "Connect", focus = true })
+  dlg:button({ id = "cancel", text = "Cancel" })
+  dlg:show()
+  local data = dlg.data
+  if data.connect then
+    local url, token = parse_connection_code(data.code)
+    if url == nil then
+      app.alert("That connection code is not valid.")
+      return
+    end
+    plugin.preferences.lastCode = data.code
+    start_socket(url, token)
+  end
+end
+
 function init(plugin)
   if _G.lowpoly_modler_link ~= nil then
     local previous = _G.lowpoly_modler_link
@@ -772,12 +885,14 @@ function init(plugin)
   end
 
   state = {
+    plugin = plugin,
     url = env("LOWPOLY_MODLER_WS_URL") or "ws://127.0.0.1:47322/lowpoly-texture",
-    token = nil,
+    token = env("LOWPOLY_MODLER_TOKEN"),
     ws = nil,
     timer = nil,
     connected = false,
     stopped = false,
+    paused = false,
     sprite = nil,
     listeners = {},
     seq = 0,
@@ -788,24 +903,33 @@ function init(plugin)
   }
   _G.lowpoly_modler_link = state
 
-  local wsOk, ws = pcall(WebSocket, {
-    url = state.url,
-    onreceive = on_receive,
-    deflate = false,
-    minreconnectwait = 1,
-    maxreconnectwait = 5,
+  plugin:newCommand({
+    id = "LowpolyModlerConnect",
+    title = "Connect to Lowpoly Modler",
+    group = "scripts_menu",
+    onclick = function()
+      ask_connect(plugin)
+    end,
   })
-  if not wsOk then
-    log("could not create WebSocket: " .. tostring(ws))
-    return
-  end
-  state.ws = ws
-  log("extension " .. EXTENSION_VERSION .. " connecting to " .. state.url)
-  local connected, failure = pcall(function()
-    ws:connect()
-  end)
-  if not connected then
-    log("could not connect WebSocket: " .. tostring(failure))
+  plugin:newCommand({
+    id = "LowpolyModlerDisconnect",
+    title = "Disconnect from Lowpoly Modler",
+    group = "scripts_menu",
+    onclick = function()
+      if state == nil then
+        return
+      end
+      send_text({ type = "disconnect" })
+      close_socket()
+      log("disconnected from Modler")
+    end,
+  })
+
+  -- The proof harness and local tests pass an explicit endpoint. The shipped
+  -- flow connects only after the user enters a connection code.
+  local explicitUrl = env("LOWPOLY_MODLER_WS_URL")
+  if explicitUrl ~= nil then
+    start_socket(explicitUrl, env("LOWPOLY_MODLER_TOKEN"))
   end
 end
 
