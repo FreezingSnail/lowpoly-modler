@@ -8,6 +8,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:aseprite": "node test/aseprite/roundtrip.e2e.mjs",
     "build": "tsc --noEmit && vite build",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
