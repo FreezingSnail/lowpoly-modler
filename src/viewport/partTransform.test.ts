@@ -8,9 +8,15 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
+import { createPartViewState } from '../editor/editability'
 import { createNodeWorldMatrix, createPartWorldMatrix } from './meshGeometry'
 import {
+  captureMultiPartMove,
+  multiPartMoveBlockReason,
+  planMultiPartMove,
   setNodeLocalTransform,
+  setNodeLocalTransforms,
+  setNodeLocalTransformsEdit,
   worldMatrixToLocalTransform,
 } from './partTransform'
 
@@ -281,5 +287,358 @@ describe('one completed handle gesture', () => {
 
     expect(session.commit()).toBe(false)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+function quaternionAroundY(radians: number) {
+  const quaternion = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    radians,
+  )
+  return {
+    x: quaternion.x,
+    y: quaternion.y,
+    z: quaternion.z,
+    w: quaternion.w,
+  }
+}
+
+function documentWithIndependentParents(): ProjectDocument {
+  const groupA = createGroup({
+    id: 'group-a',
+    name: 'Group A',
+    transform: transformWith({
+      position: { x: 2, y: -1, z: 0.5 },
+      rotation: quaternionAroundY(Math.PI / 2),
+    }),
+  })
+  const groupB = createGroup({
+    id: 'group-b',
+    name: 'Group B',
+    transform: transformWith({
+      position: { x: -1, y: 3, z: 0 },
+      rotation: quaternionAroundY(-Math.PI / 2),
+      scale: { x: 2, y: 1, z: 0.5 },
+    }),
+  })
+  const partA = createPart({
+    id: 'part-a',
+    name: 'Part A',
+    parentGroupId: groupA.id,
+    transform: transformWith({
+      position: { x: 1, y: 0.5, z: 0 },
+      rotation: quaternionAroundY(0.25),
+      scale: { x: 1.5, y: 1, z: 1 },
+      pivot: { x: 0.25, y: 0.15, z: -0.1 },
+    }),
+  })
+  const partB = createPart({
+    id: 'part-b',
+    name: 'Part B',
+    parentGroupId: groupB.id,
+    transform: transformWith({
+      position: { x: -0.5, y: 2, z: 1 },
+      rotation: quaternionAroundY(-0.5),
+      scale: { x: -1, y: 2, z: 1 },
+      pivot: { x: -0.2, y: 0.4, z: 0.1 },
+    }),
+  })
+
+  return createProject({
+    groups: [groupA, groupB],
+    parts: [partA, partB],
+  })
+}
+
+describe('multi-part move gesture', () => {
+  const center = { x: 0, y: 1, z: 0 }
+  const emptyViewState = createPartViewState()
+
+  it('moves parts under independently transformed parents by one world delta', () => {
+    const document = documentWithIndependentParents()
+    const capture = captureMultiPartMove(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    expect(capture.baseline.partIds).toEqual(['part-a', 'part-b'])
+    expect(capture.baseline.center).toEqual(center)
+
+    // A snapped world delta: every component on the 0.25 snap increment.
+    const plan = planMultiPartMove(capture.baseline, {
+      x: 0.5,
+      y: -0.25,
+      z: 1,
+    })
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    expect([...plan.transforms.keys()]).toEqual(['part-a', 'part-b'])
+
+    const beforeWorld = document.parts.map((part) =>
+      createPartWorldMatrix(part, document),
+    )
+    const next = setNodeLocalTransforms(document, plan.transforms)
+
+    for (const [index, part] of next.parts.entries()) {
+      const original = document.parts[index]
+      expect(part.pivot).toEqual(original.pivot)
+      expect(part.rotation).toEqual(original.rotation)
+      expect(part.scale).toEqual(original.scale)
+      expect(part.parentGroupId).toBe(original.parentGroupId)
+      expect(part.mesh).toBe(original.mesh)
+      expectMatrixClose(
+        createPartWorldMatrix(part, next),
+        new THREE.Matrix4()
+          .makeTranslation(0.5, -0.25, 1)
+          .multiply(beforeWorld[index]),
+      )
+    }
+    expect(next.groups).toEqual(document.groups)
+    expect(next.textures).toBe(document.textures)
+
+    // Rotating/scaling parents turn the same world delta into different
+    // parent-local position changes; neither equals the raw world delta.
+    const localA = plan.transforms.get('part-a')!.position
+    const localB = plan.transforms.get('part-b')!.position
+    expect(localA).not.toEqual({ x: 1.5, y: 0.25, z: 1 })
+    expect(localB).not.toEqual({ x: 0, y: 1.75, z: 2 })
+  })
+
+  it('plans every preview from the same baseline without drift', () => {
+    const document = documentWithIndependentParents()
+    const capture = captureMultiPartMove(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const first = planMultiPartMove(capture.baseline, { x: 0.25, y: 0, z: 0 })
+    const second = planMultiPartMove(capture.baseline, { x: 0.5, y: 0, z: 0 })
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) return
+
+    const secondPart = document.parts[0]
+    expect(second.transforms.get('part-a')!.position).not.toEqual(
+      first.transforms.get('part-a')!.position,
+    )
+    // Position returns exactly to baseline-plus-second-delta, never
+    // first-delta-plus-second-delta accumulated through a prior preview.
+    const onlySecond = setNodeLocalTransforms(document, second.transforms)
+    expect(onlySecond.parts[0].position).toEqual(
+      second.transforms.get('part-a')!.position,
+    )
+    expect(secondPart.position.x).toBe(1)
+  })
+
+  it('records exactly one undo step for a multi-part move, then redoes both', () => {
+    const document = documentWithIndependentParents()
+    const session = new EditorSession(document)
+    const capture = captureMultiPartMove(
+      session.document,
+      ['part-b', 'part-a'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+    const start = session.document
+
+    session.begin()
+    for (const delta of [
+      { x: 0.25, y: 0, z: 0 },
+      { x: 0.5, y: -0.25, z: 0.25 },
+      { x: 0.75, y: -0.25, z: 0.5 },
+    ]) {
+      const plan = planMultiPartMove(capture.baseline, delta)
+      expect(plan.ok).toBe(true)
+      if (!plan.ok) return
+      session.preview(setNodeLocalTransformsEdit(plan.transforms))
+    }
+
+    const movedA = session.document.parts.find((part) => part.id === 'part-a')!
+    const movedB = session.document.parts.find((part) => part.id === 'part-b')!
+    expect(session.commit()).toBe(true)
+    expect(session.document.parts.find((part) => part.id === 'part-a')).toEqual(
+      movedA,
+    )
+    expect(session.document.parts.find((part) => part.id === 'part-b')).toEqual(
+      movedB,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(true)
+
+    expect(session.redo()).toBe(true)
+    expect(session.document.parts.find((part) => part.id === 'part-a')).toEqual(
+      movedA,
+    )
+    expect(session.document.parts.find((part) => part.id === 'part-b')).toEqual(
+      movedB,
+    )
+    expect(session.canRedo).toBe(false)
+  })
+
+  it('cancelling a multi-part move restores baseline pose and history', () => {
+    const document = documentWithIndependentParents()
+    const session = new EditorSession(document)
+    const capture = captureMultiPartMove(
+      session.document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+    const start = session.document
+
+    session.begin()
+    const plan = planMultiPartMove(capture.baseline, { x: 1, y: 0, z: 0 })
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    session.preview(setNodeLocalTransformsEdit(plan.transforms))
+    expect(session.document).not.toBe(start)
+
+    expect(session.cancel()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+  })
+
+  it('rejects an invalid delta as a whole and restores the baseline with zero', () => {
+    const document = documentWithIndependentParents()
+    const capture = captureMultiPartMove(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const invalid = planMultiPartMove(capture.baseline, {
+      x: Number.NaN,
+      y: 0,
+      z: 0,
+    })
+    expect(invalid.ok).toBe(false)
+
+    const session = new EditorSession(document)
+    const start = session.document
+    session.begin()
+    // The viewport falls back to the zero-delta map when a plan is rejected,
+    // so an invalid frame never leaves a subset of the selection moved.
+    const fallback = planMultiPartMove(capture.baseline, { x: 0, y: 0, z: 0 })
+    expect(fallback.ok).toBe(true)
+    if (fallback.ok) {
+      session.preview(setNodeLocalTransformsEdit(fallback.transforms))
+    }
+    expect(session.commit()).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('blocks the whole gesture when any member is locked, hidden or missing', () => {
+    const document = documentWithIndependentParents()
+
+    const locked = captureMultiPartMove(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      createPartViewState({ lockedPartIds: ['part-b'] }),
+    )
+    expect(locked.ok).toBe(false)
+    if (!locked.ok) expect(locked.reason).toContain('Locked')
+
+    const hidden = captureMultiPartMove(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      createPartViewState({ hiddenPartIds: ['part-a'] }),
+    )
+    expect(hidden.ok).toBe(false)
+    if (!hidden.ok) expect(hidden.reason).toContain('Hidden')
+
+    const missing = captureMultiPartMove(
+      document,
+      ['part-a', 'part-gone'],
+      center,
+      emptyViewState,
+    )
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.reason).toContain('part-gone')
+
+    expect(
+      multiPartMoveBlockReason(document, ['part-a'], emptyViewState),
+    ).not.toBeNull()
+    expect(
+      multiPartMoveBlockReason(
+        document,
+        ['part-a', 'part-b'],
+        emptyViewState,
+      ),
+    ).toBeNull()
+  })
+
+  it('blocks a gesture whose parent transform is singular', () => {
+    const group = createGroup({
+      id: 'group-flat',
+      name: 'Flat',
+      transform: transformWith({ scale: { x: 0, y: 1, z: 1 } }),
+    })
+    const part = createPart({ id: 'part-flat', name: 'Flat part' })
+    const child = createPart({
+      id: 'part-child',
+      name: 'Child',
+      parentGroupId: group.id,
+    })
+    const document = createProject({
+      groups: [group],
+      parts: [part, child],
+    })
+
+    const capture = captureMultiPartMove(
+      document,
+      ['part-flat', 'part-child'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(false)
+    if (!capture.ok) expect(capture.reason).toContain('Child')
+  })
+
+  it('rejects a transform map naming an unknown node without touching parts', () => {
+    const document = documentWithIndependentParents()
+    const transforms = new Map([
+      [
+        'part-a',
+        {
+          position: { x: 9, y: 9, z: 9 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+      [
+        'part-gone',
+        {
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+    ])
+
+    expect(() => setNodeLocalTransforms(document, transforms)).toThrow(
+      'part-gone',
+    )
+    expect(document.parts[0].position).toEqual({ x: 1, y: 0.5, z: 0 })
   })
 })

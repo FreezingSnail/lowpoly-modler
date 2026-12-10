@@ -37,6 +37,7 @@ import {
   combinePartBounds,
   frameSelectionPartIds,
 } from './frameSelection'
+import { selectionOutlinePartIds } from './partSelection'
 import {
   createNodeWorldMatrix,
   readPartHit,
@@ -49,7 +50,10 @@ import {
 } from './pivotHandle'
 import { paintSampleFromHit } from './paintInteraction'
 import {
+  captureMultiPartMove,
+  planMultiPartMove,
   worldMatrixToLocalTransform,
+  type MultiPartMoveBaseline,
   type NodeLocalTransform,
 } from './partTransform'
 import { DocumentScene } from './sceneObjects'
@@ -152,7 +156,11 @@ export interface ViewportProps {
   /** Faces is the default; Edit Points reveals the existing corner targets. */
   pointEditing: boolean
   onTogglePointEditing: () => void
-  onSelectPart: (partId: string | null) => void
+  /**
+   * Plain click replaces the part selection; Shift-click toggles the part
+   * in the shared ordered selection. Shape mode uses onPickShape instead.
+   */
+  onSelectPart: (partId: string | null, additive: boolean) => void
   /** Select a part and face together from a Shape-mode click. */
   onPickShape: (
     partId: string | null,
@@ -199,6 +207,17 @@ export interface ViewportProps {
   ) => void
   /** Finish the gesture so the session can record one history step. */
   onTransformEnd?: () => void
+  /**
+   * Shared Move gesture: one ID-addressed local transform per selected part,
+   * planned from the gesture-start baseline and previewed as a single map.
+   */
+  onTransformMultiPreview?: (
+    transforms: ReadonlyMap<string, NodeLocalTransform>,
+  ) => void
+  /** Abandon a shared Move (Escape or pointer cancellation), restoring baseline. */
+  onTransformCancel?: () => void
+  /** Report why a shared Move was rejected, for status feedback. */
+  onTransformBlocked?: (reason: string) => void
   /** Animate Rig: expose the selected node's pivot marker and handle. */
   setPivotEnabled?: boolean
   /** Begin one undoable pivot drag. */
@@ -249,7 +268,11 @@ interface ViewportRuntime {
   cameraRig: ViewportCamera
   documentScene: DocumentScene
   requestRender: () => void
-  setSelection: (partId: string | null, groupId: string | null) => void
+  setSelection: (
+    partIds: readonly string[],
+    primaryPartId: string | null,
+    groupId: string | null,
+  ) => void
   setIntersectionHighlight: (
     partIds: readonly [string, string] | null,
   ) => void
@@ -291,6 +314,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onTransformStartRef = useRef(props.onTransformStart)
   const onTransformPreviewRef = useRef(props.onTransformPreview)
   const onTransformEndRef = useRef(props.onTransformEnd)
+  const onTransformMultiPreviewRef = useRef(props.onTransformMultiPreview)
+  const onTransformCancelRef = useRef(props.onTransformCancel)
+  const onTransformBlockedRef = useRef(props.onTransformBlocked)
   const setPivotEnabledRef = useRef(props.setPivotEnabled ?? false)
   const onPivotStartRef = useRef(props.onPivotStart)
   const onPivotPreviewRef = useRef(props.onPivotPreview)
@@ -385,6 +411,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onTransformEndRef.current = props.onTransformEnd
   }, [props.onTransformEnd])
+
+  useEffect(() => {
+    onTransformMultiPreviewRef.current = props.onTransformMultiPreview
+  }, [props.onTransformMultiPreview])
+
+  useEffect(() => {
+    onTransformCancelRef.current = props.onTransformCancel
+  }, [props.onTransformCancel])
+
+  useEffect(() => {
+    onTransformBlockedRef.current = props.onTransformBlocked
+  }, [props.onTransformBlocked])
 
   useEffect(() => {
     setPivotEnabledRef.current = props.setPivotEnabled ?? false
@@ -559,6 +597,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     host.appendChild(shapeOverlay)
     host.dataset.hoveredPartId = ''
     host.dataset.hoveredFaceId = ''
+    host.dataset.selectionOutlinePartIds = ''
+    host.dataset.transformTargetPartIds = ''
 
     const cameraRig = new ViewportCamera()
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
@@ -572,22 +612,28 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       dirty = true
     }
 
-    let selection: THREE.BoxHelper | THREE.Box3Helper | null = null
+    let selection: THREE.Group | null = null
 
     const clearSelection = (): void => {
+      host.dataset.selectionOutlinePartIds = ''
       if (selection === null) {
         return
       }
+      for (const child of selection.children) {
+        const helper = child as THREE.BoxHelper | THREE.Box3Helper
+        helper.geometry.dispose()
+        const material = helper.material as THREE.Material
+        material.dispose()
+      }
       scene.remove(selection)
-      selection.geometry.dispose()
-      const material = selection.material as THREE.Material
-      material.dispose()
       selection = null
     }
 
-    const selectionBoxForGroup = (groupId: string): THREE.Box3 | null => {
+    const selectionBoxForGroup = (
+      groupId: string,
+    ): { box: THREE.Box3; partIds: string[] } | null => {
       const box = new THREE.Box3()
-      let found = false
+      const partIds: string[] = []
 
       for (const partId of collectGroupPartIds(documentRef.current, groupId)) {
         const partObject = documentScene.getPartObject(partId)
@@ -596,43 +642,62 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         partObject.object.updateMatrixWorld(true)
         box.expandByObject(partObject.object)
-        found = true
+        partIds.push(partId)
       }
 
-      return found ? box : null
+      return partIds.length > 0 ? { box, partIds } : null
     }
 
     const setSelection = (
-      partId: string | null,
+      partIds: readonly string[],
+      primaryPartId: string | null,
       groupId: string | null,
     ): void => {
       clearSelection()
 
-      let helper: THREE.BoxHelper | THREE.Box3Helper | null = null
+      const group = new THREE.Group()
+      group.name = 'SelectionOutline'
+      const outlinedPartIds: string[] = []
+      const addHelper = (
+        helper: THREE.BoxHelper | THREE.Box3Helper,
+      ): void => {
+        const material = helper.material as THREE.LineBasicMaterial
+        material.depthTest = false
+        material.transparent = true
+        material.opacity = 0.95
+        helper.renderOrder = 10
+        group.add(helper)
+      }
 
-      if (partId !== null) {
-        const partObject = documentScene.getPartObject(partId)
-        if (partObject !== undefined) {
-          helper = new THREE.BoxHelper(partObject.object, 0xffc857)
+      const outlinePartIds = selectionOutlinePartIds({
+        selectedPartIds: partIds,
+        primaryPartId,
+      })
+
+      if (outlinePartIds.length > 0) {
+        for (const partId of outlinePartIds) {
+          const partObject = documentScene.getPartObject(partId)
+          if (partObject === undefined) {
+            continue
+          }
+          addHelper(new THREE.BoxHelper(partObject.object, 0xffc857))
+          outlinedPartIds.push(partId)
         }
       } else if (groupId !== null) {
-        const box = selectionBoxForGroup(groupId)
-        if (box !== null) {
-          helper = new THREE.Box3Helper(box, 0xffc857)
+        const selectionBox = selectionBoxForGroup(groupId)
+        if (selectionBox !== null) {
+          addHelper(new THREE.Box3Helper(selectionBox.box, 0xffc857))
+          outlinedPartIds.push(...selectionBox.partIds)
         }
       }
 
-      if (helper === null) {
+      if (group.children.length === 0) {
         return
       }
 
-      const material = helper.material as THREE.LineBasicMaterial
-      material.depthTest = false
-      material.transparent = true
-      material.opacity = 0.95
-      helper.renderOrder = 10
-      selection = helper
-      scene.add(helper)
+      selection = group
+      scene.add(group)
+      host.dataset.selectionOutlinePartIds = outlinedPartIds.join(',')
     }
 
     let intersectionHighlight: THREE.Group | null = null
@@ -705,6 +770,83 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const transformHelper = transformControls.getHelper()
     scene.add(transformHelper)
     transformControls.detach()
+
+    // Shared Move state. Membership lives in App's selection; this only
+    // freezes the gesture-start baseline (ordered ids, combined-bounds
+    // centre, per-part parent/world matrices) while the gizmo is dragged.
+    let multiMoveAttached = false
+    let multiMovePartIds: string[] = []
+    let multiMoveBaseline: MultiPartMoveBaseline | null = null
+    let multiMoveStartCenter: THREE.Vector3 | null = null
+    let multiMoveCancelled = false
+    let multiMoveBlocked = false
+    let multiCancelListenersActive = false
+
+    const clearMultiMoveGesture = (): void => {
+      multiMoveBaseline = null
+      multiMoveStartCenter = null
+      multiMoveCancelled = false
+      multiMoveBlocked = false
+    }
+
+    const detachMultiMove = (): void => {
+      multiMoveAttached = false
+      multiMovePartIds = []
+      clearMultiMoveGesture()
+      host.dataset.transformTargetPartIds = ''
+    }
+
+    const removeMultiCancelListeners = (): void => {
+      if (!multiCancelListenersActive) {
+        return
+      }
+      multiCancelListenersActive = false
+      window.removeEventListener('keydown', onMultiMoveEscape)
+      window.removeEventListener('pointercancel', onMultiMovePointerCancel)
+    }
+
+    /**
+     * Escape or pointer cancellation abandons the shared move: the proxy
+     * resets to the gesture centre (its objectChange is ignored via the
+     * cancelled flag), App cancels the session preview, and ending the
+     * controls drag suppresses the normal commit.
+     */
+    const cancelActiveMultiMove = (): void => {
+      if (
+        multiMoveCancelled ||
+        (multiMoveBaseline === null && !multiMoveBlocked)
+      ) {
+        return
+      }
+      multiMoveCancelled = true
+      transformControls.reset()
+      if (multiMoveBaseline !== null) {
+        onTransformCancelRef.current?.()
+      }
+      transformControls.pointerUp(null)
+      requestRender()
+    }
+
+    const onMultiMoveEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+      event.preventDefault()
+      cancelActiveMultiMove()
+    }
+
+    const onMultiMovePointerCancel = (): void => {
+      cancelActiveMultiMove()
+    }
+
+    const addMultiCancelListeners = (): void => {
+      if (multiCancelListenersActive) {
+        return
+      }
+      multiCancelListenersActive = true
+      window.addEventListener('keydown', onMultiMoveEscape)
+      window.addEventListener('pointercancel', onMultiMovePointerCancel)
+    }
 
     let attachedNodeId: string | null = null
     let pivotEditActive = false
@@ -788,6 +930,96 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         (pivotMode ||
           (modeRef.current === 'object' && tool !== null) ||
           animateTransform)
+
+      // One shared Move gizmo for a temporary multi-selection: world-aligned
+      // at the combined bounds centre with unit scale. Any invalid, locked
+      // or hidden member blocks the whole gesture — there is no fallback to
+      // moving only the primary part. Rotate/resize, groups, single parts
+      // and Animate keep their existing gizmo paths below.
+      const sharedMovePartIds = [...new Set(selectedPartIdsRef.current)]
+      const wantsSharedMove =
+        modeRef.current === 'object' &&
+        !pivotMode &&
+        tool === 'move' &&
+        groupId === null &&
+        sharedMovePartIds.length >= 2
+
+      if (wantsSharedMove) {
+        const sharedMoveEligible =
+          interactionModeRef.current === 'orbit' &&
+          sharedMovePartIds.every(
+            (id) =>
+              canTransformNode(documentRef.current, id, viewState) &&
+              documentScene.getPartObject(id) !== undefined,
+          )
+
+        if (!sharedMoveEligible) {
+          detachMultiMove()
+          pivotEditActive = false
+          transformControls.detach()
+          attachedNodeId = null
+          requestRender()
+          return
+        }
+
+        if (
+          transformControls.dragging &&
+          multiMoveBaseline !== null &&
+          multiMoveBaseline.partIds.join(',') !== sharedMovePartIds.join(',')
+        ) {
+          clearMultiMoveGesture()
+          multiMoveCancelled = true
+        }
+
+        if (!transformControls.dragging) {
+          const combinedBounds = combinePartBounds(
+            sharedMovePartIds,
+            (id) => {
+              const partObject = documentScene.getPartObject(id)
+              if (partObject === undefined) {
+                return null
+              }
+              partObject.object.updateMatrixWorld(true)
+              return new THREE.Box3().setFromObject(partObject.object)
+            },
+          )
+          if (combinedBounds === null) {
+            detachMultiMove()
+            pivotEditActive = false
+            transformControls.detach()
+            attachedNodeId = null
+            requestRender()
+            return
+          }
+          transformProxy.position.copy(
+            combinedBounds.getCenter(new THREE.Vector3()),
+          )
+          transformProxy.quaternion.identity()
+          transformProxy.scale.set(1, 1, 1)
+          transformProxy.updateMatrixWorld(true)
+        }
+
+        multiMoveAttached = true
+        multiMovePartIds = [...sharedMovePartIds]
+        attachedNodeId =
+          sharedMovePartIds[sharedMovePartIds.length - 1] ?? null
+        host.dataset.transformTargetPartIds = sharedMovePartIds.join(',')
+        pivotEditActive = false
+        transformControls.setMode('translate')
+        transformControls.setSpace('world')
+        const sharedSteps = gestureSnapSteps(
+          snapEnabledRef.current,
+          snapSettingsRef.current,
+        )
+        transformControls.setTranslationSnap(sharedSteps.translation)
+        transformControls.setRotationSnap(sharedSteps.rotation)
+        transformControls.setScaleSnap(sharedSteps.scale)
+        transformControls.attach(transformProxy)
+        requestRender()
+        return
+      }
+
+      detachMultiMove()
 
       if (!useHandles) {
         pivotEditActive = false
@@ -910,6 +1142,43 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      if (multiMoveAttached) {
+        if (multiMoveBaseline === null || multiMoveCancelled) {
+          return
+        }
+        if (multiMoveStartCenter === null) {
+          return
+        }
+        const currentCenter = new THREE.Vector3().setFromMatrixPosition(
+          transformProxy.matrixWorld,
+        )
+        // The gizmo position is already snapped by TransformControls; the
+        // shared delta is measured from the gesture-start centre so every
+        // preview replays from the same baseline.
+        const worldDelta = currentCenter.sub(multiMoveStartCenter)
+        const plan = planMultiPartMove(multiMoveBaseline, {
+          x: worldDelta.x,
+          y: worldDelta.y,
+          z: worldDelta.z,
+        })
+        if (!plan.ok) {
+          onTransformBlockedRef.current?.(plan.reason)
+          const baselinePlan = planMultiPartMove(multiMoveBaseline, {
+            x: 0,
+            y: 0,
+            z: 0,
+          })
+          if (baselinePlan.ok) {
+            onTransformMultiPreviewRef.current?.(baselinePlan.transforms)
+          }
+          requestRender()
+          return
+        }
+        onTransformMultiPreviewRef.current?.(plan.transforms)
+        requestRender()
+        return
+      }
+
       const node = findNode(documentRef.current, attachedNodeId)
       if (node === undefined) {
         return
@@ -938,14 +1207,43 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         } else {
           pivotDragBaseline = null
         }
-        if (pivotEditActive) {
+        if (multiMoveAttached) {
+          clearMultiMoveGesture()
+          transformProxy.updateMatrixWorld(true)
+          const startCenter = new THREE.Vector3().setFromMatrixPosition(
+            transformProxy.matrixWorld,
+          )
+          const capture = captureMultiPartMove(
+            documentRef.current,
+            multiMovePartIds,
+            { x: startCenter.x, y: startCenter.y, z: startCenter.z },
+            currentViewState(),
+          )
+          if (!capture.ok) {
+            multiMoveBlocked = true
+            onTransformBlockedRef.current?.(capture.reason)
+          } else {
+            multiMoveBaseline = capture.baseline
+            multiMoveStartCenter = startCenter
+            onTransformStartRef.current?.()
+          }
+          addMultiCancelListeners()
+        } else if (pivotEditActive) {
           onPivotStartRef.current?.()
         } else {
           onTransformStartRef.current?.()
         }
       } else {
+        removeMultiCancelListeners()
         if (pivotEditActive) {
           onPivotEndRef.current?.()
+        } else if (multiMoveAttached) {
+          const wasCancelled = multiMoveCancelled
+          const hadBaseline = multiMoveBaseline !== null
+          clearMultiMoveGesture()
+          if (!wasCancelled && hadBaseline) {
+            onTransformEndRef.current?.()
+          }
         } else {
           onTransformEndRef.current?.()
         }
@@ -1981,9 +2279,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       if (finished.mode === 'select') {
-        onSelectRef.current(finished.partId)
+        onSelectRef.current(finished.partId, finished.additive)
       } else if (finished.mode === 'orbit') {
-        onSelectRef.current(null)
+        onSelectRef.current(null, finished.additive)
       }
     }
 
@@ -2144,6 +2442,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         'dragging-changed',
         onTransformDraggingChanged,
       )
+      removeMultiCancelListeners()
       transformControls.dispose()
       scene.remove(transformHelper)
       scene.remove(transformProxy)
@@ -2184,7 +2483,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         runtime.documentScene.root.children.length,
       )
     }
-    runtime.setSelection(props.selectedPartId, props.selectedGroupId)
+    runtime.setSelection(
+      props.selectedPartIds,
+      props.selectedPartId,
+      props.selectedGroupId,
+    )
     runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
     if (
@@ -2201,6 +2504,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.hiddenPartIds,
     props.lockedPartIds,
     props.selectedPartId,
+    props.selectedPartIds,
     props.selectedGroupId,
     props.intersectionPair,
     props.transformTool,
@@ -2227,7 +2531,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       props.document,
       props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
     )
-    runtime.setSelection(props.selectedPartId, props.selectedGroupId)
+    runtime.setSelection(
+      props.selectedPartIds,
+      props.selectedPartId,
+      props.selectedGroupId,
+    )
     runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
     runtime.requestRender()
@@ -2364,6 +2672,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-hidden-part-count={props.hiddenPartIds.size}
       data-locked-part-count={props.lockedPartIds.size}
       data-selected-group-id={props.selectedGroupId ?? ''}
+      data-transform-target-part-ids=""
       data-set-pivot={props.setPivotEnabled ? 'true' : 'false'}
       data-selected-face-id={props.selectedFaceId ?? ''}
       data-selected-face-ids={props.selectedFaceIds.join(',')}

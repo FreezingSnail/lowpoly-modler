@@ -101,6 +101,47 @@ Placement, paint and GLB persistence are covered by the vitest
 `joinPartsRoundTrip.test.ts` suite. Evidence lands under
 `evidence/lowpoly-modler-e9g.5/`.
 
+## Object viewport Shift-select probe
+
+`test/desktop/dom/part-selection-flow.mjs` runs the real Vite app in headless
+Chrome, spaces three boxes along X through the real Transform fields, frames
+them, and locates each part with a Shape-mode hover scan. It then drives real
+viewport clicks: plain click selects one part, Shift-clicks toggle the same
+three parts the Parts list toggles with Cmd/Ctrl, and removing an earlier
+member while the last-selected part stays primary redraws the ordered
+selection and the per-part viewport outlines (read back from the viewport
+host `data-selection-outline-part-ids`). It also checks that a plain click
+replaces a multi-selection, empty space clears it, and Shape-mode Shift-click
+still toggles faces on a single part. The ordered toggle and outline rules
+also have a vitest suite at `src/viewport/partSelection.test.ts`.
+
+```sh
+node test/desktop/dom/part-selection-flow.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-adg.1/`.
+
+## Shared multi-selection Move probe
+
+`test/desktop/dom/multi-move-flow.mjs` runs the real Vite app in headless
+Chrome, spaces two boxes along X through the real Transform fields, selects
+both from the Parts list, and drags the shared Move gizmo in the viewport.
+It checks that one gizmo targets both parts at their combined bounds centre,
+both move by the same snapped world delta in one commit, and one Undo/Redo
+reverts and restores both. Held-drag trials check that Escape, pointer
+cancellation, a selection change, and a tool change each restore the
+baseline pose and revision. It also checks that locking one member blocks
+the shared gizmo with no single-part fallback, Animate mode shows no shared
+gizmo, and single-part and saved-group moves keep their existing behavior.
+Independently transformed parents are covered by the vitest suite at
+`src/viewport/partTransform.test.ts`.
+
+```sh
+node test/desktop/dom/multi-move-flow.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-adg.2/`.
+
 ## Sprite-sheet export dialog probe
 
 `test/desktop/dom/run-turntable-dialog.mjs` mounts the real sprite-sheet dialog

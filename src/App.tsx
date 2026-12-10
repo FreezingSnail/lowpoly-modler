@@ -155,10 +155,13 @@ import {
   type StrokeTransaction,
 } from './paint/stroke'
 import {
+  multiPartMoveBlockReason,
   setNodeLocalTransform,
+  setNodeLocalTransformsEdit,
   type NodeLocalTransform,
 } from './viewport/partTransform'
 import { dropNodesToGround } from './viewport/dropToGround'
+import { togglePartSelection } from './viewport/partSelection'
 import {
   ALIGN_AXES,
   alignPartsToAnchorEdit,
@@ -597,6 +600,8 @@ export default function App() {
   const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
   const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
   const shapeDragKindRef = useRef<'corners' | 'pull' | null>(null)
+  /** Ordered members of the in-flight shared Move, or null outside one. */
+  const multiMoveGestureRef = useRef<{ partIds: string[] } | null>(null)
 
   const liveApi = useMemo(
     () =>
@@ -1246,11 +1251,7 @@ export default function App() {
 
   const toggleSelected = (partId: string): void => {
     setSelectedGroupId(null)
-    setSelectedPartIds((current) =>
-      current.includes(partId)
-        ? current.filter((candidate) => candidate !== partId)
-        : [...current, partId],
-    )
+    setSelectedPartIds((current) => togglePartSelection(current, partId))
   }
 
   const handleSelectRow = (
@@ -1266,6 +1267,15 @@ export default function App() {
 
   const timelinePoseMode =
     editorMode === 'animate' && activeClip !== null && !setPivotEnabled
+
+  /** Ordered ids of the temporary selection eligible for one shared Move. */
+  const sharedMovePartIds = [...new Set(selectedPartIds)]
+  const sharedMoveContext =
+    editorMode === 'object' &&
+    !timelinePoseMode &&
+    selectedGroupId === null &&
+    transformTool === 'move' &&
+    sharedMovePartIds.length >= 2
 
   const handleTransformStart = (): void => {
     if (timelinePoseMode) {
@@ -1284,6 +1294,23 @@ export default function App() {
     }
 
     if (session.isEditing) {
+      return
+    }
+    if (sharedMoveContext) {
+      const blockReason = multiPartMoveBlockReason(
+        document,
+        sharedMovePartIds,
+        partViewState,
+      )
+      if (blockReason !== null) {
+        setStatus(blockReason)
+        return
+      }
+      session.begin()
+      multiMoveGestureRef.current = { partIds: [...sharedMovePartIds] }
+      setStatus(
+        `Moving ${sharedMovePartIds.length} parts together · release to keep · Esc to cancel`,
+      )
       return
     }
     if (!selectedNodeTransformable) {
@@ -1312,6 +1339,9 @@ export default function App() {
     if (!session.isEditing) {
       return
     }
+    if (multiMoveGestureRef.current !== null) {
+      return
+    }
     if (!canTransformNode(session.document, nodeId, partViewState)) {
       return
     }
@@ -1320,21 +1350,118 @@ export default function App() {
     )
   }
 
+  /**
+   * Preview one shared-move map. The map must name exactly the gesture's
+   * ordered members, each still editable; anything else cancels the whole
+   * gesture rather than committing a subset.
+   */
+  const handleTransformMultiPreview = (
+    transforms: ReadonlyMap<string, NodeLocalTransform>,
+  ): void => {
+    if (timelinePoseMode) {
+      return
+    }
+    const gesture = multiMoveGestureRef.current
+    if (gesture === null || !session.isEditing) {
+      return
+    }
+    const idsMatch =
+      transforms.size === gesture.partIds.length &&
+      gesture.partIds.every(
+        (partId) =>
+          transforms.has(partId) &&
+          canTransformNode(session.document, partId, partViewState),
+      )
+    if (!idsMatch) {
+      multiMoveGestureRef.current = null
+      session.cancel()
+      setStatus('Move cancelled · selection changed')
+      return
+    }
+    try {
+      session.preview(setNodeLocalTransformsEdit(transforms))
+    } catch (error) {
+      multiMoveGestureRef.current = null
+      if (session.isEditing) {
+        session.cancel()
+      }
+      setStatus(
+        error instanceof Error ? error.message : 'Move rejected · nothing changed',
+      )
+    }
+  }
+
+  const handleTransformCancel = (): void => {
+    if (multiMoveGestureRef.current === null) {
+      return
+    }
+    multiMoveGestureRef.current = null
+    if (!session.isEditing) {
+      return
+    }
+    session.cancel()
+    setStatus('Move cancelled · selection restored')
+  }
+
+  const handleTransformBlocked = (reason: string): void => {
+    setStatus(reason)
+  }
+
   const handleTransformEnd = (): void => {
     if (timelinePoseMode) {
       setStatus('Pose staged · Set Key saves one edit · scrubbing discards it')
       return
     }
+    const sharedGesture = multiMoveGestureRef.current
+    multiMoveGestureRef.current = null
     if (!session.isEditing) {
       return
     }
     const recorded = session.commit()
     setStatus(
       recorded
-        ? 'Transform committed · Cmd/Ctrl+Z to undo'
+        ? sharedGesture !== null
+          ? `Moved ${sharedGesture.partIds.length} parts · Cmd/Ctrl+Z to undo`
+          : 'Transform committed · Cmd/Ctrl+Z to undo'
         : 'Transform unchanged',
     )
   }
+
+  // A selection, tool, mode or lock change mid-drag discards the shared
+  // preview instead of committing it under changed membership.
+  useEffect(() => {
+    const gesture = multiMoveGestureRef.current
+    if (gesture === null) {
+      return
+    }
+    const idsMatch =
+      gesture.partIds.length === selectedPartIds.length &&
+      gesture.partIds.every((partId, index) => selectedPartIds[index] === partId)
+    const stillEligible =
+      editorMode === 'object' &&
+      transformTool === 'move' &&
+      selectedGroupId === null &&
+      idsMatch &&
+      gesture.partIds.every((partId) =>
+        canTransformNode(document, partId, partViewState),
+      )
+    if (stillEligible) {
+      return
+    }
+    multiMoveGestureRef.current = null
+    if (session.isEditing) {
+      session.cancel()
+    }
+    setStatus('Move cancelled · selection restored')
+  }, [
+    document,
+    editorMode,
+    selectedGroupId,
+    selectedPartIds,
+    session,
+    partViewState,
+    transformTool,
+  ])
 
   const handlePivotStart = (): void => {
     if (session.isEditing) {
@@ -2871,6 +2998,7 @@ export default function App() {
     // Invalidate the originating gesture before touching session state so a
     // late pointer release, sample or Escape cannot act on the new project.
     viewportGesture.cancel()
+    multiMoveGestureRef.current = null
     // A replacement invalidates any pending sprite-sheet callback from the
     // previous project before the new dialog can be opened.
     turntableOpenIdRef.current += 1
@@ -3921,9 +4049,24 @@ export default function App() {
    * active sidebar tab. The explicit Reveal control still handles selections
    * that were made elsewhere (outline, agent, keyboard).
    */
-  const handleViewportSelectPart = (partId: string | null): void => {
-    selectOnly(partId)
-    if (partId === null || (desktopRuntime && sidebarTab !== 'parts')) {
+  const handleViewportSelectPart = (
+    partId: string | null,
+    additive = false,
+  ): void => {
+    if (partId === null) {
+      // A plain empty-space click clears the selection; a Shift-click there
+      // toggles nothing, so the current selection (or group) stays intact.
+      if (!additive) {
+        selectOnly(null)
+      }
+      return
+    }
+    if (additive) {
+      toggleSelected(partId)
+    } else {
+      selectOnly(partId)
+    }
+    if (desktopRuntime && sidebarTab !== 'parts') {
       return
     }
     if (partsSearchActive) {
@@ -4780,6 +4923,9 @@ export default function App() {
             onTransformStart={handleTransformStart}
             onTransformPreview={handleTransformPreview}
             onTransformEnd={handleTransformEnd}
+            onTransformMultiPreview={handleTransformMultiPreview}
+            onTransformCancel={handleTransformCancel}
+            onTransformBlocked={handleTransformBlocked}
             setPivotEnabled={setPivotEnabled}
             onPivotStart={handlePivotStart}
             onPivotPreview={handlePivotPreview}

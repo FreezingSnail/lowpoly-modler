@@ -20,7 +20,13 @@ import type {
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
 import {
+  editableBlockReason,
+  type PartViewState,
+} from '../editor/editability'
+import {
+  createNodeLocalMatrix,
   createParentWorldMatrix,
+  createPartWorldMatrix,
   type PoseOverrideMap,
 } from './meshGeometry'
 
@@ -124,4 +130,329 @@ export function setNodeLocalTransformEdit(
   transform: NodeLocalTransform,
 ): DocumentEdit {
   return (document) => setNodeLocalTransform(document, nodeId, transform)
+}
+
+/**
+ * Apply many node transforms as one immutable change. Every id is validated
+ * before any record is rebuilt, so a stale member rejects the whole map
+ * instead of moving a subset of the selection.
+ */
+export function setNodeLocalTransforms(
+  document: ProjectDocument,
+  transforms: ReadonlyMap<string, NodeLocalTransform>,
+): ProjectDocument {
+  for (const nodeId of transforms.keys()) {
+    if (
+      !document.parts.some((part) => part.id === nodeId) &&
+      !document.groups.some((group) => group.id === nodeId)
+    ) {
+      throw new Error(`Cannot transform unknown node "${nodeId}"`)
+    }
+  }
+
+  return {
+    ...document,
+    parts: document.parts.map((part) => {
+      const transform = transforms.get(part.id)
+      return transform === undefined
+        ? part
+        : {
+            ...part,
+            position: { ...transform.position },
+            rotation: { ...transform.rotation },
+            scale: { ...transform.scale },
+          }
+    }),
+    groups: document.groups.map((group) => {
+      const transform = transforms.get(group.id)
+      return transform === undefined
+        ? group
+        : {
+            ...group,
+            position: { ...transform.position },
+            rotation: { ...transform.rotation },
+            scale: { ...transform.scale },
+          }
+    }),
+  }
+}
+
+/** Session-compatible edit for {@link setNodeLocalTransforms}. */
+export function setNodeLocalTransformsEdit(
+  transforms: ReadonlyMap<string, NodeLocalTransform>,
+): DocumentEdit {
+  return (document) => setNodeLocalTransforms(document, transforms)
+}
+
+/** One selected part frozen at the start of a shared move gesture. */
+export interface MultiPartMoveMember {
+  partId: string
+  /** Baseline parent-space transform, retained verbatim apart from position. */
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+  pivot: Vec3
+  parentWorld: THREE.Matrix4
+  inverseParentWorld: THREE.Matrix4
+  worldMatrix: THREE.Matrix4
+}
+
+/**
+ * Gesture-start snapshot for a temporary multi-selection move: the ordered
+ * member ids, the combined-bounds centre the shared gizmo sits on, and each
+ * member's baseline local transform plus parent/world matrices. Selection
+ * membership itself stays in the caller; this is synthetic gizmo state only.
+ */
+export interface MultiPartMoveBaseline {
+  readonly partIds: readonly string[]
+  readonly center: Vec3
+  readonly members: readonly MultiPartMoveMember[]
+}
+
+export type MultiPartMoveCaptureResult =
+  | { ok: true; baseline: MultiPartMoveBaseline }
+  | { ok: false; reason: string }
+
+export type MultiPartMovePlanResult =
+  | { ok: true; transforms: Map<string, NodeLocalTransform> }
+  | { ok: false; reason: string }
+
+function isFiniteVec3(value: Vec3): boolean {
+  return (
+    Number.isFinite(value.x) &&
+    Number.isFinite(value.y) &&
+    Number.isFinite(value.z)
+  )
+}
+
+function isFiniteQuaternion(value: Quaternion): boolean {
+  return (
+    Number.isFinite(value.x) &&
+    Number.isFinite(value.y) &&
+    Number.isFinite(value.z) &&
+    Number.isFinite(value.w)
+  )
+}
+
+function matrixIsFinite(matrix: THREE.Matrix4): boolean {
+  return matrix.elements.every((value) => Number.isFinite(value))
+}
+
+function determinantIsInvertible(matrix: THREE.Matrix4): boolean {
+  const determinant = matrix.determinant()
+  return Number.isFinite(determinant) && determinant !== 0
+}
+
+/**
+ * Why a shared move cannot start, or null when every ordered member exists
+ * and is editable. A hidden or locked member blocks the whole gesture.
+ */
+export function multiPartMoveBlockReason(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  viewState: PartViewState,
+): string | null {
+  const uniquePartIds = [...new Set(partIds)]
+  if (uniquePartIds.length < 2) {
+    return 'Select two or more parts to move them together'
+  }
+  for (const partId of uniquePartIds) {
+    const part = document.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      return `Cannot move selection · part "${partId}" no longer exists`
+    }
+    const blockReason = editableBlockReason(partId, viewState)
+    if (blockReason !== null) {
+      return `Cannot move selection · ${part.name} · ${blockReason}`
+    }
+  }
+  return null
+}
+
+/**
+ * Freeze one shared-move gesture from the committed document. `center` is
+ * the combined world-bounds centre of the selection, computed by the
+ * viewport from the rendered parts. Parents may differ per member; each
+ * member keeps its own parent chain, pivot, rotation and scale.
+ */
+export function captureMultiPartMove(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  center: Vec3,
+  viewState: PartViewState,
+): MultiPartMoveCaptureResult {
+  const blockReason = multiPartMoveBlockReason(document, partIds, viewState)
+  if (blockReason !== null) {
+    return { ok: false, reason: blockReason }
+  }
+  if (!isFiniteVec3(center)) {
+    return { ok: false, reason: 'Cannot move selection · invalid gizmo centre' }
+  }
+
+  const orderedPartIds = [...new Set(partIds)]
+  const members: MultiPartMoveMember[] = []
+
+  for (const partId of orderedPartIds) {
+    const part = document.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      return {
+        ok: false,
+        reason: `Cannot move selection · part "${partId}" no longer exists`,
+      }
+    }
+    if (
+      !isFiniteVec3(part.position) ||
+      !isFiniteVec3(part.pivot) ||
+      !isFiniteVec3(part.scale) ||
+      !isFiniteQuaternion(part.rotation)
+    ) {
+      return {
+        ok: false,
+        reason: `Cannot move selection · ${part.name} has an invalid transform`,
+      }
+    }
+
+    const parentWorld = createParentWorldMatrix(part, document)
+    const worldMatrix = createPartWorldMatrix(part, document)
+    if (
+      !matrixIsFinite(parentWorld) ||
+      !matrixIsFinite(worldMatrix) ||
+      !determinantIsInvertible(parentWorld)
+    ) {
+      return {
+        ok: false,
+        reason: `Cannot move selection · ${part.name} parent transform cannot represent a shared move`,
+      }
+    }
+
+    members.push({
+      partId: part.id,
+      position: { ...part.position },
+      rotation: { ...part.rotation },
+      scale: { ...part.scale },
+      pivot: { ...part.pivot },
+      parentWorld: parentWorld.clone(),
+      inverseParentWorld: parentWorld.clone().invert(),
+      worldMatrix: worldMatrix.clone(),
+    })
+  }
+
+  return {
+    ok: true,
+    baseline: {
+      partIds: orderedPartIds,
+      center: { ...center },
+      members,
+    },
+  }
+}
+
+/** Apply only the linear (rotation/scale) part of a matrix to a direction. */
+function transformDirectionByMatrix(
+  matrix: THREE.Matrix4,
+  direction: Vec3,
+): Vec3 {
+  const elements = matrix.elements
+  return {
+    x:
+      elements[0] * direction.x +
+      elements[4] * direction.y +
+      elements[8] * direction.z,
+    y:
+      elements[1] * direction.x +
+      elements[5] * direction.y +
+      elements[9] * direction.z,
+    z:
+      elements[2] * direction.x +
+      elements[6] * direction.y +
+      elements[10] * direction.z,
+  }
+}
+
+function matricesClose(
+  actual: THREE.Matrix4,
+  expected: THREE.Matrix4,
+): boolean {
+  let magnitude = 1
+  for (const value of expected.elements) {
+    magnitude = Math.max(magnitude, Math.abs(value))
+  }
+  const tolerance = 1e-6 * magnitude
+  return actual.elements.every(
+    (value, index) => Math.abs(value - expected.elements[index]) <= tolerance,
+  )
+}
+
+/**
+ * Plan one shared world translation for every member of a captured gesture.
+ *
+ * The snapped delta arrives in world space (already snapped by the gizmo).
+ * Each member keeps its baseline rotation, signed scale and pivot exactly:
+ * only its parent-space position advances, by the delta pulled back through
+ * the inverse parent matrix, so independently transformed parents still see
+ * the same world displacement. The candidate world matrix is recomposed and
+ * checked against `D × worldStart`; any mismatch rejects the whole plan and
+ * no partial map is produced.
+ */
+export function planMultiPartMove(
+  baseline: MultiPartMoveBaseline,
+  worldDelta: Vec3,
+): MultiPartMovePlanResult {
+  if (!isFiniteVec3(worldDelta)) {
+    return { ok: false, reason: 'Move rejected · invalid movement' }
+  }
+
+  const deltaMatrix = new THREE.Matrix4().makeTranslation(
+    worldDelta.x,
+    worldDelta.y,
+    worldDelta.z,
+  )
+  const transforms = new Map<string, NodeLocalTransform>()
+
+  for (const member of baseline.members) {
+    const parentDelta = transformDirectionByMatrix(
+      member.inverseParentWorld,
+      worldDelta,
+    )
+    const position: Vec3 = {
+      x: member.position.x + parentDelta.x,
+      y: member.position.y + parentDelta.y,
+      z: member.position.z + parentDelta.z,
+    }
+    if (!isFiniteVec3(position)) {
+      return {
+        ok: false,
+        reason: `Move rejected · part "${member.partId}" cannot represent the shared movement`,
+      }
+    }
+
+    const candidateWorld = member.parentWorld
+      .clone()
+      .multiply(
+        createNodeLocalMatrix({
+          id: member.partId,
+          name: member.partId,
+          parentGroupId: null,
+          position,
+          rotation: member.rotation,
+          scale: member.scale,
+          pivot: member.pivot,
+        }),
+      )
+    const expectedWorld = deltaMatrix.clone().multiply(member.worldMatrix)
+    if (!matricesClose(candidateWorld, expectedWorld)) {
+      return {
+        ok: false,
+        reason: `Move rejected · part "${member.partId}" cannot represent the shared movement`,
+      }
+    }
+
+    transforms.set(member.partId, {
+      position,
+      rotation: { ...member.rotation },
+      scale: { ...member.scale },
+    })
+  }
+
+  return { ok: true, transforms }
 }
