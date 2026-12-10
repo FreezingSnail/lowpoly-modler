@@ -11,6 +11,8 @@
     "test:aseprite": "node test/aseprite/roundtrip.e2e.mjs",
     "desktop:test:aseprite": "LOWPOLY_ASEPRITE_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/aseprite-link.e2e.mjs",
     "desktop:test:intersections": "LOWPOLY_INTERSECTIONS_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/intersections.e2e.mjs",
+    "desktop:test:weld": "node test/desktop/dom/weld-kernel-flow.mjs && node test/desktop/dom/weld-kernel-flow.mjs --dist",
+    "desktop:test:weld:packaged": "LOWPOLY_WELD_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/weld-kernel.e2e.mjs",
     "build": "tsc --noEmit && vite build",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",
@@ -34,6 +36,7 @@
     "@tauri-apps/api": "^2.13.0",
     "fast-png": "^7.0.1",
     "fflate": "^0.8.3",
+    "manifold-3d": "4.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "three": "^0.181.0"
