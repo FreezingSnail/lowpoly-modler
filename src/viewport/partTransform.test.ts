@@ -12,8 +12,11 @@ import { createPartViewState } from '../editor/editability'
 import { createNodeWorldMatrix, createPartWorldMatrix } from './meshGeometry'
 import {
   captureMultiPartMove,
-  multiPartMoveBlockReason,
+  captureMultiPartTransform,
+  multiPartTransformDelta,
   planMultiPartMove,
+  planMultiPartTransform,
+  multiPartMoveBlockReason,
   setNodeLocalTransform,
   setNodeLocalTransforms,
   setNodeLocalTransformsEdit,
@@ -640,5 +643,467 @@ describe('multi-part move gesture', () => {
       'part-gone',
     )
     expect(document.parts[0].position).toEqual({ x: 1, y: 0.5, z: 0 })
+  })
+})
+
+function documentWithRootPair(): ProjectDocument {
+  const partA = createPart({
+    id: 'part-a',
+    name: 'Part A',
+    transform: transformWith({
+      position: { x: 1, y: 0.5, z: 0 },
+      rotation: quaternionAroundY(0.25),
+      scale: { x: 1.5, y: 1, z: 1 },
+      pivot: { x: 0.25, y: 0.15, z: -0.1 },
+    }),
+  })
+  const partB = createPart({
+    id: 'part-b',
+    name: 'Part B',
+    transform: transformWith({
+      position: { x: -1.5, y: 1, z: 2 },
+      rotation: quaternionAroundY(-0.5),
+      scale: { x: -1, y: 2, z: 1 },
+      pivot: { x: -0.2, y: 0.4, z: 0.1 },
+    }),
+  })
+  return createProject({ parts: [partA, partB] })
+}
+
+function documentWithAxisAlignedPair(): ProjectDocument {
+  const partA = createPart({
+    id: 'part-a',
+    name: 'Part A',
+    transform: transformWith({
+      position: { x: 1, y: 0, z: 0 },
+      scale: { x: 1.5, y: 1, z: 1 },
+      pivot: { x: 0.25, y: 0.15, z: -0.1 },
+    }),
+  })
+  const partB = createPart({
+    id: 'part-b',
+    name: 'Part B',
+    transform: transformWith({
+      position: { x: -1, y: 0.5, z: 0.25 },
+      scale: { x: 1, y: 2, z: 0.5 },
+      pivot: { x: -0.2, y: 0.4, z: 0.1 },
+    }),
+  })
+  return createProject({ parts: [partA, partB] })
+}
+
+describe('multi-part rotate/resize gesture', () => {
+  const center = { x: 0.25, y: 1, z: 0.5 }
+  const emptyViewState = createPartViewState()
+  const identity = new THREE.Quaternion()
+
+  function handleAt(
+    at: { x: number; y: number; z: number },
+    quaternion: THREE.Quaternion = identity,
+    scale: THREE.Vector3 = new THREE.Vector3(1, 1, 1),
+  ): THREE.Matrix4 {
+    return new THREE.Matrix4().compose(
+      new THREE.Vector3(at.x, at.y, at.z),
+      quaternion,
+      scale,
+    )
+  }
+
+  function deltaAboutCenter(
+    quaternion: THREE.Quaternion = identity,
+    scale: THREE.Vector3 = new THREE.Vector3(1, 1, 1),
+  ): THREE.Matrix4 {
+    return multiPartTransformDelta(
+      handleAt(center),
+      handleAt(center, quaternion, scale),
+    )
+  }
+
+  function captureRootPair(document: ProjectDocument) {
+    return captureMultiPartTransform(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+  }
+
+  function expectWorldsFollowDelta(
+    document: ProjectDocument,
+    next: ProjectDocument,
+    delta: THREE.Matrix4,
+  ): void {
+    for (const part of next.parts) {
+      const original = document.parts.find((candidate) => candidate.id === part.id)!
+      expect(part.pivot).toEqual(original.pivot)
+      expect(part.parentGroupId).toBe(original.parentGroupId)
+      expect(part.mesh).toBe(original.mesh)
+      expectMatrixClose(
+        createPartWorldMatrix(part, next),
+        delta.clone().multiply(createPartWorldMatrix(original, document)),
+      )
+    }
+  }
+
+  it('rotates both parts about the shared centre, pivots preserved', () => {
+    const document = documentWithRootPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const delta = deltaAboutCenter(
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        Math.PI / 2,
+      ),
+    )
+    const plan = planMultiPartTransform(capture.baseline, delta)
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+
+    const next = setNodeLocalTransforms(document, plan.transforms)
+    expectWorldsFollowDelta(document, next, delta)
+    expect([...plan.transforms.keys()]).toEqual(['part-a', 'part-b'])
+
+    // Each part's saved pivot orbits the centre rigidly: its distance to
+    // the centre is unchanged and its world point follows D exactly.
+    const centrePoint = new THREE.Vector3(center.x, center.y, center.z)
+    for (const part of next.parts) {
+      const original = document.parts.find(
+        (candidate) => candidate.id === part.id,
+      )!
+      const pivotBefore = new THREE.Vector3(
+        original.pivot.x,
+        original.pivot.y,
+        original.pivot.z,
+      ).applyMatrix4(createPartWorldMatrix(original, document))
+      const pivotAfter = new THREE.Vector3(
+        part.pivot.x,
+        part.pivot.y,
+        part.pivot.z,
+      ).applyMatrix4(createPartWorldMatrix(part, next))
+      expect(pivotAfter.distanceTo(centrePoint)).toBeCloseTo(
+        pivotBefore.distanceTo(centrePoint),
+        9,
+      )
+      const expectedPivot = pivotBefore.clone().applyMatrix4(delta)
+      expect(pivotAfter.x).toBeCloseTo(expectedPivot.x, 9)
+      expect(pivotAfter.y).toBeCloseTo(expectedPivot.y, 9)
+      expect(pivotAfter.z).toBeCloseTo(expectedPivot.z, 9)
+      expect(part.rotation).not.toEqual(original.rotation)
+    }
+  })
+
+  it('resizes both parts about the shared centre with one uniform scale', () => {
+    const document = documentWithRootPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const delta = deltaAboutCenter(
+      identity,
+      new THREE.Vector3(2, 2, 2),
+    )
+    const plan = planMultiPartTransform(capture.baseline, delta)
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+
+    const next = setNodeLocalTransforms(document, plan.transforms)
+    expectWorldsFollowDelta(document, next, delta)
+
+    const scaleA = plan.transforms.get('part-a')!.scale
+    expect(scaleA.x).toBeCloseTo(3, 9)
+    expect(scaleA.y).toBeCloseTo(2, 9)
+    expect(scaleA.z).toBeCloseTo(2, 9)
+    const scaleB = plan.transforms.get('part-b')!.scale
+    expect(Math.abs(scaleB.x)).toBeCloseTo(2, 9)
+    expect(Math.abs(scaleB.y)).toBeCloseTo(4, 9)
+    expect(Math.abs(scaleB.z)).toBeCloseTo(2, 9)
+    // Pure resize keeps each part's rotation (same hemisphere as baseline).
+    for (const part of document.parts) {
+      const planned = plan.transforms.get(part.id)!
+      const dot =
+        planned.rotation.x * part.rotation.x +
+        planned.rotation.y * part.rotation.y +
+        planned.rotation.z * part.rotation.z +
+        planned.rotation.w * part.rotation.w
+      expect(Math.abs(dot)).toBeCloseTo(1, 9)
+    }
+  })
+
+  it('applies a non-uniform resize to axis-aligned parts', () => {
+    const document = documentWithAxisAlignedPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const delta = deltaAboutCenter(
+      identity,
+      new THREE.Vector3(2, 1, 0.5),
+    )
+    const plan = planMultiPartTransform(capture.baseline, delta)
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+
+    const next = setNodeLocalTransforms(document, plan.transforms)
+    expectWorldsFollowDelta(document, next, delta)
+    expect(plan.transforms.get('part-a')!.scale).toEqual({ x: 3, y: 1, z: 0.5 })
+    expect(plan.transforms.get('part-b')!.scale).toEqual({ x: 2, y: 2, z: 0.25 })
+  })
+
+  it('plans every sample from the same baseline without drift', () => {
+    const document = documentWithRootPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const small = deltaAboutCenter(
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        0.25,
+      ),
+    )
+    const large = deltaAboutCenter(
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        Math.PI / 2,
+      ),
+    )
+    const first = planMultiPartTransform(capture.baseline, small)
+    const second = planMultiPartTransform(capture.baseline, large)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) return
+    expect(second.transforms.get('part-a')!.position).not.toEqual(
+      first.transforms.get('part-a')!.position,
+    )
+
+    // Applying only the second sample to the original document matches
+    // D2 × worldStart exactly — never D2 × D1 accumulated.
+    const next = setNodeLocalTransforms(document, second.transforms)
+    expectWorldsFollowDelta(document, next, large)
+    expect(document.parts[0].position).toEqual({ x: 1, y: 0.5, z: 0 })
+  })
+
+  it('records exactly one undo step for a rotate-then-resize drag', () => {
+    const document = documentWithRootPair()
+    const session = new EditorSession(document)
+    const capture = captureMultiPartTransform(
+      session.document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+    const start = session.document
+
+    session.begin()
+    for (const delta of [
+      deltaAboutCenter(
+        new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          0.5,
+        ),
+      ),
+      deltaAboutCenter(identity, new THREE.Vector3(1.5, 1.5, 1.5)),
+    ]) {
+      const plan = planMultiPartTransform(capture.baseline, delta)
+      expect(plan.ok).toBe(true)
+      if (!plan.ok) return
+      session.preview(setNodeLocalTransformsEdit(plan.transforms))
+    }
+    const resizedA = session.document.parts.find((part) => part.id === 'part-a')!
+    const resizedB = session.document.parts.find((part) => part.id === 'part-b')!
+
+    expect(session.commit()).toBe(true)
+    expect(session.document.parts.find((part) => part.id === 'part-a')).toEqual(
+      resizedA,
+    )
+    expect(session.document.parts.find((part) => part.id === 'part-b')).toEqual(
+      resizedB,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    expect(session.redo()).toBe(true)
+    expect(session.document.parts.find((part) => part.id === 'part-a')).toEqual(
+      resizedA,
+    )
+    expect(session.document.parts.find((part) => part.id === 'part-b')).toEqual(
+      resizedB,
+    )
+    expect(session.canRedo).toBe(false)
+  })
+
+  it('rejects a shear-producing rotation as a whole, then recovers in one drag', () => {
+    const document = documentWithIndependentParents()
+    const capture = captureMultiPartTransform(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    // Rotating about Y cannot be represented under part-b's non-uniformly
+    // scaled, counter-rotated parent without shear: the whole plan fails
+    // and names the offending member. No partial map is produced.
+    const shearDelta = deltaAboutCenter(
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        Math.PI / 2,
+      ),
+    )
+    const rejected = planMultiPartTransform(capture.baseline, shearDelta)
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) expect(rejected.reason).toContain('part-b')
+
+    // A uniform scale about the same centre is representable for both.
+    const recovered = planMultiPartTransform(
+      capture.baseline,
+      deltaAboutCenter(identity, new THREE.Vector3(1.5, 1.5, 1.5)),
+    )
+    expect(recovered.ok).toBe(true)
+    if (!recovered.ok) return
+    const next = setNodeLocalTransforms(document, recovered.transforms)
+    expectWorldsFollowDelta(
+      document,
+      next,
+      deltaAboutCenter(identity, new THREE.Vector3(1.5, 1.5, 1.5)),
+    )
+  })
+
+  it('leaves members and history at baseline when released on a rejected delta', () => {
+    const document = documentWithIndependentParents()
+    const session = new EditorSession(document)
+    const capture = captureMultiPartTransform(
+      session.document,
+      ['part-a', 'part-b'],
+      center,
+      emptyViewState,
+    )
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+    const start = session.document
+
+    session.begin()
+    // Valid sample previews normally...
+    const valid = planMultiPartTransform(
+      capture.baseline,
+      deltaAboutCenter(identity, new THREE.Vector3(1.5, 1.5, 1.5)),
+    )
+    expect(valid.ok).toBe(true)
+    if (!valid.ok) return
+    session.preview(setNodeLocalTransformsEdit(valid.transforms))
+    expect(session.document).not.toBe(start)
+
+    // ...then a shear sample is rejected: the viewport previews the
+    // baseline pose, and releasing there cancels instead of committing.
+    const rejected = planMultiPartTransform(
+      capture.baseline,
+      deltaAboutCenter(
+        new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          Math.PI / 2,
+        ),
+      ),
+    )
+    expect(rejected.ok).toBe(false)
+    const fallback = planMultiPartMove(capture.baseline, { x: 0, y: 0, z: 0 })
+    expect(fallback.ok).toBe(true)
+    if (fallback.ok) {
+      session.preview(setNodeLocalTransformsEdit(fallback.transforms))
+    }
+
+    expect(session.cancel()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+  })
+
+  it('rejects singular and non-finite deltas', () => {
+    const document = documentWithRootPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const singular = planMultiPartTransform(
+      capture.baseline,
+      deltaAboutCenter(identity, new THREE.Vector3(0, 1, 1)),
+    )
+    expect(singular.ok).toBe(false)
+    if (!singular.ok) expect(singular.reason).toContain('singular')
+
+    const nonFinite = new THREE.Matrix4().makeTranslation(
+      Number.NaN,
+      0,
+      0,
+    )
+    const invalid = planMultiPartTransform(capture.baseline, nonFinite)
+    expect(invalid.ok).toBe(false)
+    if (!invalid.ok) expect(invalid.reason).toContain('invalid')
+  })
+
+  it('keeps an identity delta byte-identical to the baseline transforms', () => {
+    const document = documentWithRootPair()
+    const capture = captureRootPair(document)
+    expect(capture.ok).toBe(true)
+    if (!capture.ok) return
+
+    const plan = planMultiPartTransform(
+      capture.baseline,
+      new THREE.Matrix4(),
+    )
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    for (const part of document.parts) {
+      expect(plan.transforms.get(part.id)).toEqual({
+        position: part.position,
+        rotation: part.rotation,
+        scale: part.scale,
+      })
+    }
+
+    const session = new EditorSession(document)
+    const start = session.document
+    session.begin()
+    session.preview(setNodeLocalTransformsEdit(plan.transforms))
+    expect(session.commit()).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('blocks rotate/resize when a member is locked, hidden or missing', () => {
+    const document = documentWithRootPair()
+
+    const locked = captureMultiPartTransform(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      createPartViewState({ lockedPartIds: ['part-b'] }),
+    )
+    expect(locked.ok).toBe(false)
+    if (!locked.ok) expect(locked.reason).toContain('Locked')
+
+    const hidden = captureMultiPartTransform(
+      document,
+      ['part-a', 'part-b'],
+      center,
+      createPartViewState({ hiddenPartIds: ['part-a'] }),
+    )
+    expect(hidden.ok).toBe(false)
+    if (!hidden.ok) expect(hidden.reason).toContain('Hidden')
+
+    const missing = captureMultiPartTransform(
+      document,
+      ['part-a', 'part-gone'],
+      center,
+      emptyViewState,
+    )
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.reason).toContain('part-gone')
   })
 })

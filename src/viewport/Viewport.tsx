@@ -51,7 +51,10 @@ import {
 import { paintSampleFromHit } from './paintInteraction'
 import {
   captureMultiPartMove,
+  captureMultiPartTransform,
+  multiPartTransformDelta,
   planMultiPartMove,
+  planMultiPartTransform,
   worldMatrixToLocalTransform,
   type MultiPartMoveBaseline,
   type NodeLocalTransform,
@@ -214,8 +217,12 @@ export interface ViewportProps {
   onTransformMultiPreview?: (
     transforms: ReadonlyMap<string, NodeLocalTransform>,
   ) => void
-  /** Abandon a shared Move (Escape or pointer cancellation), restoring baseline. */
-  onTransformCancel?: () => void
+  /**
+   * Abandon a shared gesture (Escape, pointer cancellation, or release on a
+   * rejected delta), restoring baseline. An optional reason replaces the
+   * default cancellation status.
+   */
+  onTransformCancel?: (reason?: string) => void
   /** Report why a shared Move was rejected, for status feedback. */
   onTransformBlocked?: (reason: string) => void
   /** Animate Rig: expose the selected node's pivot marker and handle. */
@@ -778,6 +785,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let multiMovePartIds: string[] = []
     let multiMoveBaseline: MultiPartMoveBaseline | null = null
     let multiMoveStartCenter: THREE.Vector3 | null = null
+    let multiMoveStartMatrix: THREE.Matrix4 | null = null
+    let multiMoveTool: TransformTool = 'move'
+    // Outcome of the most recent pointer sample: only a release whose last
+    // sample planned successfully may commit; a rejected sample cancels.
+    let multiMovePreviewState: 'none' | 'valid' | 'rejected' = 'none'
     let multiMoveCancelled = false
     let multiMoveBlocked = false
     let multiCancelListenersActive = false
@@ -785,6 +797,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const clearMultiMoveGesture = (): void => {
       multiMoveBaseline = null
       multiMoveStartCenter = null
+      multiMoveStartMatrix = null
+      multiMovePreviewState = 'none'
       multiMoveCancelled = false
       multiMoveBlocked = false
     }
@@ -931,16 +945,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           (modeRef.current === 'object' && tool !== null) ||
           animateTransform)
 
-      // One shared Move gizmo for a temporary multi-selection: world-aligned
-      // at the combined bounds centre with unit scale. Any invalid, locked
-      // or hidden member blocks the whole gesture — there is no fallback to
-      // moving only the primary part. Rotate/resize, groups, single parts
-      // and Animate keep their existing gizmo paths below.
+      // One shared gizmo for a temporary multi-selection: world-aligned at
+      // the combined bounds centre with unit scale, for Move, Rotate and
+      // Resize alike. Any invalid, locked or hidden member blocks the whole
+      // gesture — there is no fallback to transforming only the primary
+      // part. Groups, single parts and Animate keep their existing paths.
       const sharedMovePartIds = [...new Set(selectedPartIdsRef.current)]
       const wantsSharedMove =
         modeRef.current === 'object' &&
         !pivotMode &&
-        tool === 'move' &&
+        (tool === 'move' || tool === 'rotate' || tool === 'resize') &&
         groupId === null &&
         sharedMovePartIds.length >= 2
 
@@ -997,6 +1011,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           transformProxy.quaternion.identity()
           transformProxy.scale.set(1, 1, 1)
           transformProxy.updateMatrixWorld(true)
+          // Freeze which shared tool this attachment serves; a tool switch
+          // mid-drag cancels in App instead of retargeting the gesture.
+          multiMoveTool = tool ?? 'move'
         }
 
         multiMoveAttached = true
@@ -1005,7 +1022,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           sharedMovePartIds[sharedMovePartIds.length - 1] ?? null
         host.dataset.transformTargetPartIds = sharedMovePartIds.join(',')
         pivotEditActive = false
-        transformControls.setMode('translate')
+        transformControls.setMode(
+          multiMoveTool === 'move'
+            ? 'translate'
+            : multiMoveTool === 'rotate'
+              ? 'rotate'
+              : 'scale',
+        )
         transformControls.setSpace('world')
         const sharedSteps = gestureSnapSteps(
           snapEnabledRef.current,
@@ -1149,19 +1172,29 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         if (multiMoveStartCenter === null) {
           return
         }
-        const currentCenter = new THREE.Vector3().setFromMatrixPosition(
-          transformProxy.matrixWorld,
-        )
-        // The gizmo position is already snapped by TransformControls; the
-        // shared delta is measured from the gesture-start centre so every
-        // preview replays from the same baseline.
-        const worldDelta = currentCenter.sub(multiMoveStartCenter)
-        const plan = planMultiPartMove(multiMoveBaseline, {
-          x: worldDelta.x,
-          y: worldDelta.y,
-          z: worldDelta.z,
-        })
+
+        // Every sample replays from the same frozen baseline. Move keeps
+        // its exact position-only plan; Rotate/Resize send the single
+        // snapped delta D = Hcurrent × inverse(Hstart) through the general
+        // matrix planner. A rejected sample previews the baseline pose and
+        // marks the gesture rejected, so releasing there cannot commit —
+        // a later valid sample in the same drag recovers normally.
+        const plan =
+          multiMoveTool === 'move' || multiMoveStartMatrix === null
+            ? planMultiPartMove(multiMoveBaseline, {
+                x: transformProxy.position.x - multiMoveStartCenter.x,
+                y: transformProxy.position.y - multiMoveStartCenter.y,
+                z: transformProxy.position.z - multiMoveStartCenter.z,
+              })
+            : planMultiPartTransform(
+                multiMoveBaseline,
+                multiPartTransformDelta(
+                  multiMoveStartMatrix,
+                  transformProxy.matrixWorld,
+                ),
+              )
         if (!plan.ok) {
+          multiMovePreviewState = 'rejected'
           onTransformBlockedRef.current?.(plan.reason)
           const baselinePlan = planMultiPartMove(multiMoveBaseline, {
             x: 0,
@@ -1174,6 +1207,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           requestRender()
           return
         }
+        multiMovePreviewState = 'valid'
         onTransformMultiPreviewRef.current?.(plan.transforms)
         requestRender()
         return
@@ -1213,12 +1247,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           const startCenter = new THREE.Vector3().setFromMatrixPosition(
             transformProxy.matrixWorld,
           )
-          const capture = captureMultiPartMove(
-            documentRef.current,
-            multiMovePartIds,
-            { x: startCenter.x, y: startCenter.y, z: startCenter.z },
-            currentViewState(),
-          )
+          // Frozen gizmo pose for D = Hcurrent × inverse(Hstart).
+          multiMoveStartMatrix = transformProxy.matrixWorld.clone()
+          const capture =
+            multiMoveTool === 'move'
+              ? captureMultiPartMove(
+                  documentRef.current,
+                  multiMovePartIds,
+                  { x: startCenter.x, y: startCenter.y, z: startCenter.z },
+                  currentViewState(),
+                )
+              : captureMultiPartTransform(
+                  documentRef.current,
+                  multiMovePartIds,
+                  { x: startCenter.x, y: startCenter.y, z: startCenter.z },
+                  currentViewState(),
+                )
           if (!capture.ok) {
             multiMoveBlocked = true
             onTransformBlockedRef.current?.(capture.reason)
@@ -1240,9 +1284,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         } else if (multiMoveAttached) {
           const wasCancelled = multiMoveCancelled
           const hadBaseline = multiMoveBaseline !== null
+          const previewState = multiMovePreviewState
           clearMultiMoveGesture()
           if (!wasCancelled && hadBaseline) {
-            onTransformEndRef.current?.()
+            if (previewState === 'rejected') {
+              // Release on a delta the selection cannot represent: abandon
+              // the gesture so no member or history entry is left changed.
+              onTransformCancelRef.current?.(
+                'Transform rejected · selection restored',
+              )
+            } else {
+              onTransformEndRef.current?.()
+            }
           }
         } else {
           onTransformEndRef.current?.()

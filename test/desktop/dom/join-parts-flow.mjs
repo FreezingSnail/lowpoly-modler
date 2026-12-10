@@ -6,7 +6,9 @@
  * - locked, hidden and mixed-parent selections disable Join with a reason;
  * - two painted sibling parts join into the primary part as one row;
  * - one undo restores both rows and redo reapplies the join;
- * - Group still creates a pivot from sibling rows.
+ * - Group sits beside the selection count above the scrolling Parts list,
+ *   explains a mixed-parent selection, groups Shift-selected siblings as one
+ *   history step, and reveals/selects the new group row.
  *
  * Persistence, placement and paint are covered by the vitest round-trip suite;
  * the browser pass stays focused on the UI rules that need real DOM events.
@@ -162,6 +164,13 @@ const metaClick = (selector) =>
     node.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))
     return true
   })()`)
+const shiftClick = (selector) =>
+  evaluate(`(() => {
+    const node = document.querySelector(${JSON.stringify(selector)})
+    if (node === null) return false
+    node.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    return true
+  })()`)
 const partIdByName = (name) =>
   evaluate(`(() => {
     const row = [...document.querySelectorAll('[data-part-id]')]
@@ -186,6 +195,37 @@ const joinState = () =>
       destinationName: select?.selectedOptions?.[0]?.textContent ?? '',
     }
   })()`)
+const groupAboveState = () =>
+  evaluate(`(() => {
+    const bar = document.querySelector('[data-part-selection-actions]')
+    const button = document.querySelector('[data-group-parts]')
+    const scroll = document.querySelector('[data-parts-list-scroll]')
+    const buttonBox = button?.getBoundingClientRect()
+    const scrollBox = scroll?.getBoundingClientRect()
+    return {
+      exists: button !== null,
+      barExists: bar !== null,
+      countText:
+        bar?.querySelector('[data-group-selection-count]')?.textContent?.trim() ??
+        '',
+      disabled: button?.disabled ?? null,
+      title: button?.getAttribute('title') ?? '',
+      reason:
+        document.querySelector('[data-group-block-reason]')?.textContent?.trim() ??
+        '',
+      aboveList:
+        buttonBox !== undefined &&
+        scrollBox !== undefined &&
+        buttonBox.bottom <= scrollBox.top + 1,
+      insideScroll: scroll?.contains(button) ?? null,
+      groupButtonCount: [...document.querySelectorAll('button')].filter(
+        (candidate) => candidate.textContent?.trim() === 'Group',
+      ).length,
+      buttonTop: buttonBox?.top ?? null,
+      buttonBottom: buttonBox?.bottom ?? null,
+      scrollTop: scrollBox?.top ?? null,
+    }
+  })()`)
 const partState = async (id) => {
   const rows = await evaluate(`(() => {
     const row = document.querySelector('[data-part-id="${id}"]')
@@ -194,6 +234,7 @@ const partState = async (id) => {
       vertices: Number(row.getAttribute('data-vertex-count')),
       faces: Number(row.getAttribute('data-face-count')),
       position: row.getAttribute('data-position'),
+      parentGroup: row.getAttribute('data-parent-group'),
       mappedFaces: Number(row.getAttribute('data-mapped-face-count')),
     }
   })()`)
@@ -293,6 +334,8 @@ const report = { ids: { hinge, arm, door } }
 
 // Locked and hidden siblings make Join unavailable with the exact reason.
 await click(`[data-part-id="${hinge}"]`)
+await sleep(120)
+report.singleGroup = await groupAboveState()
 await metaClick(`[data-part-id="${arm}"]`)
 await waitFor(
   `document.querySelectorAll('.part-row[aria-pressed="true"]').length === 2`,
@@ -315,6 +358,7 @@ await click(`[data-part-id="${hinge}"]`)
 await metaClick(`[data-part-id="${door}"]`)
 await sleep(150)
 report.mixedParent = await joinState()
+report.mixedParentGroup = await groupAboveState()
 
 // Two painted sibling parts join into the primary (last-selected) part.
 await click(`[data-part-id="${hinge}"]`)
@@ -372,19 +416,17 @@ await waitFor(
 )
 report.redo = await appState()
 
-// Group still works on two fresh sibling rows.
-await evaluate(`document.querySelector('.add-button')?.click()`)
-await waitFor(
-  `document.querySelectorAll('.add-menu button').length > 0`,
-  'add menu',
-)
-await clickText('Box')
-await evaluate(`document.querySelector('.add-button')?.click()`)
-await waitFor(
-  `document.querySelectorAll('.add-menu button').length > 0`,
-  'add menu again',
-)
-await clickText('Box')
+// Group works from beside the selection count above the scrolling list.
+// Build a long list first, then Shift-select two fresh sibling Box rows.
+for (let added = 0; added < 12; added += 1) {
+  await evaluate(`document.querySelector('.add-button')?.click()`)
+  await waitFor(
+    `document.querySelectorAll('.add-menu button').length > 0`,
+    `add menu ${added}`,
+  )
+  await clickText('Box')
+  await sleep(80)
+}
 await sleep(250)
 const boxRows = await evaluate(`[...document.querySelectorAll('[data-part-id]')]
   .filter((row) => row.querySelector('.part-name')?.textContent?.startsWith('Box'))
@@ -393,19 +435,93 @@ if (boxRows.length < 2) {
   throw new Error(`expected two Box rows, saw ${JSON.stringify(boxRows)}`)
 }
 await click(`[data-part-id="${boxRows[0]}"]`)
-await metaClick(`[data-part-id="${boxRows[1]}"]`)
-await sleep(120)
+await shiftClick(`[data-part-id="${boxRows[1]}"]`)
+await waitFor(
+  `document.querySelectorAll('.part-row[aria-pressed="true"]').length === 2`,
+  'two Shift-selected Box rows',
+)
+const groupBoxesBefore = [await partState(boxRows[0]), await partState(boxRows[1])]
 const groupBefore = await appState()
-await clickText('Group')
-await sleep(250)
+
+// Scroll the Parts list to its bottom: the Group control stays above the
+// scrolling list, beside the count, with no trip down to Tools.
+report.groupListScroll = await evaluate(`(() => {
+  const list = document.querySelector('[data-parts-list-scroll]')
+  if (list === null) return null
+  list.scrollTop = list.scrollHeight
+  return { scrollTop: list.scrollTop, max: list.scrollHeight - list.clientHeight }
+})()`)
+await sleep(120)
+report.groupAboveBefore = await groupAboveState()
+
+// A filter that hides both Box rows must be cleared by the group reveal,
+// exactly like the Join destination reveal above.
+await setSearch('ArmBase')
+await waitFor(
+  `document.querySelectorAll('[data-part-id]').length === 1`,
+  'filter hides grouped Box rows',
+)
+report.groupFilteredBefore = await groupAboveState()
+
+await click('[data-group-parts]')
+await waitFor(
+  `document.querySelector('.app')?.getAttribute('data-selected-group-id') !== ''`,
+  'group selected after grouping',
+)
+await sleep(300)
+const newGroupId = (await appState()).selectedGroup
 report.group = {
   before: groupBefore,
   after: await appState(),
+  boxesBefore: groupBoxesBefore,
+  boxesAfter: [await partState(boxRows[0]), await partState(boxRows[1])],
   groupRows: await evaluate(
     `document.querySelectorAll('[data-group-row]').length`,
   ),
+  selectedGroupRow: await evaluate(`(() => {
+    const label = document.querySelector('[data-group-id="${newGroupId}"]')
+    return {
+      rowExists:
+        document.querySelector('[data-group-row="${newGroupId}"]') !== null,
+      pressed: label?.getAttribute('aria-pressed') ?? '',
+      name: label?.querySelector('.group-name')?.textContent ?? '',
+    }
+  })()`),
+  search: await evaluate(
+    `document.querySelector('[data-parts-search]')?.value ?? null`,
+  ),
 }
 await screenshot('group-still-works.png')
+
+// One Group action is one history step: one undo removes the group (and
+// restores the root parents), one redo brings the same group back.
+await keyZ({ meta: true })
+await waitFor(
+  `document.querySelector('[data-group-row="${newGroupId}"]') === null`,
+  'undo group',
+)
+report.groupUndo = {
+  app: await appState(),
+  boxes: [await partState(boxRows[0]), await partState(boxRows[1])],
+}
+await keyZ({ meta: true, shift: true })
+await waitFor(
+  `document.querySelector('[data-group-row="${newGroupId}"]') !== null`,
+  'redo group',
+)
+report.groupRedo = {
+  app: await appState(),
+  boxes: [await partState(boxRows[0]), await partState(boxRows[1])],
+}
+
+// A grouped child stays individually selectable/editable.
+await click(`[data-part-id="${boxRows[0]}"]`)
+await sleep(150)
+report.groupChild = {
+  selected: await selectedRows(),
+  app: await appState(),
+  part: await partState(boxRows[0]),
+}
 
 writeFileSync(
   path.join(OUT, 'browser-check.json'),
@@ -452,6 +568,54 @@ report.checks = {
   groupStillWorks:
     report.group.after.selectedGroup !== '' &&
     report.group.after.selectedGroup !== report.group.before.selectedGroup,
+  groupHiddenForSingleSelection: report.singleGroup.exists === false,
+  groupMixedParentReason:
+    report.mixedParentGroup.exists === true &&
+    report.mixedParentGroup.disabled === true &&
+    /different parents/i.test(report.mixedParentGroup.reason) &&
+    /sibling/i.test(report.mixedParentGroup.reason) &&
+    /different parents/i.test(report.mixedParentGroup.title),
+  groupAboveListBesideCount:
+    report.groupAboveBefore.exists === true &&
+    report.groupAboveBefore.barExists === true &&
+    report.groupAboveBefore.countText === '2 selected' &&
+    report.groupAboveBefore.disabled === false &&
+    report.groupAboveBefore.aboveList === true &&
+    report.groupAboveBefore.insideScroll === false &&
+    report.groupAboveBefore.groupButtonCount === 1 &&
+    report.groupListScroll !== null &&
+    report.groupListScroll.scrollTop > 0 &&
+    report.groupListScroll.max > 0,
+  groupFilteredReveal:
+    report.groupFilteredBefore.exists === true &&
+    report.groupFilteredBefore.disabled === false &&
+    report.group.search === '' &&
+    report.group.selectedGroupRow.rowExists === true &&
+    report.group.selectedGroupRow.pressed === 'true' &&
+    /Grouped parts as .+ · group selected/u.test(report.group.after.status),
+  groupPlacementUnchanged:
+    report.group.boxesAfter[0].position === report.group.boxesBefore[0].position &&
+    report.group.boxesAfter[1].position === report.group.boxesBefore[1].position &&
+    report.group.boxesAfter[0].parentGroup ===
+      report.group.after.selectedGroup &&
+    report.group.boxesAfter[1].parentGroup ===
+      report.group.after.selectedGroup &&
+    report.group.boxesAfter[0].parentGroup !== '',
+  groupOneUndoRedo:
+    report.groupUndo.app.status === 'Undo' &&
+    report.groupUndo.boxes[0].parentGroup === '' &&
+    report.groupUndo.boxes[1].parentGroup === '' &&
+    report.groupRedo.app.status === 'Redo' &&
+    report.groupRedo.boxes[0].parentGroup ===
+      report.group.after.selectedGroup &&
+    report.groupRedo.boxes[1].parentGroup ===
+      report.group.after.selectedGroup,
+  groupChildEditable:
+    report.groupChild.selected.length === 1 &&
+    report.groupChild.selected[0].id === boxRows[0] &&
+    report.groupChild.app.selectedGroup === '' &&
+    report.groupChild.part.parentGroup ===
+      report.group.after.selectedGroup,
 }
 
 writeFileSync(path.join(OUT, 'browser-check.json'), JSON.stringify(report, null, 2))

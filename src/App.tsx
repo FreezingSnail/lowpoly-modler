@@ -155,7 +155,7 @@ import {
   type StrokeTransaction,
 } from './paint/stroke'
 import {
-  multiPartMoveBlockReason,
+  multiPartTransformBlockReason,
   setNodeLocalTransform,
   setNodeLocalTransformsEdit,
   type NodeLocalTransform,
@@ -600,8 +600,15 @@ export default function App() {
   const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
   const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
   const shapeDragKindRef = useRef<'corners' | 'pull' | null>(null)
-  /** Ordered members of the in-flight shared Move, or null outside one. */
-  const multiMoveGestureRef = useRef<{ partIds: string[] } | null>(null)
+  /**
+   * Ordered members and tool of the in-flight shared transform gesture,
+   * or null outside one. The tool is frozen at drag start so status wording
+   * and mid-drag cancellation follow the originating tool.
+   */
+  const multiMoveGestureRef = useRef<{
+    partIds: string[]
+    tool: TransformTool
+  } | null>(null)
 
   const liveApi = useMemo(
     () =>
@@ -947,6 +954,14 @@ export default function App() {
     selectedParts.length >= 2 &&
     selectedParts.length === selectedPartIds.length &&
     selectedParts.every((part) => part.parentGroupId === groupParentId)
+  const groupBlockReason =
+    selectedPartIds.length < 2
+      ? 'Select two or more parts to group'
+      : selectedParts.length !== selectedPartIds.length
+        ? 'A selected part is missing · reselect parts to group'
+        : selectedParts.some((part) => part.parentGroupId !== groupParentId)
+          ? 'Different parents · select siblings to group'
+          : null
   const joinPartsBlockReason =
     editorMode !== 'object'
       ? 'Join Parts is available in Object mode'
@@ -1268,14 +1283,21 @@ export default function App() {
   const timelinePoseMode =
     editorMode === 'animate' && activeClip !== null && !setPivotEnabled
 
-  /** Ordered ids of the temporary selection eligible for one shared Move. */
+  /** Ordered ids of the temporary selection eligible for one shared transform. */
   const sharedMovePartIds = [...new Set(selectedPartIds)]
-  const sharedMoveContext =
+  const sharedTransformContext =
     editorMode === 'object' &&
     !timelinePoseMode &&
     selectedGroupId === null &&
-    transformTool === 'move' &&
+    (transformTool === 'move' ||
+      transformTool === 'rotate' ||
+      transformTool === 'resize') &&
     sharedMovePartIds.length >= 2
+
+  const sharedGestureVerb = (tool: TransformTool): string =>
+    tool === 'move' ? 'Move' : tool === 'rotate' ? 'Rotate' : 'Resize'
+  const sharedGesturePastVerb = (tool: TransformTool): string =>
+    tool === 'move' ? 'Moved' : tool === 'rotate' ? 'Rotated' : 'Resized'
 
   const handleTransformStart = (): void => {
     if (timelinePoseMode) {
@@ -1296,8 +1318,8 @@ export default function App() {
     if (session.isEditing) {
       return
     }
-    if (sharedMoveContext) {
-      const blockReason = multiPartMoveBlockReason(
+    if (sharedTransformContext) {
+      const blockReason = multiPartTransformBlockReason(
         document,
         sharedMovePartIds,
         partViewState,
@@ -1307,9 +1329,16 @@ export default function App() {
         return
       }
       session.begin()
-      multiMoveGestureRef.current = { partIds: [...sharedMovePartIds] }
+      multiMoveGestureRef.current = {
+        partIds: [...sharedMovePartIds],
+        tool: transformTool,
+      }
       setStatus(
-        `Moving ${sharedMovePartIds.length} parts together · release to keep · Esc to cancel`,
+        transformTool === 'move'
+          ? `Moving ${sharedMovePartIds.length} parts together · release to keep · Esc to cancel`
+          : transformTool === 'rotate'
+            ? `Rotating ${sharedMovePartIds.length} parts about their shared centre · release to keep · Esc to cancel`
+            : `Resizing ${sharedMovePartIds.length} parts about their shared centre · release to keep · Esc to cancel`,
       )
       return
     }
@@ -1373,26 +1402,31 @@ export default function App() {
           canTransformNode(session.document, partId, partViewState),
       )
     if (!idsMatch) {
+      const verb = sharedGestureVerb(gesture.tool)
       multiMoveGestureRef.current = null
       session.cancel()
-      setStatus('Move cancelled · selection changed')
+      setStatus(`${verb} cancelled · selection changed`)
       return
     }
     try {
       session.preview(setNodeLocalTransformsEdit(transforms))
     } catch (error) {
+      const verb = sharedGestureVerb(gesture.tool)
       multiMoveGestureRef.current = null
       if (session.isEditing) {
         session.cancel()
       }
       setStatus(
-        error instanceof Error ? error.message : 'Move rejected · nothing changed',
+        error instanceof Error
+          ? error.message
+          : `${verb} rejected · nothing changed`,
       )
     }
   }
 
-  const handleTransformCancel = (): void => {
-    if (multiMoveGestureRef.current === null) {
+  const handleTransformCancel = (reason?: string): void => {
+    const gesture = multiMoveGestureRef.current
+    if (gesture === null) {
       return
     }
     multiMoveGestureRef.current = null
@@ -1400,7 +1434,9 @@ export default function App() {
       return
     }
     session.cancel()
-    setStatus('Move cancelled · selection restored')
+    setStatus(
+      reason ?? `${sharedGestureVerb(gesture.tool)} cancelled · selection restored`,
+    )
   }
 
   const handleTransformBlocked = (reason: string): void => {
@@ -1421,7 +1457,7 @@ export default function App() {
     setStatus(
       recorded
         ? sharedGesture !== null
-          ? `Moved ${sharedGesture.partIds.length} parts · Cmd/Ctrl+Z to undo`
+          ? `${sharedGesturePastVerb(sharedGesture.tool)} ${sharedGesture.partIds.length} parts · Cmd/Ctrl+Z to undo`
           : 'Transform committed · Cmd/Ctrl+Z to undo'
         : 'Transform unchanged',
     )
@@ -1439,7 +1475,7 @@ export default function App() {
       gesture.partIds.every((partId, index) => selectedPartIds[index] === partId)
     const stillEligible =
       editorMode === 'object' &&
-      transformTool === 'move' &&
+      transformTool === gesture.tool &&
       selectedGroupId === null &&
       idsMatch &&
       gesture.partIds.every((partId) =>
@@ -1452,7 +1488,7 @@ export default function App() {
     if (session.isEditing) {
       session.cancel()
     }
-    setStatus('Move cancelled · selection restored')
+    setStatus(`${sharedGestureVerb(gesture.tool)} cancelled · selection restored`)
   }, [
     document,
     editorMode,
@@ -3493,7 +3529,9 @@ export default function App() {
   const handleGroup = (): void => {
     applyAction(() => {
       if (!canGroup) {
-        setStatus('Select two or more sibling parts to group')
+        setStatus(
+          groupBlockReason ?? 'Select two or more sibling parts to group',
+        )
         return
       }
 
@@ -3510,6 +3548,18 @@ export default function App() {
         setSelectedPartIds([])
         setSelectedFaceIds([])
         setStatus(`Grouped parts as ${name} · group selected`)
+
+        // Reveal the new group row like an explicit Reveal request: clear a
+        // filter that hides the grouped parts, expand the ancestors the
+        // siblings had in the pre-group document, then scroll to the group.
+        if (partsSearchActive) {
+          applyPartsSearch('')
+        }
+        setCollapsedGroupIds((current) =>
+          expandAncestorsForNodeIds(current, document, [selectedPartIds[0]]),
+        )
+        pendingRevealRef.current = { kind: 'group', id: groupId }
+        setRevealRequest((current) => current + 1)
       } else {
         setStatus('Group unchanged')
       }
@@ -5137,6 +5187,36 @@ export default function App() {
             </span>
           </div>
 
+          {selectedPartIds.length >= 2 && (
+            <div
+              className="parts-navigation"
+              data-part-selection-actions=""
+              role="group"
+              aria-label="Part selection actions"
+            >
+              <span className="panel-hint" data-group-selection-count="">
+                {selectedPartIds.length} selected
+              </span>
+              <button
+                type="button"
+                data-group-parts=""
+                aria-label="Group"
+                title={
+                  groupBlockReason ?? 'Group selected parts as a new group'
+                }
+                disabled={!canGroup}
+                onClick={handleGroup}
+              >
+                Group
+              </button>
+              {groupBlockReason !== null && (
+                <span className="panel-hint" data-group-block-reason="">
+                  {groupBlockReason}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="parts-list-scroll" id="parts-list" data-parts-list-scroll="">
             <ul className="parts-list" aria-label="Parts and groups">
               {document.parts.length === 0 && document.groups.length === 0 && (
@@ -5320,13 +5400,6 @@ export default function App() {
                 }}
               >
                 Rename
-              </button>
-              <button
-                type="button"
-                disabled={!canGroup}
-                onClick={handleGroup}
-              >
-                Group
               </button>
               <button
                 type="button"

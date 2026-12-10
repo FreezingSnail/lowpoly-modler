@@ -243,6 +243,34 @@ function determinantIsInvertible(matrix: THREE.Matrix4): boolean {
   return Number.isFinite(determinant) && determinant !== 0
 }
 
+type MultiPartGestureVerb = 'move' | 'transform'
+
+function multiPartGestureBlockReason(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  viewState: PartViewState,
+  verb: MultiPartGestureVerb,
+): string | null {
+  const label = verb === 'move' ? 'move' : 'transform'
+  const uniquePartIds = [...new Set(partIds)]
+  if (uniquePartIds.length < 2) {
+    return verb === 'move'
+      ? 'Select two or more parts to move them together'
+      : 'Select two or more parts to transform together'
+  }
+  for (const partId of uniquePartIds) {
+    const part = document.parts.find((candidate) => candidate.id === partId)
+    if (part === undefined) {
+      return `Cannot ${label} selection · part "${partId}" no longer exists`
+    }
+    const blockReason = editableBlockReason(partId, viewState)
+    if (blockReason !== null) {
+      return `Cannot ${label} selection · ${part.name} · ${blockReason}`
+    }
+  }
+  return null
+}
+
 /**
  * Why a shared move cannot start, or null when every ordered member exists
  * and is editable. A hidden or locked member blocks the whole gesture.
@@ -252,21 +280,16 @@ export function multiPartMoveBlockReason(
   partIds: readonly string[],
   viewState: PartViewState,
 ): string | null {
-  const uniquePartIds = [...new Set(partIds)]
-  if (uniquePartIds.length < 2) {
-    return 'Select two or more parts to move them together'
-  }
-  for (const partId of uniquePartIds) {
-    const part = document.parts.find((candidate) => candidate.id === partId)
-    if (part === undefined) {
-      return `Cannot move selection · part "${partId}" no longer exists`
-    }
-    const blockReason = editableBlockReason(partId, viewState)
-    if (blockReason !== null) {
-      return `Cannot move selection · ${part.name} · ${blockReason}`
-    }
-  }
-  return null
+  return multiPartGestureBlockReason(document, partIds, viewState, 'move')
+}
+
+/** Why a shared rotate/resize cannot start, or null when fully eligible. */
+export function multiPartTransformBlockReason(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  viewState: PartViewState,
+): string | null {
+  return multiPartGestureBlockReason(document, partIds, viewState, 'transform')
 }
 
 /**
@@ -275,18 +298,25 @@ export function multiPartMoveBlockReason(
  * viewport from the rendered parts. Parents may differ per member; each
  * member keeps its own parent chain, pivot, rotation and scale.
  */
-export function captureMultiPartMove(
+function captureMultiPartGesture(
   document: ProjectDocument,
   partIds: readonly string[],
   center: Vec3,
   viewState: PartViewState,
+  verb: MultiPartGestureVerb,
 ): MultiPartMoveCaptureResult {
-  const blockReason = multiPartMoveBlockReason(document, partIds, viewState)
+  const label = verb === 'move' ? 'move' : 'transform'
+  const blockReason = multiPartGestureBlockReason(
+    document,
+    partIds,
+    viewState,
+    verb,
+  )
   if (blockReason !== null) {
     return { ok: false, reason: blockReason }
   }
   if (!isFiniteVec3(center)) {
-    return { ok: false, reason: 'Cannot move selection · invalid gizmo centre' }
+    return { ok: false, reason: `Cannot ${label} selection · invalid gizmo centre` }
   }
 
   const orderedPartIds = [...new Set(partIds)]
@@ -297,7 +327,7 @@ export function captureMultiPartMove(
     if (part === undefined) {
       return {
         ok: false,
-        reason: `Cannot move selection · part "${partId}" no longer exists`,
+        reason: `Cannot ${label} selection · part "${partId}" no longer exists`,
       }
     }
     if (
@@ -308,7 +338,7 @@ export function captureMultiPartMove(
     ) {
       return {
         ok: false,
-        reason: `Cannot move selection · ${part.name} has an invalid transform`,
+        reason: `Cannot ${label} selection · ${part.name} has an invalid transform`,
       }
     }
 
@@ -321,7 +351,7 @@ export function captureMultiPartMove(
     ) {
       return {
         ok: false,
-        reason: `Cannot move selection · ${part.name} parent transform cannot represent a shared move`,
+        reason: `Cannot ${label} selection · ${part.name} parent transform cannot represent a shared ${label}`,
       }
     }
 
@@ -345,6 +375,16 @@ export function captureMultiPartMove(
       members,
     },
   }
+}
+
+/** Freeze one shared-move gesture from the committed document. */
+export function captureMultiPartMove(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  center: Vec3,
+  viewState: PartViewState,
+): MultiPartMoveCaptureResult {
+  return captureMultiPartGesture(document, partIds, center, viewState, 'move')
 }
 
 /** Apply only the linear (rotation/scale) part of a matrix to a direction. */
@@ -452,6 +492,174 @@ export function planMultiPartMove(
       rotation: { ...member.rotation },
       scale: { ...member.scale },
     })
+  }
+
+  return { ok: true, transforms }
+}
+
+/** Gesture baseline for a shared rotate/resize; same frozen state as Move. */
+export type MultiPartTransformBaseline = MultiPartMoveBaseline
+
+export type MultiPartTransformCaptureResult = MultiPartMoveCaptureResult
+
+export type MultiPartTransformPlanResult = MultiPartMovePlanResult
+
+/** Freeze one shared rotate/resize gesture from the committed document. */
+export function captureMultiPartTransform(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  center: Vec3,
+  viewState: PartViewState,
+): MultiPartTransformCaptureResult {
+  return captureMultiPartGesture(document, partIds, center, viewState, 'transform')
+}
+
+/**
+ * The single snapped world delta of a shared gizmo gesture:
+ * `D = Hcurrent × inverse(Hstart)`, where both matrices are the frozen
+ * gizmo handle matrices at drag start and at the current pointer sample.
+ */
+export function multiPartTransformDelta(
+  startHandleWorld: THREE.Matrix4,
+  currentHandleWorld: THREE.Matrix4,
+): THREE.Matrix4 {
+  return currentHandleWorld
+    .clone()
+    .multiply(startHandleWorld.clone().invert())
+}
+
+function memberNodeRecord(
+  member: MultiPartMoveMember,
+  transform: NodeLocalTransform,
+) {
+  return {
+    id: member.partId,
+    name: member.partId,
+    parentGroupId: null,
+    position: transform.position,
+    rotation: transform.rotation,
+    scale: transform.scale,
+    pivot: member.pivot,
+  }
+}
+
+/**
+ * Plan one shared world transform (rotation and/or resize about the frozen
+ * gizmo centre, optionally with translation) for every member of a captured
+ * gesture.
+ *
+ * Each member's desired world matrix is `D × worldStart`. It is mapped into
+ * parent space through the inverse parent world matrix, the saved pivot is
+ * restored (`… × translate(pivot)`) so the remaining matrix is plain
+ * `translate × rotate × scale`, and that matrix is decomposed back into a
+ * local TRS. The candidate is then recomposed through the member's parent
+ * and pivot and checked against the desired world matrix: a mismatch means
+ * the delta would need shear (or another shape the document TRS cannot
+ * hold) and the whole plan is rejected — no partial map is produced.
+ * Singular or non-finite deltas/scales reject the same way, so a caller can
+ * fall back to the baseline preview and recover on a later valid sample
+ * within the same drag.
+ */
+export function planMultiPartTransform(
+  baseline: MultiPartTransformBaseline,
+  deltaWorld: THREE.Matrix4,
+): MultiPartTransformPlanResult {
+  if (!matrixIsFinite(deltaWorld)) {
+    return { ok: false, reason: 'Transform rejected · invalid shared transform' }
+  }
+  if (!determinantIsInvertible(deltaWorld)) {
+    return {
+      ok: false,
+      reason: 'Transform rejected · singular shared transform',
+    }
+  }
+
+  const transforms = new Map<string, NodeLocalTransform>()
+
+  for (const member of baseline.members) {
+    const reject = (): MultiPartTransformPlanResult => ({
+      ok: false,
+      reason: `Transform rejected · part "${member.partId}" cannot represent the shared transform`,
+    })
+
+    const desiredWorld = deltaWorld.clone().multiply(member.worldMatrix)
+    const desiredLocal = member.inverseParentWorld
+      .clone()
+      .multiply(desiredWorld)
+      .multiply(
+        new THREE.Matrix4().makeTranslation(
+          member.pivot.x,
+          member.pivot.y,
+          member.pivot.z,
+        ),
+      )
+
+    const position = new THREE.Vector3()
+    const rotation = new THREE.Quaternion()
+    const scale = new THREE.Vector3()
+    desiredLocal.decompose(position, rotation, scale)
+
+    if (
+      !isFiniteVec3(position) ||
+      !isFiniteVec3(scale) ||
+      !Number.isFinite(rotation.x) ||
+      !Number.isFinite(rotation.y) ||
+      !Number.isFinite(rotation.z) ||
+      !Number.isFinite(rotation.w) ||
+      scale.x === 0 ||
+      scale.y === 0 ||
+      scale.z === 0
+    ) {
+      return reject()
+    }
+
+    // Keep the quaternion on the same hemisphere as the baseline rotation so
+    // a pure resize does not flip its sign in the stored document.
+    const baselineRotation = new THREE.Quaternion(
+      member.rotation.x,
+      member.rotation.y,
+      member.rotation.z,
+      member.rotation.w,
+    )
+    if (rotation.dot(baselineRotation) < 0) {
+      rotation.set(
+        -rotation.x,
+        -rotation.y,
+        -rotation.z,
+        -rotation.w,
+      )
+    }
+
+    const candidate: NodeLocalTransform = {
+      position: toVec3(position),
+      rotation: toQuaternion(rotation),
+      scale: toVec3(scale),
+    }
+    const candidateLocal = createNodeLocalMatrix(memberNodeRecord(member, candidate))
+    const candidateWorld = member.parentWorld.clone().multiply(candidateLocal)
+    if (!matricesClose(candidateWorld, desiredWorld)) {
+      return reject()
+    }
+
+    // A delta that round-trips to the baseline local matrix (identity, or a
+    // full turn back to start) reuses the baseline TRS verbatim, so the
+    // stored document stays byte-identical and records no history step.
+    const baselineLocal = createNodeLocalMatrix(
+      memberNodeRecord(member, {
+        position: member.position,
+        rotation: member.rotation,
+        scale: member.scale,
+      }),
+    )
+    if (matricesClose(candidateLocal, baselineLocal)) {
+      transforms.set(member.partId, {
+        position: { ...member.position },
+        rotation: { ...member.rotation },
+        scale: { ...member.scale },
+      })
+    } else {
+      transforms.set(member.partId, candidate)
+    }
   }
 
   return { ok: true, transforms }
