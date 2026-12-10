@@ -59,27 +59,6 @@ export type AsepriteApplyResult =
   | { status: 'unchanged'; document: ProjectDocument; reason: 'identical' }
   | { status: 'reject'; code: AsepriteRejectCode; message: string }
 
-export type AsepritePlanResult =
-  | AsepriteApplyResult
-  | { status: 'defer'; reason: 'modler-gesture' }
-
-/**
- * Decide whether an incoming frame may apply now. A Modler gesture defers the
- * newest snapshot instead of touching the transaction; the caller pauses the
- * link and retries when the gesture commits or cancels.
- */
-export function planAsepriteUpdate(
-  document: ProjectDocument,
-  target: AsepriteLinkTarget,
-  frame: AsepriteFrame,
-  options: AsepriteApplyOptions & { isEditing?: boolean } = {},
-): AsepritePlanResult {
-  if (options.isEditing === true) {
-    return { status: 'defer', reason: 'modler-gesture' }
-  }
-  return applyAsepriteFrame(document, target, frame, options)
-}
-
 function roundUv(value: number): number {
   return Math.round(value * 1e6) / 1e6
 }

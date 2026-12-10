@@ -5,7 +5,6 @@ import { EditorSession } from '../editor/session'
 import {
   applyAsepriteFrame,
   createAsepriteLinkTarget,
-  planAsepriteUpdate,
   textureReferencingParts,
   textureUvSignature,
 } from './asepriteLink'
@@ -247,19 +246,6 @@ describe('Aseprite link target', () => {
     expect(result.document.textures[1].pixels).toEqual(
       new Uint8Array(16).fill(4),
     )
-  })
-
-  it('defers updates during a Modler gesture without touching the document', () => {
-    const { document, texture, target } = fixture()
-    const update = frame(texture, new Array(16).fill(8))
-    const deferred = planAsepriteUpdate(document, target, update, {
-      isEditing: true,
-    })
-    expect(deferred).toEqual({ status: 'defer', reason: 'modler-gesture' })
-    expect(document.textures[0].pixels).toEqual(texture.pixels)
-    expect(planAsepriteUpdate(document, target, update)).toMatchObject({
-      status: 'apply',
-    })
   })
 
   it('records one undo step and restores pixels through EditorSession', () => {

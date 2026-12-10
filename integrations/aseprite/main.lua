@@ -962,8 +962,12 @@ local function maybe_test_stroke()
     log("ignored malformed LOWPOLY_MODLER_TEST_STROKE")
     return
   end
+  local delayMs = tonumber(env("LOWPOLY_MODLER_TEST_STROKE_DELAY_MS") or "")
+  if delayMs == nil or delayMs < 0 then
+    delayMs = 400
+  end
   local ok, timer = pcall(Timer, {
-    interval = 0.4,
+    interval = math.max(0.05, delayMs / 1000),
     ontick = function()
       if state ~= nil and state.testStrokeTimer ~= nil then
         pcall(function()

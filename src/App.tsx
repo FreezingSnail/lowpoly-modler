@@ -99,9 +99,14 @@ import {
 import AsepritePanel from './ui/AsepritePanel'
 import {
   createAsepriteLinkTarget,
-  planAsepriteUpdate,
   type AsepriteLinkTarget,
 } from './paint/asepriteLink'
+import {
+  createAsepriteCoordinator,
+  type AsepriteCoordinator,
+  type AsepriteCoordinatorOutcome,
+  type AsepriteCoordinatorPauseReason,
+} from './paint/asepriteCoordinator'
 import { allocateUv } from './paint/allocateUv'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
@@ -473,11 +478,16 @@ export default function App() {
   } | null>(null)
   const asepriteClientRef = useRef<AsepriteClient | null>(null)
   const asepriteTargetRef = useRef<AsepriteLinkTarget | null>(null)
-  const asepriteLastSeqRef = useRef(0)
-  const asepritePendingRef = useRef<AsepriteUpdate | null>(null)
+  const asepriteCoordinatorRef = useRef<AsepriteCoordinator | null>(null)
+  const asepriteHiddenPartIdsRef = useRef(hiddenPartIds)
+  const asepriteLockedPartIdsRef = useRef(lockedPartIds)
+  asepriteHiddenPartIdsRef.current = hiddenPartIds
+  asepriteLockedPartIdsRef.current = lockedPartIds
   const asepriteApplyRef = useRef<(update: AsepriteUpdate) => void>(() => {})
   const asepriteSeedRef = useRef<() => Promise<void>>(async () => {})
-  const asepritePauseRef = useRef<(reason: string) => void>(() => {})
+  const asepritePauseRef = useRef<
+    (reason: AsepriteCoordinatorPauseReason, message?: string) => void
+  >(() => {})
   /** Desktop-only sidebar view. Both bodies stay mounted across switches. */
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
@@ -711,7 +721,6 @@ export default function App() {
 
       event.preventDefault()
       if (event.shiftKey) {
-        asepritePauseRef.current('local redo')
         if (session.redo()) {
           setStatus('Redo')
         } else {
@@ -727,7 +736,6 @@ export default function App() {
         return
       }
       if (session.undo()) {
-        asepritePauseRef.current('local undo')
         setStatus('Undo')
       } else {
         setStatus('Nothing to undo')
@@ -1763,7 +1771,6 @@ export default function App() {
 
     let stroke: StrokeTransaction | null = null
     try {
-      asepritePauseRef.current('local paint')
       stroke = beginStroke(session, {
         tool: paintTool,
         color: parseHexColor(paintColor),
@@ -1842,7 +1849,6 @@ export default function App() {
     }
 
     try {
-      asepritePauseRef.current('local fill')
       const recorded = fillFaceInSession(
         session,
         sample.faceId,
@@ -1907,7 +1913,6 @@ export default function App() {
       setStatus('Finish the current edit before resizing the texture.')
       return
     }
-    asepritePauseRef.current('texture resize')
 
     try {
       const resized = resizeProjectTexture(document, width, height)
@@ -1960,7 +1965,6 @@ export default function App() {
     }
 
     try {
-      asepritePauseRef.current('local shape')
       const recorded = drawShapeInSession(
         session,
         { ...request, color: parseHexColor(paintColor) },
@@ -1995,81 +1999,126 @@ export default function App() {
     setStatus(`Picked ${hex} · Pencil`)
   }
 
-  const pauseAsepriteLink = (reason: string): void => {
+  const getAsepriteCoordinator = (): AsepriteCoordinator => {
+    if (asepriteCoordinatorRef.current === null) {
+      asepriteCoordinatorRef.current = createAsepriteCoordinator({
+        getDocument: () => session.committedDocument,
+        getGeneration: () => projectGenerationRef.current,
+        commit: (next) => session.apply(() => next),
+        getProtectedPartIds: () =>
+          new Set([
+            ...asepriteHiddenPartIdsRef.current,
+            ...asepriteLockedPartIdsRef.current,
+          ]),
+        getIsEditing: () => session.isEditing,
+      })
+    }
+    return asepriteCoordinatorRef.current
+  }
+
+  const pauseAsepriteLink = (
+    reason: AsepriteCoordinatorPauseReason,
+    message?: string,
+  ): void => {
     const client = asepriteClientRef.current
     if (
       client === null ||
+      asepriteStatus.state === 'paused' ||
       (asepriteStatus.state !== 'linked' &&
         asepriteStatus.state !== 'connected')
     ) {
       return
     }
+    getAsepriteCoordinator().pause(reason)
     void client.setPaused(true).catch(() => undefined)
-    setAsepriteStatus((current) => ({ ...current, state: 'paused', reason }))
-    setStatus(`Aseprite link paused · ${reason}`)
+    setAsepriteStatus((current) => ({
+      ...current,
+      state: 'paused',
+      reason: message ?? reason,
+    }))
+    setStatus(message ?? `Aseprite link paused · ${reason}`)
   }
 
   asepritePauseRef.current = pauseAsepriteLink
 
-  asepriteApplyRef.current = (update: AsepriteUpdate): void => {
-    const target = asepriteTargetRef.current
+  const invalidateAsepriteLink = (reason: string): void => {
     const client = asepriteClientRef.current
-    if (target === null || client === null) {
-      return
-    }
-    const result = planAsepriteUpdate(
-      session.document,
-      target,
-      {
-        seq: update.seq,
-        width: update.width,
-        height: update.height,
-        pixels: Uint8Array.from(update.bytes),
-      },
-      {
-        isEditing: session.isEditing,
-        lastAcceptedSeq: asepriteLastSeqRef.current,
-        projectGeneration: projectGenerationRef.current,
-        protectedPartIds: new Set([...hiddenPartIds, ...lockedPartIds]),
-      },
-    )
-    if (result.status === 'defer') {
-      asepritePendingRef.current = update
-      pauseAsepriteLink('finish the current edit first')
-      return
-    }
+    getAsepriteCoordinator().disconnect()
+    asepriteTargetRef.current = null
+    setAsepritePinnedTarget(null)
+    setAsepriteLastApply(null)
+    setAsepritePairing(null)
+    setAsepriteStatus({ state: 'disconnected', reason })
+    setStatus(`Aseprite link ended · ${reason}`)
+    void client?.stopPairing().catch(() => undefined)
+  }
+
+  const reportAsepriteOutcome = (
+    outcome: AsepriteCoordinatorOutcome,
+    update?: AsepriteUpdate,
+  ): void => {
     const latencyMs =
-      update.receivedAtMs > 0 ? Math.max(0, Date.now() - update.receivedAtMs) : 0
-    if (result.status === 'reject') {
-      pauseAsepriteLink(result.message)
+      update !== undefined && update.receivedAtMs > 0
+        ? Math.max(0, Date.now() - update.receivedAtMs)
+        : 0
+    switch (outcome.status) {
+      case 'applied':
+        setAsepriteLastApply({
+          seq: outcome.seq,
+          changedBytes: outcome.changedBytes,
+          latencyMs,
+        })
+        setStatus(
+          `Aseprite update ${outcome.seq} · ${outcome.changedBytes} bytes${
+            outcome.coalesced ? ' coalesced' : ''
+          } · ${latencyMs}ms · Cmd/Ctrl+Z to undo`,
+        )
+        return
+      case 'unchanged':
+        setStatus(
+          `Aseprite update ${outcome.seq} already visible${
+            update === undefined ? '' : ` · checksum ${update.checksum}`
+          } · ${latencyMs}ms`,
+        )
+        return
+      case 'deferred':
+        setStatus(
+          `Aseprite update ${outcome.seq} queued · finish the current edit`,
+        )
+        return
+      case 'stale':
+        setStatus(`Ignored stale Aseprite update ${outcome.seq}`)
+        return
+      case 'paused':
+        pauseAsepriteLink(outcome.reason)
+        return
+      case 'disconnected':
+        invalidateAsepriteLink(outcome.reason)
+    }
+  }
+
+  asepriteApplyRef.current = (update: AsepriteUpdate): void => {
+    if (asepriteTargetRef.current === null) {
       return
     }
-    asepriteLastSeqRef.current = update.seq
-    if (result.status === 'unchanged') {
-      setStatus(
-        `Aseprite update ${update.seq} unchanged · checksum ${update.checksum} · ${latencyMs}ms`,
-      )
-      return
-    }
-    const applied = session.apply(() => result.document)
-    if (applied) {
-      setAsepriteLastApply({
-        seq: update.seq,
-        changedBytes: result.changedBytes,
-        latencyMs,
-      })
-    }
-    setStatus(
-      applied
-        ? `Aseprite update ${update.seq} · ${result.changedBytes} bytes · ${latencyMs}ms · Cmd/Ctrl+Z to undo`
-        : `Aseprite update ${update.seq} already visible · ${latencyMs}ms`,
-    )
+    const outcome = getAsepriteCoordinator().accept({
+      seq: update.seq,
+      width: update.width,
+      height: update.height,
+      pixels: Uint8Array.from(update.bytes),
+    })
+    reportAsepriteOutcome(outcome, update)
   }
 
   asepriteSeedRef.current = async (): Promise<void> => {
     const client = asepriteClientRef.current
     const target = asepriteTargetRef.current
     if (client === null || target === null) {
+      return
+    }
+    const coordinator = getAsepriteCoordinator()
+    if (coordinator.pausedReason !== null) {
+      await invalidateAsepriteLink(coordinator.pausedReason)
       return
     }
     const texture = session.document.textures.find(
@@ -2080,9 +2129,7 @@ export default function App() {
       texture.width !== target.width ||
       texture.height !== target.height
     ) {
-      await client.stopPairing().catch(() => undefined)
-      setAsepriteStatus({ state: 'disconnected', reason: 'target-changed' })
-      setStatus('Aseprite link ended · texture changed')
+      await invalidateAsepriteLink('target-changed')
       return
     }
     try {
@@ -2130,10 +2177,9 @@ export default function App() {
     }
 
     asepriteTargetRef.current = target
+    getAsepriteCoordinator().link(target)
     setAsepritePinnedTarget(target)
     setAsepriteLastApply(null)
-    asepriteLastSeqRef.current = 0
-    asepritePendingRef.current = null
     setAsepriteBusy(true)
     try {
       const info = await client.startPairing()
@@ -2166,11 +2212,10 @@ export default function App() {
 
   const handleDisconnectAseprite = (): void => {
     const client = asepriteClientRef.current
+    getAsepriteCoordinator().disconnect()
     asepriteTargetRef.current = null
     setAsepritePinnedTarget(null)
     setAsepriteLastApply(null)
-    asepriteLastSeqRef.current = 0
-    asepritePendingRef.current = null
     setAsepritePairing(null)
     setAsepriteStatus({ state: 'idle' })
     setStatus('Aseprite disconnected')
@@ -2185,12 +2230,8 @@ export default function App() {
       onUpdate: (update) => asepriteApplyRef.current(update),
       onError: (code, message) => {
         if (code !== 'paused') {
-          if (
-            code === 'wrong-size' ||
-            code === 'wrong-dimensions' ||
-            code === 'stale-sequence'
-          ) {
-            asepritePauseRef.current(message)
+          if (code === 'wrong-size' || code === 'wrong-dimensions') {
+            asepritePauseRef.current('wrong-size', message)
           }
           setStatus(`Aseprite · ${message}`)
         }
@@ -2204,10 +2245,9 @@ export default function App() {
           void asepriteSeedRef.current()
         }
         if (event.status.state === 'disconnected') {
+          getAsepriteCoordinator().disconnect()
           asepriteTargetRef.current = null
           setAsepritePinnedTarget(null)
-          asepriteLastSeqRef.current = 0
-          asepritePendingRef.current = null
         }
       } else if (event.type === 'frame') {
         setAsepriteStatus((current) => ({
@@ -2226,17 +2266,50 @@ export default function App() {
   }, [desktopRuntime])
 
   useEffect(() => {
-    if (
-      asepritePendingRef.current === null ||
-      session.isEditing ||
-      asepriteStatus.state !== 'paused'
-    ) {
+    const coordinator = asepriteCoordinatorRef.current
+    if (coordinator === null || asepriteTargetRef.current === null) {
       return
     }
-    const pending = asepritePendingRef.current
-    asepritePendingRef.current = null
-    asepriteApplyRef.current(pending)
+    const outcome = coordinator.settle()
+    if (outcome !== null) {
+      reportAsepriteOutcome(outcome)
+      return
+    }
+    if (!coordinator.hasPending()) {
+      return
+    }
+    // A gesture can commit or cancel without changing the document, so no
+    // subscription emission reaches this effect. Retry while one snapshot is
+    // still pending; the interval stops as soon as settle drains it.
+    const timer = setInterval(() => {
+      if (!coordinator.hasPending()) {
+        clearInterval(timer)
+        return
+      }
+      const retry = coordinator.settle()
+      if (retry !== null) {
+        clearInterval(timer)
+        reportAsepriteOutcome(retry)
+      }
+    }, 50)
+    return () => clearInterval(timer)
   }, [document, asepriteStatus.state, session])
+
+  useEffect(() => {
+    const coordinator = asepriteCoordinatorRef.current
+    if (coordinator === null || asepriteTargetRef.current === null) {
+      return
+    }
+    const outcome = coordinator.observe()
+    if (outcome === null) {
+      return
+    }
+    if (outcome.status === 'paused') {
+      pauseAsepriteLink(outcome.reason)
+    } else if (outcome.status === 'disconnected') {
+      invalidateAsepriteLink(outcome.reason)
+    }
+  }, [document, session])
 
   const togglePaintMode = (): void => {
     if (editorMode === 'paint') {
