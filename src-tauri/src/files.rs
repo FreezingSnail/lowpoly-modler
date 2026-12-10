@@ -1,4 +1,8 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri_plugin_dialog::DialogExt;
@@ -39,6 +43,90 @@ fn write_selected(path: &Path, bytes: &[u8]) -> Result<String, String> {
     std::fs::write(path, bytes)
         .map_err(|error| format!("Could not write the selected file: {error}"))?;
     Ok(display_name(path))
+}
+
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Build a uniquely named staging path beside the destination, so the staged
+/// write stays on the same filesystem as the final rename.
+fn staging_path_for(path: &Path) -> PathBuf {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let counter = STAGING_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    directory.join(format!(
+        ".{}.tmp-{}-{counter}-{nanos}",
+        display_name(path),
+        std::process::id()
+    ))
+}
+
+/// Create the staging file exclusively, retrying with a fresh name when the
+/// generated path is already taken.
+fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
+    let mut last_error = None;
+    for _ in 0..32 {
+        let staging_path = staging_path_for(path);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging_path)
+        {
+            Ok(file) => return Ok((staging_path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique staging file",
+        )
+    }))
+}
+
+/// Stage the complete write beside `path`, then publish it with a single
+/// rename over the destination. On any failure the staging file is removed
+/// and the previous destination, if any, is left untouched. `std::fs::rename`
+/// replaces an existing file on both Unix and Windows.
+fn write_staged_atomically<F>(path: &Path, stage_write: F) -> Result<String, String>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    let (staging_path, mut staged_file) = create_staging_file(path)
+        .map_err(|error| format!("Could not write the selected file: {error}"))?;
+    let staged_result = stage_write(&mut staged_file).and_then(|()| staged_file.flush());
+    drop(staged_file);
+    if let Err(error) = staged_result {
+        let _ = std::fs::remove_file(&staging_path);
+        return Err(format!("Could not write the selected file: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&staging_path, path) {
+        let _ = std::fs::remove_file(&staging_path);
+        return Err(format!("Could not write the selected file: {error}"));
+    }
+    Ok(display_name(path))
+}
+
+fn write_project_atomically(path: &Path, bytes: &[u8]) -> Result<String, String> {
+    write_staged_atomically(path, |staged_file| staged_file.write_all(bytes))
+}
+
+/// Project saves publish atomically; GLB and sprite-sheet exports keep their
+/// existing direct write.
+fn write_saved_file(extension: &str, path: &Path, bytes: &[u8]) -> Result<String, String> {
+    if extension == PROJECT_EXTENSION {
+        write_project_atomically(path, bytes)
+    } else {
+        write_selected(path, bytes)
+    }
 }
 
 /// Test-only deterministic file outcomes for the embedded WebDriver smoke.
@@ -107,7 +195,7 @@ async fn save_file(
                 SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
-            return write_selected(&wdio_path(variable)?, &bytes).map(Some);
+            return write_saved_file(extension, &wdio_path(variable)?, &bytes).map(Some);
         }
         _ => {}
     }
@@ -127,7 +215,7 @@ async fn save_file(
         .into_path()
         .map_err(|error| format!("Could not use the selected save path: {error}"))?;
     let path = keep_extension(path, extension);
-    write_selected(&path, &bytes).map(Some)
+    write_saved_file(extension, &path, &bytes).map(Some)
 }
 
 #[tauri::command]
@@ -184,6 +272,7 @@ pub async fn save_sprites_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn keeps_an_existing_extension() {
@@ -222,5 +311,128 @@ mod tests {
             display_name(Path::new("/tmp/My Project.lowpoly")),
             "My Project.lowpoly"
         );
+    }
+
+    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let id = format!(
+                "{}-{}-{}",
+                std::process::id(),
+                TEST_DIR_COUNTER.fetch_add(1, Ordering::SeqCst),
+                label.replace('/', "-")
+            );
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("files-tests")
+                .join(id);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn entries(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn staging_paths_are_unique_siblings_of_the_destination() {
+        let path = Path::new("/tmp/project/model.lowpoly");
+        let first = staging_path_for(path);
+        let second = staging_path_for(path);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), path.parent());
+        assert_eq!(second.parent(), path.parent());
+    }
+
+    #[test]
+    fn atomic_project_write_creates_a_new_file_without_staging_leftovers() {
+        let dir = TestDir::new("create");
+        let path = dir.0.join("model.lowpoly");
+
+        assert_eq!(
+            write_project_atomically(&path, b"new archive").unwrap(),
+            "model.lowpoly"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new archive");
+        assert_eq!(dir.entries(), vec!["model.lowpoly".to_string()]);
+    }
+
+    #[test]
+    fn atomic_project_write_overwrites_the_existing_file() {
+        let dir = TestDir::new("overwrite");
+        let path = dir.0.join("model.lowpoly");
+        std::fs::write(&path, b"old archive").unwrap();
+
+        assert_eq!(
+            write_project_atomically(&path, b"new archive").unwrap(),
+            "model.lowpoly"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new archive");
+        assert_eq!(dir.entries(), vec!["model.lowpoly".to_string()]);
+    }
+
+    #[test]
+    fn failed_staged_write_preserves_exact_old_bytes_and_removes_staging() {
+        let dir = TestDir::new("failed overwrite");
+        let path = dir.0.join("model.lowpoly");
+        let old_bytes: Vec<u8> = vec![0x50, 0x4b, 0, 0xff, 1, 2];
+        std::fs::write(&path, &old_bytes).unwrap();
+        let staging_existed = Cell::new(false);
+
+        let result = write_staged_atomically(&path, |staged_file| {
+            staging_existed.set(dir.entries().iter().any(|name| name != "model.lowpoly"));
+            staged_file.write_all(b"partial new archive")?;
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "injected staged-write failure",
+            ))
+        });
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Could not write the selected file: injected staged-write failure"
+        );
+        assert!(
+            staging_existed.get(),
+            "failure injected after staging started"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
+        assert_eq!(dir.entries(), vec!["model.lowpoly".to_string()]);
+    }
+
+    #[test]
+    fn failed_staged_write_for_a_new_file_creates_no_destination_or_staging() {
+        let dir = TestDir::new("failed create");
+        let path = dir.0.join("model.lowpoly");
+
+        let result = write_staged_atomically(&path, |staged_file| {
+            staged_file.write_all(b"partial new archive")?;
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "injected staged-write failure",
+            ))
+        });
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Could not write the selected file: injected staged-write failure"
+        );
+        assert!(!path.exists());
+        assert!(dir.entries().is_empty());
     }
 }
