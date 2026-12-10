@@ -15,3 +15,10 @@ coverage/
 src-tauri/target/
 src-tauri/gen/schemas/
 src-tauri/binaries/
+
+# Local runtime, browser profiles and manual import scratch
+evidence/**/runtime/
+evidence/**/chrome-profile/
+imports/
+opencode.json
+weevil.png
