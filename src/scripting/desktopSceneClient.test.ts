@@ -138,6 +138,118 @@ describe('desktop scene client', () => {
     expect(inspect).toHaveBeenCalledTimes(1)
   })
 
+  it('reconciles a pending registration that completes after replacement', async () => {
+    let generation = 1
+    const { client, invoke, calls, emit } = setup({ generation: () => generation })
+    const registration = deferred<SceneStateSnapshot>()
+    invoke.mockImplementationOnce(() => registration.promise)
+
+    const subscribing = client.subscribeScene('Original')
+    // The initial Rust state event still belongs to the project being replaced,
+    // but it does establish the registration id used to notify Rust.
+    emit({
+      type: 'state',
+      state: snapshot({
+        projectGeneration: 1,
+        projectName: 'Original',
+        activeGrant: null,
+      }),
+    })
+    // New Session advances the identity before the old registration returns.
+    generation = 2
+    await client.projectChanged(2, 'Replacement')
+    expect(
+      calls.filter((call) => call.command === 'scene_project_changed'),
+    ).toEqual([
+      expect.objectContaining({
+        args: expect.objectContaining({
+          projectGeneration: 2,
+          projectName: 'Replacement',
+        }),
+      }),
+    ])
+    // A late old-state event must not overwrite the replacement identity the
+    // pending registration reconciliation depends on.
+    emit({
+      type: 'state',
+      state: snapshot({
+        projectGeneration: 1,
+        projectName: 'Original',
+        activeGrant: null,
+      }),
+    })
+    expect(client.getState().projectGeneration).toBe(2)
+    expect(client.getState().projectName).toBe('Replacement')
+
+    registration.resolve(
+      snapshot({ projectGeneration: 1, projectName: 'Original', activeGrant: null }),
+    )
+    await subscribing
+
+    const change = calls.find(
+      (call) => call.command === 'scene_project_changed',
+    )
+    expect(change?.args).toMatchObject({
+      registrationId: 'registration-1',
+      projectGeneration: 2,
+      projectName: 'Replacement',
+    })
+    expect(client.getState().projectGeneration).toBe(2)
+    expect(client.getState().projectName).toBe('Replacement')
+    expect(client.getState().activeGrant).toBeNull()
+  })
+
+  it('never lets a stale state event overwrite the replacement identity', async () => {
+    let generation = 1
+    const { client, emit } = setup({ generation: () => generation })
+    await client.subscribeScene('Original')
+
+    generation = 2
+    await client.projectChanged(2, 'Replacement')
+    expect(client.getState().projectName).toBe('Replacement')
+
+    emit({
+      type: 'state',
+      state: snapshot({
+        projectGeneration: 1,
+        projectName: 'Original',
+        activeGrant: null,
+      }),
+    })
+    expect(client.getState().projectGeneration).toBe(2)
+    expect(client.getState().projectName).toBe('Replacement')
+  })
+
+  it('does not let a stale same-generation event overwrite the newest name', async () => {
+    const { client, invoke, emit } = setup()
+    await client.subscribeScene('Original')
+    expect(client.getState().projectName).toBe('Original')
+
+    const rename = deferred<SceneStateSnapshot>()
+    invoke.mockImplementationOnce(() => rename.promise)
+    const renaming = client.projectNameChanged('Renamed')
+    expect(client.getState().projectName).toBe('Renamed')
+
+    // An event captured before the rename still carries the old name but the
+    // same generation, so generation alone cannot reject it.
+    emit({
+      type: 'state',
+      state: snapshot({
+        projectGeneration: 1,
+        projectName: 'Original',
+        activeGrant: null,
+      }),
+    })
+    expect(client.getState().projectName).toBe('Renamed')
+
+    rename.resolve(
+      snapshot({ projectGeneration: 1, projectName: 'Renamed', activeGrant: null }),
+    )
+    await renaming
+    expect(client.getState().projectGeneration).toBe(1)
+    expect(client.getState().projectName).toBe('Renamed')
+  })
+
   it('dispatches one valid request once and replies exactly once', async () => {
     const { client, invoke, inspect, emit, calls } = setup()
     await client.subscribeScene('Project')

@@ -22,3 +22,36 @@ export function projectIdentityName(
 ): string {
   return replaced === null ? current : replaced.document.name
 }
+
+/**
+ * Whether an async project-owned outcome still belongs to the open project.
+ * A save, export or sprite-sheet callback that completes after a replacement
+ * must not publish status over the new project's feedback.
+ */
+export function isProjectGenerationCurrent(
+  current: number,
+  request: number,
+): boolean {
+  return current === request
+}
+
+export interface OperationIdentity {
+  generation: number
+  operationId: number
+}
+
+/**
+ * Whether an async dialog outcome still belongs to the dialog instance that
+ * started it. A reopened dialog gets a fresh operation id even for the same
+ * project, so a late save callback cannot publish status or close its successor.
+ */
+export function isOperationCurrent(
+  currentGeneration: number,
+  currentOperationId: number,
+  operation: OperationIdentity,
+): boolean {
+  return (
+    currentGeneration === operation.generation &&
+    currentOperationId === operation.operationId
+  )
+}

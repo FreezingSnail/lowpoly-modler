@@ -15,6 +15,7 @@
 
 import {
   assertValidProjectDocument,
+  createProject,
   type ProjectDocument,
 } from './document'
 
@@ -264,6 +265,26 @@ export class EditorSession {
       listener(this.current)
     }
   }
+}
+
+/** The empty project a fresh session starts from. */
+export function createNewSessionDocument(): ProjectDocument {
+  return createProject({ name: 'Untitled project' })
+}
+
+/**
+ * Start a fresh session in an existing {@link EditorSession}: replace the open
+ * document with a new empty one through the standard validated replacement, so
+ * history starts empty. Returns the new document. Throws when the replacement
+ * is invalid, leaving the current session untouched.
+ */
+export function startNewSession(
+  session: EditorSession,
+  createDocument: () => ProjectDocument = createNewSessionDocument,
+): ProjectDocument {
+  const document = createDocument()
+  session.replaceDocument(document)
+  return document
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

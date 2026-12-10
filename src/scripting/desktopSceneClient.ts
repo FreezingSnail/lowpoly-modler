@@ -143,6 +143,11 @@ export function createDesktopSceneClient(
   const handledRequests = new Set<string>()
   let disposed = false
   let stateEvents = 0
+  // The newest identity the app has asked Rust to present. Unlike `state`, this
+  // must survive a stale event or a pending registration snapshot so the
+  // replacement name/generation is never lost before reconciliation.
+  let requestedGeneration = getGeneration()
+  let requestedName: string | null = null
   let state: DesktopSceneClientState = {
     status: 'idle',
     registrationId: null,
@@ -162,6 +167,22 @@ export function createDesktopSceneClient(
 
   function acceptSnapshot(snapshot: SceneStateSnapshot): void {
     if (disposed) {
+      return
+    }
+    // A state event for an older generation belongs to a replaced project. It
+    // must not overwrite the identity the app already advanced to, because the
+    // pending registration reconciliation reads that identity to name the new
+    // project in Rust.
+    if (snapshot.projectGeneration < Math.max(requestedGeneration, getGeneration())) {
+      return
+    }
+    // A rename keeps the generation. A state event captured before the rename
+    // must not overwrite the newest name the app already requested.
+    if (
+      snapshot.projectGeneration === requestedGeneration &&
+      requestedName !== null &&
+      snapshot.projectName !== requestedName
+    ) {
       return
     }
     publish({
@@ -383,11 +404,12 @@ export function createDesktopSceneClient(
     channel.onmessage = handleEvent
     publish({ status: 'idle', projectName, error: null })
 
+    const dispatchedGeneration = getGeneration()
     const previousStateEvents = stateEvents
     let snapshot: SceneStateSnapshot
     try {
       snapshot = (await invoke('scene_subscribe', {
-        projectGeneration: getGeneration(),
+        projectGeneration: dispatchedGeneration,
         projectName,
         onEvent: channel,
       })) as SceneStateSnapshot
@@ -396,9 +418,28 @@ export function createDesktopSceneClient(
       publish({ status: 'error', error: message })
       throw new Error(message)
     }
-    // The ordered event channel may have delivered a newer grant already.
-    if (stateEvents === previousStateEvents) {
-      acceptSnapshot(snapshot)
+    // A replacement can happen while the registration round trip is pending.
+    // `projectChanged` records the newest identity locally but cannot notify
+    // Rust until `registrationId` exists, so never let the old registration
+    // snapshot publish over it. Adopt the registration id, preserve the newest
+    // requested identity, then reconcile Rust.
+    const latestGeneration = getGeneration()
+    const latestProjectName = requestedName ?? projectName
+    const registrationIsStale = snapshot.projectGeneration < latestGeneration
+    // The ordered event channel may have delivered a newer grant already; if so
+    // keep it instead of the registration snapshot's grant.
+    const keepCurrentGrant =
+      registrationIsStale || stateEvents !== previousStateEvents
+    publish({
+      status: 'ready',
+      registrationId: snapshot.registrationId,
+      projectGeneration: latestGeneration,
+      projectName: latestProjectName,
+      activeGrant: keepCurrentGrant ? state.activeGrant : snapshot.activeGrant,
+      error: null,
+    })
+    if (snapshot.projectGeneration !== latestGeneration) {
+      await projectChanged(latestGeneration, latestProjectName)
     }
     return snapshot
   }
@@ -407,8 +448,17 @@ export function createDesktopSceneClient(
     projectGeneration: number,
     projectName: string,
   ): Promise<void> {
+    requestedGeneration = projectGeneration
+    requestedName = projectName
     if (state.registrationId === null) {
-      publish({ projectGeneration, projectName })
+      publish({
+        projectGeneration,
+        projectName,
+        activeGrant:
+          projectGeneration === state.projectGeneration
+            ? state.activeGrant
+            : null,
+      })
       return
     }
     const registrationId = state.registrationId
@@ -437,7 +487,14 @@ export function createDesktopSceneClient(
   }
 
   async function projectNameChanged(projectName: string): Promise<void> {
-    if (state.registrationId === null || state.projectName === projectName) {
+    requestedName = projectName
+    if (state.registrationId === null) {
+      if (state.projectName !== projectName) {
+        publish({ projectName })
+      }
+      return
+    }
+    if (state.projectName === projectName) {
       return
     }
     await projectChanged(state.projectGeneration, projectName)

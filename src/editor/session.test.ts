@@ -5,7 +5,11 @@ import {
   type ProjectDocument,
 } from './document'
 import { createSampleDocument } from './document.fixtures'
-import { EditorSession } from './session'
+import {
+  EditorSession,
+  createNewSessionDocument,
+  startNewSession,
+} from './session'
 
 function translatePartX(
   document: ProjectDocument,
@@ -263,5 +267,40 @@ describe('EditorSession', () => {
     unsubscribe()
     session.apply((document) => translatePartX(document, 'part-sign', 1))
     expect(seen).toHaveLength(3)
+  })
+
+  it('starts a fresh empty session with no history', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const revision = session.revision
+
+    const document = startNewSession(session)
+
+    expect(document).toBe(session.document)
+    expect(document.name).toBe('Untitled project')
+    expect(document.groups).toEqual([])
+    expect(document.parts).toEqual([])
+    expect(document.textures).toEqual([])
+    expect(document.clips).toEqual([])
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+    expect(session.revision).toBeGreaterThan(revision)
+  })
+
+  it('creates an independent document for each new session', () => {
+    expect(createNewSessionDocument()).not.toBe(createNewSessionDocument())
+  })
+
+  it('keeps the current session when the new document is invalid', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const edited = session.document
+
+    expect(() =>
+      startNewSession(session, () => ({ ...createNewSessionDocument(), name: '' })),
+    ).toThrow(ProjectDocumentValidationError)
+    expect(session.document).toBe(edited)
+    expect(session.canUndo).toBe(true)
   })
 })
