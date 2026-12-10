@@ -488,7 +488,7 @@ function buildRegions(
   return regions
 }
 
-function nextPowerOfTwo(value: number): number {
+export function nextPowerOfTwo(value: number): number {
   let power = 1
   while (power < value) {
     power *= 2
@@ -496,23 +496,150 @@ function nextPowerOfTwo(value: number): number {
   return power
 }
 
-interface ShelfPackResult {
-  placements: Array<{ region: Region; x: number; y: number }>
+/** Structural minimum a region must carry for the shared shelf layout. */
+export interface PackableRect {
+  paddedWidth: number
+  paddedHeight: number
+  stableIndex: number
+}
+
+/** One region placed by the shelf layout, in padded-cell pixels. */
+export interface ShelfPackPlacement<T> {
+  region: T
+  x: number
+  y: number
+}
+
+/** Smallest-area power-of-two shelf layout within the configured limits. */
+export interface ShelfPackLayout<T> {
+  width: number
+  height: number
+  placements: Array<ShelfPackPlacement<T>>
+}
+
+interface ShelfPackResult<T> {
+  placements: Array<ShelfPackPlacement<T>>
   usedHeight: number
+}
+
+function sortPackableRects<T extends PackableRect>(
+  regions: readonly T[],
+): T[] {
+  return [...regions].sort(
+    (a, b) =>
+      b.paddedHeight - a.paddedHeight ||
+      b.paddedWidth - a.paddedWidth ||
+      a.stableIndex - b.stableIndex,
+  )
+}
+
+/**
+ * Smallest deterministic power-of-two sheet size that can hold `regions` at
+ * the narrowest feasible width, for overflow reporting. Callers that impose
+ * larger limits may find a smaller-area layout than this size.
+ */
+export function requiredShelfPackSize<T extends PackableRect>(
+  regions: readonly T[],
+): { width: number; height: number } {
+  const sorted = sortPackableRects(regions)
+  const widest = sorted.reduce(
+    (widestSoFar, region) => Math.max(widestSoFar, region.paddedWidth),
+    1,
+  )
+  let requiredWidth = nextPowerOfTwo(widest)
+  if (!Number.isSafeInteger(requiredWidth)) {
+    requiredWidth = widest
+  }
+  const packed = shelfPack(sorted, requiredWidth)
+  const requiredHeight = nextPowerOfTwo(
+    packed?.usedHeight ??
+      sorted.reduce(
+        (heightSoFar, region) => Math.max(heightSoFar, region.paddedHeight),
+        1,
+      ),
+  )
+  return { width: requiredWidth, height: requiredHeight }
+}
+
+/**
+ * Choose the smallest-area deterministic power-of-two shelf layout that fits
+ * `regions` within `limits`, or null when no such layout exists.
+ */
+export function planShelfPackLayout<T extends PackableRect>(
+  regions: readonly T[],
+  limits: { maxAxis: number; maxPixels: number },
+): ShelfPackLayout<T> | null {
+  const sorted = sortPackableRects(regions)
+  const widest = sorted.reduce(
+    (widestSoFar, region) => Math.max(widestSoFar, region.paddedWidth),
+    1,
+  )
+  const startWidth = nextPowerOfTwo(widest)
+
+  let best:
+    | {
+        width: number
+        height: number
+        area: number
+        maxAxis: number
+        placements: Array<ShelfPackPlacement<T>>
+      }
+    | null = null
+
+  for (let width = startWidth; width <= limits.maxAxis; width *= 2) {
+    const packed = shelfPack(sorted, width)
+    if (packed === null) {
+      continue
+    }
+    const height = nextPowerOfTwo(packed.usedHeight)
+    if (height > limits.maxAxis) {
+      continue
+    }
+    const area = width * height
+    if (!Number.isSafeInteger(area) || area > limits.maxPixels) {
+      continue
+    }
+    const candidate = {
+      width,
+      height,
+      area,
+      maxAxis: Math.max(width, height),
+      placements: packed.placements,
+    }
+    if (
+      best === null ||
+      candidate.area < best.area ||
+      (candidate.area === best.area && candidate.maxAxis < best.maxAxis) ||
+      (candidate.area === best.area &&
+        candidate.maxAxis === best.maxAxis &&
+        candidate.width < best.width)
+    ) {
+      best = candidate
+    }
+  }
+
+  if (best === null) {
+    return null
+  }
+  return {
+    width: best.width,
+    height: best.height,
+    placements: best.placements,
+  }
 }
 
 /**
  * Deterministic shelf pack at one fixed width. Regions are ordered by height
  * descending, width descending, then stable generation order.
  */
-function shelfPack(
-  sorted: readonly Region[],
+function shelfPack<T extends PackableRect>(
+  sorted: readonly T[],
   width: number,
-): ShelfPackResult | null {
+): ShelfPackResult<T> | null {
   let x = 0
   let y = 0
   let shelfHeight = 0
-  const placements: Array<{ region: Region; x: number; y: number }> = []
+  const placements: Array<ShelfPackPlacement<T>> = []
 
   for (const region of sorted) {
     if (region.paddedWidth > width) {
@@ -537,22 +664,8 @@ function overflowFailure(
   sorted: readonly Region[],
   options: ResolvedOptions,
 ): PackError {
-  const widest = sorted.reduce(
-    (widestSoFar, region) => Math.max(widestSoFar, region.paddedWidth),
-    1,
-  )
-  let requiredWidth = nextPowerOfTwo(widest)
-  if (!Number.isSafeInteger(requiredWidth)) {
-    requiredWidth = widest
-  }
-  const packed = shelfPack(sorted, requiredWidth)
-  const requiredHeight = nextPowerOfTwo(
-    packed?.usedHeight ??
-      sorted.reduce(
-        (heightSoFar, region) => Math.max(heightSoFar, region.paddedHeight),
-        1,
-      ),
-  )
+  const { width: requiredWidth, height: requiredHeight } =
+    requiredShelfPackSize(sorted)
 
   return new PackError({
     ok: false,
@@ -578,62 +691,9 @@ function planLayout(
   regions: readonly Region[],
   options: ResolvedOptions,
 ): Layout {
-  const sorted = [...regions].sort(
-    (a, b) =>
-      b.paddedHeight - a.paddedHeight ||
-      b.paddedWidth - a.paddedWidth ||
-      a.stableIndex - b.stableIndex,
-  )
-  const widest = sorted.reduce(
-    (widestSoFar, region) => Math.max(widestSoFar, region.paddedWidth),
-    1,
-  )
-  const startWidth = nextPowerOfTwo(widest)
-
-  let best:
-    | {
-        width: number
-        height: number
-        area: number
-        maxAxis: number
-        placements: Array<{ region: Region; x: number; y: number }>
-      }
-    | null = null
-
-  for (let width = startWidth; width <= options.maxAxis; width *= 2) {
-    const packed = shelfPack(sorted, width)
-    if (packed === null) {
-      continue
-    }
-    const height = nextPowerOfTwo(packed.usedHeight)
-    if (height > options.maxAxis) {
-      continue
-    }
-    const area = width * height
-    if (!Number.isSafeInteger(area) || area > options.maxPixels) {
-      continue
-    }
-    const candidate = {
-      width,
-      height,
-      area,
-      maxAxis: Math.max(width, height),
-      placements: packed.placements,
-    }
-    if (
-      best === null ||
-      candidate.area < best.area ||
-      (candidate.area === best.area && candidate.maxAxis < best.maxAxis) ||
-      (candidate.area === best.area &&
-        candidate.maxAxis === best.maxAxis &&
-        candidate.width < best.width)
-    ) {
-      best = candidate
-    }
-  }
-
+  const best = planShelfPackLayout(regions, options)
   if (best === null) {
-    throw overflowFailure(sorted, options)
+    throw overflowFailure(sortPackableRects(regions), options)
   }
 
   return {
