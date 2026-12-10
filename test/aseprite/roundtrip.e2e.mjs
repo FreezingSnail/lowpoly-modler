@@ -7,8 +7,9 @@
  * and dialog path), speaks the production handshake, seeds an asymmetric
  * transparent RGBA fixture, and exercises save-as, pinning, completed strokes,
  * undo/redo, layer visibility/opacity, wrong-dimension teardown, wrong-token
- * teardown and close/quit cleanup. Evidence is written under
- * evidence/lowpoly-modler-d1c/.
+ * teardown, dropped-connection teardown, close and quit cleanup. Other Lowpoly
+ * extension builds are quarantined for the run so Aseprite loads exactly this
+ * extension. Evidence is written under evidence/lowpoly-modler-d1c/.
  *
  * This is an interactive integration harness, not part of `npm test`: Aseprite
  * must be installed and its script socket permission must already be allowed
@@ -22,7 +23,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -32,9 +33,14 @@ import { WebSocketServer } from 'ws'
 const ROOT = path.resolve(import.meta.dirname, '../..')
 const EVIDENCE = path.join(ROOT, 'evidence/lowpoly-modler-d1c')
 const EXTENSION_SOURCE = path.join(ROOT, 'integrations/aseprite')
-const EXTENSION_TARGET = path.join(
+const EXTENSIONS_ROOT = path.join(
   homedir(),
-  'Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite',
+  'Library/Application Support/Aseprite/extensions',
+)
+const EXTENSION_TARGET = path.join(EXTENSIONS_ROOT, 'lowpoly-modler-aseprite')
+const EXTENSION_QUARANTINE = path.join(
+  homedir(),
+  'Library/Application Support/Aseprite/extension-backup',
 )
 const ASEPRITE_BINARY = '/Applications/Aseprite.app/Contents/MacOS/aseprite'
 
@@ -46,6 +52,7 @@ const UNRELATED_HEIGHT = 5
 
 const results = []
 const scenarios = []
+let activeQuarantine = []
 
 function log(...args) {
   console.log('[proof]', ...args)
@@ -73,6 +80,43 @@ function redactPaths(value) {
     return out
   }
   return value
+}
+
+// Aseprite loads every directory under its extensions folder. A leftover
+// Lowpoly pilot build would register a second command set and auto-connect
+// with the same harness environment, so move competing builds aside for the
+// run and restore them afterwards.
+async function quarantineCompetingExtensions() {
+  const displaced = []
+  if (!existsSync(EXTENSIONS_ROOT)) {
+    return displaced
+  }
+  await mkdir(EXTENSION_QUARANTINE, { recursive: true })
+  try {
+    for (const entry of await readdir(EXTENSIONS_ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      if (!entry.name.toLowerCase().startsWith('lowpoly')) continue
+      const from = path.join(EXTENSIONS_ROOT, entry.name)
+      if (from === EXTENSION_TARGET) continue
+      const to = path.join(EXTENSION_QUARANTINE, entry.name)
+      await rm(to, { recursive: true, force: true })
+      await rename(from, to)
+      displaced.push({ name: entry.name, from, to })
+    }
+  } catch (error) {
+    await restoreCompetingExtensions(displaced)
+    throw error
+  }
+  return displaced
+}
+
+async function restoreCompetingExtensions(displaced) {
+  for (const entry of displaced) {
+    if (!existsSync(entry.to)) continue
+    await rm(entry.from, { recursive: true, force: true })
+    await rename(entry.to, entry.from)
+  }
+  await rmdir(EXTENSION_QUARANTINE).catch(() => {})
 }
 
 function makeFixture() {
@@ -219,6 +263,7 @@ async function launchAseprite(session, { unrelatedPath = null } = {}) {
   session.code = code
   session.url = url
   session.logPath = path.join(EVIDENCE, `aseprite-${session.name.replaceAll(/[^a-z0-9]+/gi, '-')}.log`)
+  session.extensionLogPath = path.join(EVIDENCE, `extension-${session.name}.log`)
   const { openSync } = await import('node:fs')
   session.logFd = openSync(session.logPath, 'w')
   const args = unrelatedPath === null ? [] : [unrelatedPath]
@@ -229,7 +274,7 @@ async function launchAseprite(session, { unrelatedPath = null } = {}) {
       LOWPOLY_MODLER_HARNESS: '1',
       LOWPOLY_MODLER_TEST_NO_ALERT: '1',
       LOWPOLY_MODLER_TEMP_DIR: EVIDENCE,
-      LOWPOLY_MODLER_DEBUG_LOG: path.join(EVIDENCE, `extension-${session.name}.log`),
+      LOWPOLY_MODLER_DEBUG_LOG: session.extensionLogPath,
     },
     stdio: ['ignore', session.logFd, session.logFd],
   })
@@ -606,6 +651,53 @@ async function runWrongDimensionsScenario(fixture) {
   }
 }
 
+async function runDroppedConnectionScenario(fixture) {
+  const session = startSession('dropped-connection', '444444444444444444444444444444444444444444444444')
+  await launchAseprite(session)
+  try {
+    await waitForHello(session)
+    await sendLinkAndSeed(session, fixture)
+    await session.nextFrame(0)
+
+    // Simulate the Modler process disappearing: kill the transport and stop
+    // accepting reconnects. The extension must tear down credentials and
+    // timers without closing or losing the seeded sprite.
+    if (session.socket !== null) {
+      session.socket.terminate()
+    }
+    await new Promise((resolve) => session.server.close(resolve))
+    await waitFor(
+      () => session.message('socket-close'),
+      'socket close after dropped connection',
+      10_000,
+    )
+
+    const deadline = Date.now() + 5_000
+    let extensionLog = ''
+    while (Date.now() < deadline) {
+      extensionLog = existsSync(session.extensionLogPath)
+        ? await readFile(session.extensionLogPath, 'utf8')
+        : ''
+      if (extensionLog.includes('link stopped: connection-closed')) break
+      await sleep(100)
+    }
+    record(
+      'dropped-connection: extension tears down listeners and socket',
+      extensionLog.includes('link stopped: connection-closed'),
+      {
+        detail: 'extension log reports connection-closed teardown',
+      },
+    )
+    await sleep(500)
+    record(
+      'dropped-connection: seeded Aseprite document stays open',
+      session.aseprite !== null && session.aseprite.exitCode === null,
+    )
+  } finally {
+    scenarios.push(await closeSession(session))
+  }
+}
+
 async function runQuitScenario(fixture) {
   const session = startSession('quit', '333333333333333333333333333333333333333333333333')
   await launchAseprite(session)
@@ -642,14 +734,28 @@ async function main() {
   )
 
   await rm(EXTENSION_TARGET, { recursive: true, force: true })
-  await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
+  const displaced = await quarantineCompetingExtensions()
+  activeQuarantine = displaced
+  let restoreError = null
   try {
+    await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
     await runMainScenario(fixture, unrelatedPath)
     await runWrongTokenScenario(fixture)
     await runWrongDimensionsScenario(fixture)
+    await runDroppedConnectionScenario(fixture)
     await runQuitScenario(fixture)
   } finally {
     await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
+    try {
+      await restoreCompetingExtensions(displaced)
+      activeQuarantine = []
+    } catch (error) {
+      restoreError = error instanceof Error ? error.message : String(error)
+      console.error('[proof] could not restore quarantined extensions', error)
+    }
+  }
+  if (restoreError !== null) {
+    throw new Error(`could not restore quarantined extensions: ${restoreError}`)
   }
 
   const summary = {
@@ -660,6 +766,7 @@ async function main() {
     host: process.platform,
     connectMethod:
       'LOWPOLY_MODLER_TEST_CODE auto-submits the real lpm1 parser/dialog path; manual typing was not automated because this host blocks UI scripting.',
+    quarantinedExtensions: displaced.map((entry) => entry.name),
     fixture: { width: WIDTH, height: HEIGHT, byteLength: RGBA_BYTES, sha256: sha256(fixture) },
     results,
     scenarios,
@@ -687,6 +794,12 @@ main().catch(async (error) => {
     `${JSON.stringify(redactPaths(failure), null, 2)}\n`,
   )
   await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
+  try {
+    await restoreCompetingExtensions(activeQuarantine)
+    activeQuarantine = []
+  } catch (restoreError) {
+    console.error('[proof] could not restore quarantined extensions', restoreError)
+  }
   console.error('[proof] FAILED', error)
   process.exitCode = 1
 })

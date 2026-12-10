@@ -15,13 +15,17 @@ cp -R integrations/aseprite \
   "$HOME/Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite"
 ```
 
-Aseprite loads extension scripts at startup. Use *Scripts > Connect to Lowpoly
-Modler*, paste the connection code shown in Paint, and press Connect. The
-extension opens a new RGB sprite from the active page, seeds it at the exact
-page dimensions, and leaves other open documents untouched. The linked sprite
-is pinned by document id; changing the active tab does not redirect the link.
+Aseprite loads every extension directory at startup. Remove older pilot or
+duplicate Lowpoly copies before reinstalling; two copies register duplicate
+File menu commands and both react to the harness environment variables.
+Use *File > Connect to Lowpoly
+Modler* (next to *Scripts*), paste the connection code shown in Paint, and
+press Connect. The extension opens a new RGB sprite from the active page,
+seeds it at the exact page dimensions, and leaves other open documents
+untouched. The linked sprite is pinned by document id. Changing the active
+tab keeps the same link.
 The sprite remains a normal Aseprite document, so *File > Save As* works while
-the link is open. *Scripts > Disconnect from Lowpoly Modler* ends the link but
+the link is open. *File > Disconnect from Lowpoly Modler* ends the link but
 keeps the sprite open for saving.
 
 Connection codes use `lpm1:<port>:<token>`. The token is sent only in the first
@@ -69,9 +73,19 @@ not part of the installed flow:
 
 ## Proof harness
 
-`node test/aseprite/roundtrip.e2e.mjs` installs this extension into an isolated
-Aseprite extensions directory, launches the real app with a native `lpm1` code,
-and runs the asymmetric RGBA fixture, unrelated-document, pinning, Save As,
-stroke, undo/redo, layer visibility/opacity, wrong-token, wrong-dimension,
-close and quit checks. It writes evidence under
-`evidence/lowpoly-modler-d1c/`.
+`node test/aseprite/roundtrip.e2e.mjs` installs this extension, launches the
+real app with a native `lpm1` code, and runs the asymmetric RGBA fixture,
+unrelated-document, pinning, Save As, stroke, undo/redo, layer
+visibility/opacity, wrong-token, wrong-dimension, dropped-connection, close and
+quit checks. The packaged desktop smoke (`npm run desktop:test:aseprite`) links
+the real Paint page to Aseprite, exercises 3D/2D refresh, undo, local-edit
+pause and project replacement, and switches between two shared atlas pages.
+Aseprite loads every directory under its extensions folder, so the
+harness temporarily moves other Lowpoly extension builds into
+`~/Library/Application Support/Aseprite/extension-backup`, then restores them.
+It writes evidence under `evidence/lowpoly-modler-d1c/`.
+
+Manual typing into the Connect dialog and the first-connect Deny/retry
+permission dialog remain a manual check on this macOS host; Apple Events/UI
+scripting and accessibility trust are unavailable to automation. The automated
+run exercises the same parser and socket path with `LOWPOLY_MODLER_TEST_CODE`.

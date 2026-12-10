@@ -224,6 +224,22 @@ fn wrong_token_is_rejected_without_consuming_pairing() {
 }
 
 #[test]
+fn authenticated_peer_receives_the_atlas_staged_before_pairing() {
+    let manager = TextureManager::new(TextureConfig::default());
+    let info = manager.start_pairing().unwrap();
+    let staged = seed(&manager, 256, 265);
+
+    let mut client = Client::connect(&info);
+    client.send_text(&hello(info.code.split(':').last().unwrap()));
+    assert_eq!(client.read_text()["type"], "hello-ack");
+    assert_eq!(read_seed_link(&mut client), staged);
+    client.send_text(r#"{"type":"linked","width":256,"height":265}"#);
+    assert_eq!(client.read_text()["type"], "linked-ack");
+    assert_eq!(manager.status().state, "linked");
+    manager.stop_pairing();
+}
+
+#[test]
 fn expired_pairing_token_is_rejected() {
     let manager = TextureManager::new(TextureConfig {
         pairing_ttl: Duration::from_millis(300),
@@ -307,6 +323,101 @@ fn wrong_size_wrong_dimensions_and_stale_sequence_are_rejected() {
 
     let update = manager.take_update().unwrap();
     assert_eq!(update.bytes, accepted);
+    manager.stop_pairing();
+}
+
+#[test]
+fn seed_requires_exact_dimensions_and_refuses_a_second_seed() {
+    let manager = TextureManager::new(TextureConfig::default());
+    let info = manager.start_pairing().unwrap();
+    assert!(manager
+        .send_seed(TextureLinkInput {
+            width: 2,
+            height: 2,
+            pixels: vec![0u8; 15],
+        })
+        .is_err());
+    seed(&manager, 2, 2);
+    assert!(manager
+        .send_seed(TextureLinkInput {
+            width: 2,
+            height: 2,
+            pixels: vec![0u8; 16],
+        })
+        .is_err());
+
+    let mut client = Client::connect(&info);
+    client.send_text(&hello(info.code.split(':').last().unwrap()));
+    assert_eq!(client.read_text()["type"], "hello-ack");
+    assert_eq!(read_seed_link(&mut client).len(), 16);
+    manager.stop_pairing();
+}
+
+#[test]
+fn oversized_seed_is_rejected_before_pairing() {
+    let manager = TextureManager::new(TextureConfig {
+        max_texture_bytes: 8,
+        ..TextureConfig::default()
+    });
+    manager.start_pairing().unwrap();
+    assert!(manager
+        .send_seed(TextureLinkInput {
+            width: 2,
+            height: 2,
+            pixels: vec![0u8; 16],
+        })
+        .is_err());
+    manager.stop_pairing();
+}
+
+#[test]
+fn frames_before_linked_and_malformed_headers_never_replace_the_snapshot() {
+    let manager = TextureManager::new(TextureConfig::default());
+    let info = manager.start_pairing().unwrap();
+    let mut client = Client::connect(&info);
+    client.send_text(&hello(info.code.split(':').last().unwrap()));
+    assert_eq!(client.read_text()["type"], "hello-ack");
+
+    client.send_text(&frame_meta(1, 2, 2));
+    assert_eq!(client.read_text()["code"], "not-linked");
+    assert!(manager.take_update().is_none());
+
+    link_pair(&manager, &mut client, 2, 2);
+
+    client.send_text(
+        &serde_json::json!({
+            "type": "frame", "seq": 1, "width": 2, "height": 2, "byteLength": 20
+        })
+        .to_string(),
+    );
+    assert_eq!(client.read_text()["code"], "wrong-size");
+
+    client.send_text(
+        &serde_json::json!({
+            "type": "frame", "seq": 1, "width": 2, "height": 2, "byteLength": 1_000_000
+        })
+        .to_string(),
+    );
+    assert_eq!(client.read_text()["code"], "wrong-size");
+
+    // A rejected header must not survive and pair with the next binary frame.
+    client.send_text(&frame_meta(1, 2, 2));
+    client.send_text(
+        &serde_json::json!({
+            "type": "frame", "seq": 1, "width": 3, "height": 2, "byteLength": 24
+        })
+        .to_string(),
+    );
+    assert_eq!(client.read_text()["code"], "wrong-dimensions");
+    client.send_binary(&[1u8; 16]);
+    assert_eq!(client.read_text()["code"], "unexpected-binary");
+    assert!(manager.take_update().is_none());
+
+    let accepted = vec![6u8; 16];
+    client.send_text(&frame_meta(1, 2, 2));
+    client.send_binary(&accepted);
+    assert_eq!(client.read_text()["type"], "frame-ack");
+    assert_eq!(manager.take_update().unwrap().bytes, accepted);
     manager.stop_pairing();
 }
 

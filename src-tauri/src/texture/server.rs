@@ -357,6 +357,10 @@ fn handle_text(
         return None;
     };
     let message_type = json_string(&message, "type").unwrap_or_default();
+    // Any new text message invalidates a header left by an earlier frame
+    // message, so a rejected or duplicate header can never pair with a later
+    // binary payload.
+    *frame_meta = None;
     match message_type.as_str() {
         "frame" => {
             let width = json_u64(&message, "width").unwrap_or(0) as u32;

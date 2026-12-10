@@ -8,7 +8,7 @@
  * and waits for the linked status. The proof harness separately covers the
  * connect dialog, Save As, wrong-token, wrong-size and cleanup cases.
  */
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { closeSync, existsSync, openSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -19,9 +19,14 @@ import path from 'node:path'
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..')
 const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-d1c.3')
 const EXTENSION_SOURCE = path.join(ROOT, 'integrations', 'aseprite')
-const EXTENSION_TARGET = path.join(
+const EXTENSIONS_ROOT = path.join(
   homedir(),
-  'Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite',
+  'Library/Application Support/Aseprite/extensions',
+)
+const EXTENSION_TARGET = path.join(EXTENSIONS_ROOT, 'lowpoly-modler-aseprite')
+const EXTENSION_QUARANTINE = path.join(
+  homedir(),
+  'Library/Application Support/Aseprite/extension-backup',
 )
 const ASEPRITE_BINARY = '/Applications/Aseprite.app/Contents/MacOS/aseprite'
 const RUN = process.env.LOWPOLY_ASEPRITE_E2E === '1'
@@ -75,6 +80,15 @@ async function clickAdd(label) {
   throw new Error(`add menu item not found: ${label}`)
 }
 
+async function clickTexturePage(index) {
+  const button = $(`[data-texture-page="${index}"]`)
+  await button.waitForDisplayed({ timeout: 10000 })
+  await button.click()
+  await waitFor(async () => (await appState()).pageIndex === index, {
+    label: `texture page ${index}`,
+  })
+}
+
 async function textureHash() {
   return browser.execute(() => {
     const canvas = document.querySelector('canvas.texture-canvas-image')
@@ -103,6 +117,16 @@ async function appState() {  return browser.execute(() => {
       revision: Number(window.lowpolyEditorApi?.inspect?.()?.revision ?? 0),
       linkState: panel?.getAttribute('data-aseprite-state') ?? null,
       code: document.querySelector('[data-aseprite-code]')?.textContent?.trim() ?? null,
+      textureId:
+        document.querySelector('[data-texture-canvas]')?.getAttribute('data-texture-id') ?? '',
+      pageIndex: Number(
+        document.querySelector('[data-texture-canvas]')?.getAttribute('data-page-index') ?? -1,
+      ),
+      pageCount: document.querySelectorAll('[data-texture-page]').length,
+      pinnedTarget:
+        document.querySelector('[data-aseprite-target]')?.getAttribute('data-aseprite-target') ?? null,
+      selectedPartId:
+        document.querySelector('[data-part-id][aria-pressed="true"]')?.getAttribute('data-part-id') ?? null,
       lastApply:
         document.querySelector('.aseprite-panel')?.getAttribute(
           'data-aseprite-last-apply',
@@ -234,6 +258,37 @@ async function findHoveredFace() {
   throw new Error('no paintable face found in viewport')
 }
 
+async function quarantineCompetingExtensions() {
+  const displaced = []
+  if (!existsSync(EXTENSIONS_ROOT)) return displaced
+  await mkdir(EXTENSION_QUARANTINE, { recursive: true })
+  try {
+    for (const entry of await readdir(EXTENSIONS_ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      if (!entry.name.toLowerCase().startsWith('lowpoly')) continue
+      const from = path.join(EXTENSIONS_ROOT, entry.name)
+      if (from === EXTENSION_TARGET) continue
+      const to = path.join(EXTENSION_QUARANTINE, entry.name)
+      await rm(to, { recursive: true, force: true })
+      await rename(from, to)
+      displaced.push({ from, to })
+    }
+  } catch (error) {
+    await restoreCompetingExtensions(displaced)
+    throw error
+  }
+  return displaced
+}
+
+async function restoreCompetingExtensions(displaced) {
+  for (const entry of displaced) {
+    if (!existsSync(entry.to)) continue
+    await rm(entry.from, { recursive: true, force: true })
+    await rename(entry.to, entry.from)
+  }
+  await rmdir(EXTENSION_QUARANTINE).catch(() => {})
+}
+
 describe('Aseprite live texture link', function () {
   this.timeout(240000)
   if (!RUN) {
@@ -243,11 +298,13 @@ describe('Aseprite live texture link', function () {
 
   let aseprite = null
   let logFd = null
+  let displacedExtensions = []
 
   before(async () => {
     expect(existsSync(ASEPRITE_BINARY)).toBe(true)
     await mkdir(EVIDENCE, { recursive: true })
     await rm(EXTENSION_TARGET, { recursive: true, force: true })
+    displacedExtensions = await quarantineCompetingExtensions()
     await cp(EXTENSION_SOURCE, EXTENSION_TARGET, { recursive: true })
   })
 
@@ -255,14 +312,24 @@ describe('Aseprite live texture link', function () {
     if (aseprite && aseprite.exitCode === null) aseprite.kill('SIGTERM')
     if (logFd !== null) closeSync(logFd)
     await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
+    await restoreCompetingExtensions(displacedExtensions)
+    displacedExtensions = []
   })
 
   it('seeds a new Aseprite sprite from the Paint page and reports linked', async () => {
-    await clickAdd('Box')
-    await waitFor(async () => (await appState()).partCount === 1, { label: 'added box' })
+    // Eleven boxes allocate 66 shared-atlas faces: the last box spans the
+    // 256 x 265 page 1 (64 slots) and page 2, so Paint exposes two pages and
+    // every box shares page 1.
+    for (let count = 1; count <= 11; count += 1) {
+      await clickAdd('Box')
+      await waitFor(async () => (await appState()).partCount === count, {
+        label: `added box ${count}`,
+      })
+    }
     await clickButton('Paint')
     await waitFor(async () => (await appState()).mode === 'paint', { label: 'paint mode' })
     await waitFor(async () => (await appState()).textureName !== '', { label: 'texture page' })
+    expect((await appState()).pageCount).toBe(2)
     const before = await textureHash()
     expect(before).not.toBeNull()
     const seedViewport = await stableViewportHash('seed')
@@ -328,6 +395,31 @@ describe('Aseprite live texture link', function () {
     await waitFor(async () => (await appState()).mode === 'paint', { label: 'paint mode again' })
     expect((await appState()).linkState).toBe('linked')
 
+    // Both page tabs belong to the selected box; the pin must stay on page 1
+    // across tab switches and the unrelated page must keep its bytes.
+    const pinnedPageId = linkedState.textureId
+    expect(pinnedPageId).not.toBe('')
+    const pageOneHash = await textureHash()
+    await clickTexturePage(1)
+    expect((await appState()).textureId).not.toBe(pinnedPageId)
+    const pageTwoHash = await textureHash()
+    expect(pageTwoHash).not.toBe(pageOneHash)
+    expect((await appState()).linkState).toBe('linked')
+    expect((await appState()).pinnedTarget).toBe(pinnedPageId)
+    await clickTexturePage(0)
+    expect((await appState()).textureId).toBe(pinnedPageId)
+    expect(await textureHash()).toBe(pageOneHash)
+    await recordCase('multiPageSharedPagePinning', {
+      pass: true,
+      pages: (await appState()).pageCount,
+      pinnedPageId,
+      pageOneHash,
+      pageTwoHash,
+      sharedParts: 11,
+      method:
+        'Eleven UI boxes allocate 66 faces on the project atlas; the selected part spans page 1 (64 slots) and page 2. Switching tabs while linked left the pin on page 1.',
+    })
+
     // Capture the untouched linked page and viewport while the delayed test
     // stroke is still pending inside the real Aseprite process.
     const seedLinkedTexture = await textureHash()
@@ -362,6 +454,16 @@ describe('Aseprite live texture link', function () {
 
     const afterTexture = await textureHash()
     expect(afterTexture).not.toBe(before)
+    await clickTexturePage(1)
+    const pageTwoAfterStroke = await textureHash()
+    expect(pageTwoAfterStroke).toBe(pageTwoHash)
+    await clickTexturePage(0)
+    expect(await textureHash()).toBe(afterTexture)
+    await recordCase('unlinkedPageUnaffected', {
+      pass: pageTwoAfterStroke === pageTwoHash,
+      pageTwoHash,
+      pageTwoAfterStroke,
+    })
     const afterViewport = await stableViewportHash('after-stroke')
     expect(afterViewport.hash).not.toBeNull()
     const refreshPass = afterViewport.hash !== beforeViewport.hash
@@ -447,6 +549,9 @@ describe('Aseprite live texture link', function () {
     await waitFor(async () => (await appState()).mode === 'paint', {
       label: 'paint mode for local edit',
     })
+    // Any visible shared-page face is a valid local paint target; the pin does
+    // not follow the hovered or selected part.
+    expect((await appState()).pinnedTarget).toBe(pinnedPageId)
     const face = await findHoveredFace()
     await dragAt(
       { x: face.x - 18, y: face.y },

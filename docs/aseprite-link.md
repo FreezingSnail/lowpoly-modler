@@ -2,12 +2,13 @@
 
 Status: the real two-app round trip, secure desktop endpoint, Paint pairing
 panel, extension Connect/Disconnect commands, native connect-code handshake,
-Save As, wrong-token and wrong-dimension teardown, unrelated-document isolation,
-close/quit cleanup, and the update apply coordinator with pause/coalesce
-protections are implemented. Remaining acceptance gaps are listed under Open
-verification.
+seed staged before Aseprite connects, Save As, wrong-token and wrong-dimension
+teardown, dropped-connection teardown, unrelated-document isolation, close/quit
+cleanup, multi-page/shared-page pinning, and the update apply coordinator with
+pause/coalesce protections are implemented. Remaining acceptance gaps are
+listed under Open verification.
 
-## Verified round trip (2026-12-09)
+## Verified round trip (revalidated 2026-12-10)
 
 Environment:
 
@@ -16,6 +17,9 @@ Environment:
   `/Applications/Aseprite.app`.
 - Development extension from `integrations/aseprite/`, installed into
   `~/Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite`.
+  The harness quarantines any other Lowpoly extension directory for the run so
+  duplicate menu registrations and auto-connect timers cannot interfere, then
+  restores it.
 - Loopback WebSocket listener bound to `127.0.0.1` on an ephemeral port.
 
 Command:
@@ -38,6 +42,12 @@ Observed results:
 
 - The extension connected through the native `lpm1:<port>:<token>` code path
   and sent the token only in its first `hello` frame.
+- Modler stages the seed while the pairing is still `pairing` and sends the
+  `link` metadata plus binary seed immediately after a valid `hello-ack`. This
+  closes the manual-pilot gap where an already-connected session had no seed
+  queued. Rust coverage:
+  `authenticated_peer_receives_the_atlas_staged_before_pairing`; the packaged
+  desktop smoke also starts pairing before it launches Aseprite.
 - A 64 x 48 asymmetric transparent fixture was seeded into a new RGB sprite at
   exact dimensions. The first composite matched byte-for-byte: RGBA channel
   order, compact `rowStride` 256, top-left row origin, and partial/zero alpha
@@ -66,6 +76,9 @@ Observed results:
   and created no sprite.
 - Resizing the linked canvas stopped the link with `wrong-dimensions`, sent
   `disconnected` and closed the socket.
+- Dropping the Modler socket while linked logged
+  `link stopped: connection-closed`, closed the client socket and left the
+  seeded Aseprite document open and usable.
 - Quitting Aseprite while linked closed the socket.
 - A socket command shaped like Lua (`run-script`) was rejected as
   `unknown-command`; no marker file was produced. The extension has no
@@ -104,36 +117,51 @@ The Tauri core owns a texture-only loopback WebSocket endpoint in
   `{"type":"hello","protocol":1,"token":"..."}`. A wrong token does not consume
   the pairing session; a second authenticated connection is impossible because
   the listener serves one connection and then stops.
-- `texture_send_seed` sends `{"type":"link",...}` plus one binary RGBA seed.
-  The extension replies with `linked`. Only then are `frame` metadata and
-  binary snapshots accepted.
+- `texture_send_seed` may stage the seed while the pairing is waiting for
+  Aseprite or already connected. The worker sends `{"type":"link",...}` plus
+  one binary RGBA seed only after a valid `hello-ack`, so a seed staged before
+  the app connects is not lost. The extension replies with `linked`. Only then
+  are `frame` metadata and binary snapshots accepted.
 - Frames must match the linked dimensions and byte length, carry a strictly
-  increasing sequence, and fit the 4 MiB first-release bound. Accepted frames
-  replace one pending snapshot; `texture_take_update` drains only the newest.
-  Every accepted frame is acknowledged after storage.
+  increasing sequence, and fit the 4 MiB first-release bound. Any new text
+  message clears an unconsumed frame header, so a rejected header can never
+  pair with a later binary payload. Accepted frames replace one pending
+  snapshot; `texture_take_update` drains only the newest. Every accepted frame
+  is acknowledged after storage.
 - Commands: `texture_stop_pairing`, `texture_status`, `texture_set_paused`,
   `texture_take_update`, `texture_subscribe`. App exit stops the listener.
-- Rust tests cover token misuse/expiry, one-connection lifecycle, wrong
-  size/dimensions, stale sequence, coalescing, pause rejection, 404 upgrades
-  and close cleanup.
+- Rust tests cover token misuse/expiry, one-connection lifecycle, exact seed
+  dimensions and duplicate-seed refusal, wrong size/dimensions, oversized seed
+  metadata, stale sequence, coalescing, pause rejection, 404 upgrades, frames
+  before `linked`, rejected-frame-header reuse and close cleanup (17 tests).
 
 ## Desktop pairing smoke (verified)
 
 `npm run desktop:test:build` then `npm run desktop:test:aseprite` launched the
-real packaged app and the real Aseprite 1.3.6 build. The spec added a box,
-opened Paint, started pairing, read the `lpm1` code, launched Aseprite with the
-test-only native code auto-submit (same parser/dialog path), observed `linked`,
-let the extension draw a completed pencil stroke, and verified:
+real packaged app and the real Aseprite 1.3.6 build. The spec adds eleven boxes
+so the shared project atlas has two 256 x 265 pages (66 allocated faces), opens
+Paint on the last box, starts pairing (which stages the seed while still
+`pairing`), reads the `lpm1` code, launches Aseprite with the test-only native
+code auto-submit (same parser/dialog path), observed `linked`, let the extension
+draw a completed pencil stroke, and verified:
 
-- the linked 256 x 265 sprite was seeded and Modler accepted it;
-- the stroke reached Modler as a real one-step edit (201 changed bytes);
-- the update reported 5 ms from server receipt to applied status, under the
+- the linked 256 x 265 page was seeded from a seed staged before Aseprite
+  connected and Modler accepted it;
+- switching Paint's Page 1/2 tabs while linked left the pin on `project-atlas`
+  and the panel reported the eleven shared parts; page 2's 2D hash stayed
+  byte-identical, so the stroke updated only the linked page;
+- the stroke reached Modler as a real one-step edit (605 changed bytes in the
+  2026-12-10 revalidation);
+- the update reported 7-8 ms from server receipt to applied status, under the
   250 ms target for this atlas (Aseprite-side composition time is logged
   separately);
-- one Modler Undo restored the pre-stroke canvas;
-- stopping Aseprite moved the link to `disconnected`.
+- one Modler Undo restored the pre-stroke canvas and viewport hashes;
+- a local Modler stroke paused the link, project replacement ended it before
+  the replacement project was editable, and the later Aseprite quit left the
+  link idle.
 
-Evidence: `evidence/lowpoly-modler-d1c/desktop/` (`pairing.json`,
+Evidence: `evidence/lowpoly-modler-d1c.3/apply-cases.json`,
+`evidence/lowpoly-modler-d1c/desktop/` (`pairing.json`,
 `stroke-applied.json`, `extension-desktop.log`).
 
 ## Apply coordinator and protections (verified 2026-12-10)
@@ -151,7 +179,7 @@ truncated Aseprite frames pause with `wrong-size`; project replacement, texture
 removal/resize and UV changes disconnect with an explicit reason. A local edit
 on a different page leaves the link running.
 
-Deterministic coverage lives in `src/paint/asepriteCoordinator.test.ts` (16
+Deterministic coverage lives in `src/paint/asepriteCoordinator.test.ts` (17
 cases): unchanged-byte preservation, duplicate/stale sequences, one undo per
 coalesced group, same-page local edit and local undo pauses, unrelated-page
 edits, shared-page protected parts, real `packTextureSheet` repack invalidation,
@@ -163,8 +191,13 @@ Packaged real-app evidence (`npm run desktop:test:build` then
 `npm run desktop:test:aseprite`) is written to
 `evidence/lowpoly-modler-d1c.3/apply-cases.json`:
 
-- A real completed Aseprite stroke reached a 256 x 265 atlas with 201 changed
-  bytes, 7 ms from server receipt to applied status, and no Aseprite save.
+- A real completed Aseprite stroke reached a 256 x 265 atlas with 605 changed
+  bytes in the 2026-12-10 revalidation (201 in the earlier run), 7 ms from
+  server receipt to applied status, and no Aseprite save.
+- Eleven boxes produced two shared atlas pages. Switching the 2D canvas to
+  Page 2 while linked kept the pin on `project-atlas`, and page 2 stayed
+  byte-identical before and after the page 1 stroke (`multiPageSharedPagePinning`
+  and `unlinkedPageUnaffected`).
 - The 2D canvas hash changed and the cropped 3D viewport hash changed (the
   embedded driver returns a window screenshot, so the viewport rect is cropped
   before hashing). One Modler Undo restored both hashes exactly.
@@ -179,22 +212,38 @@ Packaged real-app evidence (`npm run desktop:test:build` then
 ## Open verification
 
 - Manual typing/pasting into the Aseprite `Connect to Lowpoly Modler` dialog
-  was not performed. The harness auto-submits the same code through the same
-  parser because this host blocks Apple Events/UI scripting and accessibility
-  trust. Run the steps by hand on an interactive desktop to record typed-code
-  and Deny/retry evidence.
+  and visible File-menu/tab confirmation were not performed. The harness
+  auto-submits the same code through the same parser because this host returns
+  `Not authorized to send Apple events to System Events (-1743)` and
+  `AXIsProcessTrusted() == false`. Run the steps by hand on an
+  accessibility-trusted desktop to record typed-code, menu-placement and
+  visible-tab evidence.
 - First-connect allow, deny and retry still need a GUI run on a clean
-  `[script_access]` entry. The current machine already granted this extension
-  path full access; the code now reports a blocked socket and leaves the
-  command available to retry.
-- Multi-page and shared-page targeting is covered by deterministic tests, not
-  a two-app run with two real Aseprite pages.
+  `[script_access]` entry. The current machine already granted both extension
+  paths full access (`[script_access]` bitmask 31); the code reports a blocked
+  socket and leaves the command available to retry.
+- The File menu registrations use the bundled `file_scripts` group next to
+  *Scripts*. They were checked against Aseprite 1.3.6's `data/gui.xml`; visual
+  menu confirmation after reinstall is part of the manual pass above.
+- Multi-page and shared-page targeting now has a real two-app run: the packaged
+  desktop spec allocates two atlas pages from eleven boxes, switches Page 1/2
+  while linked, and verifies page 2 stays byte-identical after a page 1 stroke.
+  Deterministic tests still cover the remaining identity/protection branches.
 - Atlas repack, wrong-size canvas and protected-part cases are covered by
   deterministic coordinator tests (and Rust transport tests); the packaged
   real-app run exercised 3D/2D refresh, undo, local-edit pause and project
   replacement. A fully interactive edge-case pass remains open.
 - Retained undo memory is an accounting measurement (one immutable RGBA buffer
-  per applied step), not a heap profile. Large imported textures and a 1.3.17+
-  build remain unmeasured.
-- Aseprite 1.3.17+ is not installed. The design note's minimum supported build
-  remains unproven until a stable 1.3.17 or newer build runs this harness.
+  per applied step), not a heap profile. Large imported textures remain
+  unmeasured.
+- Aseprite 1.3.17+ is not installed on this host; only 1.3.6-arm64 is available
+  locally. The design note's minimum supported build remains unproven until a
+  stable 1.3.17 or newer build runs this harness. The extension already guards
+  the 1.3.6 gaps (`Sprite.undoHistory`, dedicated layer events) and prefers the
+  newer event APIs when present, but that path has no local runtime evidence.
+  Local build search and the exact blocker are recorded in
+  `evidence/lowpoly-modler-d1c/compatibility.json`.
+- A frame deferred while a Modler gesture runs now re-arms the settle effect
+  even when the gesture cancels without a document change. The pure coordinator
+  already covered cancel/defer; the packaged smoke covers the normal commit
+  path, not an interactive Escape-cancel during a pending Aseprite frame.

@@ -32,26 +32,6 @@ local function parse_connection_code(code)
   return nil, nil
 end
 
-local function log(message)
-  print("[lowpoly-modler] " .. tostring(message))
-  local okFile, file = pcall(function()
-    local path = os.getenv("LOWPOLY_MODLER_DEBUG_LOG")
-    if path == nil or path == "" then
-      return nil
-    end
-    local handle = io.open(path, "a")
-    if handle == nil then
-      return nil
-    end
-    handle:write(os.date("!%H:%M:%S") .. " " .. tostring(message) .. "\n")
-    handle:close()
-    return true
-  end)
-  if not okFile then
-    -- Logging must never fail the link.
-  end
-end
-
 local function env(name)
   local ok, value = pcall(function()
     return os.getenv(name)
@@ -60,6 +40,24 @@ local function env(name)
     return value
   end
   return nil
+end
+
+local function log(message)
+  -- In the GUI, print opens Aseprite's Console and takes focus from the sprite.
+  if state ~= nil and state.harness then
+    print("[lowpoly-modler] " .. tostring(message))
+  end
+  local path = env("LOWPOLY_MODLER_DEBUG_LOG")
+  if path == nil then
+    return
+  end
+  pcall(function()
+    local handle = io.open(path, "a")
+    if handle ~= nil then
+      handle:write(os.date("!%H:%M:%S") .. " " .. tostring(message) .. "\n")
+      handle:close()
+    end
+  end)
 end
 
 local function notify_user(message)
@@ -311,6 +309,68 @@ local function cancel_composite_timer()
   end
 end
 
+local function remove_seed_temp_file()
+  if state == nil or state.seedTempFile == nil then
+    return
+  end
+  local filename = state.seedTempFile
+  state.seedTempFile = nil
+  pcall(function()
+    os.remove(filename)
+  end)
+end
+
+local function stop_timer_field(target, key)
+  if target == nil then
+    return
+  end
+  local timer = target[key]
+  if timer ~= nil then
+    target[key] = nil
+    pcall(function()
+      timer:stop()
+    end)
+  end
+end
+
+local function stop_test_timers()
+  if state == nil then
+    return
+  end
+  stop_timer_field(state, "testCodeTimer")
+  stop_timer_field(state, "testStrokeTimer")
+end
+
+local function abandon_state(previous)
+  if previous == nil then
+    return
+  end
+  previous.stopped = true
+  previous.closing = true
+  for _, key in ipairs({
+    "compositeTimer",
+    "pollTimer",
+    "testCodeTimer",
+    "testStrokeTimer",
+  }) do
+    stop_timer_field(previous, key)
+  end
+  if previous.ws ~= nil then
+    local ws = previous.ws
+    previous.ws = nil
+    pcall(function()
+      ws:close()
+    end)
+  end
+  if previous.seedTempFile ~= nil then
+    local filename = previous.seedTempFile
+    previous.seedTempFile = nil
+    pcall(function()
+      os.remove(filename)
+    end)
+  end
+end
+
 local function composite_now(reason)
   if state == nil or state.sprite == nil or state.seeding or state.paused then
     return
@@ -526,6 +586,8 @@ stop_link = function(reason, message, options)
   detach_listeners()
   stop_poll()
   cancel_composite_timer()
+  stop_test_timers()
+  remove_seed_temp_file()
   if state.ws ~= nil then
     local ws = state.ws
     state.ws = nil
@@ -671,8 +733,25 @@ local function apply_seed(data)
     return
   end
 
-  attach_listeners(sprite)
-  start_poll(sprite)
+  remove_seed_temp_file()
+  if app.isUIAvailable then
+    -- Activation is best effort: a read-only or older app.sprite must not
+    -- abort a link whose bytes are already in the document.
+    pcall(function()
+      app.sprite = sprite
+    end)
+  end
+  local setupOk, setupFailure = pcall(function()
+    attach_listeners(sprite)
+    start_poll(sprite)
+  end)
+  if not setupOk then
+    fail_link(
+      "listener-failed",
+      "Aseprite could not watch the seeded sprite; the link stopped."
+    )
+    return
+  end
   state.seq = 0
   send_text({
     type = "linked",
@@ -1156,6 +1235,7 @@ local function teardown()
   detach_listeners()
   stop_poll()
   cancel_composite_timer()
+  stop_test_timers()
   if state.ws ~= nil then
     local ws = state.ws
     state.ws = nil
@@ -1163,12 +1243,7 @@ local function teardown()
       ws:close()
     end)
   end
-  if state.seedTempFile ~= nil then
-    pcall(function()
-      os.remove(state.seedTempFile)
-    end)
-    state.seedTempFile = nil
-  end
+  remove_seed_temp_file()
   state.sprite = nil
   state.token = nil
   state.url = nil
@@ -1284,14 +1359,7 @@ end
 
 function init(plugin)
   if _G.lowpoly_modler_link ~= nil then
-    local previous = _G.lowpoly_modler_link
-    previous.stopped = true
-    previous.closing = true
-    if previous.ws ~= nil then
-      pcall(function()
-        previous.ws:close()
-      end)
-    end
+    abandon_state(_G.lowpoly_modler_link)
   end
 
   state = {
@@ -1323,7 +1391,7 @@ function init(plugin)
   plugin:newCommand({
     id = "LowpolyModlerConnect",
     title = "Connect to Lowpoly Modler",
-    group = "scripts_menu",
+    group = "file_scripts",
     onclick = function()
       ask_connect(plugin)
     end,
@@ -1331,7 +1399,7 @@ function init(plugin)
   plugin:newCommand({
     id = "LowpolyModlerDisconnect",
     title = "Disconnect from Lowpoly Modler",
-    group = "scripts_menu",
+    group = "file_scripts",
     onclick = function()
       if state == nil then
         return

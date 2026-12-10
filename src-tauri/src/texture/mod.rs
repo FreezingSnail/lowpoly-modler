@@ -319,31 +319,27 @@ impl TextureManager {
             ));
         }
 
-        let (sender, phase) = {
-            let inner = self.inner.lock().map_err(|_| "texture state poisoned")?;
-            (
-                inner
-                    .handle
-                    .as_ref()
-                    .map(|handle| handle.command.clone())
-                    .ok_or_else(|| "no active pairing session".to_owned())?,
-                inner.phase,
-            )
-        };
-        if !matches!(phase, LinkPhase::Connected) {
-            return Err("Aseprite is not connected".to_owned());
+        let mut inner = self.inner.lock().map_err(|_| "texture state poisoned")?;
+        if !matches!(inner.phase, LinkPhase::Pairing { .. } | LinkPhase::Connected) {
+            return Err("No Aseprite pairing is waiting for a texture".to_owned());
+        }
+        if inner.expected.is_some() {
+            return Err("This Aseprite pairing already has a texture".to_owned());
         }
 
-        sender
+        // The worker only reads this queue after an authenticated hello.
+        inner
+            .handle
+            .as_ref()
+            .ok_or_else(|| "no active pairing session".to_owned())?
+            .command
             .send(ServerCommand::SendSeed {
                 width: link.width,
                 height: link.height,
                 pixels: link.pixels,
             })
             .map_err(|_| "texture connection is closed".to_owned())?;
-        let mut inner = self.inner.lock().map_err(|_| "texture state poisoned")?;
         inner.expected = Some((link.width, link.height));
-        inner.last_seq = 0;
         Ok(())
     }
 
