@@ -1579,6 +1579,27 @@ describe('edit DSL set-key command', () => {
     }
   })
 
+  it('accepts an optional finite scale and rejects malformed scales', () => {
+    expect(
+      validateEditBatch(
+        commandBatch(pose({ scale: { x: 2, y: 0.5, z: -1 } })),
+      ),
+    ).toEqual([])
+
+    for (const scale of [
+      { x: 0, y: Infinity, z: 0 },
+      { x: NaN, y: 1, z: 1 },
+      { x: 1, y: 1 },
+      'unit',
+    ]) {
+      expect(commandCodes(pose({ scale }))).toContain('invalid-transform')
+    }
+
+    expect(
+      commandCodes(pose({ scale: { x: 1, y: 1, z: 1, w: 1 } })),
+    ).toContain('unknown-field')
+  })
+
   it('rejects nonfinite positions and missing pose members', () => {
     expect(
       commandCodes(pose({ position: { x: 0, y: Infinity, z: 0 } })),
@@ -1804,7 +1825,7 @@ describe('edit DSL draw-face-shape command', () => {
 })
 
 describe('edit DSL inspection query validation', () => {
-  it('accepts the three strict query shapes and cursors', () => {
+  it('accepts the four strict query shapes and cursors', () => {
     const queries = [
       { kind: 'clips' },
       { kind: 'clips', cursor: { revision: 0, offset: 1 } },
@@ -1815,6 +1836,13 @@ describe('edit DSL inspection query validation', () => {
         cursor: { revision: 7, offset: 64 },
       },
       { kind: 'face-paint', faceId: 'face with space' },
+      { kind: 'intersections' },
+      { kind: 'intersections', nodeIds: ['part-a', 'part b'] },
+      {
+        kind: 'intersections',
+        nodeIds: [],
+        cursor: { revision: 7, offset: 64 },
+      },
     ]
 
     for (const query of queries) {
@@ -1834,6 +1862,10 @@ describe('edit DSL inspection query validation', () => {
       { kind: 'keys' },
       { kind: 'face-paint' },
       { kind: 'face-paint', faceId: 'face-a', cursor: { revision: 0, offset: 1 } },
+      { kind: 'intersections', faceId: 'face-a' },
+      { kind: 'intersections', nodeIds: 'part-a' },
+      { kind: 'intersections', nodeIds: ['part-a', '  '] },
+      { kind: 'intersections', nodeIds: [3] },
     ]) {
       const issues = validateInspectionQuery(query)
       expect(issues.length).toBeGreaterThan(0)

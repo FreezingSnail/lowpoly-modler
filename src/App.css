@@ -1941,6 +1941,33 @@
   flex-wrap: wrap;
 }
 
+.timeline-scale-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 5px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+}
+
+.timeline-scale-label {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.timeline-scale-value {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.timeline-scale-state {
+  margin-left: auto;
+  color: var(--putty-dark);
+}
+
 .timeline-field {
   display: grid;
   gap: 2px;
@@ -2078,6 +2105,29 @@
   background: var(--amber);
   box-shadow: 0 0 0 1px #000;
   pointer-events: none;
+}
+
+.timeline-loop-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 5px 6px;
+  border: 1px solid var(--amber);
+  background: rgba(255, 181, 71, 0.16);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.timeline-loop-warning span {
+  flex: 1;
+  min-width: 0;
+}
+
+.timeline-loop-warning button {
+  flex: none;
 }
 
 .timeline-hint {
@@ -2324,6 +2374,92 @@
 .join-parts-actions button {
   padding-inline: 5px;
   font-size: 10px;
+  white-space: nowrap;
+}
+
+.intersection-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.intersection-label {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.intersection-actions button {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.intersection-results {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 1px solid #a64040;
+  background: rgba(140, 38, 38, 0.08);
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.2),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.intersection-pairs {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.intersection-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 5px;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.intersection-pair--focused {
+  border-color: #c45454;
+  background: rgba(196, 84, 84, 0.12);
+}
+
+.intersection-pair-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.intersection-pair-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--putty-dark);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.intersection-pair button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  padding-inline: 4px;
+  font-size: 9px;
   white-space: nowrap;
 }
 

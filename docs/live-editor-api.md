@@ -37,8 +37,10 @@ the same API object but points inspection and execution at the new project.
   cloned local `position`, `rotation`, `scale` and `pivot`.
 - `parts[].bounds`: local-space `{ min, max }` over the part's mesh vertices.
   Groups and parts with no vertices omit `bounds`.
-- `faces`: every face's stable `id`, owning `partId`, `baseColor` and
-  `textureId` (or `null` for a solid face).
+- `faces`: every face's stable `id`, owning `partId`, `baseColor`,
+  `textureId` (or `null` for a solid face) and `paintable`. `paintable` is
+  `true` only when the face has a texture mapping ready for fill or draw and
+  `false` for a solid face that needs `make-face-paintable` first.
 
 Because inspection clones transforms and arrays, callers may mutate the result
 without affecting the open project.
@@ -49,16 +51,18 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The three strict query
+`inspectDetails(query)` returns one committed page. The four strict query
 objects are:
 
 ```ts
 { kind: 'clips', cursor?: { revision: number, offset: number } }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
+{ kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 ```
 
-`clipId` and `faceId` are exact nonblank stored ids. They are not trimmed.
+`clipId`, `faceId` and each `nodeIds` entry are exact nonblank stored ids. They
+are not trimmed.
 
 ### clips
 
@@ -68,14 +72,30 @@ objects are:
   "revision": 7,
   "fps": 24,
   "items": [
-    { "clipId": "clip-a", "name": "Wave", "endFrame": 24, "loop": true, "trackCount": 2 }
+    {
+      "clipId": "clip-a",
+      "name": "Wave",
+      "endFrame": 24,
+      "loop": true,
+      "trackCount": 2,
+      "loopClosed": false,
+      "loopMismatches": [
+        { "nodeId": "part-sign", "nodeName": "Sign", "position": true, "rotation": false, "scale": false }
+      ]
+    }
   ],
   "nextCursor": null
 }
 ```
 
 Rows use stored document order. `fps` is always the animation frame base,
-`24`.
+`24`. For a looping clip, `loopClosed` compares every resolved track's
+frame-zero pose with its end-frame pose. `loopMismatches` names each open track
+and which of position, rotation or scale differs. A missing frame-zero key uses
+the node rest pose and a missing end key holds the final authored pose. Both
+fields are inert for non-loop clips: `loopClosed` is `null` and
+`loopMismatches` is empty. Repair by setting a matching end key, or use the
+editor's Close Loop action; inspection and export never rewrite the clip.
 
 ### keys
 
@@ -89,7 +109,8 @@ Rows use stored document order. `fps` is always the animation frame base,
       "nodeId": "part-sign",
       "frame": 0,
       "position": { "x": 0, "y": 0, "z": 0 },
-      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+      "scale": { "x": 1, "y": 1, "z": 1 }
     }
   ],
   "nextCursor": null
@@ -98,7 +119,10 @@ Rows use stored document order. `fps` is always the animation frame base,
 
 Rows use stored track order, then ascending authored frame within each track.
 No synthesized boundary keys are included. Only keys authored on disk are
-returned.
+returned. `scale` is the effective absolute local pose scale: a key authored
+without scale reports the target node's rest scale. This pose scale is
+distinct from the `scale` on a full node inspection row, which is the node's
+rest transform.
 
 ### face-paint
 
@@ -125,10 +149,54 @@ textures and `null` otherwise. `paintBounds` is the integer half-open
 bounding rectangle or `null` when the mapping has no paint region. Texture
 bytes and per-corner UV arrays stay out of this response.
 
+### intersections
+
+```json
+{
+  "kind": "intersections",
+  "revision": 7,
+  "items": [
+    {
+      "pairId": "part-wheel::part-fork",
+      "partIds": ["part-wheel", "part-fork"],
+      "status": "intersecting",
+      "aabbOverlap": true,
+      "triangleIntersections": 4,
+      "point": { "x": 0.12, "y": 0.5, "z": -0.03 },
+      "penetration": { "axis": "x", "depth": 0.04 }
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+`nodeIds` scopes the query: every listed stored part is checked against the
+whole scene, including the other listed parts, and duplicate pairs are
+reported once. Omit it to check every part against every other part. Pairs
+are ordered by document part order and identified as `partA::partB` in that
+order. A part is never paired with itself.
+
+The broad phase overlaps exact world-space AABBs computed from every
+transformed mesh vertex. Only overlapping pairs become rows, so
+`aabbOverlap` is always `true` for a returned item. The narrow phase tests the
+triangles of each overlapping pair:
+
+- `status` is `intersecting` when at least one triangle pair intersects and
+  `aabb-only` when the AABBs overlap but no triangles do.
+- `triangleIntersections` is the confirmed triangle-pair count.
+- `point` is one representative world-space point inside a confirmed triangle
+  intersection, or `null` for `aabb-only`.
+- `penetration` is the least-penetration AABB axis and its positive depth.
+  It is a candidate, not a minimum-translation-vector result.
+
+Narrow-phase comparisons use an absolute epsilon. Very large or very small
+scenes may need a scale-relative tolerance in a later revision. The query is
+read-only and never changes revision, selection, viewport or Undo history.
+
 ### Pagination
 
-Clip and key pages contain at most 64 rows. Omit `cursor` to start at offset
-zero. A cursor is exactly:
+Clip, key and intersection pair pages contain at most 64 rows. Omit `cursor`
+to start at offset zero. A cursor is exactly:
 
 ```json
 { "revision": 7, "offset": 64 }
@@ -147,8 +215,9 @@ page with `nextCursor: null`.
 ### Detail errors
 
 Invalid arguments and lookup failures are typed direct-API failures:
-`invalid-arguments`, `unknown-clip`, `unknown-face`, `missing-texture`, and
-`stale-revision`. They throw `InspectionError` with a stable `code`. Over the
+`invalid-arguments`, `unknown-clip`, `unknown-face`, `unknown-node`,
+`missing-texture`, and `stale-revision`. They throw `InspectionError` with a
+stable `code`. Over the
 desktop MCP bridge they become `isError` results with a `{ code, message }`
 object. Detail replies never echo the raw query or an internal exception.
 
@@ -312,7 +381,9 @@ Painting uses nearest-neighbour texel coverage:
 - A fill that changes no texel is a no-op and contributes no affected face id.
 
 Errors are `unknown-face`, `unmapped-face`, `missing-texture` or
-`invalid-paint-region` as appropriate.
+`invalid-paint-region` as appropriate. An `unmapped-face` target is solid;
+remediate with `make-face-paintable` for that exact `faceId`, then retry the
+fill or draw.
 
 ### Animation commands
 
@@ -322,11 +393,14 @@ They create empty clips, retime or delete clips, and upsert, move or delete
 authored pose keys. The planner resolves clip, node and frame bounds before
 source and destination occupancy.
 
-- `set-key` stores an absolute parent-space pivot position and an absolute
-  parent-local normalized quaternion. Rest transforms, scale and pivot stay
-  unchanged. Insertion stays in ascending frame order.
+- `set-key` stores an absolute parent-space pivot position, an absolute
+  parent-local normalized quaternion, and an optional absolute local scale.
+  Omitted scale keeps the target node's rest scale under the absolute-pose
+  rule; rest transforms and pivot stay unchanged. Insertion stays in ascending
+  frame order.
 - An exact repeat pose, or the normalized equivalent up to quaternion sign, is
-  a no-op that preserves the stored quaternion.
+  a no-op that preserves the stored quaternion. Repeated effective scale,
+  including an omitted key matching the rest scale, is also a no-op.
 - `move-key` keeps the existing pose and rejects an occupied destination.
 - `delete-key` removes the track when it was the last key and retains the clip.
 - Animation changes the clip, so it reports `clipIds` only.

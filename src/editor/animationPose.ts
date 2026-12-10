@@ -30,12 +30,43 @@ import type {
 export interface LocalPose {
   readonly position: Vec3
   readonly rotation: Quaternion
+  /**
+   * Absolute local scale. Sampling and rest poses always populate it; staged
+   * previews that do not animate scale may omit it and keep the authored
+   * scale.
+   */
+  readonly scale?: Vec3
 }
 
 /** A track whose boundary poses have been resolved against the document. */
 export interface ResolvedClipTrack {
   readonly nodeId: string
   readonly keys: readonly PoseKey[]
+}
+
+/** Largest absolute position difference accepted at a loop seam. */
+export const LOOP_CLOSURE_POSITION_TOLERANCE = 1e-6
+
+/** Largest `1 - |dot|` quaternion difference accepted at a loop seam. */
+export const LOOP_CLOSURE_ROTATION_TOLERANCE = 1e-9
+
+/** Largest absolute scale difference accepted at a loop seam. */
+export const LOOP_CLOSURE_SCALE_TOLERANCE = 1e-6
+
+/** Which pose channels differ between a track's frame zero and clip end. */
+export interface LoopClosureMismatch {
+  readonly nodeId: string
+  readonly nodeName: string
+  readonly position: boolean
+  readonly rotation: boolean
+  readonly scale: boolean
+}
+
+/** Seam report for one clip; empty mismatches mean the loop closes. */
+export interface LoopClosureReport {
+  readonly loop: boolean
+  readonly closed: boolean
+  readonly mismatches: readonly LoopClosureMismatch[]
 }
 
 /** Normalize a finite, nonzero quaternion without changing its sign. */
@@ -75,6 +106,7 @@ function clonePose(pose: LocalPose): LocalPose {
   return {
     position: { ...pose.position },
     rotation: { ...pose.rotation },
+    ...(pose.scale === undefined ? {} : { scale: { ...pose.scale } }),
   }
 }
 
@@ -96,6 +128,7 @@ function restPose(node: PartRecord | GroupRecord): LocalPose {
   return {
     position: cloneVec3(node.position),
     rotation: normalizeQuaternion(node.rotation),
+    scale: cloneVec3(node.scale),
   }
 }
 
@@ -116,6 +149,7 @@ function asPoseKey(frame: number, pose: LocalPose): PoseKey {
     frame,
     position: cloneVec3(pose.position),
     rotation: { ...pose.rotation },
+    ...(pose.scale === undefined ? {} : { scale: cloneVec3(pose.scale) }),
   }
 }
 
@@ -147,6 +181,7 @@ function normalizedKeys(
       frame: key.frame,
       position: cloneVec3(key.position),
       rotation: normalizeQuaternion(key.rotation),
+      ...(key.scale === undefined ? {} : { scale: cloneVec3(key.scale) }),
     }
   })
 
@@ -209,8 +244,16 @@ export function resolveClipTracks(
       )
     }
 
-    const keys = normalizedKeys(track, clip.endFrame)
     const rest = restPose(node)
+    const keys = normalizedKeys(track, clip.endFrame).map(
+      (key): PoseKey =>
+        key.scale === undefined
+          ? {
+              ...key,
+              scale: cloneVec3(rest.scale ?? { x: 1, y: 1, z: 1 }),
+            }
+          : key,
+    )
 
     if (keys[0].frame > 0) {
       keys.unshift(asPoseKey(0, rest))
@@ -232,7 +275,7 @@ function lerp(left: number, right: number, blend: number): number {
   return left + (right - left) * blend
 }
 
-function lerpPosition(
+function lerpVec3(
   left: Vec3,
   right: Vec3,
   blend: number,
@@ -317,8 +360,13 @@ function sampleTrack(
   const blend = span === 0 ? 0 : (frame - lower.frame) / span
 
   return {
-    position: lerpPosition(lower.position, upper.position, blend),
+    position: lerpVec3(lower.position, upper.position, blend),
     rotation: slerp(lower.rotation, upper.rotation, blend),
+    scale: lerpVec3(
+      lower.scale ?? { x: 1, y: 1, z: 1 },
+      upper.scale ?? { x: 1, y: 1, z: 1 },
+      blend,
+    ),
   }
 }
 
@@ -345,4 +393,82 @@ export function sampleClipPose(
   }
 
   return poses
+}
+
+function vec3Within(
+  left: Vec3,
+  right: Vec3,
+  tolerance: number,
+): boolean {
+  return (
+    Math.abs(left.x - right.x) <= tolerance &&
+    Math.abs(left.y - right.y) <= tolerance &&
+    Math.abs(left.z - right.z) <= tolerance
+  )
+}
+
+function rotationWithin(
+  left: Quaternion,
+  right: Quaternion,
+  tolerance: number,
+): boolean {
+  // q and -q describe the same orientation, so compare on the unsigned
+  // shortest-path hemisphere.
+  return Math.abs(dot(left, right)) >= 1 - tolerance
+}
+
+/**
+ * Compare each resolved track's frame-zero and end-frame pose.
+ *
+ * Resolving first applies the normal boundary rules: a missing frame-zero key
+ * starts at the node rest pose and a missing end key holds the final authored
+ * pose. This makes a rest-derived start and an absent end key visible instead
+ * of looking falsely equal. The report is pure and never edits the document.
+ * Non-loop clips are still measured so callers can decide whether to warn.
+ */
+export function evaluateLoopClosure(
+  document: ProjectDocument,
+  clip: AnimationClip,
+): LoopClosureReport {
+  const tracks = resolveClipTracks(document, clip)
+  const mismatches: LoopClosureMismatch[] = []
+
+  for (const track of tracks) {
+    const start = sampleTrack(track.keys, 0)
+    const end = sampleTrack(track.keys, clip.endFrame)
+    const startScale = start.scale ?? { x: 1, y: 1, z: 1 }
+    const endScale = end.scale ?? { x: 1, y: 1, z: 1 }
+    const position = !vec3Within(
+      start.position,
+      end.position,
+      LOOP_CLOSURE_POSITION_TOLERANCE,
+    )
+    const rotation = !rotationWithin(
+      start.rotation,
+      end.rotation,
+      LOOP_CLOSURE_ROTATION_TOLERANCE,
+    )
+    const scale = !vec3Within(
+      startScale,
+      endScale,
+      LOOP_CLOSURE_SCALE_TOLERANCE,
+    )
+
+    if (position || rotation || scale) {
+      const node = findNode(document, track.nodeId)
+      mismatches.push({
+        nodeId: track.nodeId,
+        nodeName: node?.name ?? track.nodeId,
+        position,
+        rotation,
+        scale,
+      })
+    }
+  }
+
+  return {
+    loop: clip.loop,
+    closed: mismatches.length === 0,
+    mismatches,
+  }
 }

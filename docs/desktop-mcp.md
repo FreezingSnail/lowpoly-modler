@@ -6,8 +6,8 @@ stdio MCP helper. The helper exposes four scene tools:
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
   including animation and paint commands.
-- `render_scene` — one read-only PNG of the committed rest pose, pinned to an
-  inspected revision.
+- `render_scene` — one read-only PNG of the committed rest pose or a sampled
+  clip frame, pinned to an inspected revision.
 - `export_scene` — one read-only GLB of the committed model, pinned to an
   inspected revision.
 
@@ -390,6 +390,10 @@ object:
 { "query": { "kind": "face-paint", "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front" } }
 ```
 
+```json
+{ "query": { "kind": "intersections", "nodeIds": ["part-wheel"] } }
+```
+
 A clips page returns:
 
 ```json
@@ -403,23 +407,40 @@ A clips page returns:
       "name": "ArmWave",
       "endFrame": 24,
       "loop": true,
-      "trackCount": 1
+      "trackCount": 1,
+      "loopClosed": false,
+      "loopMismatches": [
+        {
+          "nodeId": "part-a",
+          "nodeName": "Arm",
+          "position": true,
+          "rotation": false,
+          "scale": false
+        }
+      ]
     }
   ],
   "nextCursor": null
 }
 ```
 
-A keys page returns authored rows in stored track order, then ascending frame.
-A face-paint page returns the face's owning part and either `texture: null` or
+`loopClosed` is `null` for a non-loop clip; `loopMismatches` names each open
+track and which pose channels differ. A keys page returns authored rows in
+stored track order, then ascending frame.
+Each row carries the effective absolute pose `position`, `rotation` and
+`scale`; an omitted authored scale reports the node's rest scale. A face-paint
+page returns the face's owning part and either `texture: null` or
 `{ textureId, width, height, kind, slot }`, plus a `paintBounds` rectangle or
-`null`. Texture bytes and UV arrays stay out of the response.
+`null`. Texture bytes and UV arrays stay out of the response. An intersections
+page returns unique `partIds` pairs in document order with `status`
+(`intersecting` or `aabb-only`), `triangleIntersections`, a representative
+world `point` or `null`, and a least-penetration `{ axis, depth }` candidate.
 
 ### Render a view
 
 `render_scene` returns one PNG of the committed model in its rest pose. It is
-read-only: selection, viewport, temporary previews, revision and Undo history
-are unchanged, and the app does not need to be focused.
+read-only: selection, viewport, temporary previews, revision, playhead and Undo
+history are unchanged, and the app does not need to be focused.
 
 ```json
 {
@@ -437,6 +458,26 @@ are unchanged, and the app does not need to be focused.
 `45` for a three-quarter view. `tiltDegrees` defaults to `-20`, looking slightly
 down from above. Both angles must be finite.
 
+To inspect an animated frame, add `clipId` and `frame` together and use the
+exact clip id from an `inspect_scene` clips page:
+
+```json
+{
+  "baseRevision": 3,
+  "width": 512,
+  "height": 512,
+  "yawDegrees": 45,
+  "tiltDegrees": -20,
+  "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e",
+  "frame": 12
+}
+```
+
+The frame must be an integer from `0` through the clip's `endFrame`. Sampling
+applies the committed position, rotation and keyed scale, exactly as export
+does, without reading the live playhead or staging a pose. Omit both fields to
+keep the current rest-pose behavior; supplying only one is invalid.
+
 The result carries an MCP `image/png` content block and structured metadata:
 
 ```json
@@ -445,7 +486,8 @@ The result carries an MCP `image/png` content block and structured metadata:
 
 The base64 PNG is only in the image block, so a host that understands MCP image
 content can display or save it directly. A stale revision, an empty scene, an
-out-of-range size, a non-finite angle and a renderer failure return stable
+unknown clip, an out-of-range or non-integer frame, a mixed rest/frame request,
+an out-of-range size, a non-finite angle and a renderer failure return stable
 structured errors. If the encoded response would exceed the scene IPC bound,
 the call fails with `scene-too-large` instead of truncating the PNG.
 
@@ -576,13 +618,14 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the three query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. `export_scene` accepts only `baseRevision`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the four query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. `export_scene` accepts only `baseRevision`. |
 | `empty-scene` | `render_scene` or `export_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
 | `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |
 | `scene-too-large` | The encoded result exceeds the scene response bound, or the GLB exceeds the 8 MiB embedded export limit. | Request a smaller render size or simplify the project. |
 | `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
+| `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |

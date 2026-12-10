@@ -333,8 +333,11 @@ export interface DeleteClipCommand {
 /**
  * Upsert one absolute pose key at an authored frame.
  *
- * `position` is the absolute parent-space pivot location and `rotation` is the
- * absolute parent-local XYZW quaternion, normalized before storage.
+ * `position` is the absolute parent-space pivot location, `rotation` is the
+ * absolute parent-local XYZW quaternion, normalized before storage, and
+ * `scale` is the absolute local scale. An omitted `scale` keeps the target
+ * node's rest scale under the absolute-pose rule, preserving the meaning of
+ * clips authored before scale was animatable.
  */
 export interface SetKeyCommand {
   type: 'set-key'
@@ -346,6 +349,12 @@ export interface SetKeyCommand {
   frame: number
   position: Vec3
   rotation: Quaternion
+  /**
+   * Optional absolute local scale with finite components. Omitted means the
+   * target node's rest scale. Authored components may be any finite number,
+   * matching the animation document model.
+   */
+  scale?: Vec3
 }
 
 /** Move an existing key to another frame without changing its pose. */
@@ -502,6 +511,11 @@ export interface SceneInspectionFace {
   partId: string
   baseColor: Rgba
   textureId: string | null
+  /**
+   * True when the face has a texture mapping ready for fill or draw; false for
+   * a solid face that needs `make-face-paintable` first.
+   */
+  paintable: boolean
 }
 
 /** Machine-readable snapshot an agent uses before submitting a batch. */
@@ -513,6 +527,15 @@ export interface SceneInspection {
   faces: SceneInspectionFace[]
 }
 
+/** One track whose loop seam differs, with the offending channels. */
+export interface SceneInspectionClipLoopMismatch {
+  nodeId: string
+  nodeName: string
+  position: boolean
+  rotation: boolean
+  scale: boolean
+}
+
 /** One clip row returned by a clips inspection query. */
 export interface SceneInspectionClip {
   clipId: string
@@ -520,6 +543,14 @@ export interface SceneInspectionClip {
   endFrame: number
   loop: boolean
   trackCount: number
+  /**
+   * Whether every resolved track's frame-zero pose equals its end-frame pose.
+   * `null` for a clip with loop disabled; mismatch rows are empty unless the
+   * clip loops and a track is open.
+   */
+  loopClosed: boolean | null
+  /** Tracks whose loop seam differs, naming the position/rotation/scale cause. */
+  loopMismatches: SceneInspectionClipLoopMismatch[]
 }
 
 /** One authored key row returned by a keys inspection query. */
@@ -528,6 +559,12 @@ export interface SceneInspectionKey {
   frame: number
   position: Vec3
   rotation: Quaternion
+  /**
+   * Effective absolute local pose scale at this frame. A key authored without
+   * scale reports the target node's rest scale, matching the absolute-pose
+   * rule used by preview and export.
+   */
+  scale: Vec3
 }
 
 /** Stateless offset cursor referencing one committed revision. */
@@ -577,11 +614,27 @@ export interface FacePaintInspectionQuery {
   faceId: string
 }
 
+/**
+ * Find world-space intersections between parts.
+ *
+ * When `nodeIds` is present, every listed part is checked against the whole
+ * scene (including the other listed parts) and pairs are deduplicated. Omit it
+ * to check every part against every other part. `cursor` pages the ordered,
+ * unique pair rows.
+ */
+export interface IntersectionsInspectionQuery {
+  kind: 'intersections'
+  /** Exact stored part ids to scope; omit to include every part. */
+  nodeIds?: string[]
+  cursor?: SceneInspectionCursor
+}
+
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | ClipsInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
+  | IntersectionsInspectionQuery
 
 /** Result of a clips inspection query. */
 export interface ClipsInspectionResult {
@@ -611,17 +664,53 @@ export interface FacePaintInspectionResult {
   paintBounds: SceneInspectionBounds | null
 }
 
+/** Whether a pair only overlaps by AABB or has confirmed triangles. */
+export type SceneInspectionIntersectionStatus = 'intersecting' | 'aabb-only'
+
+/** Least-overlap axis and depth candidate from the two world AABBs. */
+export interface SceneInspectionPenetration {
+  axis: 'x' | 'y' | 'z'
+  depth: number
+}
+
+/** One unique part pair whose world AABBs overlap. */
+export interface SceneInspectionIntersection {
+  /** Deterministic `partA::partB` key using document part order. */
+  pairId: string
+  /** The two part ids in document order. */
+  partIds: [string, string]
+  status: SceneInspectionIntersectionStatus
+  /** Always true for a returned row; kept explicit for callers. */
+  aabbOverlap: boolean
+  /** Count of triangle pairs confirmed to intersect. */
+  triangleIntersections: number
+  /** One world-space point inside a confirmed triangle intersection. */
+  point: Vec3 | null
+  /** Least-penetration AABB axis and depth candidate. */
+  penetration: SceneInspectionPenetration | null
+}
+
+/** Result of an intersections inspection query. */
+export interface IntersectionsInspectionResult {
+  kind: 'intersections'
+  revision: ProjectRevision
+  items: SceneInspectionIntersection[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | ClipsInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
+  | IntersectionsInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
   | 'invalid-arguments'
   | 'unknown-clip'
   | 'unknown-face'
+  | 'unknown-node'
   | 'missing-texture'
   | 'stale-revision'
 
@@ -815,6 +904,7 @@ const SET_KEY_FIELDS = [
   'frame',
   'position',
   'rotation',
+  'scale',
 ] as const
 const MOVE_KEY_FIELDS = [
   'type',
@@ -2072,6 +2162,16 @@ function validateSetKey(
       issues,
     )
   }
+
+  if ('scale' in command) {
+    validateStrictVec3(
+      command.scale,
+      `${path}.scale`,
+      commandIndex,
+      'scale',
+      issues,
+    )
+  }
 }
 
 function validateMoveKey(
@@ -2628,6 +2728,43 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      }
+      return issues
+    }
+    case 'intersections': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'nodeIds', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('nodeIds' in value) {
+        if (!Array.isArray(value.nodeIds)) {
+          issues.push(
+            inspectionQueryIssue(
+              'nodeIds',
+              'nodeIds',
+              'expected an array of stored part id strings',
+            ),
+          )
+        } else {
+          value.nodeIds.forEach((nodeId, index) => {
+            validateInspectionReference(
+              nodeId,
+              `nodeIds[${index}]`,
+              'nodeIds',
+              issues,
+            )
+          })
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
       }
       return issues
     }

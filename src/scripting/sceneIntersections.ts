@@ -1,0 +1,573 @@
+/**
+ * Read-only world-space part intersection inspection.
+ *
+ * The broad phase uses the exact world AABB of every transformed mesh vertex.
+ * AABB-overlapping pairs are then filtered by a triangle/triangle test so a
+ * large or thin bounding box does not by itself become an intersection. All
+ * work happens on the committed document; nothing here mutates the project.
+ *
+ * Numerical note: the narrow phase uses an absolute epsilon (`TRIANGLE_EPS`)
+ * for plane, barycentric and edge parameters. Scene-scale geometry far outside
+ * unit dimensions may need a caller-visible tolerance in a later revision.
+ */
+
+import * as THREE from 'three'
+
+import type {
+  PartRecord,
+  ProjectDocument,
+  Vec3,
+} from '../editor/document'
+import { faceNormal, triangulateFace } from '../editor/faceGeometry'
+import {
+  InspectionError,
+  MAX_INSPECTION_PAGE_ROWS,
+  type IntersectionsInspectionQuery,
+  type IntersectionsInspectionResult,
+  type SceneInspectionCursor,
+  type SceneInspectionIntersection,
+  type SceneInspectionPenetration,
+} from './editDsl'
+import { createPartWorldMatrix } from '../viewport/meshGeometry'
+
+/** Absolute narrow-phase tolerance in world units. */
+const TRIANGLE_EPS = 1e-7
+
+interface Aabb {
+  min: Vec3
+  max: Vec3
+}
+
+interface WorldTriangle {
+  a: THREE.Vector3
+  b: THREE.Vector3
+  c: THREE.Vector3
+}
+
+interface WorldPart {
+  part: PartRecord
+  matrix: THREE.Matrix4
+  bounds: Aabb
+  triangles: WorldTriangle[] | null
+}
+
+interface PairRow {
+  first: number
+  second: number
+  penetration: SceneInspectionPenetration
+}
+
+function emptyBounds(): Aabb {
+  return {
+    min: { x: Infinity, y: Infinity, z: Infinity },
+    max: { x: -Infinity, y: -Infinity, z: -Infinity },
+  }
+}
+
+function expandBounds(bounds: Aabb, point: Vec3): void {
+  bounds.min.x = Math.min(bounds.min.x, point.x)
+  bounds.min.y = Math.min(bounds.min.y, point.y)
+  bounds.min.z = Math.min(bounds.min.z, point.z)
+  bounds.max.x = Math.max(bounds.max.x, point.x)
+  bounds.max.y = Math.max(bounds.max.y, point.y)
+  bounds.max.z = Math.max(bounds.max.z, point.z)
+}
+
+function worldPart(part: PartRecord, document: ProjectDocument): WorldPart {
+  const matrix = createPartWorldMatrix(part, document)
+  const bounds = emptyBounds()
+
+  for (const vertex of part.mesh.vertices) {
+    const point = new THREE.Vector3(
+      vertex.position.x,
+      vertex.position.y,
+      vertex.position.z,
+    ).applyMatrix4(matrix)
+    expandBounds(bounds, { x: point.x, y: point.y, z: point.z })
+  }
+
+  return { part, matrix, bounds, triangles: null }
+}
+
+function trianglesFor(node: WorldPart): WorldTriangle[] {
+  if (node.triangles !== null) {
+    return node.triangles
+  }
+
+  const positionsById = new Map(
+    node.part.mesh.vertices.map(
+      (vertex) => [vertex.id, vertex.position] as const,
+    ),
+  )
+  const triangles: WorldTriangle[] = []
+
+  for (const face of node.part.mesh.faces) {
+    const corners: Vec3[] = []
+    let complete = true
+    for (const vertexId of face.vertexIds) {
+      const position = positionsById.get(vertexId)
+      if (position === undefined) {
+        complete = false
+        break
+      }
+      corners.push(position)
+    }
+    if (!complete || corners.length < 3) {
+      continue
+    }
+
+    const normal = faceNormal(corners, 1e-12)
+    if (normal === null) {
+      continue
+    }
+
+    for (const indices of triangulateFace(corners, normal)) {
+      const points = indices.map((index) => {
+        const position = corners[index]
+        return new THREE.Vector3(
+          position.x,
+          position.y,
+          position.z,
+        ).applyMatrix4(node.matrix)
+      })
+      triangles.push({ a: points[0], b: points[1], c: points[2] })
+    }
+  }
+
+  node.triangles = triangles
+  return triangles
+}
+
+function boundsOverlap(a: Aabb, b: Aabb): boolean {
+  return (
+    a.max.x >= b.min.x - TRIANGLE_EPS &&
+    b.max.x >= a.min.x - TRIANGLE_EPS &&
+    a.max.y >= b.min.y - TRIANGLE_EPS &&
+    b.max.y >= a.min.y - TRIANGLE_EPS &&
+    a.max.z >= b.min.z - TRIANGLE_EPS &&
+    b.max.z >= a.min.z - TRIANGLE_EPS
+  )
+}
+
+function penetration(a: Aabb, b: Aabb): SceneInspectionPenetration {
+  const depth = {
+    x: Math.max(
+      0,
+      Math.min(a.max.x, b.max.x) - Math.max(a.min.x, b.min.x),
+    ),
+    y: Math.max(
+      0,
+      Math.min(a.max.y, b.max.y) - Math.max(a.min.y, b.min.y),
+    ),
+    z: Math.max(
+      0,
+      Math.min(a.max.z, b.max.z) - Math.max(a.min.z, b.min.z),
+    ),
+  }
+
+  if (depth.x <= depth.y && depth.x <= depth.z) {
+    return { axis: 'x', depth: depth.x }
+  }
+  if (depth.y <= depth.z) {
+    return { axis: 'y', depth: depth.y }
+  }
+  return { axis: 'z', depth: depth.z }
+}
+
+function triangleNormal(triangle: WorldTriangle): THREE.Vector3 {
+  return new THREE.Vector3()
+    .subVectors(triangle.b, triangle.a)
+    .cross(new THREE.Vector3().subVectors(triangle.c, triangle.a))
+}
+
+function pointOnPlane(
+  point: THREE.Vector3,
+  planePoint: THREE.Vector3,
+  normal: THREE.Vector3,
+): number {
+  return new THREE.Vector3()
+    .subVectors(point, planePoint)
+    .dot(normal)
+}
+
+/**
+ * Möller-Trumbore segment/triangle test with inclusive edge and endpoint
+ * tolerance. Returns the first point on the segment inside the triangle.
+ */
+function segmentTrianglePoint(
+  start: THREE.Vector3,
+  end: THREE.Vector3,
+  triangle: WorldTriangle,
+): THREE.Vector3 | null {
+  const direction = new THREE.Vector3().subVectors(end, start)
+  const edge1 = new THREE.Vector3().subVectors(triangle.b, triangle.a)
+  const edge2 = new THREE.Vector3().subVectors(triangle.c, triangle.a)
+  const h = new THREE.Vector3().crossVectors(direction, edge2)
+  const determinant = edge1.dot(h)
+
+  if (Math.abs(determinant) <= TRIANGLE_EPS) {
+    return null
+  }
+
+  const inverse = 1 / determinant
+  const offset = new THREE.Vector3().subVectors(start, triangle.a)
+  const u = offset.dot(h) * inverse
+  if (u < -TRIANGLE_EPS || u > 1 + TRIANGLE_EPS) {
+    return null
+  }
+
+  const q = new THREE.Vector3().crossVectors(offset, edge1)
+  const v = direction.dot(q) * inverse
+  if (v < -TRIANGLE_EPS || u + v > 1 + TRIANGLE_EPS) {
+    return null
+  }
+
+  const t = edge2.dot(q) * inverse
+  if (t < -TRIANGLE_EPS || t > 1 + TRIANGLE_EPS) {
+    return null
+  }
+
+  return new THREE.Vector3()
+    .copy(direction)
+    .multiplyScalar(THREE.MathUtils.clamp(t, 0, 1))
+    .add(start)
+}
+
+function pointInTriangle(
+  point: THREE.Vector3,
+  triangle: WorldTriangle,
+): boolean {
+  const v0 = new THREE.Vector3().subVectors(triangle.c, triangle.a)
+  const v1 = new THREE.Vector3().subVectors(triangle.b, triangle.a)
+  const v2 = new THREE.Vector3().subVectors(point, triangle.a)
+
+  const dot00 = v0.dot(v0)
+  const dot01 = v0.dot(v1)
+  const dot02 = v0.dot(v2)
+  const dot11 = v1.dot(v1)
+  const dot12 = v1.dot(v2)
+  const denominator = dot00 * dot11 - dot01 * dot01
+  if (Math.abs(denominator) <= TRIANGLE_EPS) {
+    return false
+  }
+
+  const inverse = 1 / denominator
+  const u = (dot11 * dot02 - dot01 * dot12) * inverse
+  const v = (dot00 * dot12 - dot01 * dot02) * inverse
+  return u >= -TRIANGLE_EPS && v >= -TRIANGLE_EPS && u + v <= 1 + TRIANGLE_EPS
+}
+
+function projectedAxis(normal: THREE.Vector3): 'x' | 'y' | 'z' {
+  const ax = Math.abs(normal.x)
+  const ay = Math.abs(normal.y)
+  const az = Math.abs(normal.z)
+  if (ax >= ay && ax >= az) {
+    return 'x'
+  }
+  return ay >= az ? 'y' : 'z'
+}
+
+function project2d(point: THREE.Vector3, axis: 'x' | 'y' | 'z'): [number, number] {
+  if (axis === 'x') {
+    return [point.y, point.z]
+  }
+  if (axis === 'y') {
+    return [point.x, point.z]
+  }
+  return [point.x, point.y]
+}
+
+/** Segment intersection parameters in 2D, or null when disjoint. */
+function segmentIntersection2d(
+  a0: [number, number],
+  a1: [number, number],
+  b0: [number, number],
+  b1: [number, number],
+): { t: number; u: number } | null {
+  const r = [a1[0] - a0[0], a1[1] - a0[1]]
+  const s = [b1[0] - b0[0], b1[1] - b0[1]]
+  const denominator = r[0] * s[1] - r[1] * s[0]
+  const qp = [b0[0] - a0[0], b0[1] - a0[1]]
+
+  if (Math.abs(denominator) <= TRIANGLE_EPS) {
+    const cross = qp[0] * r[1] - qp[1] * r[0]
+    if (Math.abs(cross) > TRIANGLE_EPS) {
+      return null
+    }
+    const lengthSquared = r[0] * r[0] + r[1] * r[1]
+    if (lengthSquared <= TRIANGLE_EPS) {
+      return null
+    }
+    const t0 = (qp[0] * r[0] + qp[1] * r[1]) / lengthSquared
+    const t1 =
+      ((b1[0] - a0[0]) * r[0] + (b1[1] - a0[1]) * r[1]) / lengthSquared
+    const low = Math.max(0, Math.min(t0, t1))
+    const high = Math.min(1, Math.max(t0, t1))
+    if (low > high + TRIANGLE_EPS) {
+      return null
+    }
+    const t = THREE.MathUtils.clamp((low + high) / 2, 0, 1)
+    return { t, u: 0 }
+  }
+
+  const t = (qp[0] * s[1] - qp[1] * s[0]) / denominator
+  const u = (qp[0] * r[1] - qp[1] * r[0]) / denominator
+  if (
+    t < -TRIANGLE_EPS ||
+    t > 1 + TRIANGLE_EPS ||
+    u < -TRIANGLE_EPS ||
+    u > 1 + TRIANGLE_EPS
+  ) {
+    return null
+  }
+  return { t, u }
+}
+
+/**
+ * Coplanar fallback. Both triangles lie on one plane; a contained vertex or
+ * crossing edge overlap is reported in the dominant projection plane.
+ */
+function coplanarIntersectionPoint(
+  first: WorldTriangle,
+  second: WorldTriangle,
+  normal: THREE.Vector3,
+): THREE.Vector3 | null {
+  if (pointInTriangle(first.a, second)) {
+    return first.a.clone()
+  }
+  if (pointInTriangle(first.b, second)) {
+    return first.b.clone()
+  }
+  if (pointInTriangle(first.c, second)) {
+    return first.c.clone()
+  }
+  if (pointInTriangle(second.a, first)) {
+    return second.a.clone()
+  }
+  if (pointInTriangle(second.b, first)) {
+    return second.b.clone()
+  }
+  if (pointInTriangle(second.c, first)) {
+    return second.c.clone()
+  }
+
+  const axis = projectedAxis(normal)
+  const firstPoints: [THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+    first.a,
+    first.b,
+    first.c,
+  ]
+  const secondPoints: [THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+    second.a,
+    second.b,
+    second.c,
+  ]
+
+  for (let firstEdge = 0; firstEdge < 3; firstEdge += 1) {
+    const a0 = project2d(firstPoints[firstEdge], axis)
+    const a1 = project2d(firstPoints[(firstEdge + 1) % 3], axis)
+    for (let secondEdge = 0; secondEdge < 3; secondEdge += 1) {
+      const b0 = project2d(secondPoints[secondEdge], axis)
+      const b1 = project2d(secondPoints[(secondEdge + 1) % 3], axis)
+      const hit = segmentIntersection2d(a0, a1, b0, b1)
+      if (hit !== null) {
+        return new THREE.Vector3()
+          .copy(firstPoints[(firstEdge + 1) % 3])
+          .sub(firstPoints[firstEdge])
+          .multiplyScalar(hit.t)
+          .add(firstPoints[firstEdge])
+      }
+    }
+  }
+
+  return null
+}
+
+/** First world point shared by two triangles, or null when disjoint. */
+function triangleIntersectionPoint(
+  first: WorldTriangle,
+  second: WorldTriangle,
+): THREE.Vector3 | null {
+  const firstNormal = triangleNormal(first)
+  const secondNormal = triangleNormal(second)
+  if (
+    firstNormal.lengthSq() <= TRIANGLE_EPS * TRIANGLE_EPS ||
+    secondNormal.lengthSq() <= TRIANGLE_EPS * TRIANGLE_EPS
+  ) {
+    return null
+  }
+
+  const secondDistances = [second.a, second.b, second.c].map((point) =>
+    pointOnPlane(point, first.a, firstNormal),
+  )
+  const firstDistances = [first.a, first.b, first.c].map((point) =>
+    pointOnPlane(point, second.a, secondNormal),
+  )
+  const secondSameSide =
+    secondDistances.every((distance) => distance > TRIANGLE_EPS) ||
+    secondDistances.every((distance) => distance < -TRIANGLE_EPS)
+  const firstSameSide =
+    firstDistances.every((distance) => distance > TRIANGLE_EPS) ||
+    firstDistances.every((distance) => distance < -TRIANGLE_EPS)
+  if (secondSameSide || firstSameSide) {
+    return null
+  }
+
+  const firstEdges: Array<[THREE.Vector3, THREE.Vector3]> = [
+    [first.a, first.b],
+    [first.b, first.c],
+    [first.c, first.a],
+  ]
+  const secondEdges: Array<[THREE.Vector3, THREE.Vector3]> = [
+    [second.a, second.b],
+    [second.b, second.c],
+    [second.c, second.a],
+  ]
+
+  for (const [start, end] of firstEdges) {
+    const point = segmentTrianglePoint(start, end, second)
+    if (point !== null) {
+      return point
+    }
+  }
+  for (const [start, end] of secondEdges) {
+    const point = segmentTrianglePoint(start, end, first)
+    if (point !== null) {
+      return point
+    }
+  }
+
+  const parallel =
+    firstNormal.clone().cross(secondNormal).lengthSq() <=
+    TRIANGLE_EPS * TRIANGLE_EPS
+  const coplanar =
+    Math.abs(secondDistances[0]) <= TRIANGLE_EPS &&
+    Math.abs(secondDistances[1]) <= TRIANGLE_EPS &&
+    Math.abs(secondDistances[2]) <= TRIANGLE_EPS
+  if (parallel && coplanar) {
+    return coplanarIntersectionPoint(first, second, firstNormal)
+  }
+
+  return null
+}
+
+function intersectPair(
+  first: WorldPart,
+  second: WorldPart,
+  penetrationCandidate: SceneInspectionPenetration,
+): SceneInspectionIntersection {
+  let count = 0
+  let point: Vec3 | null = null
+
+  for (const firstTriangle of trianglesFor(first)) {
+    for (const secondTriangle of trianglesFor(second)) {
+      const hit = triangleIntersectionPoint(firstTriangle, secondTriangle)
+      if (hit === null) {
+        continue
+      }
+      count += 1
+      if (point === null) {
+        point = { x: hit.x, y: hit.y, z: hit.z }
+      }
+    }
+  }
+
+  return {
+    pairId: `${first.part.id}::${second.part.id}`,
+    partIds: [first.part.id, second.part.id],
+    status: count > 0 ? 'intersecting' : 'aabb-only',
+    aabbOverlap: true,
+    triangleIntersections: count,
+    point,
+    penetration: penetrationCandidate,
+  }
+}
+
+function requireCursorRevision(
+  cursor: SceneInspectionCursor | undefined,
+  revision: number,
+): void {
+  if (cursor !== undefined && cursor.revision !== revision) {
+    throw new InspectionError(
+      'stale-revision',
+      'inspection cursor belongs to another revision',
+    )
+  }
+}
+
+function pageOffset(
+  cursor: SceneInspectionCursor | undefined,
+  rowCount: number,
+): number {
+  const offset = cursor?.offset ?? 0
+  if (cursor !== undefined && offset >= rowCount) {
+    throw new InspectionError(
+      'invalid-arguments',
+      'cursor offset is outside the current result set',
+    )
+  }
+  return offset
+}
+
+/**
+ * Run one intersections query against a committed document. Unknown scoped
+ * part ids fail as `unknown-node`; group ids are not valid intersection nodes.
+ */
+export function inspectIntersections(
+  document: ProjectDocument,
+  revision: number,
+  query: IntersectionsInspectionQuery,
+): IntersectionsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+
+  const parts = document.parts
+  const indexById = new Map(parts.map((part, index) => [part.id, index] as const))
+  const selected = new Set<number>()
+
+  if (query.nodeIds !== undefined) {
+    for (const nodeId of query.nodeIds) {
+      const index = indexById.get(nodeId)
+      if (index === undefined) {
+        throw new InspectionError('unknown-node', 'unknown part')
+      }
+      selected.add(index)
+    }
+  }
+
+  const scopeAll = query.nodeIds === undefined
+  const worlds = parts.map((part) => worldPart(part, document))
+  const rows: PairRow[] = []
+
+  for (let firstIndex = 0; firstIndex < worlds.length; firstIndex += 1) {
+    const first = worlds[firstIndex]
+    for (let secondIndex = firstIndex + 1; secondIndex < worlds.length; secondIndex += 1) {
+      if (!scopeAll && !selected.has(firstIndex) && !selected.has(secondIndex)) {
+        continue
+      }
+      const second = worlds[secondIndex]
+      if (!boundsOverlap(first.bounds, second.bounds)) {
+        continue
+      }
+      rows.push({
+        first: firstIndex,
+        second: secondIndex,
+        penetration: penetration(first.bounds, second.bounds),
+      })
+    }
+  }
+
+  const offset = pageOffset(query.cursor, rows.length)
+  const page = rows.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+  const items = page.map((row) =>
+    intersectPair(worlds[row.first], worlds[row.second], row.penetration),
+  )
+  const nextOffset = offset + items.length
+
+  return {
+    kind: 'intersections',
+    revision,
+    items,
+    nextCursor:
+      nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+  }
+}

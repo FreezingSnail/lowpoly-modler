@@ -4,7 +4,8 @@
  * `render_scene` is read-only: it renders the committed document at exactly
  * the inspected revision through the existing turntable renderer, framing and
  * PNG encoder. It never reads the live selection, viewport, editor previews or
- * animation state, so the rest pose is rendered and Undo history is untouched.
+ * the live playhead; the rest pose is rendered unless the request names a
+ * committed clip and an explicit frame.
  *
  * Sizes and angles are validated here, before any pixel buffer or WebGL
  * context is allocated. Omitted fields use the documented defaults.
@@ -13,10 +14,15 @@
 import { encode as encodePng } from 'fast-png'
 import type { ProjectDocument } from '../editor/document'
 import {
+  resolveClipTracks,
+  sampleClipPose,
+} from '../editor/animationPose'
+import {
   renderTurntableFrames,
   type TurntableFrame,
 } from '../export/turntableRenderer'
 import { visiblePosedBounds } from '../export/turntableFraming'
+import type { PoseOverrideMap } from '../viewport/meshGeometry'
 
 /** Smallest accepted output dimension in pixels. */
 export const MIN_SCENE_RENDER_DIMENSION = 16
@@ -44,6 +50,13 @@ export interface SceneRenderRequest {
   height: number
   yawDegrees: number
   tiltDegrees: number
+  /**
+   * Committed clip to sample. `clipId` and `frame` are supplied together;
+   * omitting both renders the committed rest pose.
+   */
+  clipId?: string
+  /** Exact frame within the named clip, inclusive of 0 and endFrame. */
+  frame?: number
 }
 
 /** Successful render result carried over the scene IPC and MCP boundary. */
@@ -88,6 +101,8 @@ const REQUEST_FIELDS = new Set([
   'height',
   'yawDegrees',
   'tiltDegrees',
+  'clipId',
+  'frame',
 ])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -137,6 +152,65 @@ function requireAngle(
   return value
 }
 
+function requireClipId(value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.clipId must be a non-empty clip id.',
+    )
+  }
+  return value
+}
+
+function requireFrame(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.frame must be a non-negative JavaScript-safe integer.',
+    )
+  }
+  return value
+}
+
+/**
+ * Resolve the optional clip/frame pair into pose overrides. Both fields must
+ * be present together; the frame may not exceed the clip's end frame. Unknown
+ * clips and out-of-range frames are stable invalid-arguments failures.
+ */
+function clipPoseOverrides(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): PoseOverrideMap {
+  if (request.clipId === undefined) {
+    return new Map()
+  }
+  const clip = document.clips.find((candidate) => candidate.id === request.clipId)
+  if (clip === undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.clipId does not name a committed clip.',
+    )
+  }
+  const frame = request.frame
+  if (frame === undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.clipId and render_scene.frame must be supplied together.',
+    )
+  }
+  if (frame > clip.endFrame) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+    )
+  }
+  return sampleClipPose(resolveClipTracks(document, clip), frame)
+}
+
 /**
  * Validate the outer `render_scene` arguments and fill documented defaults.
  * Unknown fields, a missing or unsafe revision, out-of-range sizes and
@@ -170,6 +244,15 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     )
   }
 
+  const clipId = value.clipId === undefined ? undefined : requireClipId(value.clipId)
+  const frame = value.frame === undefined ? undefined : requireFrame(value.frame)
+  if ((clipId === undefined) !== (frame === undefined)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.clipId and render_scene.frame must be supplied together.',
+    )
+  }
+
   return {
     baseRevision,
     width: requireDimension(
@@ -192,6 +275,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'tiltDegrees',
       DEFAULT_SCENE_RENDER_TILT_DEGREES,
     ),
+    ...(clipId === undefined ? {} : { clipId }),
+    ...(frame === undefined ? {} : { frame }),
   }
 }
 
@@ -228,7 +313,8 @@ export async function renderScenePng(
   request: SceneRenderRequest,
   options: SceneRenderOptions = {},
 ): Promise<SceneRenderSuccess> {
-  if (visiblePosedBounds(document, new Set<string>()) === null) {
+  const poseOverrides = clipPoseOverrides(document, request)
+  if (visiblePosedBounds(document, new Set<string>(), poseOverrides) === null) {
     throw new SceneRenderError(
       'empty-scene',
       'The committed project has no visible geometry to render.',
@@ -241,7 +327,7 @@ export async function renderScenePng(
       {
         document,
         hiddenPartIds: new Set<string>(),
-        poseOverrides: new Map(),
+        poseOverrides,
         headingDegrees: request.yawDegrees,
         tiltDegrees: request.tiltDegrees,
         ditheredLighting: true,

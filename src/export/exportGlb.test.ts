@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { decode as decodePng, encode as encodePng } from 'fast-png'
+import validator from 'gltf-validator'
 import {
   createGroup,
   createPart,
@@ -779,6 +780,58 @@ describe('exportProjectGlb', () => {
     expect(triangleCount).toBe(64)
     expect(Math.min(...radii)).toBeCloseTo(0.38)
     expect(Math.max(...radii)).toBeCloseTo(0.5)
+  })
+
+  it('exports one-face cards double-sided and multi-face solids front-sided', async () => {
+    const card = createPrimitivePart({
+      id: 'part-card',
+      name: 'Flame card',
+      kind: 'plane',
+    })
+    const solid = createPrimitivePart({
+      id: 'part-solid',
+      name: 'Solid box',
+      kind: 'box',
+    })
+    const document = createProject({
+      id: 'project-side-export',
+      name: 'Side export',
+      parts: [card, solid],
+    })
+
+    const buffer = await exportProjectGlb(document)
+    const { json } = parseGlb(buffer)
+
+    const materialsFor = (name: string): Record<string, any>[] => {
+      const node = json.nodes.find(
+        (candidate: Record<string, any>) => candidate.name === name,
+      )
+      expect(node).toBeDefined()
+      return (json.meshes[node!.mesh].primitives as Record<string, any>[]).map(
+        (primitive) => json.materials[primitive.material],
+      )
+    }
+
+    // A plane is a one-face part, so the exporter emits doubleSided true and
+    // the card is visible from either side just like the editor viewport.
+    expect(card.mesh.faces).toHaveLength(1)
+    const cardMaterials = materialsFor('Flame card')
+    expect(cardMaterials.length).toBeGreaterThan(0)
+    for (const material of cardMaterials) {
+      expect(material.doubleSided).toBe(true)
+    }
+
+    // Ordinary solids keep the glTF default (front side only); the exporter
+    // omits doubleSided for them, which also validates the false case.
+    expect(solid.mesh.faces.length).toBeGreaterThan(1)
+    for (const material of materialsFor('Solid box')) {
+      expect(material.doubleSided).toBeUndefined()
+    }
+
+    const validation = await validator.validateBytes(new Uint8Array(buffer), {
+      maxIssues: 0,
+    })
+    expect(validation.issues.numErrors).toBe(0)
   })
 
   it('round trips a chamfered box with flat outward normals and UVs', async () => {

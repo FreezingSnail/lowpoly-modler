@@ -88,6 +88,51 @@ describe('AnimationWorkspaceController', () => {
     expect(document.clips[0].tracks[0].keys[1].position.x).toBe(5)
   })
 
+  it('retains sampled and staged scale in snapshot poses', () => {
+    const scaled = clip()
+    scaled.tracks[0].keys = scaled.tracks[0].keys.map((key) => ({
+      ...key,
+      scale: {
+        x: key.frame === 0 ? 1 : 3,
+        y: key.frame === 0 ? 1 : 3,
+        z: key.frame === 0 ? 1 : 3,
+      },
+    }))
+    const workspace = controllerFor(documentWithClip(scaled))
+
+    workspace.setFrame(6)
+    expect(workspace.poseForNode('part-door')?.scale?.x).toBeCloseTo(2)
+    expect(
+      workspace.getSnapshot().poseOverrides.get('part-door')?.scale?.x,
+    ).toBeCloseTo(2)
+
+    workspace.stagePose('part-door', {
+      position: { x: 9, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 5, y: 6, z: 7 },
+    })
+    expect(workspace.getSnapshot().poseOverrides.get('part-door')?.scale).toEqual(
+      { x: 5, y: 6, z: 7 },
+    )
+    expect(workspace.poseForNode('part-door')?.scale).toEqual({
+      x: 5,
+      y: 6,
+      z: 7,
+    })
+
+    workspace.clearStaging()
+    workspace.stageTransform('part-door', {
+      position: { x: 2, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 9, y: 8, z: 7 },
+    })
+    expect(workspace.poseForNode('part-door')?.scale).toEqual({
+      x: 9,
+      y: 8,
+      z: 7,
+    })
+  })
+
   it('discards staging on scrub and clip switch', () => {
     const workspace = controllerFor(documentWithClip())
     const staged = {

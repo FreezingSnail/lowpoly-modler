@@ -22,7 +22,12 @@ import type {
   ProjectDocument,
   Vec3,
 } from './document'
-import { normalizeQuaternion } from './animationPose'
+import {
+  evaluateLoopClosure,
+  normalizeQuaternion,
+  resolveClipTracks,
+  sampleClipPose,
+} from './animationPose'
 import type { DocumentEdit } from './session'
 
 export interface CreateClipOptions {
@@ -54,9 +59,9 @@ function requireEndFrame(endFrame: number): void {
   }
 }
 
-function requireFinitePosition(position: Vec3, label: string): void {
+function requireFiniteVec3(value: Vec3, label: string): void {
   for (const axis of ['x', 'y', 'z'] as const) {
-    if (!Number.isFinite(position[axis])) {
+    if (!Number.isFinite(value[axis])) {
       throw new Error(`${label}.${axis} must be a finite number`)
     }
   }
@@ -217,12 +222,16 @@ export function setKey(
     )
   }
 
-  requireFinitePosition(key.position, 'key position')
+  requireFiniteVec3(key.position, 'key position')
+  if (key.scale !== undefined) {
+    requireFiniteVec3(key.scale, 'key scale')
+  }
   const rotation = normalizeQuaternion(key.rotation)
   const storedKey: PoseKey = {
     frame: key.frame,
     position: { ...key.position },
     rotation,
+    ...(key.scale === undefined ? {} : { scale: { ...key.scale } }),
   }
 
   const existing = clip.tracks.find((track) => track.nodeId === nodeId)
@@ -335,6 +344,64 @@ export function deleteKey(
   return replaceClip(document, clipId, () => ({ ...clip, tracks }))
 }
 
+/**
+ * Copy every open track's resolved frame-zero pose to the clip end frame.
+ *
+ * The resolver supplies the node rest pose when a track has no frame-zero key
+ * and holds the last authored pose when the end key is missing, so both cases
+ * close exactly as previewed. Matching tracks are left byte-identical and an
+ * already-closed clip returns the same document. One call is one undo step;
+ * nothing rewrites clips on load or export.
+ */
+export function closeLoop(
+  document: ProjectDocument,
+  clipId: string,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const report = evaluateLoopClosure(document, clip)
+  if (report.mismatches.length === 0) {
+    return document
+  }
+
+  const openNodeIds = new Set(
+    report.mismatches.map((mismatch) => mismatch.nodeId),
+  )
+  const resolvedById = new Map(
+    resolveClipTracks(document, clip).map((track) => [track.nodeId, track]),
+  )
+
+  const tracks = clip.tracks.map((track) => {
+    if (!openNodeIds.has(track.nodeId)) {
+      return track
+    }
+
+    const resolved = resolvedById.get(track.nodeId)
+    const pose = resolved === undefined
+      ? undefined
+      : sampleClipPose([resolved], 0).get(track.nodeId)
+    if (pose === undefined) {
+      throw new Error(
+        `Cannot close loop for node "${track.nodeId}": no resolved frame-zero pose`,
+      )
+    }
+
+    const endKey: PoseKey = {
+      frame: clip.endFrame,
+      position: { ...pose.position },
+      rotation: { ...pose.rotation },
+      ...(pose.scale === undefined ? {} : { scale: { ...pose.scale } }),
+    }
+    const keys = [
+      ...track.keys.filter((key) => key.frame !== clip.endFrame),
+      endKey,
+    ].sort((left, right) => left.frame - right.frame)
+
+    return { ...track, keys }
+  })
+
+  return replaceClip(document, clipId, () => ({ ...clip, tracks }))
+}
+
 /** Session-compatible edit for {@link createClip}. */
 export function createClipEdit(options: CreateClipOptions): DocumentEdit {
   return (document) => createClip(document, options)
@@ -400,4 +467,9 @@ export function deleteKeyEdit(
   frame: number,
 ): DocumentEdit {
   return (document) => deleteKey(document, clipId, nodeId, frame)
+}
+
+/** Session-compatible edit for {@link closeLoop}. */
+export function closeLoopEdit(clipId: string): DocumentEdit {
+  return (document) => closeLoop(document, clipId)
 }

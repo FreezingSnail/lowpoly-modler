@@ -49,13 +49,15 @@
       "id": "part-sign-face-front",
       "partId": "part-sign",
       "baseColor": [235, 180, 60, 255],
-      "textureId": "texture-sign"
+      "textureId": "texture-sign",
+      "paintable": true
     },
     {
       "id": "part-wall-face-front",
       "partId": "part-wall",
       "baseColor": [200, 200, 200, 255],
-      "textureId": null
+      "textureId": null,
+      "paintable": false
     }
   ]
 }

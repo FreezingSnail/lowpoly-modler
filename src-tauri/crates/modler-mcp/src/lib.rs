@@ -560,7 +560,8 @@ impl ServerHandler for SceneServer {
                 "Lowpoly Modler scene tools. inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
-                 returns one revision-pinned PNG of the committed rest pose. \
+                 returns one revision-pinned PNG of the committed rest pose, or \
+                 samples a committed clip when clipId and frame are supplied. \
                  export_scene returns one revision-pinned GLB blob. Open one project window to connect \
                  automatically as the same local user.",
             )
@@ -912,6 +913,8 @@ mod tests {
             ("height".to_owned(), json!(64)),
             ("yawDegrees".to_owned(), json!(45)),
             ("tiltDegrees".to_owned(), json!(-20)),
+            ("clipId".to_owned(), json!("clip-flame")),
+            ("frame".to_owned(), json!(12)),
         ]);
 
         let result = server.render_value(arguments.clone()).await;

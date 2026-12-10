@@ -394,11 +394,11 @@ describe('decodeProjectArchive', () => {
     )
 
     const unsupported = createArchive(document, (entries, manifest) => {
-      manifest.formatVersion = 3 as unknown as ProjectManifest['formatVersion']
+      manifest.formatVersion = 4 as unknown as ProjectManifest['formatVersion']
       entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
     })
     const versionError = expectArchiveError(unsupported, 'invalid-manifest')
-    expect(versionError.message).toContain('unsupported formatVersion 3')
+    expect(versionError.message).toContain('unsupported formatVersion 4')
   })
 
   it('rejects a missing referenced PNG', () => {
@@ -603,6 +603,54 @@ describe('animation clip archives', () => {
     ])
     expect(decoded.clips[1].loop).toBe(true)
     expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+  })
+
+  it('writes version 3 and round-trips keyed scale without dropping it', () => {
+    const document = createFixtureDocument()
+    document.clips = [
+      {
+        id: 'clip-squash',
+        name: 'Squash',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'part-sign',
+            keys: [
+              {
+                frame: 0,
+                position: { x: 0.5, y: 1, z: -0.25 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+                scale: { x: 1, y: 1, z: 1 },
+              },
+              {
+                frame: 24,
+                position: { x: 0.5, y: 1, z: -0.25 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+                scale: { x: 2, y: 0.5, z: 1.5 },
+              },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const archive = encodeProjectArchive(document)
+    const entries = unzipSync(archive)
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+
+    expect(manifest.formatVersion).toBe(3)
+    expect(manifest.clips).toEqual(document.clips)
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded).toEqual(document)
+    expect(decoded.clips[0].tracks[0].keys[1].scale).toEqual({
+      x: 2,
+      y: 0.5,
+      z: 1.5,
+    })
   })
 
   it('writes version 1 for still-only projects', () => {

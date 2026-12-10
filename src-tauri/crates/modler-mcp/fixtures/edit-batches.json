@@ -157,6 +157,48 @@
       }
     },
     {
+      "name": "keyed-scale-with-rest-fallback",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Squash the sign with an optional scale track",
+        "commands": [
+          {
+            "type": "create-clip",
+            "clipId": "clip-sign-squash",
+            "name": "Sign squash",
+            "endFrame": 24
+          },
+          {
+            "type": "set-key",
+            "clipId": "clip-sign-squash",
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 1, "y": 1, "z": 1 }
+          },
+          {
+            "type": "set-key",
+            "clipId": "clip-sign-squash",
+            "nodeId": "part-sign",
+            "frame": 12,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 2, "y": 0.5, "z": 1 }
+          },
+          {
+            "type": "set-key",
+            "clipId": "clip-sign-squash",
+            "nodeId": "part-sign",
+            "frame": 24,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+          }
+        ]
+      }
+    },
+    {
       "name": "group-command-shapes",
       "batch": {
         "dslVersion": 1,
@@ -578,6 +620,25 @@
             "frame": 0,
             "position": { "x": 0, "y": 0, "z": 0 },
             "rotation": { "x": 0, "y": 0, "z": 0, "w": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-key-nonfinite-scale",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-key",
+            "clipId": "clip-idle",
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 1, "y": null, "z": 1 }
           }
         ]
       }

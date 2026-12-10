@@ -156,7 +156,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 3 as unknown as ProjectManifest['formatVersion']
+    unknownVersion.formatVersion = 4 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(
@@ -520,6 +520,70 @@ describe('animation clips', () => {
       'part-wall',
     ])
     expect(parsed).toEqual(document)
+  })
+
+  it('keeps clips without keyed scale byte-compatible on version 2', () => {
+    const manifest = animatedManifest()
+    const keys = manifest.clips!.flatMap((clip) =>
+      clip.tracks.flatMap((track) => track.keys),
+    )
+
+    expect(manifest.formatVersion).toBe(2)
+    for (const key of keys) {
+      expect(key).not.toHaveProperty('scale')
+    }
+  })
+
+  it('writes version 3 and round-trips keyed scale', () => {
+    const document = animatedDocument()
+    document.clips[0].tracks[1].keys[0].scale = { x: 2, y: 3, z: 0.5 }
+    const manifest = serializeProjectManifest(document)
+
+    expect(manifest.formatVersion).toBe(3)
+    expect(manifest.clips).toEqual(document.clips)
+    expect(JSON.parse(JSON.stringify(manifest))).toEqual(manifest)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+
+    expect(parsed.clips).toEqual(document.clips)
+    expect(parsed.clips[0].tracks[1].keys[0].scale).toEqual({
+      x: 2,
+      y: 3,
+      z: 0.5,
+    })
+    expect(parsed).toEqual(document)
+
+    const legacyKey = parsed.clips[0].tracks[0].keys[0]
+    expect(legacyKey).not.toHaveProperty('scale')
+  })
+
+  it('requires explicit clips for version 3', () => {
+    const manifest = animatedManifest() as unknown as Record<string, unknown>
+    manifest.formatVersion = 3
+    delete manifest.clips
+
+    expect(validateProjectManifest(manifest)).toContainEqual({
+      path: 'clips',
+      message: 'expected a clips array for formatVersion 3',
+    })
+  })
+
+  it('rejects a non-finite keyed scale in a version 3 manifest', () => {
+    const manifest = animatedManifest()
+    manifest.clips![0].tracks[0].keys[0].scale = {
+      x: 1,
+      y: Number.POSITIVE_INFINITY,
+      z: 1,
+    }
+    manifest.formatVersion = 3
+
+    expect(validateProjectManifest(manifest)).toContainEqual({
+      path: 'clips[0].tracks[0].keys[0].scale.y',
+      message: 'expected a finite number',
+    })
   })
 
   it('writes version 1 without clips for a still-only project', () => {

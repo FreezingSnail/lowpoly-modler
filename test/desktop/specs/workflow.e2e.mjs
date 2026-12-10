@@ -44,6 +44,10 @@ async function appSnapshot() {
       highlightFaceId: viewport?.dataset.highlightFaceId ?? '',
       frame: Number(app?.dataset.animationFrame ?? 0),
       animationPlaying: app?.dataset.animationPlaying === 'true',
+      animationTool: app?.dataset.animationTool ?? '',
+      animationStaged: app?.dataset.animationStaged === 'true',
+      animationTargetScale: app?.dataset.animationTargetScale ?? '',
+      activeClipId: app?.dataset.animationActiveClipId ?? '',
     }
   })
 }
@@ -136,6 +140,42 @@ async function dragAt(from, to, steps = 12) {
   ])
   await browser.releaseActions()
   await sleep(350)
+}
+
+async function transformPivot() {
+  return browser.execute(() => {
+    const host = document.querySelector('.viewport-host')
+    const raw = host?.dataset.transformPivot ?? ''
+    const [x, y] = raw.split(',').map(Number)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+    return { x, y }
+  })
+}
+
+async function dragScaleHandle(rect) {
+  const offsets = [
+    [0, 0],
+    [6, 0],
+    [-6, 0],
+    [0, 6],
+    [0, -6],
+    [10, 10],
+    [-10, -10],
+  ]
+  for (const [dx, dy] of offsets) {
+    const pivot = await transformPivot()
+    if (pivot === null) {
+      await sleep(100)
+      continue
+    }
+    const from = { x: rect.x + pivot.x + dx, y: rect.y + pivot.y + dy }
+    await dragAt(from, { x: from.x + 48, y: from.y + 48 }, 14)
+    const snapshot = await appSnapshot()
+    if (snapshot.animationStaged) {
+      return snapshot
+    }
+  }
+  throw new Error('could not grab the Animate scale handle')
 }
 
 async function findHoveredFace() {
@@ -336,6 +376,72 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       )
       expect(frame).toBeGreaterThan(0)
       await screenshot('06-animation-scrub')
+    })
+
+    it('stages a squash and stretch scale, Sets Key, scrubs and sees the same pose', async () => {
+      const row = await $('.part-row[data-part-id]')
+      await row.click()
+      await sleep(400)
+      await waitFor(async () => (await transformPivot()) !== null, {
+        label: 'selected part rig handle',
+      })
+      await clickButton('Resize')
+      await waitFor(
+        async () => (await appSnapshot()).animationTool === 'resize',
+        { label: 'animate resize tool' },
+      )
+      const frameInput = await $('[data-animation-frame-input]')
+      await frameInput.setValue('12')
+      await waitFor(async () => (await appSnapshot()).frame === 12, {
+        label: 'authoring frame 12',
+      })
+      await waitFor(async () => (await transformPivot()) !== null, {
+        label: 'scale handle pivot',
+      })
+
+      const rect = await viewportRect()
+      if (rect === null) throw new Error('viewport canvas missing')
+      const staged = await dragScaleHandle(rect)
+      expect(staged.animationTargetScale).not.toBe('')
+      expect(staged.animationTargetScale).not.toBe('1,1,1')
+
+      const beforeKey = await inspect()
+      await clickButton('Set Key')
+      await waitFor(async () => (await appSnapshot()).status.includes('Key set'), {
+        label: 'scale key status',
+      })
+      const afterKey = await inspect()
+      expect(afterKey.revision).toBe(beforeKey.revision + 1)
+      const details = await browser.execute((clipId) => {
+        return window.lowpolyEditorApi.inspectDetails({
+          kind: 'keys',
+          clipId,
+        })
+      }, staged.activeClipId)
+      const keys = details?.items ?? []
+      const key = keys.find((candidate) => candidate.frame === 12)
+      expect(key).toBeDefined()
+
+      const scrub = await $('[data-animation-scrub]')
+      const location = await scrub.getLocation()
+      const size = await scrub.getSize()
+      await clickAt(location.x, location.y + size.height / 2)
+      await waitFor(async () => (await appSnapshot()).frame === 0, {
+        label: 'scrubbed away from the scale key',
+      })
+      await frameInput.setValue('12')
+      const returned = await waitFor(
+        async () => {
+          const snapshot = await appSnapshot()
+          return snapshot.frame === 12 &&
+            snapshot.animationTargetScale === staged.animationTargetScale
+            ? snapshot
+            : null
+        },
+        { label: 'same scale pose after scrub' },
+      )
+      expect(returned.animationTargetScale).toBe(staged.animationTargetScale)
+      await screenshot('06b-animation-scale-key')
     })
 
     it('saves, reopens the saved bytes, and exports GLB through native I/O', async () => {

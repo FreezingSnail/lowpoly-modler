@@ -13,14 +13,18 @@
  */
 
 import { ANIMATION_FPS } from '../editor/animationTypes'
-import { resolveClipTracks } from '../editor/animationPose'
-import type { ProjectDocument } from '../editor/document'
+import { resolveClipTracks, restPoseForNode } from '../editor/animationPose'
+import type { ProjectDocument, Vec3 } from '../editor/document'
 import type {
   AnimatedClip,
   AnimatedNodeTrack,
   AnimatedPoseKey,
 } from './exportGlb'
 import { createRuntimeNameAllocator } from './runtimeNames'
+
+function cloneVec3(value: Vec3): Vec3 {
+  return { x: value.x, y: value.y, z: value.z }
+}
 
 /**
  * Reject tracks whose seconds collide once written as 32-bit floats. glTF
@@ -70,11 +74,30 @@ export function createAnimatedClips(
 
     const resolved = resolveClipTracks(document, clip)
     const name = allocateName(clip.name)
+    const authoredTracks = new Map(
+      clip.tracks.map((track) => [track.nodeId, track] as const),
+    )
     const tracks: AnimatedNodeTrack[] = resolved.map((track) => {
+      // A track only owns a scale channel when at least one authored key set
+      // scale explicitly. Clips authored before scale was animatable stay
+      // position/rotation only, so their GLB bytes remain unchanged.
+      const authored = authoredTracks.get(track.nodeId)
+      const usesScale =
+        authored?.keys.some((key) => key.scale !== undefined) ?? false
+      const restScale =
+        restPoseForNode(document, track.nodeId)?.scale ?? {
+          x: 1,
+          y: 1,
+          z: 1,
+        }
+
       const keys: AnimatedPoseKey[] = track.keys.map((key) => ({
         time: key.frame / ANIMATION_FPS,
         position: { ...key.position },
         rotation: { ...key.rotation },
+        ...(usesScale
+          ? { scale: cloneVec3(key.scale ?? restScale) }
+          : {}),
       }))
       assertStrictFloatTimes(clip.name, keys)
       return { nodeId: track.nodeId, keys }

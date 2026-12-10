@@ -74,7 +74,10 @@ import {
   setClipLoop,
   setKey,
 } from '../editor/animationEdits'
-import { normalizeQuaternion as normalizePoseQuaternion } from '../editor/animationPose'
+import {
+  evaluateLoopClosure,
+  normalizeQuaternion as normalizePoseQuaternion,
+} from '../editor/animationPose'
 import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
@@ -93,6 +96,7 @@ import {
   type SceneExportOptions,
   type SceneExportResult,
 } from './sceneExport'
+import { inspectIntersections } from './sceneIntersections'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
@@ -122,8 +126,10 @@ export interface LiveEditorApi {
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
   /**
-   * Render one PNG of the committed rest pose pinned to `baseRevision`.
-   * Read-only: never changes revision, selection, viewport or Undo history.
+   * Render one PNG pinned to `baseRevision`; omitting `clipId` and `frame`
+   * renders the committed rest pose, while supplying both samples that clip
+   * frame, including keyed scale. Read-only: never changes revision, selection,
+   * viewport, playhead or Undo history.
    */
   renderScene(value: unknown): Promise<SceneRenderResult>
   /**
@@ -324,13 +330,20 @@ function findNode(
  * Whether a supplied key is exactly the stored pose, or its sign-negated
  * quaternion equivalent. Comparisons are component-exact and use the same
  * full normalization as `setKey` so a raw and a normalized spelling both
- * count. The legacy transform normalizer is deliberately not used here.
+ * count. Scale is compared by effective value, so an omitted scale matches a
+ * stored rest scale and vice versa. The legacy transform normalizer is
+ * deliberately not used here.
  */
 function poseMatchesStoredKey(
-  stored: { position: Vec3; rotation: Quaternion },
-  command: { position: Vec3; rotation: Quaternion },
+  stored: { position: Vec3; rotation: Quaternion; scale?: Vec3 },
+  command: { position: Vec3; rotation: Quaternion; scale?: Vec3 },
+  restScale: Vec3,
 ): boolean {
   if (!vec3Equal(stored.position, command.position)) {
+    return false
+  }
+
+  if (!vec3Equal(stored.scale ?? restScale, command.scale ?? restScale)) {
     return false
   }
 
@@ -401,12 +414,14 @@ function inspectionNode(node: GroupRecord | PartRecord): SceneInspectionNode {
 function inspectionFace(
   partId: string,
   face: Face,
+  textureIds: ReadonlySet<string>,
 ): SceneInspectionFace {
   return {
     id: face.id,
     partId,
     baseColor: cloneRgba(face.baseColor),
     textureId: face.textureId,
+    paintable: face.textureId !== null && textureIds.has(face.textureId),
   }
 }
 
@@ -455,13 +470,24 @@ function inspectClips(
     offset,
     offset + MAX_INSPECTION_PAGE_ROWS,
   )
-  const items: SceneInspectionClip[] = page.map((clip) => ({
-    clipId: clip.id,
-    name: clip.name,
-    endFrame: clip.endFrame,
-    loop: clip.loop,
-    trackCount: clip.tracks.length,
-  }))
+  const items: SceneInspectionClip[] = page.map((clip) => {
+    const closure = clip.loop ? evaluateLoopClosure(document, clip) : null
+    return {
+      clipId: clip.id,
+      name: clip.name,
+      endFrame: clip.endFrame,
+      loop: clip.loop,
+      trackCount: clip.tracks.length,
+      loopClosed: closure === null ? null : closure.closed,
+      loopMismatches: (closure?.mismatches ?? []).map((mismatch) => ({
+        nodeId: mismatch.nodeId,
+        nodeName: mismatch.nodeName,
+        position: mismatch.position,
+        rotation: mismatch.rotation,
+        scale: mismatch.scale,
+      })),
+    }
+  })
   const nextOffset = offset + items.length
 
   return {
@@ -514,6 +540,9 @@ function inspectKeys(
         frame: key.frame,
         position: cloneVec3(key.position),
         rotation: cloneQuaternion(key.rotation),
+        scale: cloneVec3(
+          key.scale ?? findNode(document, track.nodeId)?.scale ?? UNIT_SCALE,
+        ),
       })
       row += 1
     }
@@ -1504,7 +1533,9 @@ function requireMappedFaceTexture(
         `${commandPath}.faceId`,
         index,
         'faceId',
-        `face "${faceId}" has no mapped texture`,
+        `face "${faceId}" is solid and has no texture mapping. Send ${JSON.stringify(
+          { type: 'make-face-paintable', faceId },
+        )} first, then retry the fill or draw.`,
       ),
     )
   }
@@ -1892,11 +1923,15 @@ function applySetKey(
     )
   }
 
+  const node = findNode(working, command.nodeId)!
   const track = clip.tracks.find(
     (candidate) => candidate.nodeId === command.nodeId,
   )
   const stored = track?.keys.find((key) => key.frame === command.frame)
-  if (stored !== undefined && poseMatchesStoredKey(stored, command)) {
+  if (
+    stored !== undefined &&
+    poseMatchesStoredKey(stored, command, node.scale)
+  ) {
     return working
   }
 
@@ -1904,6 +1939,9 @@ function applySetKey(
     frame: command.frame,
     position: cloneVec3(command.position),
     rotation: cloneQuaternion(command.rotation),
+    ...(command.scale === undefined
+      ? {}
+      : { scale: cloneVec3(command.scale) }),
   })
   recordAffected(affected, 'clip', clip.id)
   return next
@@ -2189,6 +2227,7 @@ export function createLiveEditorApi(
       const revision = session.revision
       const document = session.committedDocument
       const selection = getSelection?.() ?? EMPTY_SELECTION
+      const textureIds = new Set(document.textures.map((texture) => texture.id))
 
       return {
         revision,
@@ -2200,7 +2239,9 @@ export function createLiveEditorApi(
         groups: document.groups.map(inspectionNode),
         parts: document.parts.map(inspectionNode),
         faces: document.parts.flatMap((part) =>
-          part.mesh.faces.map((face) => inspectionFace(part.id, face)),
+          part.mesh.faces.map((face) =>
+            inspectionFace(part.id, face, textureIds),
+          ),
         ),
       }
     },
@@ -2223,6 +2264,8 @@ export function createLiveEditorApi(
           return inspectKeys(document, revision, query)
         case 'face-paint':
           return inspectFacePaint(document, revision, query)
+        case 'intersections':
+          return inspectIntersections(document, revision, query)
       }
     },
 

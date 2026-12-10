@@ -7,8 +7,13 @@
  * markers, frame/length fields, Set Key, key move/delete, Play/Pause and Loop.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { AnimationClip, PoseKey } from '../editor/animationTypes'
+import type { Vec3 } from '../editor/document'
+import {
+  evaluateLoopClosure,
+  type LoopClosureMismatch,
+} from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
 
 export interface AnimationTimelineProps {
@@ -16,6 +21,8 @@ export interface AnimationTimelineProps {
   activeClip: AnimationClip | null
   selectedNodeId: string | null
   selectedNodeName: string | null
+  /** Current sampled or staged scale of the selected target, when available. */
+  selectedScale: Vec3 | null
   frame: number
   playing: boolean
   staged: boolean
@@ -24,6 +31,7 @@ export interface AnimationTimelineProps {
   onScrub: (frame: number) => void
   onTogglePlay: () => void
   onToggleLoop: () => void
+  onCloseLoop: () => void
   /** Session-only preview; applies while a selected clip is playing or paused. */
   vertexSnapEnabled: boolean
   onToggleVertexSnap: () => void
@@ -44,6 +52,44 @@ function frameLabel(frame: number): string {
   return String(Math.round(frame))
 }
 
+function formatScale(scale: Vec3): string {
+  const round = (component: number): number =>
+    Math.round(component * 1000) / 1000
+  return `${round(scale.x)}, ${round(scale.y)}, ${round(scale.z)}`
+}
+
+type ScaleKeyState = 'none' | 'no-key' | 'rest' | 'keyed'
+
+function scaleKeyState(
+  activeClip: AnimationClip | null,
+  selectedNodeId: string | null,
+  frame: number,
+): ScaleKeyState {
+  if (activeClip === null || selectedNodeId === null) {
+    return 'none'
+  }
+  const current = trackKeys(activeClip, selectedNodeId).find(
+    (key) => key.frame === clampFrame(frame, activeClip.endFrame),
+  )
+  if (current === undefined) {
+    return 'no-key'
+  }
+  return current.scale === undefined ? 'rest' : 'keyed'
+}
+
+function scaleKeyStateLabel(state: ScaleKeyState): string {
+  switch (state) {
+    case 'keyed':
+      return 'Scale key at this frame'
+    case 'rest':
+      return 'Key here inherits rest scale'
+    case 'no-key':
+      return 'No scale key at this frame'
+    case 'none':
+      return 'No target'
+  }
+}
+
 function trackKeys(clip: AnimationClip | null, nodeId: string | null): PoseKey[] {
   if (clip === null || nodeId === null) {
     return []
@@ -51,11 +97,35 @@ function trackKeys(clip: AnimationClip | null, nodeId: string | null): PoseKey[]
   return clip.tracks.find((track) => track.nodeId === nodeId)?.keys ?? []
 }
 
+function mismatchChannels(mismatch: LoopClosureMismatch): string {
+  const channels: string[] = []
+  if (mismatch.position) {
+    channels.push('position')
+  }
+  if (mismatch.rotation) {
+    channels.push('rotation')
+  }
+  if (mismatch.scale) {
+    channels.push('scale')
+  }
+  return channels.join(', ')
+}
+
+function mismatchSummary(mismatches: readonly LoopClosureMismatch[]): string {
+  return mismatches
+    .map(
+      (mismatch) =>
+        `${mismatch.nodeName} (${mismatch.nodeId}): ${mismatchChannels(mismatch)}`,
+    )
+    .join(' · ')
+}
+
 export default function AnimationTimeline({
   document,
   activeClip,
   selectedNodeId,
   selectedNodeName,
+  selectedScale,
   frame,
   playing,
   staged,
@@ -64,6 +134,7 @@ export default function AnimationTimeline({
   onScrub,
   onTogglePlay,
   onToggleLoop,
+  onCloseLoop,
   vertexSnapEnabled,
   onToggleVertexSnap,
   onSetLength,
@@ -73,6 +144,26 @@ export default function AnimationTimeline({
 }: AnimationTimelineProps) {
   const endFrame = activeClip?.endFrame ?? 0
   const keys = trackKeys(activeClip, selectedNodeId)
+  const scaleState = scaleKeyState(activeClip, selectedNodeId, frame)
+  const loopClosure = useMemo(
+    () =>
+      activeClip === null
+        ? null
+        : evaluateLoopClosure(document, activeClip),
+    [activeClip, document],
+  )
+  const loopOpen =
+    activeClip?.loop === true &&
+    loopClosure !== null &&
+    !loopClosure.closed
+  const loopState =
+    activeClip === null
+      ? 'none'
+      : !activeClip.loop
+        ? 'off'
+        : loopOpen
+          ? 'open'
+          : 'closed'
   const [newClipName, setNewClipName] = useState('')
   const [selectedKeyFrame, setSelectedKeyFrame] = useState<number | null>(null)
   const [moveTarget, setMoveTarget] = useState('0')
@@ -142,7 +233,15 @@ export default function AnimationTimeline({
       data-animation-playing={playing ? 'true' : 'false'}
       data-animation-staged={staged ? 'true' : 'false'}
       data-animation-target-id={selectedNodeId ?? ''}
+      data-animation-target-scale={
+        selectedScale === null ? '' : formatScale(selectedScale)
+      }
+      data-animation-scale-key-state={scaleState}
       data-animation-key-count={keys.length}
+      data-animation-loop-state={loopState}
+      data-animation-loop-mismatch-count={
+        loopClosure?.mismatches.length ?? 0
+      }
       data-animation-vertex-snap-state={vertexSnapEnabled ? 'true' : 'false'}
     >
       <div className="panel-section-heading">
@@ -259,6 +358,39 @@ export default function AnimationTimeline({
         </label>
       </div>
 
+      <div className="timeline-scale-row">
+        <span className="timeline-scale-label">Scale</span>
+        <span className="timeline-scale-value" data-animation-scale-value="">
+          {selectedScale === null ? '—' : formatScale(selectedScale)}
+        </span>
+        <span
+          className="timeline-scale-state"
+          data-animation-scale-state-label=""
+        >
+          {scaleKeyStateLabel(scaleState)}
+        </span>
+      </div>
+
+      {loopOpen && loopClosure !== null && (
+        <div
+          className="timeline-loop-warning"
+          role="status"
+          aria-live="polite"
+          data-animation-loop-warning=""
+        >
+          <span data-animation-loop-mismatches="">
+            Loop seam open · {mismatchSummary(loopClosure.mismatches)}
+          </span>
+          <button
+            type="button"
+            data-animation-close-loop=""
+            onClick={onCloseLoop}
+          >
+            Close Loop
+          </button>
+        </div>
+      )}
+
       <div className="timeline-scroll">
         <input
           className="timeline-frame-range"
@@ -370,7 +502,7 @@ export default function AnimationTimeline({
             ? 'Pose staged in memory · Set Key saves it · scrubbing discards it'
             : selectedNodeId === null
               ? 'Select a part or pivot in Parts, then move it and Set Key.'
-              : 'Move or rotate the selected target, then Set Key at this frame.'}
+              : 'Move, rotate or resize the selected target, then Set Key at this frame.'}
       </p>
     </section>
   )

@@ -8,6 +8,7 @@ import {
   type ProjectDocument,
   type TextureRecord,
 } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
 import { createBoxMesh } from '../editor/primitives'
 import {
   DEFAULT_SCENE_RENDER_HEIGHT,
@@ -25,6 +26,7 @@ import {
 class FrameRenderer {
   readonly pixelRatios: number[] = []
   readonly sizes: Array<[number, number, boolean | undefined]> = []
+  readonly worldScales: Array<[number, number, number]> = []
   angleDegrees = 0
   signature = 0
   disposed = false
@@ -46,11 +48,24 @@ class FrameRenderer {
   clear(): void {}
 
   render(scene: THREE.Scene): void {
+    scene.updateMatrixWorld(true)
     const pivot = scene.getObjectByName('TurntablePivot')
     this.angleDegrees = THREE.MathUtils.radToDeg(pivot?.rotation.y ?? 0)
     let signature = 0
     scene.traverse((object) => {
       if (object instanceof THREE.Mesh) {
+        if (object.userData.partId !== undefined) {
+          const scale = new THREE.Vector3()
+          object.matrixWorld.decompose(
+            new THREE.Vector3(),
+            new THREE.Quaternion(),
+            scale,
+          )
+          this.worldScales.push([scale.x, scale.y, scale.z])
+          signature =
+            (signature * 31 + Math.round(scale.x * 100) + Math.round(scale.y * 100)) %
+            251
+        }
         const materials = Array.isArray(object.material)
           ? object.material
           : [object.material]
@@ -159,6 +174,37 @@ const options = {
   rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
 }
 
+function animatedDocument(): ProjectDocument {
+  const base = mappedDocument(12)
+  const part = base.parts[0]
+  const clip: AnimationClip = {
+    id: 'clip-flame',
+    name: 'Flame flicker',
+    endFrame: 10,
+    loop: true,
+    tracks: [
+      {
+        nodeId: part.id,
+        keys: [
+          {
+            frame: 0,
+            position: { ...part.position },
+            rotation: { ...part.rotation },
+            scale: { x: 1, y: 1, z: 1 },
+          },
+          {
+            frame: 10,
+            position: { ...part.position },
+            rotation: { ...part.rotation },
+            scale: { x: 2, y: 2, z: 2 },
+          },
+        ],
+      },
+    ],
+  }
+  return { ...base, clips: [clip] }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -179,6 +225,8 @@ describe('parseSceneRenderRequest', () => {
         height: MAX_SCENE_RENDER_DIMENSION,
         yawDegrees: -90,
         tiltDegrees: 12.5,
+        clipId: 'clip-flame',
+        frame: 7,
       }),
     ).toEqual({
       baseRevision: 3,
@@ -186,6 +234,8 @@ describe('parseSceneRenderRequest', () => {
       height: MAX_SCENE_RENDER_DIMENSION,
       yawDegrees: -90,
       tiltDegrees: 12.5,
+      clipId: 'clip-flame',
+      frame: 7,
     })
   })
 
@@ -202,6 +252,13 @@ describe('parseSceneRenderRequest', () => {
       { baseRevision: 1, tiltDegrees: Number.NaN },
       { baseRevision: 1, extra: true },
       { baseRevision: 1, width: '32' },
+      { baseRevision: 1, clipId: 'clip-flame' },
+      { baseRevision: 1, frame: 4 },
+      { baseRevision: 1, clipId: '', frame: 4 },
+      { baseRevision: 1, clipId: '   ', frame: 4 },
+      { baseRevision: 1, clipId: 'clip-flame', frame: -1 },
+      { baseRevision: 1, clipId: 'clip-flame', frame: 4.5 },
+      { baseRevision: 1, clipId: 'clip-flame', frame: '4' },
     ]
     for (const value of cases) {
       expect(() => parseSceneRenderRequest(value), JSON.stringify(value)).toThrow(
@@ -270,6 +327,83 @@ describe('renderScenePng', () => {
     const before = await renderScenePng(mappedDocument(12), 1, request, options)
     const after = await renderScenePng(mappedDocument(200), 1, request, options)
     expect(after.png).not.toEqual(before.png)
+  })
+
+  it('keeps the rest pose when clipId and frame are omitted', async () => {
+    stubCanvas()
+    const renderer = new FrameRenderer()
+    const result = await renderScenePng(
+      animatedDocument(),
+      1,
+      {
+        baseRevision: 1,
+        width: 16,
+        height: 16,
+        yawDegrees: 0,
+        tiltDegrees: -20,
+      },
+      { rendererFactory: () => renderer as unknown as THREE.WebGLRenderer },
+    )
+
+    expect(result.ok).toBe(true)
+    const scale = renderer.worldScales.at(-1)
+    expect(scale?.[0]).toBeCloseTo(1)
+    expect(scale?.[1]).toBeCloseTo(1)
+    expect(scale?.[2]).toBeCloseTo(1)
+  })
+
+  it('samples a committed clip frame including keyed scale', async () => {
+    stubCanvas()
+    const document = animatedDocument()
+    const request = {
+      baseRevision: 1,
+      width: 16,
+      height: 16,
+      yawDegrees: 0,
+      tiltDegrees: -20,
+    }
+    const rest = await renderScenePng(document, 1, request, options)
+
+    const renderer = new FrameRenderer()
+    const scaled = await renderScenePng(
+      document,
+      1,
+      { ...request, clipId: 'clip-flame', frame: 10 },
+      { rendererFactory: () => renderer as unknown as THREE.WebGLRenderer },
+    )
+
+    expect(scaled.png).not.toEqual(rest.png)
+    const scale = renderer.worldScales.at(-1)
+    expect(scale?.[0]).toBeCloseTo(2)
+    expect(scale?.[1]).toBeCloseTo(2)
+    expect(scale?.[2]).toBeCloseTo(2)
+  })
+
+  it('rejects unknown clips and out-of-range frames as invalid arguments', async () => {
+    stubCanvas()
+    const request = {
+      baseRevision: 1,
+      width: 16,
+      height: 16,
+      yawDegrees: 0,
+      tiltDegrees: -20,
+    }
+    await expect(
+      renderScenePng(
+        animatedDocument(),
+        1,
+        { ...request, clipId: 'clip-missing', frame: 0 },
+        options,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid-arguments' })
+    await expect(
+      renderScenePng(
+        animatedDocument(),
+        1,
+        { ...request, clipId: 'clip-flame', frame: 11 },
+        options,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid-arguments' })
   })
 
   it('reports an empty committed scene before allocating WebGL', async () => {

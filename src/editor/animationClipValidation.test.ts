@@ -203,6 +203,42 @@ describe('validateAnimationClips', () => {
     expect(issuesFor([clip({ tracks: [{ nodeId: 'part-door', keys: [key(0, { rotation: far })] }] })])).toHaveLength(1)
   })
 
+  it('accepts an optional finite key scale', () => {
+    const scaled = key(0, { scale: { x: 1, y: 2, z: 0.5 } })
+    expect(issuesFor([clip({ tracks: [{ nodeId: 'part-door', keys: [scaled] }] })])).toEqual([])
+    expect(issuesFor([clip({ tracks: [{ nodeId: 'part-door', keys: [key(0)] }] })])).toEqual([])
+  })
+
+  it('rejects a malformed or non-finite key scale', () => {
+    const cases: Array<{ label: string; scale: unknown; path: string }> = [
+      { label: 'not an object', scale: 2, path: 'clips[0].tracks[0].keys[0].scale' },
+      {
+        label: 'missing component',
+        scale: { x: 1, y: 1 },
+        path: 'clips[0].tracks[0].keys[0].scale.z',
+      },
+      {
+        label: 'non-finite component',
+        scale: { x: 1, y: Number.POSITIVE_INFINITY, z: 1 },
+        path: 'clips[0].tracks[0].keys[0].scale.y',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const issues = issuesFor([
+        clip({
+          tracks: [
+            {
+              nodeId: 'part-door',
+              keys: [key(0, { scale: testCase.scale as PoseKey['scale'] })],
+            },
+          ],
+        }),
+      ])
+      expect(issues.map((issue) => issue.path)).toContain(testCase.path)
+    }
+  })
+
   it('rejects malformed clip records before using them', () => {
     expect(issuesFor([{}]).length).toBeGreaterThan(0)
     expect(issuesFor([clip({ id: '', name: '' })])).toEqual(
@@ -239,6 +275,25 @@ describe('cloneAnimationClips', () => {
     )
     expect(cloned[0].tracks[0].keys[0].rotation).not.toBe(
       source[0].tracks[0].keys[0].rotation,
+    )
+  })
+
+  it('copies key scale without sharing the vector', () => {
+    const source = [
+      clip({
+        tracks: [
+          {
+            nodeId: 'part-door',
+            keys: [key(0, { scale: { x: 1, y: 2, z: 3 } })],
+          },
+        ],
+      }),
+    ]
+    const cloned = cloneAnimationClips(source)
+
+    expect(cloned).toEqual(source)
+    expect(cloned[0].tracks[0].keys[0].scale).not.toBe(
+      source[0].tracks[0].keys[0].scale,
     )
   })
 })

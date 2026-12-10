@@ -10,6 +10,7 @@ import {
   type Vec3,
 } from './document'
 import {
+  evaluateLoopClosure,
   resolveClipTracks,
   sampleClipPose,
   type LocalPose,
@@ -28,17 +29,20 @@ function key(
   frame: number,
   position: Vec3 = { x: 0, y: 0, z: 0 },
   rotation: Quaternion = IDENTITY,
+  scale?: Vec3,
 ): PoseKey {
   return {
     frame,
     position: { ...position },
     rotation: { ...rotation },
+    ...(scale === undefined ? {} : { scale: { ...scale } }),
   }
 }
 
 function documentWithRest(
   position: Vec3 = { x: 0, y: 0, z: 0 },
   rotation: Quaternion = IDENTITY,
+  scale?: Vec3,
 ): ProjectDocument {
   const group = createGroup({ id: 'group-root', name: 'Root' })
   const part = createPart({
@@ -49,6 +53,7 @@ function documentWithRest(
       ...createIdentityTransform(),
       position: { ...position },
       rotation: { ...rotation },
+      ...(scale === undefined ? {} : { scale: { ...scale } }),
     },
   })
 
@@ -274,6 +279,85 @@ describe('resolveClipTracks and sampleClipPose', () => {
     )
   })
 
+  it('inherits the node rest scale for keys without scale', () => {
+    const restScale = { x: 2, y: 3, z: 4 }
+    const document = documentWithRest(undefined, undefined, restScale)
+    const clip = clipWith([
+      key(6, { x: 0, y: 1, z: 0 }),
+      key(12, { x: 0, y: 2, z: 0 }),
+    ])
+
+    const tracks = resolveClipTracks(document, clip)
+    for (const stored of tracks[0].keys) {
+      expect(stored.scale).toBeDefined()
+      expectVecClose(stored.scale as Vec3, restScale)
+    }
+
+    for (const frame of [0, 6, 9, 24]) {
+      expectVecClose(
+        requirePose(sampleClipPose(tracks, frame), 'part-door').scale as Vec3,
+        restScale,
+      )
+    }
+  })
+
+  it('lerps authored key scale component-wise without changing rotation or position semantics', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 }, undefined, {
+      x: 9,
+      y: 9,
+      z: 9,
+    })
+    const clip = clipWith([
+      key(0, { x: 1, y: 0, z: 0 }, IDENTITY, { x: 1, y: 1, z: 1 }),
+      key(24, { x: 5, y: 0, z: 0 }, rotationY(90), { x: 3, y: 5, z: 9 }),
+    ])
+
+    const tracks = resolveClipTracks(document, clip)
+
+    const zero = requirePose(sampleClipPose(tracks, 0), 'part-door')
+    expectVecClose(zero.position, { x: 1, y: 0, z: 0 })
+    expectVecClose(zero.scale as Vec3, { x: 1, y: 1, z: 1 })
+
+    const six = requirePose(sampleClipPose(tracks, 6), 'part-door')
+    expectVecClose(six.position, { x: 2, y: 0, z: 0 })
+    expectVecClose(six.scale as Vec3, { x: 1.5, y: 2, z: 3 })
+
+    const twelve = requirePose(sampleClipPose(tracks, 12), 'part-door')
+    expectVecClose(twelve.position, { x: 3, y: 0, z: 0 })
+    expectVecClose(twelve.scale as Vec3, { x: 2, y: 3, z: 5 })
+    expectRotationClose(twelve.rotation, rotationY(45))
+
+    const end = requirePose(sampleClipPose(tracks, 24), 'part-door')
+    expectVecClose(end.position, { x: 5, y: 0, z: 0 })
+    expectVecClose(end.scale as Vec3, { x: 3, y: 5, z: 9 })
+  })
+
+  it('holds authored scale after the last key and uses rest scale before a late first key', () => {
+    const document = documentWithRest(undefined, undefined, { x: 4, y: 4, z: 4 })
+    const clip = clipWith([
+      key(12, { x: 0, y: 0, z: 0 }, IDENTITY, { x: 2, y: 2, z: 2 }),
+    ])
+
+    const tracks = resolveClipTracks(document, clip)
+
+    expectVecClose(
+      requirePose(sampleClipPose(tracks, 0), 'part-door').scale as Vec3,
+      { x: 4, y: 4, z: 4 },
+    )
+    expectVecClose(
+      requirePose(sampleClipPose(tracks, 6), 'part-door').scale as Vec3,
+      { x: 3, y: 3, z: 3 },
+    )
+    expectVecClose(
+      requirePose(sampleClipPose(tracks, 12), 'part-door').scale as Vec3,
+      { x: 2, y: 2, z: 2 },
+    )
+    expectVecClose(
+      requirePose(sampleClipPose(tracks, 24), 'part-door').scale as Vec3,
+      { x: 2, y: 2, z: 2 },
+    )
+  })
+
   it('does not mutate authored clips and never publishes a session revision', () => {
     const document = documentWithRest({ x: 0.5, y: 0, z: 0 })
     const session = new EditorSession(document)
@@ -301,5 +385,139 @@ describe('resolveClipTracks and sampleClipPose', () => {
     expect(session.revision).toBe(revision)
     expect(session.document).toBe(snapshot)
     expect(clip).toEqual(before)
+  })
+})
+
+describe('evaluateLoopClosure', () => {
+  function loopingClip(keys: PoseKey[], endFrame = 24): AnimationClip {
+    return { ...clipWith(keys, endFrame), loop: true }
+  }
+
+  it('reports a closed loop for matching position, rotation and scale', () => {
+    const document = documentWithRest({ x: 1, y: 2, z: 3 })
+    const clip = loopingClip([
+      key(0, { x: 1, y: 2, z: 3 }, IDENTITY, { x: 1, y: 1, z: 1 }),
+      key(12, { x: 4, y: 2, z: 3 }, rotationY(180), { x: 2, y: 2, z: 2 }),
+      key(24, { x: 1, y: 2, z: 3 }, rotationY(360), { x: 1, y: 1, z: 1 }),
+    ])
+
+    const report = evaluateLoopClosure(document, clip)
+
+    expect(report).toEqual({ loop: true, closed: true, mismatches: [] })
+  })
+
+  it('names an open position seam on a looping clip', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = loopingClip([
+      key(0, { x: 1, y: 0, z: 0 }),
+      key(24, { x: 3, y: 0, z: 0 }),
+    ])
+
+    expect(evaluateLoopClosure(document, clip)).toEqual({
+      loop: true,
+      closed: false,
+      mismatches: [
+        {
+          nodeId: 'part-door',
+          nodeName: 'Door',
+          position: true,
+          rotation: false,
+          scale: false,
+        },
+      ],
+    })
+  })
+
+  it('detects an open rotation seam', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = loopingClip([
+      key(0, { x: 1, y: 0, z: 0 }, IDENTITY),
+      key(24, { x: 1, y: 0, z: 0 }, rotationY(90)),
+    ])
+
+    const report = evaluateLoopClosure(document, clip)
+
+    expect(report.closed).toBe(false)
+    expect(report.mismatches[0]).toMatchObject({
+      nodeId: 'part-door',
+      nodeName: 'Door',
+      position: false,
+      rotation: true,
+      scale: false,
+    })
+  })
+
+  it('detects an open scale seam', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = loopingClip([
+      key(0, { x: 1, y: 0, z: 0 }, IDENTITY, { x: 1, y: 1, z: 1 }),
+      key(24, { x: 1, y: 0, z: 0 }, IDENTITY, { x: 2, y: 1, z: 1 }),
+    ])
+
+    const report = evaluateLoopClosure(document, clip)
+
+    expect(report.closed).toBe(false)
+    expect(report.mismatches[0]).toMatchObject({
+      position: false,
+      rotation: false,
+      scale: true,
+    })
+  })
+
+  it('compares the held final pose when the end frame has no key', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = loopingClip([
+      key(0, { x: 1, y: 0, z: 0 }),
+      key(12, { x: 2, y: 0, z: 0 }),
+    ])
+
+    const report = evaluateLoopClosure(document, clip)
+
+    expect(report.closed).toBe(false)
+    expect(report.mismatches[0]).toMatchObject({
+      nodeId: 'part-door',
+      position: true,
+    })
+  })
+
+  it('uses the rest pose for a missing frame-zero key', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = loopingClip([
+      key(12, { x: 2, y: 0, z: 0 }),
+      key(24, { x: 2, y: 0, z: 0 }),
+    ])
+
+    const report = evaluateLoopClosure(document, clip)
+
+    expect(report.closed).toBe(false)
+    expect(report.mismatches[0]).toMatchObject({
+      nodeId: 'part-door',
+      position: true,
+      rotation: false,
+      scale: false,
+    })
+
+    const restClosed = loopingClip([
+      key(12, { x: 1, y: 0, z: 0 }),
+      key(24, { x: 1, y: 0, z: 0 }),
+    ])
+    expect(evaluateLoopClosure(document, restClosed)).toEqual({
+      loop: true,
+      closed: true,
+      mismatches: [],
+    })
+  })
+
+  it('leaves non-loop clips measurable without reporting loop playback', () => {
+    const document = documentWithRest({ x: 1, y: 0, z: 0 })
+    const clip = clipWith([
+      key(0, { x: 1, y: 0, z: 0 }),
+      key(24, { x: 2, y: 0, z: 0 }),
+    ])
+
+    expect(evaluateLoopClosure(document, clip)).toMatchObject({
+      loop: false,
+      closed: false,
+    })
   })
 })

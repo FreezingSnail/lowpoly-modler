@@ -36,6 +36,7 @@ import {
   MAX_INSPECTION_PAGE_ROWS,
   type ClipsInspectionResult,
   type InspectionErrorCode,
+  type IntersectionsInspectionResult,
   type KeysInspectionResult,
   type SceneInspectionQueryResult,
 } from './editDsl'
@@ -361,6 +362,33 @@ function detail<T extends SceneInspectionQueryResult>(
   return result as T
 }
 
+function rotatedPart(
+  id: string,
+  position: { x: number; y: number; z: number },
+  rotationY = 0,
+  scale?: { x: number; y: number; z: number },
+): PartRecord {
+  const transform = createIdentityTransform()
+  transform.position = position
+  if (scale !== undefined) {
+    transform.scale = scale
+  }
+  if (rotationY !== 0) {
+    const half = (rotationY * Math.PI) / 360
+    transform.rotation = { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) }
+  }
+  return createPrimitivePart({
+    id,
+    name: id,
+    kind: 'box',
+    transform,
+  })
+}
+
+function intersectionProject(parts: PartRecord[]): ProjectDocument {
+  return createProject({ id: 'project-intersections', name: 'Hits', parts })
+}
+
 describe('live editor api revision and execution', () => {
   it('applies a mixed resize and fill batch as one undo step', () => {
     const start = createSampleDocument()
@@ -602,13 +630,22 @@ describe('live editor api inspection', () => {
         partId: 'part-wall',
         baseColor: [180, 170, 150, 255],
         textureId: 'texture-sign',
+        paintable: true,
       },
       {
         id: 'face-sign-front',
         partId: 'part-sign',
         baseColor: [240, 210, 80, 255],
         textureId: null,
+        paintable: false,
       },
+    ])
+
+    expect(
+      before.faces.map((face) => [face.id, face.paintable]),
+    ).toEqual([
+      ['face-wall-front', true],
+      ['face-sign-front', false],
     ])
 
     // Inspection owns cloned transforms, so callers cannot mutate the project.
@@ -674,6 +711,8 @@ describe('live editor api detail inspection', () => {
         endFrame: clip.endFrame,
         loop: clip.loop,
         trackCount: 0,
+        loopClosed: null,
+        loopMismatches: [],
       })),
       nextCursor: { revision: 0, offset: MAX_INSPECTION_PAGE_ROWS },
     })
@@ -698,6 +737,76 @@ describe('live editor api detail inspection', () => {
     )
     expect(exactPage.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
     expect(exactPage.nextCursor).toBeNull()
+  })
+
+  it('reports loop closure and mismatched tracks on clip rows', () => {
+    const pose = (frame: number, x: number) => ({
+      frame,
+      position: { x, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+    })
+    const open: AnimationClip = {
+      id: 'clip-open',
+      name: 'Open',
+      endFrame: 24,
+      loop: true,
+      tracks: [
+        {
+          nodeId: 'part-sign',
+          keys: [pose(0, 0), pose(24, 3)],
+        },
+      ],
+    }
+    const closed: AnimationClip = {
+      id: 'clip-closed',
+      name: 'Closed',
+      endFrame: 24,
+      loop: true,
+      tracks: [
+        {
+          nodeId: 'part-sign',
+          keys: [pose(0, 1), pose(24, 1)],
+        },
+      ],
+    }
+    const session = new EditorSession({
+      ...createSampleDocument(),
+      clips: [open, closed],
+    })
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<ClipsInspectionResult>(
+      api.inspectDetails({ kind: 'clips' }),
+    )
+
+    expect(result.items).toEqual([
+      {
+        clipId: 'clip-open',
+        name: 'Open',
+        endFrame: 24,
+        loop: true,
+        trackCount: 1,
+        loopClosed: false,
+        loopMismatches: [
+          {
+            nodeId: 'part-sign',
+            nodeName: 'Sign',
+            position: true,
+            rotation: false,
+            scale: false,
+          },
+        ],
+      },
+      {
+        clipId: 'clip-closed',
+        name: 'Closed',
+        endFrame: 24,
+        loop: true,
+        trackCount: 1,
+        loopClosed: true,
+        loopMismatches: [],
+      },
+    ])
   })
 
   it('rejects an empty cursor at the row count but serves an empty first page', () => {
@@ -787,6 +896,7 @@ describe('live editor api detail inspection', () => {
       frame: 0,
       position: { x: 0, y: 0, z: 0 },
       rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
     })
 
     const second = detail<KeysInspectionResult>(
@@ -862,11 +972,13 @@ describe('live editor api detail inspection', () => {
     )
     page.items[0].position.x = 99
     page.items[0].rotation.w = 0
+    page.items[0].scale.x = 99
     page.items[0].frame = 12
 
     const stored = session.document.clips[0].tracks[0].keys[0]
     expect(stored.position.x).toBe(0)
     expect(stored.rotation.w).toBe(1)
+    expect(stored.scale).toBeUndefined()
     expect(stored.frame).toBe(0)
   })
 
@@ -1922,22 +2034,22 @@ describe('live editor api paint planner', () => {
     const session = new EditorSession(start)
     const api = createLiveEditorApi({ session })
 
-    expect(
-      api.execute({
-        dslVersion: 1,
-        baseRevision: 0,
-        commands: [
-          {
-            type: 'draw-face-shape',
-            faceId: 'face-sign-front',
-            kind: 'line',
-            start: { x: 0, y: 0 },
-            end: { x: 1, y: 1 },
-            color: DRAW,
-          },
-        ],
-      }),
-    ).toMatchObject({
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'draw-face-shape',
+          faceId: 'face-sign-front',
+          kind: 'line',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 1 },
+          color: DRAW,
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
       ok: false,
       code: 'invalid-batch',
       issues: [
@@ -1945,9 +2057,20 @@ describe('live editor api paint planner', () => {
           code: 'unmapped-face',
           path: 'commands[0].faceId',
           field: 'faceId',
+          message: expect.stringContaining('make-face-paintable'),
         }),
       ],
     })
+    const message =
+      !result.ok && result.code === 'invalid-batch'
+        ? result.issues[0]?.message
+        : undefined
+    expect(message).toContain('face-sign-front')
+    expect(message).toContain('"type":"make-face-paintable"')
+    const mapped = api.inspect().faces.find(
+      (face) => face.id === 'face-sign-front',
+    )
+    expect(mapped?.paintable).toBe(false)
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
   })
@@ -2508,6 +2631,81 @@ describe('live editor api animation planner', () => {
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
     expect(session.revision).toBe(2)
+  })
+
+  it('keys, inspects and defaults optional pose scale', () => {
+    const start = createSampleDocument()
+    const restScale = findPart(start, 'part-sign').scale
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-squash', name: 'Squash' },
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 1, z: 0 },
+          rotation: IDENTITY_ROTATION,
+          scale: { x: 2, y: 0.5, z: 1 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId: 'part-sign',
+          frame: 12,
+          position: { x: 0, y: 1, z: 0 },
+          rotation: IDENTITY_ROTATION,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      affected: { clipIds: ['clip-squash'] },
+    })
+
+    const keys = session.document.clips[0].tracks[0].keys
+    expect(keys.map((key) => key.scale)).toEqual([
+      { x: 2, y: 0.5, z: 1 },
+      undefined,
+    ])
+
+    const page = detail<KeysInspectionResult>(
+      api.inspectDetails({ kind: 'keys', clipId: 'clip-squash' }),
+    )
+    expect(page.items.map((item) => item.scale)).toEqual([
+      { x: 2, y: 0.5, z: 1 },
+      restScale,
+    ])
+
+    // Repeating the effective rest scale as an omitted key is a no-op.
+    const before = session.document
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId: 'part-sign',
+          frame: 12,
+          position: { x: 0, y: 1, z: 0 },
+          rotation: IDENTITY_ROTATION,
+          scale: restScale,
+        },
+      ],
+    })
+    expect(noop).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(before)
   })
 
   it('allows duplicate display names and dedups clip ids in first-touch order', () => {
@@ -4668,6 +4866,40 @@ describe('live editor api render_scene', () => {
     }
   }
 
+  function animatedSampleDocument() {
+    const base = createSampleDocument()
+    const sign = base.parts.find((part) => part.id === 'part-sign')
+    if (sign === undefined) {
+      throw new Error('sample document lost its sign part')
+    }
+    const clip: AnimationClip = {
+      id: 'clip-sign',
+      name: 'Sign pulse',
+      endFrame: 8,
+      loop: false,
+      tracks: [
+        {
+          nodeId: sign.id,
+          keys: [
+            {
+              frame: 0,
+              position: { ...sign.position },
+              rotation: { ...sign.rotation },
+              scale: { x: 1, y: 1, z: 1 },
+            },
+            {
+              frame: 8,
+              position: { ...sign.position },
+              rotation: { ...sign.rotation },
+              scale: { x: 1.5, y: 1.5, z: 1.5 },
+            },
+          ],
+        },
+      ],
+    }
+    return { ...base, clips: [clip] }
+  }
+
   it('renders the committed revision without touching selection, revision or history', async () => {
     vi.stubGlobal('document', {
       createElement: () => ({}),
@@ -4722,6 +4954,33 @@ describe('live editor api render_scene', () => {
     expect(session.revision).toBe(0)
     expect(session.canUndo).toBe(false)
   })
+
+  it('samples a committed clip frame and rejects unknown or mixed requests', async () => {
+    vi.stubGlobal('document', {
+      createElement: () => ({}),
+    })
+    const session = new EditorSession(animatedSampleDocument())
+    const api = createLiveEditorApi({ session, renderOptions: renderOptions() })
+    const base = { baseRevision: 0, width: 16, height: 16 }
+
+    await expect(
+      api.renderScene({ ...base, clipId: 'clip-sign', frame: 8 }),
+    ).resolves.toMatchObject({ ok: true, revision: 0 })
+    await expect(
+      api.renderScene({ ...base, clipId: 'clip-sign', frame: 9 }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    await expect(
+      api.renderScene({ ...base, clipId: 'clip-missing', frame: 0 }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    await expect(
+      api.renderScene({ ...base, clipId: 'clip-sign' }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    await expect(
+      api.renderScene({ ...base, baseRevision: 1, clipId: 'clip-sign', frame: 0 }),
+    ).resolves.toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(session.revision).toBe(0)
+    vi.unstubAllGlobals()
+  })
 })
 
 describe('live editor api installation', () => {
@@ -4735,5 +4994,186 @@ describe('live editor api installation', () => {
 
     cleanup()
     expect(LIVE_EDITOR_API_PROPERTY in host).toBe(false)
+  })
+})
+
+describe('live editor api intersection inspection', () => {
+  it('confirms a box passing through another box', () => {
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }),
+        rotatedPart('box-b', { x: 0.5, y: 0, z: 0 }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections' }),
+    )
+
+    expect(result.kind).toBe('intersections')
+    expect(result.revision).toBe(0)
+    expect(result.nextCursor).toBeNull()
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toMatchObject({
+      pairId: 'box-a::box-b',
+      partIds: ['box-a', 'box-b'],
+      status: 'intersecting',
+      aabbOverlap: true,
+      penetration: { axis: 'x', depth: 0.5 },
+    })
+    expect(result.items[0].triangleIntersections).toBeGreaterThan(0)
+    expect(result.items[0].point).not.toBeNull()
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('returns no rows for disjoint boxes', () => {
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }),
+        rotatedPart('box-b', { x: 2, y: 0, z: 0 }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    expect(api.inspectDetails({ kind: 'intersections' })).toMatchObject({
+      kind: 'intersections',
+      revision: 0,
+      items: [],
+      nextCursor: null,
+    })
+  })
+
+  it('reports tangent face contact as intersecting', () => {
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }),
+        rotatedPart('box-b', { x: 1, y: 0, z: 0 }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections' }),
+    )
+
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toMatchObject({
+      pairId: 'box-a::box-b',
+      status: 'intersecting',
+      aabbOverlap: true,
+      penetration: { axis: 'x', depth: 0 },
+    })
+    expect(result.items[0].triangleIntersections).toBeGreaterThan(0)
+    expect(result.items[0].point).not.toBeNull()
+  })
+
+  it('filters a rotated thin AABB overlap with no triangle contact', () => {
+    const offset = 0.5 * Math.SQRT1_2
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }, 45, {
+          x: 2,
+          y: 1,
+          z: 0.2,
+        }),
+        rotatedPart('box-b', { x: offset, y: 0, z: offset }, 45, {
+          x: 2,
+          y: 1,
+          z: 0.2,
+        }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections' }),
+    )
+
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toMatchObject({
+      pairId: 'box-a::box-b',
+      status: 'aabb-only',
+      aabbOverlap: true,
+      triangleIntersections: 0,
+      point: null,
+    })
+  })
+
+  it('scopes pairs, deduplicates and rejects an unknown node', () => {
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }),
+        rotatedPart('box-b', { x: 0.5, y: 0, z: 0 }),
+        rotatedPart('box-c', { x: 10, y: 0, z: 0 }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const scoped = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({
+        kind: 'intersections',
+        nodeIds: ['box-b', 'box-a'],
+      }),
+    )
+    expect(scoped.items.map((item) => item.pairId)).toEqual(['box-a::box-b'])
+
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'intersections',
+          nodeIds: ['missing-part'],
+        }),
+      'unknown-node',
+    )
+  })
+
+  it('rejects a cursor from another revision', () => {
+    const session = new EditorSession(
+      intersectionProject([
+        rotatedPart('box-a', { x: 0, y: 0, z: 0 }),
+        rotatedPart('box-b', { x: 0.5, y: 0, z: 0 }),
+      ]),
+    )
+    const api = createLiveEditorApi({ session })
+
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'intersections',
+          cursor: { revision: 3, offset: 1 },
+        }),
+      'stale-revision',
+    )
+  })
+
+  it('pages unique overlapping pairs at the bounded row size', () => {
+    const parts = Array.from({ length: 13 }, (_, index) =>
+      rotatedPart(`box-${index}`, { x: 0, y: 0, z: 0 }),
+    )
+    const session = new EditorSession(intersectionProject(parts))
+    const api = createLiveEditorApi({ session })
+
+    const first = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections' }),
+    )
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(first.nextCursor).toEqual({
+      revision: 0,
+      offset: MAX_INSPECTION_PAGE_ROWS,
+    })
+    expect(new Set(first.items.map((item) => item.pairId)).size).toBe(
+      first.items.length,
+    )
+
+    const second = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({
+        kind: 'intersections',
+        cursor: first.nextCursor!,
+      }),
+    )
+    expect(first.items.length + second.items.length).toBe((13 * 12) / 2)
+    expect(second.nextCursor).toBeNull()
   })
 })

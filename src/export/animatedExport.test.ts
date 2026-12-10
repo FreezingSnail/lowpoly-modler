@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { decode as decodePng, encode as encodePng } from 'fast-png'
+import validator from 'gltf-validator'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { ANIMATION_FPS, type AnimationClip, type PoseKey } from '../editor/animationTypes'
@@ -1117,6 +1118,123 @@ describe('animated GLB adapter', () => {
         expect(times[0]).toBe(0)
         expect(times[times.length - 1]).toBeCloseTo(1, 6)
       }
+    }
+  })
+
+  it('exports authored scale, fills rest fallback and loops authored scale tracks', async () => {
+    const fixture = createAnimationFixture()
+    const hingeId = ANIMATION_FIXTURE_NODE_IDS.hinge
+    const hinge = fixture.document.groups.find((group) => group.id === hingeId)!
+    const identity = { x: 0, y: 0, z: 0, w: 1 }
+    const hingePosition = { ...hinge.position }
+    const scaleClip: AnimationClip = {
+      id: 'clip-squash',
+      name: 'Squash',
+      endFrame: 24,
+      loop: true,
+      tracks: [
+        {
+          nodeId: hingeId,
+          keys: [
+            { frame: 0, position: hingePosition, rotation: identity },
+            {
+              frame: 12,
+              position: hingePosition,
+              rotation: identity,
+              scale: { x: 2, y: 0.5, z: 1 },
+            },
+            {
+              frame: 24,
+              position: hingePosition,
+              rotation: identity,
+              scale: { x: 1, y: 1, z: 1 },
+            },
+          ],
+        },
+      ],
+    }
+    const document: ProjectDocument = {
+      ...fixture.document,
+      groups: fixture.document.groups.map((group) =>
+        group.id === hingeId
+          ? { ...group, scale: { x: 1.5, y: 1, z: 1 } }
+          : group,
+      ),
+      clips: [scaleClip],
+    }
+
+    const bridge = createAnimatedClips(document)
+    expect(bridge).toHaveLength(1)
+    expect(bridge[0].tracks[0].keys.map((key) => key.scale)).toEqual([
+      { x: 1.5, y: 1, z: 1 },
+      { x: 2, y: 0.5, z: 1 },
+      { x: 1, y: 1, z: 1 },
+    ])
+
+    const buffer = await exportProjectGlb(document)
+    const glb = parseGlb(buffer)
+    const animation = glb.json.animations[0]
+    const scaleChannels = animation.channels.filter(
+      (channel: Record<string, any>) => channel.target.path === 'scale',
+    )
+    expect(scaleChannels).toHaveLength(1)
+    const scaleSampler = animation.samplers[scaleChannels[0].sampler]
+    expect(readAccessor(glb.json, glb.bin, scaleSampler.input)).toEqual([
+      0, 0.5, 1,
+    ])
+    expect(readAccessor(glb.json, glb.bin, scaleSampler.output)).toEqual([
+      1.5, 1, 1, 2, 0.5, 1, 1, 1, 1,
+    ])
+
+    const validation = await validator.validateBytes(new Uint8Array(buffer), {
+      maxIssues: 0,
+    })
+    expect(validation.issues.numErrors).toBe(0)
+
+    const gltf = await new GLTFLoader().parseAsync(buffer.slice(0), '')
+    const clip = gltf.animations.find((candidate) => candidate.name === 'Squash')!
+    const hingeObject = gltf.scene.getObjectByName('Hinge') as THREE.Object3D
+
+    // Editor preview samples the same authored key at frame 6 (0.25 s).
+    const workspace = new AnimationWorkspaceController()
+    workspace.syncDocument(document, 0)
+    workspace.setActive(true)
+    workspace.setFrame(6)
+    const previewScale = workspace.poseForNode(hingeId)?.scale
+    expect(previewScale).toEqual({ x: 1.75, y: 0.75, z: 1 })
+
+    const mixer = new THREE.AnimationMixer(gltf.scene)
+    const action = mixer.clipAction(clip)
+    action.setLoop(THREE.LoopRepeat, Infinity)
+    action.play()
+    mixer.setTime(0.25)
+    gltf.scene.updateMatrixWorld(true)
+    expect(hingeObject.scale.x).toBeCloseTo(previewScale!.x, 5)
+    expect(hingeObject.scale.y).toBeCloseTo(previewScale!.y, 5)
+    expect(hingeObject.scale.z).toBeCloseTo(previewScale!.z, 5)
+    // LoopRepeat wraps past the one-second duration back into the same phase.
+    mixer.setTime(1.25)
+    gltf.scene.updateMatrixWorld(true)
+    expect(hingeObject.scale.x).toBeCloseTo(1.75, 5)
+    expect(hingeObject.scale.y).toBeCloseTo(0.75, 5)
+    mixer.stopAllAction()
+    mixer.uncacheRoot(gltf.scene)
+
+    // Clips authored before scale was animatable keep their old track shape.
+    const legacy = withCommittedClips(fixture.document, fixture.clips)
+    expect(
+      createAnimatedClips(legacy)
+        .flatMap((entry) => entry.tracks)
+        .flatMap((track) => track.keys)
+        .every((key) => key.scale === undefined),
+    ).toBe(true)
+    const legacyGlb = parseGlb(await exportProjectGlb(legacy))
+    for (const legacyAnimation of legacyGlb.json.animations) {
+      expect(
+        legacyAnimation.channels.some(
+          (channel: Record<string, any>) => channel.target.path === 'scale',
+        ),
+      ).toBe(false)
     }
   })
 

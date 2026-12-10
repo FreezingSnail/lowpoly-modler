@@ -31,6 +31,7 @@ import type {
 import {
   createNodeLocalMatrix,
   derivePartGeometry,
+  isSingleFacePart,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
@@ -58,6 +59,11 @@ export interface AnimatedPoseKey {
   time: number
   position: Vec3
   rotation: Quaternion
+  /**
+   * Absolute local scale. Omitted keys keep the carrier's authored rest scale;
+   * a track only emits a scale channel when at least one key supplies it.
+   */
+  scale?: Vec3
 }
 
 /** A resolved track addressed by stable editable-project node id. */
@@ -186,6 +192,12 @@ function createPartMesh(
   const materials = derived.materials.map((info) =>
     createExportMaterial(info, textureFor),
   )
+  // Match the viewport: one-face cards stay visible from either side.
+  if (isSingleFacePart(part)) {
+    for (const material of materials) {
+      material.side = THREE.DoubleSide
+    }
+  }
   const materialIndexByKey = new Map(
     derived.materials.map((info, index) => [info.key, index]),
   )
@@ -407,6 +419,12 @@ function createAnimationClip(
     const times = new Float32Array(nodeTrack.keys.length)
     const positions = new Float32Array(nodeTrack.keys.length * 3)
     const rotations = new Float32Array(nodeTrack.keys.length * 4)
+    // Emit a scale channel only when an authored key supplies scale. Legacy
+    // clips keep their position/rotation track set and rest carrier scale.
+    const usesScale = nodeTrack.keys.some((key) => key.scale !== undefined)
+    const scales = usesScale
+      ? new Float32Array(nodeTrack.keys.length * 3)
+      : null
     let previousQuaternion: THREE.Quaternion | null = null
 
     nodeTrack.keys.forEach((key, index) => {
@@ -441,6 +459,23 @@ function createAnimationClip(
         [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
         index * 4,
       )
+
+      if (scales !== null) {
+        // A key inside a scale track must still define scale, either authored
+        // or filled from the resolved rest scale by the document bridge.
+        const scale = key.scale ?? {
+          x: carrier.scale.x,
+          y: carrier.scale.y,
+          z: carrier.scale.z,
+        }
+        const values = [scale.x, scale.y, scale.z]
+        if (!values.every(Number.isFinite)) {
+          throw new Error(
+            `Animation clip "${clip.name}" has a non-finite scale`,
+          )
+        }
+        scales.set(values, index * 3)
+      }
     })
 
     duration = Math.max(duration, times[times.length - 1])
@@ -456,6 +491,15 @@ function createAnimationClip(
         rotations,
       ),
     )
+    if (scales !== null) {
+      tracks.push(
+        new THREE.VectorKeyframeTrack(
+          `${carrier.uuid}.scale`,
+          times,
+          scales,
+        ),
+      )
+    }
   }
 
   return new THREE.AnimationClip(clip.name, duration, tracks)

@@ -34,6 +34,8 @@ function renderDialog(overrides: { parts?: number; hidden?: string[] } = {}) {
     createElement(TurntableDialog, {
       snapshot: {
         document,
+        generation: 0,
+        openId: 0,
         hiddenPartIds: new Set(overrides.hidden ?? []),
         headingDegrees: 35,
         tiltDegrees: -24.5,

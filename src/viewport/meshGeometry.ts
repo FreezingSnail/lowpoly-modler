@@ -24,10 +24,15 @@ import type {
 } from '../editor/document'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 
-/** Local position and rotation staged or sampled for one node. */
+/** Local position, rotation and optional scale staged or sampled for one node. */
 export interface NodePoseOverride {
   readonly position: Vec3
   readonly rotation: Quaternion
+  /**
+   * Absolute local scale. When omitted, the node keeps its authored rest
+   * scale, so clips authored before scale was animatable are unchanged.
+   */
+  readonly scale?: Vec3
 }
 
 /** Sampled local pose overrides keyed by part or group id. */
@@ -121,7 +126,10 @@ export function createNodeLocalMatrix(
     rotation.z,
     rotation.w,
   )
-  const scale = new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z)
+  const scale =
+    pose?.scale === undefined
+      ? new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z)
+      : toVector3(pose.scale)
 
   return new THREE.Matrix4()
     .compose(position, quaternion, scale)
@@ -371,6 +379,15 @@ export function readPartHit(
     distance: intersection.distance,
     uv,
   }
+}
+
+/**
+ * Single-face cards (planes, flame quads) render two-sided so they stay
+ * visible when viewed from behind. Renderer and GLB exporter both derive this
+ * from the face count, so the rule cannot drift between them.
+ */
+export function isSingleFacePart(part: Pick<PartRecord, 'mesh'>): boolean {
+  return part.mesh.faces.length === 1
 }
 
 /** Raycast one part object and resolve the closest hit. */

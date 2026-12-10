@@ -36,14 +36,15 @@ export const PROJECT_FORMAT = 'lowpoly-project'
 /**
  * Newest archive version this codec can write. Version 1 is the original
  * slot-texture archive. Version 2 adds explicit imported texture records and
- * animation clips; older readers can still open version 1.
+ * animation clips. Version 3 adds optional keyed local scale on animation
+ * poses; older readers can still open versions 1 and 2.
  */
-export const PROJECT_FORMAT_VERSION = 2
+export const PROJECT_FORMAT_VERSION = 3
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2
+export type ProjectFormatVersion = 1 | 2 | 3
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -525,13 +526,14 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
 
   const formatVersion = value.formatVersion
   if (
-    formatVersion !== PROJECT_FORMAT_VERSION_MIN &&
+    formatVersion !== 1 &&
+    formatVersion !== 2 &&
     formatVersion !== PROJECT_FORMAT_VERSION
   ) {
     pushIssue(
       issues,
       'formatVersion',
-      `unsupported formatVersion ${JSON.stringify(formatVersion)}, expected ${PROJECT_FORMAT_VERSION_MIN} or ${PROJECT_FORMAT_VERSION}`,
+      `unsupported formatVersion ${JSON.stringify(formatVersion)}, expected ${PROJECT_FORMAT_VERSION_MIN} through ${PROJECT_FORMAT_VERSION}`,
     )
   }
 
@@ -615,12 +617,12 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         )
       }
     })
-  } else if (formatVersion === PROJECT_FORMAT_VERSION) {
+  } else if (formatVersion === 2 || formatVersion === PROJECT_FORMAT_VERSION) {
     if (!Array.isArray(value.clips)) {
       pushIssue(
         issues,
         'clips',
-        'expected a clips array for formatVersion 2',
+        `expected a clips array for formatVersion ${formatVersion}`,
       )
     } else {
       issues.push(...validateAnimationClips(value.clips, nodeIds))
@@ -706,11 +708,18 @@ export function serializeProjectManifest(
     throw new ProjectDocumentValidationError(issues)
   }
 
-  const formatVersion: ProjectFormatVersion =
-    document.clips.length > 0 ||
-    document.textures.some((texture) => texture.kind !== undefined) ||
-    (document.textureSize !== undefined &&
-      !isDefaultTextureSize(document.textureSize))
+  const hasKeyedScale = document.clips.some((clip) =>
+    clip.tracks.some((track) =>
+      track.keys.some((key) => key.scale !== undefined),
+    ),
+  )
+
+  const formatVersion: ProjectFormatVersion = hasKeyedScale
+    ? 3
+    : document.clips.length > 0 ||
+        document.textures.some((texture) => texture.kind !== undefined) ||
+        (document.textureSize !== undefined &&
+          !isDefaultTextureSize(document.textureSize))
       ? 2
       : 1
 
@@ -767,7 +776,7 @@ export function serializeProjectManifest(
 
       return base
     }),
-    ...(formatVersion === 2
+    ...(formatVersion !== 1
       ? { clips: cloneAnimationClips(document.clips) }
       : {}),
   }
@@ -853,7 +862,7 @@ export function parseProjectManifest(
       ...(manifest.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
     },
     clips:
-      manifest.formatVersion === 2
+      manifest.formatVersion !== 1
         ? cloneAnimationClips(manifest.clips ?? [])
         : [],
   }

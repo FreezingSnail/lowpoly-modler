@@ -55,6 +55,10 @@ const TURNTABLE_PLAYBACK_FPS = 8
 /** Everything frozen when the dialog opens. */
 export interface TurntableDialogSnapshot {
   readonly document: ProjectDocument
+  /** Project generation at open; late callbacks from a replaced project are ignored. */
+  readonly generation: number
+  /** Unique operation id; a reopened dialog gets a new id so old callbacks cannot act on it. */
+  readonly openId: number
   readonly poseOverrides?: PoseOverrideMap
   readonly hiddenPartIds: ReadonlySet<string>
   readonly headingDegrees: number

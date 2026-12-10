@@ -39,6 +39,7 @@ function clonePose(pose: LocalPose): LocalPose {
   return {
     position: { ...pose.position },
     rotation: { ...pose.rotation },
+    ...(pose.scale === undefined ? {} : { scale: { ...pose.scale } }),
   }
 }
 
@@ -224,13 +225,15 @@ export class AnimationWorkspaceController {
   }
 
   /**
-   * Stage one target's local position and rotation without touching the
-   * document. Scale and pivot stay authored.
+   * Stage one target's local transform without touching the document. Scale is
+   * carried through so a sampled scale pose stays visible while the user drags
+   * position or rotation.
    */
   stageTransform(nodeId: string, transform: NodeLocalTransform): void {
     this.stagePose(nodeId, {
       position: transform.position,
       rotation: transform.rotation,
+      scale: transform.scale,
     })
   }
 

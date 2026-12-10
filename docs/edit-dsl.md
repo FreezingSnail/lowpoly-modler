@@ -410,7 +410,8 @@ Upsert one absolute pose at an authored frame in `0..endFrame` inclusive.
   "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
   "frame": 12,
   "position": { "x": -1.05, "y": 0.5, "z": 0 },
-  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 }
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
+  "scale": { "x": 2, "y": 0.5, "z": 1 }
 }
 ```
 
@@ -421,12 +422,18 @@ Upsert one absolute pose at an authored frame in `0..endFrame` inclusive.
 | `frame` | Nonnegative safe integer within the clip's `endFrame`. |
 | `position` | Absolute parent-space location of the pivot. |
 | `rotation` | Absolute parent-local XYZW quaternion, normalized before storage. |
+| `scale` | Optional absolute local scale with finite components. Omitted means the target node's rest scale. |
 
-The command preserves existing rest transforms, scale and pivot. Keys are
-inserted in ascending order, and a track is created when needed. An exact
-repeat of the stored pose, or of its normalized equivalent up to quaternion
-sign, is a no-op and preserves the stored quaternion. Animation changes the
-clip, so it reports `clipIds` only.
+The command preserves existing rest transforms and pivot; it never rewrites
+the node's rest scale. `scale` is the absolute local scale stored on the key.
+When omitted, preview and export fall back to the target node's rest scale, so
+clips authored before scale was animatable keep their exact meaning. Authored
+components may be any finite number, matching the animation document model.
+Keys are inserted in ascending order, and a track is created when needed. An
+exact repeat of the stored pose, or of its normalized equivalent up to
+quaternion sign, is a no-op and preserves the stored quaternion. Scale
+comparison uses the effective value, so an omitted scale matches a stored rest
+scale and vice versa. Animation changes the clip, so it reports `clipIds` only.
 
 ### `move-key`
 
@@ -655,6 +662,7 @@ To paint a new primitive, split allocation from the mixed batch:
 | Clip name | nonblank, at most 120 Unicode code points | `invalid-name` |
 | `endFrame` | positive safe integer | `invalid-frame` |
 | Key frame | nonnegative safe integer | `invalid-frame` |
+| Pose scale | optional exact `{ x, y, z }` with finite components | `invalid-transform` |
 | `loop` | JSON boolean | `invalid-loop` |
 | Update metadata | at least one of name, endFrame, loop | `invalid-clip-update` |
 | Part update | at least one of name, baseColor | `invalid-part-update` |
@@ -744,6 +752,8 @@ legacy command codes above.
 
 - `unknown-face` on `faceId`.
 - `unmapped-face` on `faceId` when a fill or shape target has no texture.
+  Remediate with `make-face-paintable` for that exact `faceId`, then retry the
+  fill or draw.
 - `missing-texture` on `faceId` when the mapped texture record is absent.
 - `invalid-paint-region` on `faceId` for an invalid paint region.
 - `paint-allocation-failed` on `faceId`.
@@ -757,8 +767,10 @@ error results are unchanged.
 ## Result and inspection types
 
 `SceneInspection` reports the current `revision`, selected stable ids, group and
-part names/transforms, and every face's stable id, owning part, base colour and
-texture reference.
+part names/transforms, and every face's stable id, owning part, base colour,
+texture reference and `paintable` flag. Full `faces` rows include
+`paintable: true` when the face has a texture mapping ready for fill or draw and
+`paintable: false` for a solid face that needs `make-face-paintable` first.
 
 `EditBatchResult` is discriminated by `ok`:
 
@@ -806,14 +818,23 @@ per-command touches, not a diff of the final document.
 
 ## Read queries
 
-Detail reads use the three strict query objects below. Their field rules,
+Detail reads use the four strict query objects below. Their field rules,
 pagination and result schemas are documented in
 [live-editor-api.md](./live-editor-api.md#detail-inspection) and are forwarded
-unchanged by the desktop MCP tool:
+unchanged by the desktop MCP tool. A `clips` row reports `loopClosed` and
+`loopMismatches` so an agent can detect an open loop seam and which track
+channels differ without sampling the clip itself.
 
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m } }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
 - `{ "kind": "face-paint", "faceId": "..." }`
+- `{ "kind": "intersections", "nodeIds"?: ["..."], "cursor"?: { ... } }`
+
+`intersections` reports unique world-space part pairs whose exact transformed
+mesh-vertex AABBs overlap. The narrow phase distinguishes confirmed triangle
+contacts (`intersecting`) from bounding-box-only overlap (`aabb-only`) and
+reports a representative world point plus the least-penetration AABB axis and
+depth candidate. The query is read-only and revision-pinned.
 
 A full zero-argument inspection remains the recovery path after an ambiguous
 apply result.

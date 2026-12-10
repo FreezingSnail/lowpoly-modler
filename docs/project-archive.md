@@ -27,17 +27,21 @@ textures/<texture-id>.png
 ```
 
 - `format` is always `"lowpoly-project"`.
-- `formatVersion` is `1` or `2`.
+- `formatVersion` is `1`, `2`, or `3`.
   - Version 1 is the original slot-texture archive. It has no clip list;
     readers open it with `clips: []`.
   - Version 2 adds explicit imported-texture records and animation clips.
     Version 2 requires a `clips` array, which may be empty. Any project with
-    clips is written as version 2.
+    clips but no keyed scale is written as version 2.
+  - Version 3 adds optional per-key local `scale` on animation poses. Version 3
+    requires a `clips` array, which may be empty. A project is written as
+    version 3 only when at least one key carries `scale`; otherwise the writer
+    keeps the older version so existing projects stay byte-compatible.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
-  - Readers must reject other versions. Version 2 is additive: later fields
-    may share version 2. Readers should ignore unknown fields they do not
-    understand.
+  - Readers must reject other versions. New fields stay additive within the
+    version that introduced them. Readers should ignore unknown fields they do
+    not understand and must never silently drop keyed scale.
 - `project.version` is the editable document revision, not the archive format.
 - `groups` and `parts` hold the node hierarchy.
 - `textures` describes every PNG payload.
@@ -158,7 +162,7 @@ source file; the in-package payload is always PNG.
 
 ## Animation clips
 
-Version 2 stores committed animation clips in the manifest:
+Versions 2 and 3 store committed animation clips in the manifest:
 
 ```json
 {
@@ -175,7 +179,8 @@ Version 2 stores committed animation clips in the manifest:
             {
               "frame": 0,
               "position": { "x": 0, "y": 0, "z": 0 },
-              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "scale": { "x": 1, "y": 1, "z": 1 }
             }
           ]
         }
@@ -196,6 +201,10 @@ Version 2 stores committed animation clips in the manifest:
   duplicate frames. Every key stores the target's absolute local `position`
   and XYZW `rotation`; positions must be finite and rotations must be finite,
   nonzero unit quaternions.
+- `scale` is optional and, when present, an absolute finite local
+  `{ x, y, z }` vector. A key without `scale` inherits the target node's rest
+  scale, so version 1/2 clips keep their exact meaning. Sampling interpolates
+  each scale component linearly.
 - Animation adds no ZIP entries. The PNG layout is unchanged.
 
 ## Reconstruction
@@ -204,14 +213,16 @@ Version 2 stores committed animation clips in the manifest:
 2. Reject a missing manifest, unsupported `format`/`formatVersion`, duplicate
    ids, unknown node or texture references, mismatched UV counts, invalid clip
    targets or keys, or missing PNGs. A version 1 manifest ignores any clip
-   field and opens with an empty clip list; version 2 must carry `clips`.
+   field and opens with an empty clip list; versions 2 and 3 must carry
+   `clips`.
 3. For every texture record, read `texture.image`, decode the PNG, and verify
    its decoded dimensions equal `width` x `height`. Store RGBA bytes in
    top-left row-major order.
 4. Build the hierarchy from `parentGroupId`, compose transforms with the pivot
    rule above, and triangulate each face loop.
-5. Read version 2 clips, resolve each track against the reconstructed group and
-   part ids, and keep the loop preference with the editable project.
+5. Read version 2 and 3 clips, default keys without `scale` to the target's
+   rest scale, resolve each track against the reconstructed group and part ids,
+   and keep the loop preference with the editable project.
 6. For a solid face, shade with `baseColor`. For a mapped face, sample the
    referenced texture at each corner's `uv`, with clamp-to-edge and nearest
    filtering.

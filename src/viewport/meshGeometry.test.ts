@@ -212,6 +212,38 @@ describe('derivePartGeometry', () => {
     expect(createPartWorldMatrix(part, document).elements[13]).toBeCloseTo(0)
   })
 
+  it('replaces rest scale with a sampled pose scale and keeps rest scale when absent', () => {
+    const part = createPart({
+      id: 'part-scaled',
+      name: 'Scaled',
+      transform: {
+        ...createIdentityTransform(),
+        scale: { x: 2, y: 0.5, z: 4 },
+      },
+    })
+    const point = new THREE.Vector3(1, 1, 1)
+
+    const rest = point.clone().applyMatrix4(createNodeLocalMatrix(part))
+    expectVec3Close(rest, { x: 2, y: 0.5, z: 4 })
+
+    const posed = point.clone().applyMatrix4(
+      createNodeLocalMatrix(part, {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 0.25, y: 1, z: 2 },
+      }),
+    )
+    expectVec3Close(posed, { x: 0.25, y: 1, z: 2 })
+
+    const rotationOnly = point.clone().applyMatrix4(
+      createNodeLocalMatrix(part, {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+      }),
+    )
+    expectVec3Close(rotationOnly, { x: 2, y: 0.5, z: 4 })
+  })
+
   it('raycasts a transformed and pivoted part back to its local face', () => {
     const transform: Transform = {
       position: { x: 1.5, y: 2, z: -0.75 },

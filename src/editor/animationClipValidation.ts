@@ -133,6 +133,9 @@ function validateKey(
 
   validatePosition(value.position, `${path}.position`, issues)
   validateRotation(value.rotation, `${path}.rotation`, issues)
+  if (value.scale !== undefined) {
+    validatePosition(value.scale, `${path}.scale`, issues)
+  }
 
   return frame
 }
@@ -285,6 +288,7 @@ export function cloneAnimationClips(
         frame: key.frame,
         position: { ...key.position },
         rotation: { ...key.rotation },
+        ...(key.scale === undefined ? {} : { scale: { ...key.scale } }),
       })),
     })),
   }))

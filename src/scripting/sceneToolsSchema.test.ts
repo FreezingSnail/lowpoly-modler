@@ -168,6 +168,8 @@ describe('MCP scene tool schema', () => {
       'height',
       'yawDegrees',
       'tiltDegrees',
+      'clipId',
+      'frame',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -194,6 +196,15 @@ describe('MCP scene tool schema', () => {
       type: 'number',
       default: DEFAULT_SCENE_RENDER_TILT_DEGREES,
     })
+    expect(object(properties.clipId)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+    })
+    expect(object(properties.frame)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
   })
 
   it('publishes inspect_scene as empty or exactly one query object', () => {
@@ -209,6 +220,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
+      '#/$defs/intersectionsQuery',
     ])
 
     const definitions = object(inspect.inputSchema.$defs)
@@ -218,6 +230,13 @@ describe('MCP scene tool schema', () => {
       'kind',
       'faceId',
     ])
+    expect(object(definitions.intersectionsQuery).required).toEqual(['kind'])
+    expect(
+      object(object(definitions.intersectionsQuery).properties).nodeIds,
+    ).toMatchObject({
+      type: 'array',
+      items: { $ref: '#/$defs/referenceId' },
+    })
     const cursor = object(definitions.inspectionCursor)
     expect(cursor.required).toEqual(['revision', 'offset'])
     expect(object(cursor.properties).offset).toMatchObject({
@@ -461,6 +480,9 @@ describe('MCP scene tool schema', () => {
     expect(object(object(setKey.properties).rotation).$ref).toBe(
       '#/$defs/poseRotation',
     )
+    expect(object(object(setKey.properties).scale).$ref).toBe('#/$defs/vec3')
+    expect(setKey.required).not.toContain('scale')
+    expect(setKey.description).toContain('rest scale')
     expect(object(object(setKey.properties).frame)).toMatchObject({
       type: 'integer',
       minimum: 0,

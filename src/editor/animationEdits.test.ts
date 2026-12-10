@@ -11,6 +11,8 @@ import {
 } from './document'
 import type { PoseKey } from './animationTypes'
 import {
+  closeLoop,
+  closeLoopEdit,
   createClip,
   createClipEdit,
   deleteClip,
@@ -46,11 +48,13 @@ function key(
   frame: number,
   position: Vec3 = { x: 0, y: 0, z: 0 },
   rotation: Quaternion = IDENTITY,
+  scale?: Vec3,
 ): PoseKey {
   return {
     frame,
     position: { ...position },
     rotation: { ...rotation },
+    ...(scale === undefined ? {} : { scale: { ...scale } }),
   }
 }
 
@@ -263,6 +267,27 @@ describe('key edits', () => {
     expect(validateProjectDocument(document)).toEqual([])
   })
 
+  it('stores an optional finite key scale and rejects a non-finite one', () => {
+    const document = withClip()
+    const stored = setKey(document, 'clip-open', 'part-door', {
+      ...key(0, { x: 0, y: 0, z: 0 }),
+      scale: { x: 2, y: 3, z: 0.5 },
+    })
+    expect(stored.clips[0].tracks[0].keys[0].scale).toEqual({
+      x: 2,
+      y: 3,
+      z: 0.5,
+    })
+    expect(validateProjectDocument(stored)).toEqual([])
+
+    expect(() =>
+      setKey(document, 'clip-open', 'part-door', {
+        ...key(0),
+        scale: { x: 1, y: Number.NaN, z: 1 },
+      }),
+    ).toThrow('key scale.y must be a finite number')
+  })
+
   it('normalizes equivalent quaternion signs and rejects out-of-range frames', () => {
     const document = withClip()
     const normalized = setKey(
@@ -370,6 +395,134 @@ describe('key edits', () => {
       y: 0,
       z: 0,
     })
+  })
+})
+
+describe('loop closure edits', () => {
+  it('copies frame-zero position, rotation and scale to the end frame', () => {
+    let document = withClip()
+    document = setClipLoop(document, 'clip-open', true)
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(0, { x: 1, y: 0, z: 0 }, IDENTITY, { x: 1, y: 2, z: 3 }),
+    )
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(12, { x: 5, y: 0, z: 0 }, rotationY(90), { x: 2, y: 2, z: 2 }),
+    )
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(24, { x: 8, y: 0, z: 0 }, rotationY(45), { x: 4, y: 5, z: 6 }),
+    )
+
+    const closed = closeLoop(document, 'clip-open')
+    const keys = closed.clips[0].tracks[0].keys
+
+    expect(keys.map((stored) => stored.frame)).toEqual([0, 12, 24])
+    expect(keys[2]).toEqual({
+      frame: 24,
+      position: { x: 1, y: 0, z: 0 },
+      rotation: IDENTITY,
+      scale: { x: 1, y: 2, z: 3 },
+    })
+    expect(closeLoop(closed, 'clip-open')).toBe(closed)
+  })
+
+  it('uses the rest-derived frame-zero pose for a late first key', () => {
+    let document = withClip()
+    document = setClipLoop(document, 'clip-open', true)
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(12, { x: 4, y: 0, z: 0 }, rotationY(90), { x: 2, y: 2, z: 2 }),
+    )
+
+    const closed = closeLoop(document, 'clip-open')
+    const keys = closed.clips[0].tracks[0].keys
+
+    expect(keys[0]).toMatchObject({
+      frame: 12,
+      position: { x: 4, y: 0, z: 0 },
+    })
+    expect(keys[1]).toEqual({
+      frame: 24,
+      position: { x: 1, y: 0, z: 0 },
+      rotation: IDENTITY,
+      scale: { x: 1, y: 1, z: 1 },
+    })
+  })
+
+  it('closes a missing end key and closes in one undo step', () => {
+    let document = withClip()
+    document = setClipLoop(document, 'clip-open', true)
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(0, { x: 1, y: 0, z: 0 }),
+    )
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(12, { x: 3, y: 0, z: 0 }),
+    )
+
+    const session = new EditorSession(document)
+    const before = session.document
+    const revision = session.revision
+
+    expect(session.apply(closeLoopEdit('clip-open'))).toBe(true)
+    expect(session.revision).toBe(revision + 1)
+    expect(session.document.clips[0].tracks[0].keys).toEqual([
+      {
+        frame: 0,
+        position: { x: 1, y: 0, z: 0 },
+        rotation: IDENTITY,
+      },
+      {
+        frame: 12,
+        position: { x: 3, y: 0, z: 0 },
+        rotation: IDENTITY,
+      },
+      {
+        frame: 24,
+        position: { x: 1, y: 0, z: 0 },
+        rotation: IDENTITY,
+        scale: { x: 1, y: 1, z: 1 },
+      },
+    ])
+
+    expect(session.undo()).toBe(true)
+    expect(session.revision).toBe(revision + 2)
+    expect(session.document).toBe(before)
+  })
+
+  it('leaves a closed clip and unknown clips untouched', () => {
+    let document = withClip()
+    document = setClipLoop(document, 'clip-open', true)
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(0, { x: 1, y: 0, z: 0 }),
+    )
+    document = setKey(
+      document,
+      'clip-open',
+      'part-door',
+      key(24, { x: 1, y: 0, z: 0 }),
+    )
+
+    expect(closeLoop(document, 'clip-open')).toBe(document)
+    expect(() => closeLoop(document, 'clip-missing')).toThrow('Cannot find')
   })
 })
 

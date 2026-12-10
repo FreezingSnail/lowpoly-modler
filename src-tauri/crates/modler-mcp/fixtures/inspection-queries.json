@@ -26,6 +26,25 @@
     {
       "name": "face-paint-mapping",
       "query": { "kind": "face-paint", "faceId": "part-sign-face-front" }
+    },
+    {
+      "name": "intersections-all-parts",
+      "query": { "kind": "intersections" }
+    },
+    {
+      "name": "intersections-scoped-parts",
+      "query": {
+        "kind": "intersections",
+        "nodeIds": ["part-sign", "part-wall"]
+      }
+    },
+    {
+      "name": "intersections-next-page",
+      "query": {
+        "kind": "intersections",
+        "nodeIds": ["part-sign"],
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -69,6 +88,21 @@
       "name": "face-paint-missing-face",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "face-paint" }
+    },
+    {
+      "name": "intersections-node-ids-not-array",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "intersections", "nodeIds": "part-sign" }
+    },
+    {
+      "name": "intersections-blank-node-id",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "intersections", "nodeIds": ["part-sign", "   "] }
+    },
+    {
+      "name": "intersections-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "intersections", "faceId": "face-a" }
     }
   ]
 }

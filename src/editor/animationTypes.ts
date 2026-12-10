@@ -19,6 +19,12 @@ export interface PoseKey {
   position: Vec3
   /** Local XYZW rotation, normalized and nonzero. */
   rotation: Quaternion
+  /**
+   * Absolute local scale at this frame. Omitted keys inherit the target node's
+   * rest scale, so clips authored before scale was animatable keep their exact
+   * meaning.
+   */
+  scale?: Vec3
 }
 
 /** Keys for one existing part or group, ordered by frame. */

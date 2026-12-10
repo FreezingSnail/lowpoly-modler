@@ -73,6 +73,11 @@ import {
   shapeOverlayVisibility,
 } from './shapeSelection'
 import { isPointOccluded } from './shapeVisibility'
+import {
+  animateControlsMode,
+  animateControlsSpace,
+  type AnimateTool,
+} from './animateTool'
 
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
@@ -120,8 +125,8 @@ export interface ViewportProps {
   selectedGroupId: string | null
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
-  /** Move or rotate while previewing a timeline clip; null hides handles. */
-  animateTool?: 'move' | 'rotate' | null
+  /** Move, rotate or resize while previewing a timeline clip; null hides handles. */
+  animateTool?: AnimateTool | null
   /** Sampled clip poses merged with staging; never written to the document. */
   poseOverrides?: PoseOverrideMap
   snapEnabled: boolean
@@ -137,6 +142,11 @@ export interface ViewportProps {
   selectedCornerIds: readonly string[]
   /** Face highlighted from the 2D texture canvas, linked back into 3D. */
   highlightFace?: ShapeFaceHit | null
+  /**
+   * Confirmed intersecting pair to bound in red. Read-only feedback from the
+   * on-demand intersection check; null clears the highlight.
+   */
+  intersectionPair?: readonly [string, string] | null
   /** Report the face under the pointer so the 2D canvas can mirror it. */
   onHoverFace?: (face: ShapeFaceHit | null) => void
   /** Faces is the default; Edit Points reveals the existing corner targets. */
@@ -158,16 +168,24 @@ export interface ViewportProps {
   onToggleAutoJoinOnPull?: () => void
   /** Add or remove one corner from the Shape-mode selection. */
   onToggleCorner: (vertexId: string) => void
-  /** Begin one undoable Shape drag. */
-  onShapeDragStart?: (kind: 'corners' | 'pull') => void
+  /**
+   * Begin one undoable Shape drag and return the gesture token every callback
+   * for this drag must present. A late callback from an earlier gesture must
+   * not affect a newer one.
+   */
+  onShapeDragStart?: (kind: 'corners' | 'pull') => number | void
   /** Move selected corners along one part-local axis. */
-  onCornerDragPreview?: (axis: ShapeAxis, delta: number) => void
+  onCornerDragPreview?: (
+    axis: ShapeAxis,
+    delta: number,
+    gestureId?: number,
+  ) => void
   /** Pull the selected face along its normal; zero restores the preview. */
-  onPullPreview?: (distance: number) => void
+  onPullPreview?: (distance: number, gestureId?: number) => void
   /** Finish the Shape drag so the session records one history step. */
-  onShapeDragEnd?: () => void
+  onShapeDragEnd?: (gestureId?: number) => void
   /** Abandon the Shape drag and restore its pre-drag snapshot. */
-  onShapeDragCancel?: () => void
+  onShapeDragCancel?: (gestureId?: number) => void
   /** Scale the selected cap by a relative factor. */
   onCapScale?: (factor: number) => void
   /** Inset the selected face and keep its center selected for Pull Face. */
@@ -189,14 +207,14 @@ export interface ViewportProps {
   onPivotPreview?: (nodeId: string, pivot: Vec3) => void
   /** Finish the pivot drag so the session records one history step. */
   onPivotEnd?: () => void
-  /** Begin one 3D paint gesture at the first mapped ray hit. */
-  onPaintStart?: (sample: StrokeSample) => void
+  /** Begin one 3D paint gesture and return its token. */
+  onPaintStart?: (sample: StrokeSample) => number | void
   /** Continue the active 3D paint gesture at a new mapped ray hit. */
-  onPaintSample?: (sample: StrokeSample) => void
+  onPaintSample?: (sample: StrokeSample, gestureId?: number) => void
   /** Finish the paint gesture as one undo step. */
-  onPaintEnd?: () => void
+  onPaintEnd?: (gestureId?: number) => void
   /** Abandon a paint gesture and restore its starting pixels. */
-  onPaintCancel?: () => void
+  onPaintCancel?: (gestureId?: number) => void
   /** Active paint tool; the eyedropper uses a click-only gesture. */
   paintTool: PaintTool
   /** Report a click-only eyedropper sample from the hit face's own page. */
@@ -221,6 +239,8 @@ interface DragState {
   partId: string | null
   additive: boolean
   moved: boolean
+  /** Gesture token returned by onPaintStart; late callbacks present it. */
+  gestureId?: number
 }
 
 interface ViewportRuntime {
@@ -230,6 +250,9 @@ interface ViewportRuntime {
   documentScene: DocumentScene
   requestRender: () => void
   setSelection: (partId: string | null, groupId: string | null) => void
+  setIntersectionHighlight: (
+    partIds: readonly [string, string] | null,
+  ) => void
   syncTransform: () => void
   syncShapeScene: () => void
   syncShapeOverlay: () => void
@@ -612,6 +635,64 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.add(helper)
     }
 
+    let intersectionHighlight: THREE.Group | null = null
+
+    const clearIntersectionHighlight = (): void => {
+      if (intersectionHighlight === null) {
+        return
+      }
+      for (const child of intersectionHighlight.children) {
+        const helper = child as THREE.Box3Helper
+        helper.geometry.dispose()
+        const material = helper.material as THREE.Material
+        material.dispose()
+      }
+      scene.remove(intersectionHighlight)
+      intersectionHighlight = null
+    }
+
+    /**
+     * Bound a confirmed pair in red without touching the committed document.
+     * Box helpers are rebuilt from the current world bounds, so a later
+     * transform or undo updates the outline with the scene.
+     */
+    const setIntersectionHighlight = (
+      partIds: readonly [string, string] | null,
+    ): void => {
+      clearIntersectionHighlight()
+      if (partIds === null) {
+        return
+      }
+
+      const group = new THREE.Group()
+      group.name = 'IntersectionHighlight'
+
+      for (const partId of partIds) {
+        const partObject = documentScene.getPartObject(partId)
+        if (partObject === undefined) {
+          continue
+        }
+        partObject.object.updateMatrixWorld(true)
+        const helper = new THREE.Box3Helper(
+          new THREE.Box3().setFromObject(partObject.object),
+          0xff4d4d,
+        )
+        const material = helper.material as THREE.LineBasicMaterial
+        material.depthTest = false
+        material.transparent = true
+        material.opacity = 0.95
+        helper.renderOrder = 11
+        group.add(helper)
+      }
+
+      if (group.children.length === 0) {
+        return
+      }
+
+      intersectionHighlight = group
+      scene.add(group)
+    }
+
     const transformProxy = new THREE.Object3D()
     transformProxy.name = 'TransformProxy'
     scene.add(transformProxy)
@@ -783,9 +864,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         pivotMode
           ? 'translate'
           : animateTransform
-            ? animateTool === 'rotate'
-              ? 'rotate'
-              : 'translate'
+            ? animateControlsMode(animateTool)
             : tool === 'move'
               ? 'translate'
               : tool === 'rotate'
@@ -796,9 +875,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         pivotMode
           ? 'world'
           : animateTransform
-            ? animateTool === 'rotate'
-              ? 'local'
-              : 'world'
+            ? animateControlsSpace(animateTool)
             : tool !== 'rotate'
               ? 'world'
               : 'local',
@@ -907,6 +984,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (dirty) {
         renderer.render(scene, cameraRig.camera)
         dirty = false
+      }
+      if (attachedNodeId !== null) {
+        const projected = transformProxy.position
+          .clone()
+          .project(cameraRig.camera)
+        host.dataset.transformPivot = `${(
+          (projected.x * 0.5 + 0.5) *
+          host.clientWidth
+        ).toFixed(1)},${(
+          (-projected.y * 0.5 + 0.5) *
+          host.clientHeight
+        ).toFixed(1)}`
+      } else if (host.dataset.transformPivot !== '') {
+        host.dataset.transformPivot = ''
       }
       if (modeRef.current === 'shape') {
         syncShapeOverlay()
@@ -1139,9 +1230,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const startY = event.clientY
       let finished = false
 
-      onShapeDragStartRef.current?.(
-        data.kind === 'pull' ? 'pull' : 'corners',
-      )
+      const gestureId =
+        onShapeDragStartRef.current?.(
+          data.kind === 'pull' ? 'pull' : 'corners',
+        ) ?? undefined
 
       if (element.setPointerCapture !== undefined) {
         element.setPointerCapture(pointerId)
@@ -1181,7 +1273,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             data.pixelsPerUnit,
             snap,
           )
-          onCornerDragPreviewRef.current?.(data.axis, amount)
+          onCornerDragPreviewRef.current?.(data.axis, amount, gestureId)
         } else {
           const distance = pullDragDistance(
             deltaX,
@@ -1190,7 +1282,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             data.pixelsPerUnit,
             snap,
           )
-          onPullPreviewRef.current?.(distance)
+          onPullPreviewRef.current?.(distance, gestureId)
         }
       }
 
@@ -1199,7 +1291,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         cleanup()
-        onShapeDragEndRef.current?.()
+        onShapeDragEndRef.current?.(gestureId)
       }
 
       const onCancel = (cancelEvent: PointerEvent): void => {
@@ -1207,7 +1299,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         cleanup()
-        onShapeDragCancelRef.current?.()
+        onShapeDragCancelRef.current?.(gestureId)
       }
 
       const onKeyDown = (keyEvent: KeyboardEvent): void => {
@@ -1216,7 +1308,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         keyEvent.preventDefault()
         cleanup()
-        onShapeDragCancelRef.current?.()
+        onShapeDragCancelRef.current?.(gestureId)
       }
 
       window.addEventListener('pointermove', onMove)
@@ -1804,7 +1896,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         event.preventDefault()
         const sample = paintSampleAt(event.clientX, event.clientY)
         if (sample !== null) {
-          onPaintSampleRef.current?.(sample)
+          onPaintSampleRef.current?.(sample, drag.gestureId)
         }
         return
       }
@@ -1842,7 +1934,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       endDrag()
 
       if (finished.mode === 'paint') {
-        onPaintEndRef.current?.()
+        onPaintEndRef.current?.(finished.gestureId)
         return
       }
 
@@ -1902,7 +1994,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const finished = drag
       endDrag()
       if (finished.mode === 'paint') {
-        onPaintCancelRef.current?.()
+        onPaintCancelRef.current?.(finished.gestureId)
       }
     }
 
@@ -1981,7 +2073,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'crosshair'
-        onPaintStartRef.current?.(paintSample)
+        drag.gestureId = onPaintStartRef.current?.(paintSample) ?? undefined
       } else if (mode === 'orbit' || mode === 'pan') {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
@@ -2013,6 +2105,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       documentScene,
       requestRender,
       setSelection,
+      setIntersectionHighlight,
       syncTransform,
       syncShapeScene,
       syncShapeOverlay,
@@ -2092,6 +2185,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       )
     }
     runtime.setSelection(props.selectedPartId, props.selectedGroupId)
+    runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
     if (
       props.mode === 'object' ||
@@ -2108,6 +2202,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.lockedPartIds,
     props.selectedPartId,
     props.selectedGroupId,
+    props.intersectionPair,
     props.transformTool,
     props.snapEnabled,
     props.snapSettings,
@@ -2133,6 +2228,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
     )
     runtime.setSelection(props.selectedPartId, props.selectedGroupId)
+    runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
     runtime.requestRender()
   }, [props.poseOverrides])

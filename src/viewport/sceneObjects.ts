@@ -23,6 +23,7 @@ import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
+  isSingleFacePart,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
   type PoseOverrideMap,
@@ -216,7 +217,7 @@ export function createPartObject(
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
     const material = createMaterial(info, textureFor, lighting, vertexSnap)
-    if (part.mesh.faces.length === 1) {
+    if (isSingleFacePart(part)) {
       material.side = THREE.DoubleSide
     }
     materials.push(material)

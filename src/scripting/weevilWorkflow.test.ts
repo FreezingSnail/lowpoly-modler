@@ -966,4 +966,109 @@ describe('weevil workflow through the live editor API', () => {
     expect(session.document).toBe(beforeMixed)
     expect(session.revision).toBe(8)
   })
+
+  it('keys, inspects and exports an optional scale track through the live editor API', async () => {
+    const session = new EditorSession(
+      createProject({ id: 'scale-study', name: 'Scale Study' }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const added = await api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          name: 'Squash Cube',
+          position: { x: 0, y: 0.5, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+    })
+    expect(added.ok).toBe(true)
+    if (!added.ok) throw new Error('add-part failed')
+    const nodeId = added.affected.partIds[0]
+    expect(nodeId).toBeDefined()
+
+    const identity = { x: 0, y: 0, z: 0, w: 1 }
+    const position = { x: 0, y: 0.5, z: 0 }
+    const keyed = await api.execute({
+      dslVersion: 1,
+      baseRevision: added.revision,
+      label: 'Squash scale track',
+      commands: [
+        {
+          type: 'create-clip',
+          clipId: 'clip-squash',
+          name: 'Squash',
+          endFrame: 24,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId,
+          frame: 0,
+          position,
+          rotation: identity,
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId,
+          frame: 12,
+          position,
+          rotation: identity,
+          scale: { x: 2, y: 0.5, z: 1 },
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-squash',
+          nodeId,
+          frame: 24,
+          position,
+          rotation: identity,
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+    })
+    expect(keyed).toMatchObject({
+      ok: true,
+      affected: { clipIds: ['clip-squash'] },
+    })
+    if (!keyed.ok) throw new Error('scale key batch failed')
+
+    const inspected = api.inspectDetails({
+      kind: 'keys',
+      clipId: 'clip-squash',
+    })
+    if (inspected.kind !== 'keys') throw new Error('unexpected inspection result')
+    expect(inspected.items.map((item) => item.frame)).toEqual([0, 12, 24])
+    expect(inspected.items.map((item) => item.scale)).toEqual([
+      { x: 1, y: 1, z: 1 },
+      { x: 2, y: 0.5, z: 1 },
+      { x: 1, y: 1, z: 1 },
+    ])
+
+    const exported = await api.exportScene({ baseRevision: keyed.revision })
+    expect(exported).toMatchObject({ ok: true, revision: keyed.revision })
+    if (!exported.ok) throw new Error(exported.message)
+    const { json, bin } = parseGlb(decodeBase64(exported.glb))
+
+    const animation = json.animations.find(
+      (candidate: Record<string, any>) => candidate.name === 'Squash',
+    )
+    expect(animation).toBeDefined()
+    const scaleChannel = animation.channels.find(
+      (channel: Record<string, any>) => channel.target.path === 'scale',
+    )
+    expect(scaleChannel).toBeDefined()
+    expect(json.nodes[scaleChannel.target.node].name).toBe('Squash Cube')
+    const sampler = animation.samplers[scaleChannel.sampler]
+    expect(readAccessor(json, bin, sampler.input)).toEqual([0, 0.5, 1])
+    expect(readAccessor(json, bin, sampler.output)).toEqual([
+      1, 1, 1, 2, 0.5, 1, 1, 1, 1,
+    ])
+  })
 })

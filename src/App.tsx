@@ -18,7 +18,7 @@ import type {
   Rgba,
   Vec3,
 } from './editor/document'
-import { createGroup, createProject } from './editor/document'
+import { createGroup } from './editor/document'
 import {
   canTransformNode,
   editableBlockReason,
@@ -53,6 +53,13 @@ import {
   describeJoinPartsSelection,
   runJoinPartsAction,
 } from './editor/joinPartsAction'
+import {
+  buildIntersectionFeedback,
+  formatSeparation,
+  type IntersectionCheckScope,
+  type IntersectionFeedback,
+  type IntersectionFeedbackPair,
+} from './editor/intersectionFeedback'
 import { runInsetFaceAction } from './editor/insetFaceAction'
 import {
   runSimplifyModelAction,
@@ -65,13 +72,19 @@ import {
   SHAPE_FACE_ACTIONS,
   insetFaceControlState,
 } from './viewport/shapeSelection'
-import { EditorSession } from './editor/session'
+import {
+  EditorSession,
+  createNewSessionDocument,
+  startNewSession,
+} from './editor/session'
+import { ViewportGesture } from './editor/viewportGesture'
 import {
   attachNodeEdit,
   detachNodeEdit,
   setNodePivotEdit,
 } from './editor/rigEdits'
 import {
+  closeLoopEdit,
   createClipEdit,
   deleteKeyEdit,
   moveKeyEdit,
@@ -79,12 +92,17 @@ import {
   setClipLoopEdit,
   setKeyEdit,
 } from './editor/animationEdits'
+import { evaluateLoopClosure } from './editor/animationPose'
 import { AnimationWorkspaceController } from './ui/animationWorkspace'
 import {
   createLiveEditorApi,
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
+import type {
+  IntersectionsInspectionResult,
+  SceneInspectionIntersection,
+} from './scripting/editDsl'
 import {
   createDesktopSceneClient,
   type DesktopSceneClient,
@@ -114,6 +132,12 @@ import {
   projectTextureSize,
 } from './paint/textureSize'
 import { makeFacesPaintable } from './paint/makePaintable'
+import {
+  MAKE_PAINTABLE_LABEL,
+  inspectFacePaintTarget,
+  solidFaceIdsInSelection,
+  solidFacePaintStatus,
+} from './paint/paintTarget'
 import {
   sampleDocumentColor,
   sampledColorToHex,
@@ -180,6 +204,7 @@ import Viewport, {
   type TransformTool,
   type ViewportHandle,
 } from './viewport/Viewport'
+import { animateToolLabel, type AnimateTool } from './viewport/animateTool'
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
@@ -211,6 +236,8 @@ import {
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   advanceProjectGeneration,
+  isOperationCurrent,
+  isProjectGenerationCurrent,
   projectIdentityName,
 } from './desktop/projectGeneration'
 import AnimationRigPanel from './ui/AnimationRigPanel'
@@ -383,8 +410,9 @@ function isShortcutTarget(target: EventTarget | null): boolean {
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const [session] = useState(
-    () => new EditorSession(createProject({ name: 'Untitled project' })),
+    () => new EditorSession(createNewSessionDocument()),
   )
+  const [viewportGesture] = useState(() => new ViewportGesture())
   const [animationWorkspace] = useState(
     () => new AnimationWorkspaceController(),
   )
@@ -411,7 +439,7 @@ export default function App() {
   const [cameraView, setCameraView] =
     useState<ActiveCameraView>('perspective')
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
-  const [animateTool, setAnimateTool] = useState<'move' | 'rotate'>('move')
+  const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
   const [setPivotEnabled, setSetPivotEnabled] = useState(false)
   const [attachPending, setAttachPending] = useState(false)
@@ -433,6 +461,11 @@ export default function App() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
+  const [intersectionFeedback, setIntersectionFeedback] =
+    useState<IntersectionFeedback | null>(null)
+  const [focusedIntersectionPairId, setFocusedIntersectionPairId] = useState<
+    string | null
+  >(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -476,6 +509,8 @@ export default function App() {
     changedBytes: number
     latencyMs: number
   } | null>(null)
+  /** Re-runs the settle effect when a frame is deferred during a gesture. */
+  const [asepriteSettleTick, setAsepriteSettleTick] = useState(0)
   const asepriteClientRef = useRef<AsepriteClient | null>(null)
   const asepriteTargetRef = useRef<AsepriteLinkTarget | null>(null)
   const asepriteCoordinatorRef = useRef<AsepriteCoordinator | null>(null)
@@ -484,7 +519,6 @@ export default function App() {
   asepriteHiddenPartIdsRef.current = hiddenPartIds
   asepriteLockedPartIdsRef.current = lockedPartIds
   const asepriteApplyRef = useRef<(update: AsepriteUpdate) => void>(() => {})
-  const asepriteSeedRef = useRef<() => Promise<void>>(async () => {})
   const asepritePauseRef = useRef<
     (reason: AsepriteCoordinatorPauseReason, message?: string) => void
   >(() => {})
@@ -532,6 +566,9 @@ export default function App() {
   const viewportRef = useRef<ViewportHandle>(null)
   const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
   const closeTurntableDialog = useCallback((): void => {
+    // Invalidate the closing operation so a late export callback from it cannot
+    // publish status or close a dialog reopened for the same project.
+    turntableOpenIdRef.current += 1
     setTurntableOpen(false)
     setTurntableSnapshot(null)
     requestAnimationFrame(() => {
@@ -547,6 +584,7 @@ export default function App() {
   const [desktopSceneClient, setDesktopSceneClient] =
     useState<DesktopSceneClient | null>(null)
   const projectGenerationRef = useRef(0)
+  const turntableOpenIdRef = useRef(0)
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
@@ -798,6 +836,12 @@ export default function App() {
       ? null
       : document.clips.find((clip) => clip.id === animation.activeClipId) ??
         null
+  const selectedAnimationScale =
+    editorMode === 'animate' && activeClip !== null && selectedNodeId !== null
+      ? (animation.poseOverrides.get(selectedNodeId)?.scale ??
+        selectedNode?.scale ??
+        null)
+      : null
   const animationStaged = animation.stagedNodeIds.length > 0
   const vertexSnapActive =
     vertexSnapEnabled && editorMode === 'animate' && activeClip !== null
@@ -811,15 +855,10 @@ export default function App() {
     effectiveFaceIds.length === 0
       ? null
       : effectiveFaceIds[effectiveFaceIds.length - 1]
-  const selectedSolidFaceIds =
-    primaryPart === null
-      ? []
-      : primaryPart.mesh.faces
-          .filter(
-            (face) =>
-              effectiveFaceIds.includes(face.id) && face.textureId === null,
-          )
-          .map((face) => face.id)
+  const selectedSolidFaceIds = solidFaceIdsInSelection(
+    primaryPart,
+    effectiveFaceIds,
+  )
   const canMakePaintable =
     primaryPartEditable && selectedSolidFaceIds.length > 0
   const effectiveCornerIds =
@@ -865,9 +904,33 @@ export default function App() {
         : selectedPartIds[selectedPartIds.length - 1],
     )
   }, [selectedPartIds])
+  // Intersection feedback is pinned to the committed revision that produced
+  // it; any document change invalidates the outline and pair rows.
+  useEffect(() => {
+    setIntersectionFeedback(null)
+    setFocusedIntersectionPairId(null)
+  }, [document])
+  const intersectionSelectionKey = selectedPartIds.join('\u0000')
+  const previousIntersectionSelectionKeyRef = useRef(
+    intersectionSelectionKey,
+  )
+  useEffect(() => {
+    if (previousIntersectionSelectionKeyRef.current === intersectionSelectionKey) {
+      return
+    }
+    previousIntersectionSelectionKeyRef.current = intersectionSelectionKey
+    if (intersectionFeedback?.scope === 'selection') {
+      setIntersectionFeedback(null)
+      setFocusedIntersectionPairId(null)
+    }
+  }, [intersectionSelectionKey, intersectionFeedback?.scope])
   const selectedParts = document.parts.filter((part) =>
     selectedPartIds.includes(part.id),
   )
+  const focusedIntersectionPair =
+    intersectionFeedback?.pairs.find(
+      (pair) => pair.pairId === focusedIntersectionPairId,
+    ) ?? null
   const joinDestinationPart =
     selectedParts.find((part) => part.id === joinDestinationId) ??
     primaryPart ??
@@ -903,9 +966,7 @@ export default function App() {
         ? 'Pivot'
         : activeClip === null
           ? 'Rig'
-          : animateTool === 'rotate'
-            ? 'Animate Rotate'
-            : 'Animate Move'
+          : animateToolLabel(animateTool)
       : selectedGroupId !== null && editorMode === 'object'
         ? 'Group Move'
         : editorMode === 'shape'
@@ -1426,7 +1487,7 @@ export default function App() {
 
     clearAnimateState()
     animationWorkspace.setActive(true)
-    setAnimateTool(transformTool === 'rotate' ? 'rotate' : 'move')
+    setAnimateTool(transformTool)
     setEditorMode('animate')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
@@ -1492,30 +1553,42 @@ export default function App() {
     })
   }
 
-  const handleShapeDragStart = (kind: 'corners' | 'pull'): void => {
+  const clearShapeDragState = (): void => {
+    shapeDragBaselineRef.current = null
+    shapePullResultRef.current = null
+    shapeDragKindRef.current = null
+  }
+
+  const handleShapeDragStart = (
+    kind: 'corners' | 'pull',
+  ): number | undefined => {
     if (session.isEditing) {
-      return
+      return undefined
     }
     if (!primaryPartEditable) {
       setStatus(primaryPartBlockReason ?? 'Select an editable part to reshape')
-      return
+      return undefined
     }
     session.begin()
     shapeDragBaselineRef.current = session.document
     shapePullResultRef.current = null
     shapeDragKindRef.current = kind
+    const gestureId = viewportGesture.begin()
     setStatus(
       kind === 'pull'
         ? 'Pulling the whole face · release to keep it'
         : 'Moving selected corners',
     )
+    return gestureId
   }
 
   const handleCornerDragPreview = (
     axis: ShapeAxis,
     delta: number,
+    gestureId?: number,
   ): void => {
     if (
+      !viewportGesture.isCurrent(gestureId) ||
       !session.isEditing ||
       primaryPartId === null ||
       !primaryPartEditable ||
@@ -1539,8 +1612,12 @@ export default function App() {
     }
   }
 
-  const handlePullPreview = (distance: number): void => {
+  const handlePullPreview = (
+    distance: number,
+    gestureId?: number,
+  ): void => {
     if (
+      !viewportGesture.isCurrent(gestureId) ||
       !session.isEditing ||
       primaryPartId === null ||
       !primaryPartEditable ||
@@ -1577,8 +1654,12 @@ export default function App() {
     }
   }
 
-  const handleShapeDragEnd = (): void => {
+  const handleShapeDragEnd = (gestureId?: number): void => {
+    if (!viewportGesture.end(gestureId)) {
+      return
+    }
     if (!session.isEditing) {
+      clearShapeDragState()
       return
     }
 
@@ -1619,8 +1700,12 @@ export default function App() {
     )
   }
 
-  const handleShapeDragCancel = (): void => {
+  const handleShapeDragCancel = (gestureId?: number): void => {
+    if (!viewportGesture.end(gestureId)) {
+      return
+    }
     if (!session.isEditing) {
+      clearShapeDragState()
       return
     }
 
@@ -1746,7 +1831,7 @@ export default function App() {
     setStatus(result.status)
   }
 
-  const handlePaintStart = (sample: StrokeSample): void => {
+  const handlePaintStart = (sample: StrokeSample): number | undefined => {
     if (
       session.isEditing ||
       paintTool === 'eyedropper' ||
@@ -1754,7 +1839,7 @@ export default function App() {
       paintTool === 'line' ||
       paintTool === 'rectangle'
     ) {
-      return
+      return undefined
     }
     if (!isFacePaintable(session.document, sample.faceId, partViewState)) {
       const partId = session.document.parts.find((part) =>
@@ -1766,10 +1851,11 @@ export default function App() {
           : editableBlockReason(partId, partViewState) ??
               'Paint target cannot be edited',
       )
-      return
+      return undefined
     }
 
     let stroke: StrokeTransaction | null = null
+    const gestureId = viewportGesture.begin()
     try {
       stroke = beginStroke(session, {
         tool: paintTool,
@@ -1780,31 +1866,46 @@ export default function App() {
       paintStrokeRef.current = stroke
       setSelectedFaceIds([sample.faceId])
       setStatus('Painting…')
+      return gestureId
     } catch (error) {
+      viewportGesture.end(gestureId)
       paintStrokeRef.current = null
       if (stroke !== null) {
         stroke.cancel()
       }
       setStatus(error instanceof Error ? error.message : 'Paint failed')
+      return undefined
     }
   }
 
-  const handlePaintSample = (sample: StrokeSample): void => {
+  const handlePaintSample = (
+    sample: StrokeSample,
+    gestureId?: number,
+  ): void => {
     const stroke = paintStrokeRef.current
-    if (stroke === null || !stroke.isActive) {
+    if (
+      stroke === null ||
+      !stroke.isActive ||
+      !viewportGesture.isCurrent(gestureId)
+    ) {
       return
     }
 
     try {
       stroke.addSample(sample)
     } catch (error) {
-      paintStrokeRef.current = null
-      stroke.cancel()
+      if (viewportGesture.end(gestureId)) {
+        paintStrokeRef.current = null
+        stroke.cancel()
+      }
       setStatus(error instanceof Error ? error.message : 'Paint failed')
     }
   }
 
-  const handlePaintEnd = (): void => {
+  const handlePaintEnd = (gestureId?: number): void => {
+    if (!viewportGesture.end(gestureId)) {
+      return
+    }
     const stroke = paintStrokeRef.current
     paintStrokeRef.current = null
     if (stroke === null) {
@@ -1823,7 +1924,10 @@ export default function App() {
     }
   }
 
-  const handlePaintCancel = (): void => {
+  const handlePaintCancel = (gestureId?: number): void => {
+    if (!viewportGesture.end(gestureId)) {
+      return
+    }
     const stroke = paintStrokeRef.current
     paintStrokeRef.current = null
     if (stroke !== null) {
@@ -1845,6 +1949,19 @@ export default function App() {
           : editableBlockReason(partId, partViewState) ??
               'Fill target cannot be edited',
       )
+      return
+    }
+
+    const paintTarget = inspectFacePaintTarget(
+      session.document,
+      sample.faceId,
+    )
+    if (paintTarget.kind === 'solid' && paintTarget.partId !== null) {
+      setSelectedGroupId(null)
+      setSelectedPartIds([paintTarget.partId])
+      setSelectedFaceIds([sample.faceId])
+      setSelectedCornerIds([])
+      setStatus(solidFacePaintStatus())
       return
     }
 
@@ -1961,6 +2078,19 @@ export default function App() {
         editableBlockReason(part.id, partViewState) ??
           'Shape target cannot be edited',
       )
+      return
+    }
+
+    const paintTarget = inspectFacePaintTarget(
+      session.document,
+      request.faceId,
+    )
+    if (paintTarget.kind === 'solid') {
+      setSelectedGroupId(null)
+      setSelectedPartIds([part.id])
+      setSelectedFaceIds([request.faceId])
+      setSelectedCornerIds([])
+      setStatus(solidFacePaintStatus())
       return
     }
 
@@ -2108,37 +2238,10 @@ export default function App() {
       pixels: Uint8Array.from(update.bytes),
     })
     reportAsepriteOutcome(outcome, update)
-  }
-
-  asepriteSeedRef.current = async (): Promise<void> => {
-    const client = asepriteClientRef.current
-    const target = asepriteTargetRef.current
-    if (client === null || target === null) {
-      return
-    }
-    const coordinator = getAsepriteCoordinator()
-    if (coordinator.pausedReason !== null) {
-      await invalidateAsepriteLink(coordinator.pausedReason)
-      return
-    }
-    const texture = session.document.textures.find(
-      (candidate) => candidate.id === target.textureId,
-    )
-    if (
-      texture === undefined ||
-      texture.width !== target.width ||
-      texture.height !== target.height
-    ) {
-      await invalidateAsepriteLink('target-changed')
-      return
-    }
-    try {
-      await client.sendSeed(texture.width, texture.height, texture.pixels)
-      setStatus('Aseprite · opening linked sprite')
-    } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : 'Could not seed Aseprite',
-      )
+    if (outcome.status === 'deferred') {
+      // A gesture can cancel without changing the document, so the settle
+      // effect would otherwise never see this pending snapshot.
+      setAsepriteSettleTick((tick) => tick + 1)
     }
   }
 
@@ -2148,10 +2251,11 @@ export default function App() {
       setStatus('Aseprite linking requires the desktop app')
       return
     }
+    const document = session.committedDocument
     const texture =
       asepriteTextureId === null
         ? undefined
-        : session.document.textures.find(
+        : document.textures.find(
             (candidate) => candidate.id === asepriteTextureId,
           )
     if (texture === undefined) {
@@ -2159,7 +2263,7 @@ export default function App() {
       return
     }
     const target = createAsepriteLinkTarget(
-      session.document,
+      document,
       texture,
       projectGenerationRef.current,
     )
@@ -2183,13 +2287,27 @@ export default function App() {
     setAsepriteBusy(true)
     try {
       const info = await client.startPairing()
+      if (asepriteTargetRef.current !== target) {
+        await client.stopPairing()
+        return
+      }
+      // Stage the pixels before Aseprite can connect, while Modler has focus.
+      await client.sendSeed(texture.width, texture.height, texture.pixels)
+      if (asepriteTargetRef.current !== target) {
+        return
+      }
       setAsepritePairing(info)
       setAsepriteStatus({ state: 'pairing' })
-      setStatus(`Aseprite pairing · ${info.code}`)
+      setStatus('Aseprite pairing · copy the connection code')
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : 'Could not start pairing',
-      )
+      if (asepriteTargetRef.current === target) {
+        const detail = error instanceof Error ? error.message : error
+        invalidateAsepriteLink(
+          typeof detail === 'string' && detail.length > 0
+            ? detail
+            : 'Could not prepare the texture for Aseprite',
+        )
+      }
     } finally {
       setAsepriteBusy(false)
     }
@@ -2241,9 +2359,6 @@ export default function App() {
     const unsubscribe = client.subscribe((event) => {
       if (event.type === 'status') {
         setAsepriteStatus(event.status)
-        if (event.status.state === 'connected') {
-          void asepriteSeedRef.current()
-        }
         if (event.status.state === 'disconnected') {
           getAsepriteCoordinator().disconnect()
           asepriteTargetRef.current = null
@@ -2293,7 +2408,7 @@ export default function App() {
       }
     }, 50)
     return () => clearInterval(timer)
-  }, [document, asepriteStatus.state, session])
+  }, [document, asepriteStatus.state, session, asepriteSettleTick])
 
   useEffect(() => {
     const coordinator = asepriteCoordinatorRef.current
@@ -2305,11 +2420,15 @@ export default function App() {
       return
     }
     if (outcome.status === 'paused') {
-      pauseAsepriteLink(outcome.reason)
+      if (asepriteStatus.state === 'linked') {
+        pauseAsepriteLink(outcome.reason)
+      } else {
+        invalidateAsepriteLink(outcome.reason)
+      }
     } else if (outcome.status === 'disconnected') {
       invalidateAsepriteLink(outcome.reason)
     }
-  }, [document, session])
+  }, [document, hiddenPartIds, lockedPartIds, session])
 
   const togglePaintMode = (): void => {
     if (editorMode === 'paint') {
@@ -2365,15 +2484,13 @@ export default function App() {
 
   const chooseTransformTool = (tool: TransformTool): void => {
     if (editorMode === 'animate') {
-      if (tool === 'resize') {
-        setStatus('Animate uses Move or Rotate · Resize stays in Object mode')
-        return
-      }
       setAnimateTool(tool)
       setStatus(
         tool === 'rotate'
           ? 'Animate Rotate · drag the handle, then Set Key'
-          : 'Animate Move · drag the handle, then Set Key',
+          : tool === 'resize'
+            ? 'Animate Resize · scale about the pivot, then Set Key'
+            : 'Animate Move · drag the handle, then Set Key',
       )
       return
     }
@@ -2628,14 +2745,25 @@ export default function App() {
       return
     }
 
+    const generation = projectGenerationRef.current
     if (desktopRuntime) {
       try {
         const saved = await saveProjectFileDesktop(session.document)
+        if (
+          !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+        ) {
+          return
+        }
         if (saved === null) {
           return
         }
         setStatus(`Saved ${saved.filename}`)
       } catch (error) {
+        if (
+          !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+        ) {
+          return
+        }
         setFileError(
           error instanceof Error ? error.message : 'Could not save project file',
         )
@@ -2657,22 +2785,38 @@ export default function App() {
       return
     }
 
+    const generation = projectGenerationRef.current
     setExporting(true)
     try {
       const exported = desktopRuntime
         ? await exportProjectGlbFileDesktop(session.document)
         : await exportProjectGlbFile(session.document)
+      if (
+        !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+      ) {
+        return
+      }
       if (exported === null) {
         return
       }
       setStatus(`Exported ${exported.filename}`)
     } catch (error) {
+      if (
+        !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+      ) {
+        return
+      }
       setExportError(
         error instanceof Error ? error.message : 'Could not export GLB',
       )
       setStatus('Export failed · project preserved')
     } finally {
-      setExporting(false)
+      // A replacement can finish while this export is in flight. Only the
+      // originating generation may clear the busy state; a newer export on the
+      // replacement project must keep its own busy state.
+      if (isProjectGenerationCurrent(projectGenerationRef.current, generation)) {
+        setExporting(false)
+      }
     }
   }
 
@@ -2687,8 +2831,11 @@ export default function App() {
       tiltDegrees: 0,
     }
     setAddOpen(false)
+    turntableOpenIdRef.current += 1
     setTurntableSnapshot({
       document: session.document,
+      generation: projectGenerationRef.current,
+      openId: turntableOpenIdRef.current,
       poseOverrides: new Map(animation.poseOverrides),
       hiddenPartIds: new Set(hiddenPartIds),
       headingDegrees: camera.headingDegrees,
@@ -2699,10 +2846,9 @@ export default function App() {
   }
 
   const handleSaveTurntablePng = async (
+    projectName: string,
     bytes: Uint8Array,
   ): Promise<string | null> => {
-    const projectName =
-      turntableSnapshot?.document.name ?? session.document.name
     if (desktopRuntime) {
       const saved = await saveSpriteSheetPngDesktop(projectName, bytes)
       return saved?.filename ?? null
@@ -2712,7 +2858,22 @@ export default function App() {
     return filename
   }
 
-  const applyOpenedProject = (opened: OpenedProjectFile): void => {
+  const isTurntableSnapshotCurrent = (
+    snapshot: TurntableDialogSnapshot,
+  ): boolean =>
+    isOperationCurrent(
+      projectGenerationRef.current,
+      turntableOpenIdRef.current,
+      { generation: snapshot.generation, operationId: snapshot.openId },
+    )
+
+  const cancelActiveGestures = (): void => {
+    // Invalidate the originating gesture before touching session state so a
+    // late pointer release, sample or Escape cannot act on the new project.
+    viewportGesture.cancel()
+    // A replacement invalidates any pending sprite-sheet callback from the
+    // previous project before the new dialog can be opened.
+    turntableOpenIdRef.current += 1
     setTurntableOpen(false)
     setTurntableSnapshot(null)
     if (paintStrokeRef.current !== null) {
@@ -2723,12 +2884,13 @@ export default function App() {
     if (session.isEditing) {
       session.cancel()
     }
-    shapeDragBaselineRef.current = null
-    shapePullResultRef.current = null
+    clearShapeDragState()
+  }
 
-    // Replacing the document validates again and starts a fresh history.
-    session.replaceDocument(opened.document)
-
+  const finishReplacedProject = (
+    opened: OpenedProjectFile,
+    successStatus?: string,
+  ): void => {
     // This is the only project-replacement boundary. Advance the identity
     // synchronously before notifying Rust so a request for the old project can
     // never be dispatched against the new one.
@@ -2757,6 +2919,11 @@ export default function App() {
     setHoveredFace(null)
     setHiddenPartIds(new Set<string>())
     setLockedPartIds(new Set<string>())
+    // Project-owned async feedback and simplify state belong to the replaced
+    // project; a late save/export callback is also generation-gated above.
+    setExportError(null)
+    setExporting(false)
+    setSimplifyOverflow(null)
     // Parts disclosure and search belong to the open project; a new document
     // must not inherit stale group ids from the previous one.
     setPartsSearch('')
@@ -2767,7 +2934,19 @@ export default function App() {
     setAddOpen(false)
     setRenamingId(null)
     setRenameValue('')
-    setStatus(`Opened ${opened.filename} · fresh edit history`)
+    setStatus(successStatus ?? `Opened ${opened.filename} · fresh edit history`)
+  }
+
+  const applyOpenedProject = (
+    opened: OpenedProjectFile,
+    successStatus?: string,
+  ): void => {
+    cancelActiveGestures()
+
+    // Replacing the document validates again and starts a fresh history.
+    session.replaceDocument(opened.document)
+
+    finishReplacedProject(opened, successStatus)
   }
 
   const runOpenProject = async (
@@ -2811,6 +2990,37 @@ export default function App() {
       return
     }
     projectFileInputRef.current?.click()
+  }
+
+  const handleNewSessionClick = (): void => {
+    setFileError(null)
+    // Open replaces the current project without a confirmation prompt, so New
+    // Session keeps the same single-step behavior rather than introducing an
+    // inconsistent cancellable dialog on only one replacement path. The
+    // toolbar title states that the current project is discarded.
+    // Starting a new session replaces the project, so any in-flight open or
+    // import is now stale.
+    fileRequestRef.current += 1
+    setImporting(false)
+    setImportPhase(null)
+    setImportError(null)
+    setMissingImportFiles([])
+    setPendingSimplifyImport(null)
+    retainedImportFilesRef.current = []
+
+    try {
+      cancelActiveGestures()
+      const document = startNewSession(session)
+      finishReplacedProject(
+        { filename: '', document },
+        'New session ready · fresh edit history',
+      )
+    } catch (error) {
+      setFileError(
+        error instanceof Error ? error.message : 'Could not start a new session',
+      )
+      setStatus('New session failed · current project preserved')
+    }
   }
 
   const handleProjectFileChange = (
@@ -3210,6 +3420,70 @@ export default function App() {
     setStatus(result.status)
   }
 
+  /**
+   * On-demand read-only intersection check. The query owns all pair semantics;
+   * this handler only chooses the scope and publishes the mapped feedback.
+   */
+  const handleCheckIntersections = (scope: IntersectionCheckScope): void => {
+    if (scope === 'selection' && selectedPartIds.length === 0) {
+      setStatus('Select one or more parts to check intersections')
+      return
+    }
+
+    try {
+      const query =
+        scope === 'selection'
+          ? { kind: 'intersections' as const, nodeIds: [...selectedPartIds] }
+          : { kind: 'intersections' as const }
+      const first = liveApi.inspectDetails(query)
+      if (first.kind !== 'intersections') {
+        return
+      }
+
+      // Walk the shared cursor so the feedback covers every pair page, not
+      // just the first bounded page.
+      let result: IntersectionsInspectionResult = first
+      const items: SceneInspectionIntersection[] = [...result.items]
+      while (result.nextCursor !== null) {
+        const page = liveApi.inspectDetails({
+          ...query,
+          cursor: result.nextCursor,
+        })
+        if (page.kind !== 'intersections') {
+          break
+        }
+        result = page
+        items.push(...page.items)
+      }
+
+      const feedback = buildIntersectionFeedback(
+        { ...result, items, nextCursor: null },
+        document.parts,
+        scope,
+      )
+      setIntersectionFeedback(feedback)
+      setFocusedIntersectionPairId(feedback.pairs[0]?.pairId ?? null)
+      setStatus(feedback.status)
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : 'Intersection check failed',
+      )
+    }
+  }
+
+  /** Focus an existing confirmed pair; never transforms or selects the parts. */
+  const handleFocusIntersectionPair = (
+    pair: IntersectionFeedbackPair,
+  ): void => {
+    setFocusedIntersectionPairId(pair.pairId)
+    viewportRef.current?.framePartIds(pair.partIds)
+    setStatus(
+      `${pair.label} · ${pair.triangleIntersections} triangle${
+        pair.triangleIntersections === 1 ? '' : 's'
+      } · ${formatSeparation(pair)}`,
+    )
+  }
+
   const handleDuplicate = (): void => {
     applyAction(() => {
       if (primaryPartId === null) {
@@ -3429,6 +3703,7 @@ export default function App() {
           frame,
           position: { ...pose.position },
           rotation: { ...pose.rotation },
+          ...(pose.scale === undefined ? {} : { scale: { ...pose.scale } }),
         }),
       )
       setStatus(
@@ -3501,6 +3776,26 @@ export default function App() {
         applied
           ? `Clip ${activeClip.name} ${activeClip.loop ? 'plays once' : 'loops'}`
           : 'Loop preference unchanged',
+      )
+    })
+  }
+
+  const handleAnimationCloseLoop = (): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        return
+      }
+      const report = evaluateLoopClosure(document, activeClip)
+      if (report.closed) {
+        setStatus(`Clip ${activeClip.name} loop is already closed`)
+        return
+      }
+      const openCount = report.mismatches.length
+      const applied = session.apply(closeLoopEdit(activeClip.id))
+      setStatus(
+        applied
+          ? `Closed loop on ${openCount} ${openCount === 1 ? 'track' : 'tracks'} · Cmd/Ctrl+Z to undo`
+          : 'Loop closure unchanged',
       )
     })
   }
@@ -3919,7 +4214,19 @@ export default function App() {
       data-animation-frame={Math.round(animation.frame)}
       data-animation-playing={animation.playing ? 'true' : 'false'}
       data-animation-staged={animationStaged ? 'true' : 'false'}
+      data-animation-tool={editorMode === 'animate' ? animateTool : ''}
+      data-animation-target-scale={
+        selectedAnimationScale === null
+          ? ''
+          : formatVec(selectedAnimationScale)
+      }
       data-turntable-open={turntableOpen ? 'true' : 'false'}
+      data-intersection-scope={intersectionFeedback?.scope ?? ''}
+      data-intersection-pair-count={intersectionFeedback?.pairs.length ?? 0}
+      data-intersection-aabb-only-count={
+        intersectionFeedback?.aabbOnlyCount ?? 0
+      }
+      data-focused-intersection-pair={focusedIntersectionPair?.pairId ?? ''}
     >
       <header className="toolbar" aria-label="Toolbar">
         <div className="titlebar">
@@ -3939,6 +4246,14 @@ export default function App() {
             className="toolbar-group toolbar-group--files"
             aria-label="Project files"
           >
+            <button
+              type="button"
+              data-project-new-session=""
+              title="Start a new session (discards the current project)"
+              onClick={handleNewSessionClick}
+            >
+              New Session
+            </button>
             <button
               type="button"
               data-project-open=""
@@ -4116,7 +4431,6 @@ export default function App() {
                 title={`${tool.label} (${
                   tool.id === 'move' ? 1 : tool.id === 'rotate' ? 2 : 3
                 })`}
-                disabled={editorMode === 'animate' && tool.id === 'resize'}
                 onClick={() => chooseTransformTool(tool.id)}
               >
                 {tool.label}
@@ -4297,7 +4611,7 @@ export default function App() {
                 disabled={!canMakePaintable}
                 onClick={handleMakePaintable}
               >
-                Make paintable
+                {MAKE_PAINTABLE_LABEL}
               </button>
               <button
                 type="button"
@@ -4445,6 +4759,7 @@ export default function App() {
             selectedFaceIds={effectiveFaceIds}
             selectedCornerIds={effectiveCornerIds}
             highlightFace={hoveredFace}
+            intersectionPair={focusedIntersectionPair?.partIds ?? null}
             onHoverFace={handleHoverFace}
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
@@ -4792,6 +5107,7 @@ export default function App() {
                 activeClip={activeClip}
                 selectedNodeId={selectedNodeId}
                 selectedNodeName={selectedNode?.name ?? null}
+                selectedScale={selectedAnimationScale}
                 frame={animation.frame}
                 playing={animation.playing}
                 staged={animationStaged}
@@ -4804,6 +5120,7 @@ export default function App() {
                 }
                 onTogglePlay={() => animationWorkspace.togglePlay()}
                 onToggleLoop={handleAnimationToggleLoop}
+                onCloseLoop={handleAnimationCloseLoop}
                 vertexSnapEnabled={vertexSnapEnabled}
                 onToggleVertexSnap={handleToggleVertexSnap}
                 onSetLength={handleAnimationSetLength}
@@ -4937,6 +5254,88 @@ export default function App() {
                 </button>
               </div>
             )}
+            <div
+              className="intersection-actions"
+              role="group"
+              aria-label="Check intersections"
+              data-intersection-actions=""
+            >
+              <span className="intersection-label">Intersections</span>
+              <button
+                type="button"
+                data-check-intersections="selection"
+                title="Check the selected parts against the scene without changing anything"
+                disabled={selectedPartIds.length === 0}
+                onClick={() => handleCheckIntersections('selection')}
+              >
+                Check Selected
+              </button>
+              <button
+                type="button"
+                data-check-intersections="scene"
+                title="Check every part pair in the scene without changing anything"
+                onClick={() => handleCheckIntersections('scene')}
+              >
+                Check Scene
+              </button>
+            </div>
+            {intersectionFeedback !== null && (
+              <div
+                className="intersection-results"
+                data-intersection-results=""
+                data-intersection-result-scope={intersectionFeedback.scope}
+              >
+                <p className="panel-hint" data-intersection-summary="">
+                  {intersectionFeedback.status}
+                </p>
+                {intersectionFeedback.pairs.length === 0 ? (
+                  <p className="panel-hint" data-intersection-empty="">
+                    No confirmed triangle intersections to highlight.
+                  </p>
+                ) : (
+                  <ul
+                    className="intersection-pairs"
+                    aria-label="Intersecting pairs"
+                  >
+                    {intersectionFeedback.pairs.map((pair) => (
+                      <li
+                        key={pair.pairId}
+                        className={
+                          focusedIntersectionPairId === pair.pairId
+                            ? 'intersection-pair intersection-pair--focused'
+                            : 'intersection-pair'
+                        }
+                        data-intersection-pair={pair.pairId}
+                        data-intersection-triangles={
+                          pair.triangleIntersections
+                        }
+                        data-intersection-axis={pair.axis}
+                        data-intersection-depth={pair.depth}
+                      >
+                        <span className="intersection-pair-label">
+                          {pair.label}
+                        </span>
+                        <span className="intersection-pair-meta">
+                          {pair.triangleIntersections} tri ·{' '}
+                          {formatSeparation(pair)}
+                        </span>
+                        <button
+                          type="button"
+                          data-focus-intersection-pair={pair.pairId}
+                          aria-pressed={
+                            focusedIntersectionPairId === pair.pairId
+                          }
+                          title="Frame this pair in the viewport without transforming it"
+                          onClick={() => handleFocusIntersectionPair(pair)}
+                        >
+                          Focus pair
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             <div className="mirror-actions" role="group" aria-label="Mirror axis">
               <span className="mirror-label">Mirror</span>
               {mirrorAxes.map((axis) => (
@@ -5018,7 +5417,8 @@ export default function App() {
           {(status !== null ||
             fileError !== null ||
             exportError !== null ||
-            importError !== null) && (
+            importError !== null ||
+            canMakePaintable) && (
             <div
               className="panel-section sidebar-global-status"
               data-sidebar-status=""
@@ -5027,6 +5427,15 @@ export default function App() {
                 <p className="panel-status" role="status" aria-live="polite">
                   {status}
                 </p>
+              )}
+              {canMakePaintable && (
+                <button
+                  type="button"
+                  data-make-paintable-context=""
+                  onClick={handleMakePaintable}
+                >
+                  {MAKE_PAINTABLE_LABEL}
+                </button>
               )}
               {fileError !== null && (
                 <p
@@ -5084,9 +5493,19 @@ export default function App() {
         <TurntableDialog
           snapshot={turntableSnapshot}
           projectName={turntableSnapshot.document.name}
-          onClose={closeTurntableDialog}
-          onStatus={setStatus}
-          savePng={handleSaveTurntablePng}
+          onClose={() => {
+            if (isTurntableSnapshotCurrent(turntableSnapshot)) {
+              closeTurntableDialog()
+            }
+          }}
+          onStatus={(message) => {
+            if (isTurntableSnapshotCurrent(turntableSnapshot)) {
+              setStatus(message)
+            }
+          }}
+          savePng={(bytes) =>
+            handleSaveTurntablePng(turntableSnapshot.document.name, bytes)
+          }
         />
       )}
     </div>
