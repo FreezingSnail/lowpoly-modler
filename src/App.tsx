@@ -80,8 +80,8 @@ import {
 import {
   EditorSession,
   createNewSessionDocument,
-  startNewSession,
 } from './editor/session'
+import { ProjectLifecycle } from './editor/projectLifecycle'
 import { ViewportGesture } from './editor/viewportGesture'
 import {
   attachNodeEdit,
@@ -243,10 +243,8 @@ import {
 } from './ui/partsTree'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
-  advanceProjectGeneration,
   isOperationCurrent,
   isProjectGenerationCurrent,
-  projectIdentityName,
 } from './desktop/projectGeneration'
 import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
@@ -420,6 +418,10 @@ export default function App() {
   const [session] = useState(
     () => new EditorSession(createNewSessionDocument()),
   )
+  // Single Open/New replacement boundary: owns the project generation and
+  // file-request identity. Adapters are refreshed below once the host-app
+  // callbacks they invoke are defined.
+  const [projectLifecycle] = useState(() => new ProjectLifecycle(session))
   const [viewportGesture] = useState(() => new ViewportGesture())
   const [animationWorkspace] = useState(
     () => new AnimationWorkspaceController(),
@@ -600,12 +602,10 @@ export default function App() {
   const desktopSceneRef = useRef<DesktopSceneClient | null>(null)
   const [desktopSceneClient, setDesktopSceneClient] =
     useState<DesktopSceneClient | null>(null)
-  const projectGenerationRef = useRef(0)
   const turntableOpenIdRef = useRef(0)
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
-  const fileRequestRef = useRef(0)
   const retainedImportFilesRef = useRef<File[]>([])
   const importFrameRef = useRef<string[] | null>(null)
   const addMenuRef = useRef<HTMLDivElement>(null)
@@ -717,7 +717,7 @@ export default function App() {
     }
     const client = createDesktopSceneClient({
       api: liveApi,
-      getGeneration: () => projectGenerationRef.current,
+      getGeneration: () => projectLifecycle.generation,
     })
     desktopSceneRef.current = client
     setDesktopSceneClient(client)
@@ -847,7 +847,7 @@ export default function App() {
       : createAsepriteLinkTarget(
           document,
           asepriteTexture,
-          projectGenerationRef.current,
+          projectLifecycle.generation,
         )
   const selectedNodeId = selectedGroupId ?? primaryPartId
   const selectedNode =
@@ -2338,7 +2338,7 @@ export default function App() {
     if (asepriteCoordinatorRef.current === null) {
       asepriteCoordinatorRef.current = createAsepriteCoordinator({
         getDocument: () => session.committedDocument,
-        getGeneration: () => projectGenerationRef.current,
+        getGeneration: () => projectLifecycle.generation,
         commit: (next) => session.apply(() => next),
         getProtectedPartIds: () =>
           new Set([
@@ -2470,7 +2470,7 @@ export default function App() {
     const target = createAsepriteLinkTarget(
       document,
       texture,
-      projectGenerationRef.current,
+      projectLifecycle.generation,
     )
     if (target.referencingPartIds.length === 0) {
       setStatus('The selected texture has no mapped faces')
@@ -2950,12 +2950,12 @@ export default function App() {
       return
     }
 
-    const generation = projectGenerationRef.current
+    const generation = projectLifecycle.generation
     if (desktopRuntime) {
       try {
         const saved = await saveProjectFileDesktop(session.document)
         if (
-          !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+          !isProjectGenerationCurrent(projectLifecycle.generation, generation)
         ) {
           return
         }
@@ -2965,7 +2965,7 @@ export default function App() {
         setStatus(`Saved ${saved.filename}`)
       } catch (error) {
         if (
-          !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+          !isProjectGenerationCurrent(projectLifecycle.generation, generation)
         ) {
           return
         }
@@ -2990,14 +2990,14 @@ export default function App() {
       return
     }
 
-    const generation = projectGenerationRef.current
+    const generation = projectLifecycle.generation
     setExporting(true)
     try {
       const exported = desktopRuntime
         ? await exportProjectGlbFileDesktop(session.document)
         : await exportProjectGlbFile(session.document)
       if (
-        !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+        !isProjectGenerationCurrent(projectLifecycle.generation, generation)
       ) {
         return
       }
@@ -3007,7 +3007,7 @@ export default function App() {
       setStatus(`Exported ${exported.filename}`)
     } catch (error) {
       if (
-        !isProjectGenerationCurrent(projectGenerationRef.current, generation)
+        !isProjectGenerationCurrent(projectLifecycle.generation, generation)
       ) {
         return
       }
@@ -3019,7 +3019,7 @@ export default function App() {
       // A replacement can finish while this export is in flight. Only the
       // originating generation may clear the busy state; a newer export on the
       // replacement project must keep its own busy state.
-      if (isProjectGenerationCurrent(projectGenerationRef.current, generation)) {
+      if (isProjectGenerationCurrent(projectLifecycle.generation, generation)) {
         setExporting(false)
       }
     }
@@ -3039,7 +3039,7 @@ export default function App() {
     turntableOpenIdRef.current += 1
     setTurntableSnapshot({
       document: session.document,
-      generation: projectGenerationRef.current,
+      generation: projectLifecycle.generation,
       openId: turntableOpenIdRef.current,
       poseOverrides: new Map(animation.poseOverrides),
       hiddenPartIds: new Set(hiddenPartIds),
@@ -3067,7 +3067,7 @@ export default function App() {
     snapshot: TurntableDialogSnapshot,
   ): boolean =>
     isOperationCurrent(
-      projectGenerationRef.current,
+      projectLifecycle.generation,
       turntableOpenIdRef.current,
       { generation: snapshot.generation, operationId: snapshot.openId },
     )
@@ -3102,40 +3102,19 @@ export default function App() {
     clearShapeDragState()
   }
 
-  const finishReplacedProject = (
-    opened: OpenedProjectFile,
-    successStatus?: string,
-  ): void => {
-    // This is the only project-replacement boundary. Advance the identity
-    // synchronously before notifying Rust so a request for the old project can
-    // never be dispatched against the new one.
-    projectGenerationRef.current = advanceProjectGeneration(
-      projectGenerationRef.current,
-      opened,
-    )
-    const generation = projectGenerationRef.current
-    const projectName = projectIdentityName(session.document.name, opened)
-    if (asepriteTargetRef.current !== null) {
-      handleDisconnectAseprite()
-      setStatus('Aseprite disconnected · project replaced')
-    }
-    const sceneClient = desktopSceneRef.current
-    if (sceneClient !== null) {
-      void sceneClient
-        .projectChanged(generation, projectName)
-        .catch(() => {
-          // The ordinary editor remains usable if the scene bridge is offline.
-        })
-    }
-
+  // Project-scoped view state, reset by the lifecycle at a successful
+  // replacement only — a cancelled picker or invalid candidate must preserve
+  // the current project's selection and pending import (see projectLifecycle).
+  const resetProjectScopedState = (): void => {
     setSelectedPartIds([])
+    setSelectedGroupId(null)
     setSelectedFaceIds([])
     setSelectedCornerIds([])
     setHoveredFace(null)
     setHiddenPartIds(new Set<string>())
     setLockedPartIds(new Set<string>())
     // Project-owned async feedback and simplify state belong to the replaced
-    // project; a late save/export callback is also generation-gated above.
+    // project; a late save/export callback is also generation-gated.
     setExportError(null)
     setExporting(false)
     setSimplifyOverflow(null)
@@ -3145,56 +3124,64 @@ export default function App() {
     preSearchCollapsedRef.current = null
     setCollapsedGroupIds(new Set<string>())
     pendingRevealRef.current = null
+    importFrameRef.current = null
     setEditorMode('object')
     setAddOpen(false)
     setRenamingId(null)
     setRenameValue('')
-    setStatus(successStatus ?? `Opened ${opened.filename} · fresh edit history`)
-  }
-
-  const applyOpenedProject = (
-    opened: OpenedProjectFile,
-    successStatus?: string,
-  ): void => {
-    cancelActiveGestures()
-
-    // Replacing the document validates again and starts a fresh history.
-    session.replaceDocument(opened.document)
-
-    finishReplacedProject(opened, successStatus)
-  }
-
-  const runOpenProject = async (
-    open: () => Promise<OpenedProjectFile | null>,
-  ): Promise<void> => {
-    const requestId = fileRequestRef.current + 1
-    fileRequestRef.current = requestId
-    // Opening replaces the project, so any in-flight import is now stale.
+    // A successful replacement supersedes any in-flight or paused import;
+    // until commit runs this adapter, that pending work stays intact.
     setImporting(false)
     setImportPhase(null)
     setImportError(null)
     setMissingImportFiles([])
     setPendingSimplifyImport(null)
     retainedImportFilesRef.current = []
-    setFileError(null)
+  }
 
-    try {
-      const opened = await open()
-      if (opened === null) {
-        return
+  // The lifecycle owns replacement ordering; these adapters supply the
+  // host-app effects it drives. Refreshed every render like other refs here.
+  projectLifecycle.updateAdapters({
+    cancelActiveWork: cancelActiveGestures,
+    invalidatePinnedWork: () => {
+      // The texture link pins its target to the project generation
+      // (lowpoly-modler-61z); disconnecting here, after the generation
+      // advances and before the new document publishes, means a late frame
+      // can neither commit into nor report status over the replacement.
+      if (asepriteTargetRef.current !== null) {
+        handleDisconnectAseprite()
       }
-      if (requestId !== fileRequestRef.current) {
-        return
-      }
-      applyOpenedProject(opened)
-    } catch (error) {
-      if (requestId !== fileRequestRef.current) {
-        return
-      }
-      setFileError(
-        error instanceof Error ? error.message : 'Could not open project file',
-      )
-      setStatus('Open failed · current project preserved')
+    },
+    notifyProjectChanged: (generation, projectName) => {
+      const sceneClient = desktopSceneRef.current
+      // The lifecycle swallows failures: the ordinary editor remains usable
+      // if the scene bridge is offline.
+      return sceneClient?.projectChanged(generation, projectName)
+    },
+    resetProjectScopedState,
+  })
+
+  const runOpenProject = async (
+    open: () => Promise<OpenedProjectFile | null>,
+  ): Promise<void> => {
+    setFileError(null)
+    // The lifecycle validates the candidate and commits through the shared
+    // replacement boundary; cancelled and superseded picks change nothing.
+    const outcome = await projectLifecycle.openFromPicker(open)
+    switch (outcome.status) {
+      case 'replaced':
+        setStatus(`Opened ${outcome.filename} · fresh edit history`)
+        break
+      case 'failed':
+        setFileError(
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : 'Could not open project file',
+        )
+        setStatus('Open failed · current project preserved')
+        break
+      default:
+        break
     }
   }
 
@@ -3212,24 +3199,12 @@ export default function App() {
     // Open replaces the current project without a confirmation prompt, so New
     // Session keeps the same single-step behavior rather than introducing an
     // inconsistent cancellable dialog on only one replacement path. The
-    // toolbar title states that the current project is discarded.
-    // Starting a new session replaces the project, so any in-flight open or
-    // import is now stale.
-    fileRequestRef.current += 1
-    setImporting(false)
-    setImportPhase(null)
-    setImportError(null)
-    setMissingImportFiles([])
-    setPendingSimplifyImport(null)
-    retainedImportFilesRef.current = []
-
+    // toolbar title states that the current project is discarded. Both paths
+    // commit through the lifecycle, which supersedes any in-flight open or
+    // import only once the fresh document is validated.
     try {
-      cancelActiveGestures()
-      const document = startNewSession(session)
-      finishReplacedProject(
-        { filename: '', document },
-        'New session ready · fresh edit history',
-      )
+      projectLifecycle.newProject()
+      setStatus('New session ready · fresh edit history')
     } catch (error) {
       setFileError(
         error instanceof Error ? error.message : 'Could not start a new session',
@@ -3416,8 +3391,7 @@ export default function App() {
       missingImportFiles.length > 0
         ? mergeCompanionSelection(retainedImportFilesRef.current, selected)
         : selected
-    const requestId = fileRequestRef.current + 1
-    fileRequestRef.current = requestId
+    const requestId = projectLifecycle.beginFileRequest()
     const startDocument = session.document
     const startRevision = session.revision
 
@@ -3433,7 +3407,7 @@ export default function App() {
       result = await importModelFiles(files, {
         idPrefix: createNodeId('import'),
         onProgress: (phase) => {
-          if (requestId !== fileRequestRef.current) {
+          if (!projectLifecycle.isFileRequestCurrent(requestId)) {
             return
           }
           setImportPhase(phase)
@@ -3441,7 +3415,7 @@ export default function App() {
         },
       })
     } catch (error) {
-      if (requestId !== fileRequestRef.current) {
+      if (!projectLifecycle.isFileRequestCurrent(requestId)) {
         return
       }
       setImporting(false)
@@ -3455,7 +3429,7 @@ export default function App() {
     }
 
     // A newer Open or Import owns the UI and the scene now.
-    if (requestId !== fileRequestRef.current) {
+    if (!projectLifecycle.isFileRequestCurrent(requestId)) {
       return
     }
 
@@ -3477,7 +3451,7 @@ export default function App() {
     if (
       !canApplyImportedModel({
         requestId,
-        latestRequestId: fileRequestRef.current,
+        latestRequestId: projectLifecycle.currentFileRequestId,
         startRevision,
         currentRevision: session.revision,
         startDocument,
@@ -3672,7 +3646,7 @@ export default function App() {
     }
 
     const selectionAtStart = [...selectedPartIds]
-    const generation = projectGenerationRef.current
+    const generation = projectLifecycle.generation
     const operationId = weldOperationIdRef.current + 1
     weldOperationIdRef.current = operationId
     const handle = startWeldPartsAction({
@@ -3683,10 +3657,10 @@ export default function App() {
       getViewState: () => partViewStateRef.current,
       operationId,
       projectGeneration: generation,
-      getProjectGeneration: () => projectGenerationRef.current,
+      getProjectGeneration: () => projectLifecycle.generation,
       isCurrent: () =>
         isOperationCurrent(
-          projectGenerationRef.current,
+          projectLifecycle.generation,
           weldOperationIdRef.current,
           { generation, operationId },
         ) &&
@@ -3711,7 +3685,7 @@ export default function App() {
     // A project replacement owns the status surface now; a late Weld outcome
     // for the old project must not publish over the new project's feedback.
     if (
-      !isOperationCurrent(projectGenerationRef.current, weldOperationIdRef.current, {
+      !isOperationCurrent(projectLifecycle.generation, weldOperationIdRef.current, {
         generation,
         operationId,
       })
