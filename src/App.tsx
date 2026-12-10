@@ -54,6 +54,11 @@ import {
   runJoinPartsAction,
 } from './editor/joinPartsAction'
 import {
+  describeWeldPartsSelection,
+  startWeldPartsAction,
+  type WeldPartsActionHandle,
+} from './editor/weldPartsAction'
+import {
   buildIntersectionFeedback,
   formatSeparation,
   type IntersectionCheckScope,
@@ -429,6 +434,10 @@ export default function App() {
   const [joinDestinationId, setJoinDestinationId] = useState<string | null>(
     null,
   )
+  const [weldDestinationId, setWeldDestinationId] = useState<string | null>(
+    null,
+  )
+  const [weldBusy, setWeldBusy] = useState(false)
   /** Session-only view flags; never written into the project or export. */
   const [hiddenPartIds, setHiddenPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
@@ -521,6 +530,11 @@ export default function App() {
   const asepriteLockedPartIdsRef = useRef(lockedPartIds)
   asepriteHiddenPartIdsRef.current = hiddenPartIds
   asepriteLockedPartIdsRef.current = lockedPartIds
+  /** Live selection mirror read by the async Weld currency check. */
+  const weldSelectedPartIdsRef = useRef<string[]>([])
+  weldSelectedPartIdsRef.current = selectedPartIds
+  const weldOperationIdRef = useRef(0)
+  const weldHandleRef = useRef<WeldPartsActionHandle | null>(null)
   const asepriteApplyRef = useRef<(update: AsepriteUpdate) => void>(() => {})
   const asepritePauseRef = useRef<
     (reason: AsepriteCoordinatorPauseReason, message?: string) => void
@@ -812,6 +826,8 @@ export default function App() {
     () => ({ hiddenPartIds, lockedPartIds }),
     [hiddenPartIds, lockedPartIds],
   )
+  const partViewStateRef = useRef(partViewState)
+  partViewStateRef.current = partViewState
   const primaryPartEditable =
     primaryPartId !== null && isPartEditable(primaryPartId, partViewState)
   const primaryPartBlockReason =
@@ -916,6 +932,15 @@ export default function App() {
         : selectedPartIds[selectedPartIds.length - 1],
     )
   }, [selectedPartIds])
+  useEffect(() => {
+    // Weld reuses the Join destination convention: default to the primary
+    // (last-selected) part, reset whenever the selection itself changes.
+    setWeldDestinationId(
+      selectedPartIds.length === 0
+        ? null
+        : selectedPartIds[selectedPartIds.length - 1],
+    )
+  }, [selectedPartIds])
   // Intersection feedback is pinned to the committed revision that produced
   // it; any document change invalidates the outline and pair rows.
   useEffect(() => {
@@ -948,6 +973,11 @@ export default function App() {
     primaryPart ??
     selectedParts[0] ??
     null
+  const weldDestinationPart =
+    selectedParts.find((part) => part.id === weldDestinationId) ??
+    primaryPart ??
+    selectedParts[0] ??
+    null
   const groupParentId =
     selectedParts.length > 0 ? selectedParts[0].parentGroupId : null
   const canGroup =
@@ -971,6 +1001,18 @@ export default function App() {
             document,
             partIds: selectedPartIds,
             destinationId: joinDestinationPart?.id ?? null,
+            viewState: partViewState,
+          })
+  const weldPartsBlockReason = weldBusy
+    ? 'Welding parts…'
+    : editorMode !== 'object'
+      ? 'Weld is available in Object mode'
+      : selectedGroupId !== null
+        ? 'Select parts, not a group, to weld'
+        : describeWeldPartsSelection({
+            document,
+            partIds: selectedPartIds,
+            destinationId: weldDestinationPart?.id ?? null,
             viewState: partViewState,
           })
   const alignAnchorId = resolveAlignAnchorId(document, selectedPartIds)
@@ -3038,6 +3080,15 @@ export default function App() {
     // A replacement invalidates any pending sprite-sheet callback from the
     // previous project before the new dialog can be opened.
     turntableOpenIdRef.current += 1
+    // An in-flight Weld belongs to the replaced project: cancel its worker
+    // job and invalidate its operation identity so a late completion can
+    // never commit (or publish status) against the new project.
+    if (weldHandleRef.current !== null) {
+      weldHandleRef.current.cancel()
+      weldHandleRef.current = null
+    }
+    weldOperationIdRef.current += 1
+    setWeldBusy(false)
     setTurntableOpen(false)
     setTurntableSnapshot(null)
     if (paintStrokeRef.current !== null) {
@@ -3592,6 +3643,102 @@ export default function App() {
         expandAncestorsForNodeIds(current, document, [destinationId]),
       )
       pendingRevealRef.current = { kind: 'part', id: destinationId }
+      setRevealRequest((current) => current + 1)
+    }
+
+    setStatus(result.status)
+  }
+
+  const handleCancelWeld = (): void => {
+    weldHandleRef.current?.cancel()
+  }
+
+  /**
+   * Fuse the selected sibling parts into the Weld destination through the
+   * worker pipeline. The action captures the operation identity, project
+   * generation, session revision and selection at invocation and re-verifies
+   * them before its single commit; a replacement, selection change or
+   * cancellation discards the prepared result without touching the document.
+   */
+  const handleWeldParts = async (): Promise<void> => {
+    if (weldHandleRef.current !== null) {
+      setStatus('Weld already running · Cancel Weld to stop it')
+      return
+    }
+    const destinationId = weldDestinationPart?.id ?? null
+    if (destinationId === null) {
+      setStatus(weldPartsBlockReason ?? 'Choose a destination part')
+      return
+    }
+
+    const selectionAtStart = [...selectedPartIds]
+    const generation = projectGenerationRef.current
+    const operationId = weldOperationIdRef.current + 1
+    weldOperationIdRef.current = operationId
+    const handle = startWeldPartsAction({
+      session,
+      partIds: selectionAtStart,
+      destinationId,
+      viewState: partViewState,
+      getViewState: () => partViewStateRef.current,
+      operationId,
+      projectGeneration: generation,
+      getProjectGeneration: () => projectGenerationRef.current,
+      isCurrent: () =>
+        isOperationCurrent(
+          projectGenerationRef.current,
+          weldOperationIdRef.current,
+          { generation, operationId },
+        ) &&
+        weldSelectedPartIdsRef.current.length === selectionAtStart.length &&
+        weldSelectedPartIdsRef.current.every(
+          (partId, index) => partId === selectionAtStart[index],
+        ),
+    })
+    weldHandleRef.current = handle
+    setWeldBusy(true)
+    setStatus(
+      `Welding ${selectionAtStart.length} parts into ${
+        weldDestinationPart?.name ?? 'the destination'
+      }…`,
+    )
+
+    const result = await handle.promise
+    if (weldHandleRef.current === handle) {
+      weldHandleRef.current = null
+      setWeldBusy(false)
+    }
+    // A project replacement owns the status surface now; a late Weld outcome
+    // for the old project must not publish over the new project's feedback.
+    if (
+      !isOperationCurrent(projectGenerationRef.current, weldOperationIdRef.current, {
+        generation,
+        operationId,
+      })
+    ) {
+      return
+    }
+
+    if (result.applied && result.destinationId !== null) {
+      const weldedDestinationId = result.destinationId
+      setSelectedGroupId(null)
+      setSelectedPartIds([weldedDestinationId])
+      setWeldDestinationId(weldedDestinationId)
+      setJoinDestinationId(weldedDestinationId)
+      // The fused mesh has new face/vertex ids: clear stale Shape picks.
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+
+      // Reveal the surviving destination like an explicit Reveal request,
+      // using the pre-weld document captured by this render.
+      if (partsSearchActive) {
+        applyPartsSearch('')
+      }
+      setCollapsedGroupIds((current) =>
+        expandAncestorsForNodeIds(current, document, [weldedDestinationId]),
+      )
+      pendingRevealRef.current = { kind: 'part', id: weldedDestinationId }
       setRevealRequest((current) => current + 1)
     }
 
@@ -5212,6 +5359,55 @@ export default function App() {
               {groupBlockReason !== null && (
                 <span className="panel-hint" data-group-block-reason="">
                   {groupBlockReason}
+                </span>
+              )}
+              <span className="join-parts-label" data-weld-destination-label="">
+                Weld into
+              </span>
+              <select
+                data-weld-destination=""
+                className="weld-destination-select"
+                aria-label="Weld destination part"
+                value={weldDestinationPart?.id ?? ''}
+                disabled={selectedParts.length < 2 || weldBusy}
+                onChange={(event) =>
+                  setWeldDestinationId(event.target.value || null)
+                }
+              >
+                {selectedParts.map((part) => (
+                  <option key={part.id} value={part.id}>
+                    {part.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-weld-parts=""
+                aria-label="Weld Parts"
+                title={
+                  weldPartsBlockReason ??
+                  `Weld selected parts into ${
+                    weldDestinationPart?.name ?? 'the destination'
+                  }`
+                }
+                disabled={weldPartsBlockReason !== null}
+                onClick={handleWeldParts}
+              >
+                Weld
+              </button>
+              {weldBusy && (
+                <button
+                  type="button"
+                  data-weld-cancel=""
+                  aria-label="Cancel Weld"
+                  onClick={handleCancelWeld}
+                >
+                  Cancel Weld
+                </button>
+              )}
+              {weldPartsBlockReason !== null && !weldBusy && (
+                <span className="panel-hint" data-weld-block-reason="">
+                  {weldPartsBlockReason}
                 </span>
               )}
             </div>

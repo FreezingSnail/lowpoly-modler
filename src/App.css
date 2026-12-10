@@ -2377,6 +2377,20 @@
   white-space: nowrap;
 }
 
+.parts-navigation .weld-destination-select {
+  min-width: 0;
+  max-width: 120px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-dark);
+  background: #fffaf0;
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.45),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.75);
+}
+
 .intersection-actions {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);

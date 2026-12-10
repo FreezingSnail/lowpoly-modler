@@ -101,6 +101,28 @@ Placement, paint and GLB persistence are covered by the vitest
 `joinPartsRoundTrip.test.ts` suite. Evidence lands under
 `evidence/lowpoly-modler-e9g.5/`.
 
+## Parts tab Weld probe
+
+`test/desktop/dom/weld-parts-flow.mjs` runs the real Vite app in headless
+Chrome, encodes the marked camper fixture (Saddle + Seat back) through the
+production archive encoder, and opens it through the real file input. It
+drives the Weld button beside the selection count: the destination defaults
+to the last-selected part, a locked sibling blocks with its reason, the
+bundled worker fuses 12 painted faces into one selected 10-face part, an
+immediate Cancel Weld either cancels cleanly or loses the race to a completed
+weld that is then undone, one undo/redo restores and reapplies the fusion,
+and a weld followed immediately by project replacement ends on the fresh
+fixture. Deterministic cancel/stale semantics, Shape/Paint edits, and the
+save/reopen + GLB round-trip are covered by `src/editor/weldPartsAction.test.ts`.
+
+```sh
+node test/desktop/dom/weld-parts-flow.mjs
+```
+
+Evidence lands under `evidence/lowpoly-modler-adg.10/`. The packaged-app
+equivalent is `npm run desktop:test:weld-parts:packaged` (after
+`npm run desktop:test:build`).
+
 ## Object viewport Shift-select probe
 
 `test/desktop/dom/part-selection-flow.mjs` runs the real Vite app in headless
