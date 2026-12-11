@@ -1,0 +1,18 @@
+# Rendering, archives, and primitive creation
+
+`derivePartGeometry` makes a non-indexed buffer from each mesh. Its triangle records retain the original face ID and corner UVs for picking and paint. A change to the `normal` attribute can preserve that identity and order. The shader uses the normal once for lighting and again to choose the solid-color dither plane. Smoothing needs a geometric face normal for the dither plane and an interpolated corner normal for lighting. The viewport cache fingerprints geometry and material inputs, so it needs to include new face settings. [Buffer generation and picking](../../../../../src/viewport/meshGeometry.ts#L119), [shader inputs](../../../../../src/viewport/ditheredLighting.ts#L187), [dither plane](../../../../../src/viewport/ditheredLighting.ts#L256), [render key](../../../../../src/viewport/sceneObjects.ts#L65)
+
+Viewport and GLB currently make a part two-sided when it has exactly one face. This serves existing sign and flame cards and would stop working after a cut. Set an explicit flag on the cut descendants and include effective sidedness in the derived material key. Assigning sides per material without changing grouping would also affect any single-sided face using that same color or image. Turntable and scripted capture already render through the viewport scene path. [Single-face rule](../../../../../src/viewport/meshGeometry.ts#L294), [viewport materials](../../../../../src/viewport/sceneObjects.ts#L290), [GLB path](../../../../../src/export/exportGlb.ts#L180), [turntable scene](../../../../../src/export/turntableRenderer.ts#L14), [scene capture](../../../../../src/scripting/sceneRender.ts#L14)
+
+The project archive supports versions 1 through 3 and chooses its output version from enabled features. Face cloning explicitly lists its fields. Preserve the version choice for untagged documents and emit version 4 for an authored face setting. This follows the existing version pattern and keeps an older reader from silently discarding those settings on save. Cloning and remapping code outside the archive also needs attention, particularly the explicit paint-aware copy branches and topology operations that build new faces. [Archive reader contract](../../../../../docs/project-archive.md#L30), [face clone](../../../../../src/storage/projectManifest.ts#L660), [writer selection](../../../../../src/storage/projectManifest.ts#L711), [copy and mirror](../../../../../src/editor/copyPart.ts#L539), [part join](../../../../../src/editor/joinParts.ts#L216)
+
+Primitive resolution can stay an input to `createPrimitivePart`. The finished vertices and faces already persist every selected division. The UI calls the builder and makes the faces paintable inside its Add action. The live `add-part` command uses the same builder and has a generated schema declaration. 32 segments yields 124 triangles for a cylinder, 256 for a tube, and 960 for a sphere with 15 rings. Measure the additional mapped faces, atlas pages, and material groups as well as the triangle count. [Primitive geometry](../../../../../src/editor/primitives.ts#L331), [Add action](../../../../../src/App.tsx#L1120), [live Add handler](../../../../../src/scripting/liveEditorApi.ts#L729), [generated declaration](../../../../../src/scripting/editBatchDeclarations.ts#L249)
+
+```mermaid
+flowchart LR
+    Doc[Face loops, UVs, and authored settings] --> V4[Project archive]
+    Doc --> Derive[Triangles, corner normals, and face material keys]
+    Derive --> Scene[Viewport scene and turntable]
+    Derive --> Pick[Face and UV picking]
+    Derive --> GLB[GLB positions, normals, UVs, and sided materials]
+```
