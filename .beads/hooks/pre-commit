@@ -1,0 +1,85 @@
+#!/bin/sh
+# Global commit guard.
+#
+# Rejects any commit whose message, staged filenames, branch name, or staged
+# file contents contain the maintainer's personal name/handle. Portable paths
+# and references must use the global $CODE variable (-> ~/code) instead of
+# absolute home paths such as /Users/<user>/code.
+#
+# Installed via: git config --global core.hooksPath ~/.config/git/hooks
+# Wired as both: pre-commit, commit-msg (same logic; message file is $1).
+# Bypass (discouraged): git commit --no-verify
+set -u
+
+# Case-insensitive variants of the maintainer's handle (space, dot,
+# underscore, hyphen, concatenated); see test.sh for examples.
+pattern='connor[[:space:]_.-]*franc'
+export LC_ALL=C
+
+reject() {
+	printf 'COMMIT REJECTED: %s contains the personal name/handle.\n\n' "$1" >&2
+	printf '  offending: %s\n' "$2" >&2
+	printf '  instead  : use the global $CODE var (~/code), e.g. "$CODE/project/file".\n' >&2
+	printf '  fix      : rewrite the staged content/message, re-stage, commit again.\n' >&2
+	exit 1
+}
+
+hits() { # newline-separated matches -> first 3, space separated
+	printf '%s\n' "$1" | grep -iE -- "$pattern" | head -n 3 | tr '\n' ' '
+}
+
+# 1. Commit message (commit-msg hook passes the message file as $1).
+if [ "$#" -ge 1 ] && [ -f "$1" ] && grep -qiE -- "$pattern" "$1"; then
+	reject 'commit message' "$(hits "$(cat "$1")")"
+fi
+
+# 2. Branch name.
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || :)
+if [ -n "$branch" ] && printf '%s' "$branch" | grep -qiE -- "$pattern"; then
+	reject 'branch name' "$branch"
+fi
+
+# 3. Staged filenames (added/copied/modified/renamed destinations).
+names=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || :)
+if printf '%s' "$names" | grep -qiE -- "$pattern"; then
+	reject 'staged filename' "$(hits "$names")"
+fi
+
+# 4. Staged file contents, straight from index blobs (binary skipped).
+found=$(git grep --cached -I -l -i -E -e "$pattern" 2>/dev/null || :)
+if [ -n "$found" ]; then
+	reject 'staged content' "$(hits "$found")"
+fi
+
+# --- BEGIN BEADS INTEGRATION v1.1.2 ---
+# This section is managed by beads. Do not remove these markers.
+if command -v bd >/dev/null 2>&1; then
+  export BD_GIT_HOOK=1
+  _bd_timeout=${BEADS_HOOK_TIMEOUT:-300}
+  _bd_used_perl=0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$_bd_timeout" bd hooks run pre-commit "$@"
+    _bd_exit=$?
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$_bd_timeout" bd hooks run pre-commit "$@"
+    _bd_exit=$?
+  elif command -v perl >/dev/null 2>&1; then
+    _bd_used_perl=1
+    perl -e 'alarm shift; exec @ARGV' "$_bd_timeout" bd hooks run pre-commit "$@"
+    _bd_exit=$?
+  else
+    echo >&2 "beads: hook 'pre-commit' running without timeout; install coreutils or perl to enable BEADS_HOOK_TIMEOUT"
+    bd hooks run pre-commit "$@"
+    _bd_exit=$?
+  fi
+  if [ $_bd_exit -eq 124 ] || { [ $_bd_used_perl -eq 1 ] && [ $_bd_exit -eq 142 ]; }; then
+    echo >&2 "beads: hook 'pre-commit' timed out after ${_bd_timeout}s — continuing without beads"
+    _bd_exit=0
+  fi
+  if [ $_bd_exit -eq 3 ]; then
+    echo >&2 "beads: database not initialized — skipping hook 'pre-commit'"
+    _bd_exit=0
+  fi
+  if [ $_bd_exit -ne 0 ]; then exit $_bd_exit; fi
+fi
+# --- END BEADS INTEGRATION v1.1.2 ---
