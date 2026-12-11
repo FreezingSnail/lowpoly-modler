@@ -310,6 +310,31 @@ describe('key edits', () => {
     ).toThrow('Cannot find')
   })
 
+  it('treats rewriting the same pose with a negated quaternion as a no-op', () => {
+    const session = new EditorSession(withClip())
+    expect(
+      session.apply(
+        setKeyEdit('clip-open', 'part-door', key(0, { x: 1, y: 0, z: 0 })),
+      ),
+    ).toBe(true)
+    const revision = session.revision
+
+    // Same orientation, opposite quaternion sign: no new history entry.
+    expect(
+      session.apply(
+        setKeyEdit('clip-open', 'part-door', {
+          frame: 0,
+          position: { x: 1, y: 0, z: 0 },
+          rotation: { x: -0, y: -0, z: -0, w: -1 },
+        }),
+      ),
+    ).toBe(false)
+    expect(session.revision).toBe(revision)
+    expect(session.document.clips[0].tracks[0].keys[0].rotation).toEqual(
+      IDENTITY,
+    )
+  })
+
   it('moves keys and rejects a move onto an occupied frame', () => {
     let document = withClip()
     document = setKey(

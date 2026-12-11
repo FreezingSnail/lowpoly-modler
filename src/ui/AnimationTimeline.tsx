@@ -1,13 +1,17 @@
 /**
  * Animate-mode Timeline pane.
  *
- * The pane is deliberately presentational: App owns the session edits and the
- * workspace controller owns the playhead, playback and staged pose. This file
- * renders one compact clip picker, a frame ruler with the current target's key
- * markers, frame/length fields, Set Key, key move/delete, Play/Pause and Loop.
+ * The pane is presentational: App owns the session edits and the workspace
+ * controller owns the playhead, playback and staged pose. One shared ruler
+ * shows a row per keyed target in scene-tree order (see
+ * `animationTimelineRows`), plus the selected editable target when unkeyed.
+ * Selecting a row selects the same node in the Parts tree and viewport;
+ * selecting a key also moves the shared playhead. Keys move by drag, by the
+ * frame field, or by arrow keys, and delete by button or Delete key. Every
+ * finished move, delete, rename, create or clip delete is one session edit.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AnimationClip, PoseKey } from '../editor/animationTypes'
 import type { Vec3 } from '../editor/document'
 import {
@@ -15,19 +19,32 @@ import {
   type LoopClosureMismatch,
 } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
+import {
+  buildTimelineRows,
+  frameAtPointer,
+  keyMoveError,
+  rulerTicks,
+  snapFrame,
+  type TimelineRow,
+} from './animationTimelineRows'
 
 export interface AnimationTimelineProps {
   document: ProjectDocument
   activeClip: AnimationClip | null
   selectedNodeId: string | null
   selectedNodeName: string | null
+  /** Whether the selected node can be transformed (editable) right now. */
+  selectedNodeEditable: boolean
   /** Current sampled or staged scale of the selected target, when available. */
   selectedScale: Vec3 | null
   frame: number
   playing: boolean
   staged: boolean
   onCreateClip: (name: string) => void
+  onRenameClip: (name: string) => void
+  onDeleteClip: () => void
   onSelectClip: (clipId: string) => void
+  onSelectNode: (nodeId: string) => void
   onScrub: (frame: number) => void
   onTogglePlay: () => void
   onToggleLoop: () => void
@@ -37,15 +54,12 @@ export interface AnimationTimelineProps {
   onToggleVertexSnap: () => void
   onSetLength: (endFrame: number) => void
   onSetKey: () => void
-  onMoveKey: (fromFrame: number, toFrame: number) => void
-  onDeleteKey: (frame: number) => void
+  onMoveKey: (nodeId: string, fromFrame: number, toFrame: number) => void
+  onDeleteKey: (nodeId: string, frame: number) => void
 }
 
 function clampFrame(frame: number, endFrame: number): number {
-  if (!Number.isFinite(frame)) {
-    return 0
-  }
-  return Math.min(Math.max(Math.round(frame), 0), endFrame)
+  return snapFrame(frame, endFrame)
 }
 
 function frameLabel(frame: number): string {
@@ -120,17 +134,26 @@ function mismatchSummary(mismatches: readonly LoopClosureMismatch[]): string {
     .join(' · ')
 }
 
+interface SelectedKey {
+  readonly nodeId: string
+  readonly frame: number
+}
+
 export default function AnimationTimeline({
   document,
   activeClip,
   selectedNodeId,
   selectedNodeName,
+  selectedNodeEditable,
   selectedScale,
   frame,
   playing,
   staged,
   onCreateClip,
+  onRenameClip,
+  onDeleteClip,
   onSelectClip,
+  onSelectNode,
   onScrub,
   onTogglePlay,
   onToggleLoop,
@@ -164,27 +187,49 @@ export default function AnimationTimeline({
         : loopOpen
           ? 'open'
           : 'closed'
+
+  const selectedEditableNodeId =
+    selectedNodeId !== null && selectedNodeEditable ? selectedNodeId : null
+  const rows = useMemo(
+    () => buildTimelineRows(document, activeClip, selectedEditableNodeId),
+    [document, activeClip, selectedEditableNodeId],
+  )
+  const ticks = useMemo(() => rulerTicks(endFrame), [endFrame])
+
   const [newClipName, setNewClipName] = useState('')
-  const [selectedKeyFrame, setSelectedKeyFrame] = useState<number | null>(null)
+  const [clipNameDraft, setClipNameDraft] = useState(activeClip?.name ?? '')
+  const [selectedKey, setSelectedKey] = useState<SelectedKey | null>(null)
   const [moveTarget, setMoveTarget] = useState('0')
   const [lengthDraft, setLengthDraft] = useState(String(endFrame))
+  const [keyError, setKeyError] = useState<string | null>(null)
+  const [dragFrame, setDragFrame] = useState<number | null>(null)
+  const dragRef = useRef<{ nodeId: string; fromFrame: number } | null>(null)
+  const suppressClickRef = useRef(false)
 
   useEffect(() => {
     setLengthDraft(String(endFrame))
   }, [activeClip?.id, endFrame])
 
   useEffect(() => {
-    if (
-      selectedKeyFrame !== null &&
-      !keys.some((key) => key.frame === selectedKeyFrame)
-    ) {
-      setSelectedKeyFrame(null)
-    }
-  }, [keys, selectedKeyFrame])
+    setClipNameDraft(activeClip?.name ?? '')
+  }, [activeClip?.id, activeClip?.name])
 
   useEffect(() => {
-    setSelectedKeyFrame(null)
-  }, [activeClip?.id, selectedNodeId])
+    setSelectedKey(null)
+    setKeyError(null)
+    dragRef.current = null
+    setDragFrame(null)
+  }, [activeClip?.id])
+
+  useEffect(() => {
+    if (selectedKey === null) {
+      return
+    }
+    const row = rows.find((candidate) => candidate.nodeId === selectedKey.nodeId)
+    if (row === undefined || !row.frames.includes(selectedKey.frame)) {
+      setSelectedKey(null)
+    }
+  }, [rows, selectedKey])
 
   const commitLength = (): void => {
     const next = Number.parseInt(lengthDraft, 10)
@@ -197,23 +242,63 @@ export default function AnimationTimeline({
     }
   }
 
-  const selectKey = (key: PoseKey): void => {
-    setSelectedKeyFrame(key.frame)
-    setMoveTarget(String(key.frame))
-    onScrub(key.frame)
+  const rowForKey = (selected: SelectedKey | null): TimelineRow | undefined =>
+    selected === null
+      ? undefined
+      : rows.find((row) => row.nodeId === selected.nodeId)
+
+  const selectKey = (nodeId: string, keyFrame: number): void => {
+    setSelectedKey({ nodeId, frame: keyFrame })
+    setMoveTarget(String(keyFrame))
+    setKeyError(null)
+    onSelectNode(nodeId)
+    onScrub(keyFrame)
+  }
+
+  /**
+   * Attempt one key move. An occupied or out-of-range destination keeps both
+   * keys in place and explains why; a legal move is a single edit when the
+   * pointer or keyboard gesture finishes.
+   */
+  const attemptMove = (nodeId: string, fromFrame: number, toFrame: number): boolean => {
+    const row = rows.find((candidate) => candidate.nodeId === nodeId)
+    if (row === undefined) {
+      return false
+    }
+    if (toFrame === fromFrame) {
+      return true
+    }
+    const error = keyMoveError(row.frames, fromFrame, toFrame, endFrame, row.name)
+    if (error !== null) {
+      setKeyError(error)
+      setSelectedKey({ nodeId, frame: fromFrame })
+      setMoveTarget(String(fromFrame))
+      return false
+    }
+    onMoveKey(nodeId, fromFrame, toFrame)
+    setSelectedKey({ nodeId, frame: toFrame })
+    setMoveTarget(String(toFrame))
+    setKeyError(null)
+    return true
   }
 
   const moveSelectedKey = (): void => {
-    if (selectedKeyFrame === null) {
+    if (selectedKey === null) {
       return
     }
     const next = Number.parseInt(moveTarget, 10)
     if (!Number.isSafeInteger(next) || next < 0 || next > endFrame) {
-      setMoveTarget(String(selectedKeyFrame))
+      setKeyError(`Frame ${moveTarget} is outside the clip (0–${endFrame})`)
+      setMoveTarget(String(selectedKey.frame))
       return
     }
-    onMoveKey(selectedKeyFrame, next)
-    setSelectedKeyFrame(next)
+    attemptMove(selectedKey.nodeId, selectedKey.frame, next)
+  }
+
+  const deleteKey = (nodeId: string, keyFrame: number): void => {
+    onDeleteKey(nodeId, keyFrame)
+    setSelectedKey(null)
+    setKeyError(null)
   }
 
   const createClip = (): void => {
@@ -222,6 +307,72 @@ export default function AnimationTimeline({
     onCreateClip(name)
     setNewClipName('')
   }
+
+  const renameClip = (): void => {
+    const name = clipNameDraft.trim()
+    if (activeClip === null || name.length === 0 || name === activeClip.name) {
+      return
+    }
+    onRenameClip(name)
+  }
+
+  const finishDrag = (): void => {
+    const drag = dragRef.current
+    dragRef.current = null
+    const target = dragFrame
+    setDragFrame(null)
+    if (drag === null || target === null || target === drag.fromFrame) {
+      return
+    }
+    suppressClickRef.current = true
+    attemptMove(drag.nodeId, drag.fromFrame, target)
+  }
+
+  const handleKeyPointerMove = (
+    event: React.PointerEvent<HTMLButtonElement>,
+  ): void => {
+    const drag = dragRef.current
+    if (drag === null) {
+      return
+    }
+    const track = event.currentTarget.closest<HTMLElement>(
+      '[data-animation-key-track]',
+    )
+    if (track === null) {
+      return
+    }
+    const rect = track.getBoundingClientRect()
+    setDragFrame(
+      frameAtPointer(event.clientX, rect.left, rect.width, endFrame),
+    )
+  }
+
+  const handleKeyDown = (
+    row: TimelineRow,
+    keyFrame: number,
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ): void => {
+    if (playing) {
+      return
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? -1 : 1
+      const toFrame = snapFrame(keyFrame + delta, endFrame)
+      setSelectedKey({ nodeId: row.nodeId, frame: keyFrame })
+      attemptMove(row.nodeId, keyFrame, toFrame)
+    } else if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      deleteKey(row.nodeId, keyFrame)
+    }
+  }
+
+  const selectedRow = rowForKey(selectedKey)
+  const canRename =
+    activeClip !== null &&
+    clipNameDraft.trim().length > 0 &&
+    clipNameDraft.trim() !== activeClip.name
+  const playheadPct = (clampFrame(frame, endFrame) / Math.max(endFrame, 1)) * 100
 
   return (
     <section
@@ -243,6 +394,9 @@ export default function AnimationTimeline({
         loopClosure?.mismatches.length ?? 0
       }
       data-animation-vertex-snap-state={vertexSnapEnabled ? 'true' : 'false'}
+      data-animation-row-count={rows.length}
+      data-animation-selected-key-frame={selectedKey?.frame ?? ''}
+      data-animation-selected-key-node-id={selectedKey?.nodeId ?? ''}
     >
       <div className="panel-section-heading">
         <h3>Timeline</h3>
@@ -289,6 +443,39 @@ export default function AnimationTimeline({
         />
         <button type="button" data-animation-create-clip="" onClick={createClip}>
           Add Clip
+        </button>
+      </div>
+
+      <div className="timeline-clip-row timeline-clip-manage-row">
+        <input
+          className="timeline-clip-name-input"
+          aria-label="Active clip name"
+          value={clipNameDraft}
+          data-animation-clip-name-input=""
+          disabled={activeClip === null}
+          onChange={(event) => setClipNameDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              renameClip()
+            }
+          }}
+        />
+        <button
+          type="button"
+          data-animation-rename-clip=""
+          disabled={!canRename}
+          onClick={renameClip}
+        >
+          Rename Clip
+        </button>
+        <button
+          type="button"
+          data-animation-delete-clip=""
+          disabled={activeClip === null}
+          onClick={onDeleteClip}
+        >
+          Delete Clip
         </button>
       </div>
 
@@ -404,68 +591,171 @@ export default function AnimationTimeline({
           disabled={activeClip === null}
           onChange={(event) => onScrub(Number(event.target.value))}
         />
-        <div className="timeline-ruler" aria-hidden="true">
-          {Array.from({ length: Math.floor(endFrame / 6) + 1 }, (_, index) => {
-            const tick = index * 6
-            return (
-              <span
-                key={tick}
-                className="timeline-tick"
-                style={{ left: `${(tick / Math.max(endFrame, 1)) * 100}%` }}
-              >
-                {tick}
-              </span>
-            )
-          })}
-        </div>
         <div
-          className="timeline-key-row"
-          data-animation-key-row=""
-          data-animation-key-frames={keys.map((key) => key.frame).join(',')}
+          className="timeline-grid"
+          data-animation-rows=""
+          data-animation-row-count={rows.length}
         >
-          {keys.map((key) => (
-            <button
-              key={key.frame}
-              type="button"
-              className="timeline-key"
-              style={{
-                left: `${(key.frame / Math.max(endFrame, 1)) * 100}%`,
-              }}
-              aria-label={`Key at frame ${key.frame}`}
-              aria-pressed={selectedKeyFrame === key.frame}
-              data-animation-key-frame={key.frame}
-              onClick={() => selectKey(key)}
-            />
-          ))}
+          <div className="timeline-row timeline-ruler-row">
+            <span className="timeline-row-spacer" aria-hidden="true">
+              Target
+            </span>
+            <div className="timeline-ruler" aria-hidden="true">
+              {ticks.map((tick) => (
+                <span
+                  key={tick}
+                  className="timeline-tick"
+                  style={{ left: `${(tick / Math.max(endFrame, 1)) * 100}%` }}
+                >
+                  {tick}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="timeline-rows">
+            {rows.map((row) => (
+              <div
+                key={row.nodeId}
+                className="timeline-row"
+                data-animation-row-node-id={row.nodeId}
+                data-animation-row-keyed={row.keyed ? 'true' : 'false'}
+                data-animation-row-depth={row.depth}
+              >
+                <button
+                  type="button"
+                  className="timeline-row-label"
+                  style={{ paddingLeft: `${4 + row.depth * 10}px` }}
+                  aria-pressed={selectedNodeId === row.nodeId}
+                  aria-label={`Select ${row.name}`}
+                  data-animation-row-label=""
+                  data-animation-row-node-id={row.nodeId}
+                  onClick={() => onSelectNode(row.nodeId)}
+                >
+                  {row.name}
+                </button>
+                <div
+                  className="timeline-key-row"
+                  data-animation-key-row=""
+                  data-animation-key-track=""
+                  data-animation-row-node-id={row.nodeId}
+                  data-animation-key-frames={row.frames.join(',')}
+                >
+                  {row.frames.map((keyFrame) => {
+                    const isDragging =
+                      dragRef.current?.nodeId === row.nodeId &&
+                      dragRef.current?.fromFrame === keyFrame &&
+                      dragFrame !== null
+                    const shownFrame = isDragging ? dragFrame : keyFrame
+                    const isSelected =
+                      selectedKey?.nodeId === row.nodeId &&
+                      selectedKey?.frame === keyFrame
+                    return (
+                      <button
+                        key={keyFrame}
+                        type="button"
+                        className={
+                          isDragging ? 'timeline-key timeline-key--dragging' : 'timeline-key'
+                        }
+                        style={{
+                          left: `${(shownFrame / Math.max(endFrame, 1)) * 100}%`,
+                        }}
+                        aria-label={`Key for ${row.name} at frame ${keyFrame}`}
+                        aria-pressed={isSelected}
+                        disabled={playing}
+                        data-animation-key-frame={keyFrame}
+                        data-animation-key-node-id={row.nodeId}
+                        onClick={() => {
+                          if (suppressClickRef.current) {
+                            suppressClickRef.current = false
+                            return
+                          }
+                          selectKey(row.nodeId, keyFrame)
+                        }}
+                        onPointerDown={(event) => {
+                          if (playing || activeClip === null) {
+                            return
+                          }
+                          dragRef.current = {
+                            nodeId: row.nodeId,
+                            fromFrame: keyFrame,
+                          }
+                          setDragFrame(keyFrame)
+                          setSelectedKey({
+                            nodeId: row.nodeId,
+                            frame: keyFrame,
+                          })
+                          setMoveTarget(String(keyFrame))
+                          try {
+                            event.currentTarget.setPointerCapture(event.pointerId)
+                          } catch {
+                            // Pointer capture is a drag nicety; capture loss
+                            // still leaves click/keyboard selection working.
+                          }
+                        }}
+                        onPointerMove={handleKeyPointerMove}
+                        onPointerUp={finishDrag}
+                        onPointerCancel={() => {
+                          dragRef.current = null
+                          setDragFrame(null)
+                        }}
+                        onKeyDown={(event) =>
+                          handleKeyDown(row, keyFrame, event)
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+            {activeClip !== null && rows.length === 0 && (
+              <p className="timeline-empty" data-animation-rows-empty="">
+                No keyed targets · select a part or pivot, then Add Keyframe
+              </p>
+            )}
+          </div>
           {activeClip !== null && (
-            <span
-              className="timeline-playhead"
-              style={{
-                left: `${(clampFrame(frame, endFrame) / Math.max(endFrame, 1)) * 100}%`,
-              }}
-              data-animation-playhead=""
-            />
+            <div className="timeline-playhead-band" aria-hidden="true">
+              <span
+                className="timeline-playhead"
+                style={{ left: `${playheadPct}%` }}
+                data-animation-playhead=""
+              />
+            </div>
           )}
         </div>
       </div>
+
+      {keyError !== null && (
+        <p
+          className="timeline-key-error"
+          role="alert"
+          data-animation-key-error=""
+        >
+          {keyError}
+        </p>
+      )}
 
       <div className="timeline-key-actions">
         <button
           type="button"
           data-animation-set-key=""
-          disabled={activeClip === null || selectedNodeId === null || playing}
+          disabled={
+            activeClip === null ||
+            selectedNodeId === null ||
+            !selectedNodeEditable ||
+            playing
+          }
           onClick={onSetKey}
         >
-          Set Key
+          Add Keyframe
         </button>
         <button
           type="button"
           data-animation-delete-key=""
-          disabled={selectedKeyFrame === null}
+          disabled={selectedKey === null || playing}
           onClick={() => {
-            if (selectedKeyFrame !== null) {
-              onDeleteKey(selectedKeyFrame)
-              setSelectedKeyFrame(null)
+            if (selectedKey !== null) {
+              deleteKey(selectedKey.nodeId, selectedKey.frame)
             }
           }}
         >
@@ -483,26 +773,40 @@ export default function AnimationTimeline({
             value={moveTarget}
             disabled={activeClip === null}
             onChange={(event) => setMoveTarget(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                moveSelectedKey()
+              }
+            }}
           />
         </label>
         <button
           type="button"
           data-animation-move-key=""
-          disabled={selectedKeyFrame === null}
+          disabled={selectedKey === null || playing}
           onClick={moveSelectedKey}
         >
           Move Key
         </button>
       </div>
+      {selectedRow !== undefined && selectedKey !== null && (
+        <p className="timeline-selected-key" data-animation-selected-key="">
+          Key for {selectedRow.name} at frame {selectedKey.frame}
+          {selectedRow.frames.length > 1
+            ? ` · ${selectedRow.frames.length} keys`
+            : ''}
+        </p>
+      )}
 
       <p className="timeline-hint" data-animation-hint="">
         {activeClip === null
           ? 'Add a clip to start. Keys save the selected part or pivot at the current frame.'
           : staged
-            ? 'Pose staged in memory · Set Key saves it · scrubbing discards it'
+            ? 'Pose staged in memory · Add Keyframe saves it · scrubbing discards it'
             : selectedNodeId === null
-              ? 'Select a part or pivot in Parts, then move it and Set Key.'
-              : 'Move, rotate or resize the selected target, then Set Key at this frame.'}
+              ? 'Select a part or pivot in Parts, then move it and Add Keyframe.'
+              : 'Move, rotate or resize the selected target, then Add Keyframe at this frame.'}
       </p>
     </section>
   )

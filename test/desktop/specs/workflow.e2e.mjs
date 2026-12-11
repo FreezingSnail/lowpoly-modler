@@ -406,7 +406,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       expect(staged.animationTargetScale).not.toBe('1,1,1')
 
       const beforeKey = await inspect()
-      await clickButton('Set Key')
+      await clickButton('Add Keyframe')
       await waitFor(async () => (await appSnapshot()).status.includes('Key set'), {
         label: 'scale key status',
       })

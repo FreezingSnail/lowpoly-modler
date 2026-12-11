@@ -62,20 +62,30 @@ function renderTimeline(
   options: {
     frame?: number
     selectedScale?: { x: number; y: number; z: number } | null
+    selectedNodeId?: string | null
+    selectedNodeName?: string | null
+    selectedNodeEditable?: boolean
   } = {},
 ): string {
   return renderToStaticMarkup(
     createElement(AnimationTimeline, {
       document,
       activeClip: clip,
-      selectedNodeId: 'part-door',
-      selectedNodeName: 'Door',
+      selectedNodeId: options.selectedNodeId ?? 'part-door',
+      selectedNodeName:
+        options.selectedNodeName === undefined
+          ? 'Door'
+          : options.selectedNodeName,
+      selectedNodeEditable: options.selectedNodeEditable ?? true,
       selectedScale: options.selectedScale ?? null,
       frame: options.frame ?? 0,
       playing: false,
       staged: false,
       onCreateClip: vi.fn(),
+      onRenameClip: vi.fn(),
+      onDeleteClip: vi.fn(),
       onSelectClip: vi.fn(),
+      onSelectNode: vi.fn(),
       onScrub: vi.fn(),
       onTogglePlay: vi.fn(),
       onToggleLoop: vi.fn(),
@@ -88,6 +98,43 @@ function renderTimeline(
       onDeleteKey: vi.fn(),
     }),
   )
+}
+
+function robotDocumentWithClip(): {
+  document: ProjectDocument
+  clip: AnimationClip
+} {
+  const body = createGroup({ id: 'group-body', name: 'Body' })
+  const thigh = createGroup({
+    id: 'group-thigh',
+    name: 'Left thigh',
+    parentGroupId: body.id,
+  })
+  const shin = createPart({
+    id: 'part-shin',
+    name: 'Left shin',
+    parentGroupId: thigh.id,
+  })
+  const loose = createPart({ id: 'part-loose', name: 'Loose arm' })
+  const clip: AnimationClip = {
+    id: 'clip-walk',
+    name: 'Walk',
+    endFrame: 24,
+    loop: false,
+    tracks: [
+      { nodeId: 'part-shin', keys: [key(0, 3), key(24, 3)] },
+      { nodeId: 'group-body', keys: [key(0, 1), key(12, 1), key(24, 1)] },
+      { nodeId: 'group-thigh', keys: [key(0, 2), key(24, 2)] },
+    ],
+  }
+  return {
+    document: createProject({
+      groups: [body, thigh],
+      parts: [shin, loose],
+      clips: [clip],
+    }),
+    clip,
+  }
 }
 
 describe('AnimationTimeline scale state', () => {
@@ -137,6 +184,60 @@ describe('AnimationTimeline scale state', () => {
     expect(renderTimeline(document, clip)).toContain(
       'Move, rotate or resize the selected target',
     )
+  })
+})
+
+describe('AnimationTimeline multi-target rows', () => {
+  it('shows every keyed target in scene-tree order plus the selected unkeyed target', () => {
+    const { document, clip } = robotDocumentWithClip()
+    const markup = renderTimeline(document, clip, {
+      selectedNodeId: 'part-loose',
+      selectedNodeName: 'Loose arm',
+    })
+
+    expect(markup).toContain('data-animation-row-count="4"')
+    const body = markup.indexOf('data-animation-row-node-id="group-body"')
+    const thigh = markup.indexOf('data-animation-row-node-id="group-thigh"')
+    const shin = markup.indexOf('data-animation-row-node-id="part-shin"')
+    const loose = markup.indexOf('data-animation-row-node-id="part-loose"')
+    expect(body).toBeGreaterThan(-1)
+    expect(body).toBeLessThan(thigh)
+    expect(thigh).toBeLessThan(shin)
+    expect(shin).toBeLessThan(loose)
+    // Nested rows are indented by depth (depth 2 shin pads 24px).
+    expect(markup).toContain('padding-left:24px')
+    expect(markup).toContain('data-animation-row-depth="2"')
+    // Keys render per row with frames a keyboard user can reach.
+    expect(markup).toContain('data-animation-key-frames="0,12,24"')
+    expect(markup).toContain('aria-label="Key for Body at frame 12"')
+    expect(markup).toContain('aria-label="Select Body"')
+    // The unkeyed selected row has no keys yet.
+    expect(markup).toContain('data-animation-row-keyed="false"')
+  })
+
+  it('omits the unkeyed selected row when the target is not editable', () => {
+    const { document, clip } = robotDocumentWithClip()
+    const markup = renderTimeline(document, clip, {
+      selectedNodeId: 'part-loose',
+      selectedNodeName: 'Loose arm',
+      selectedNodeEditable: false,
+    })
+    expect(markup).toContain('>Loose arm</span>')
+    expect(markup).not.toContain('data-animation-row-node-id="part-loose"')
+    expect(markup).toContain('data-animation-row-count="3"')
+  })
+
+  it('offers clip rename/delete and the Add Keyframe action', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1)])
+    const markup = renderTimeline(document, clip)
+    expect(markup).toContain('data-animation-clip-name-input')
+    expect(markup).toContain('value="Door swing"')
+    expect(markup).toContain('data-animation-rename-clip')
+    expect(markup).toContain('Rename Clip')
+    expect(markup).toContain('data-animation-delete-clip')
+    expect(markup).toContain('Delete Clip')
+    expect(markup).toContain('>Add Keyframe</button>')
+    expect(markup).toContain('data-animation-set-key')
   })
 })
 

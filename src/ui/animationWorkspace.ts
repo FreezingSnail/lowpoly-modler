@@ -161,11 +161,23 @@ export class AnimationWorkspaceController {
     this.publish()
   }
 
+  /**
+   * Snap the playhead to the whole frame paused editing samples. Playback is
+   * the only fractional-time state; once paused, the displayed pose and any
+   * key written at this frame describe the same whole frame.
+   */
+  private snapPausedFrame(): void {
+    const clip = this.activeClip()
+    this.frame =
+      clip === null ? 0 : clamp(Math.round(finiteFrame(this.frame)), 0, clip.endFrame)
+  }
+
   /** Scrub the playhead. Scrubbing discards unkeyed staging and pauses. */
   setFrame(frame: number): void {
     const clip = this.activeClip()
     const next = finiteFrame(frame)
-    this.frame = clip === null ? 0 : clamp(next, 0, clip.endFrame)
+    this.frame =
+      clip === null ? 0 : clamp(Math.round(next), 0, clip.endFrame)
     this.playing = false
     this.staging.clear()
     this.publish()
@@ -189,6 +201,7 @@ export class AnimationWorkspaceController {
       return
     }
     this.playing = false
+    this.snapPausedFrame()
     this.publish()
   }
 
@@ -241,7 +254,10 @@ export class AnimationWorkspaceController {
     if (!this.active || this.activeClip() === null) {
       return
     }
+    // Staging is paused editing: the sampled baseline it replaces must be the
+    // same whole frame a manual key would be written at.
     this.playing = false
+    this.snapPausedFrame()
     this.staging.set(nodeId, clonePose(pose))
     this.publish()
   }

@@ -196,6 +196,24 @@ describe('AnimationWorkspaceController', () => {
     )
   })
 
+  it('snaps the playhead to a whole frame on pause and scrub for editing', () => {
+    const workspace = controllerFor(documentWithClip())
+    workspace.play()
+    workspace.advance(0.1) // 2.4 frames at 24 fps, fractional while playing
+    expect(workspace.getSnapshot().frame).toBeCloseTo(2.4)
+    expect(workspace.getSnapshot().playing).toBe(true)
+
+    workspace.pause()
+    expect(workspace.getSnapshot().frame).toBe(2)
+    // The paused pose is sampled at the same whole frame a key would use.
+    expect(workspace.poseForNode('part-door')?.position.x).toBeCloseTo(
+      1 + 4 * (2 / 12),
+    )
+
+    workspace.setFrame(6.6)
+    expect(workspace.getSnapshot().frame).toBe(7)
+  })
+
   it('returns the rest pose after leaving Animate', () => {
     const workspace = controllerFor(documentWithClip())
     workspace.setFrame(6)

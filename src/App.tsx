@@ -132,8 +132,10 @@ import {
 import {
   closeLoopEdit,
   createClipEdit,
+  deleteClipEdit,
   deleteKeyEdit,
   moveKeyEdit,
+  renameClipEdit,
   setClipLengthEdit,
   setClipLoopEdit,
   setKeyEdit,
@@ -1615,7 +1617,7 @@ export default function App() {
       }
       animationWorkspace.pause()
       animationWorkspace.clearStaging()
-      setStatus('Staging pose in memory · release, then Set Key to save')
+      setStatus('Staging pose in memory · release, then Add Keyframe to save')
       return
     }
 
@@ -1749,7 +1751,7 @@ export default function App() {
 
   const handleTransformEnd = (): void => {
     if (timelinePoseMode) {
-      setStatus('Pose staged · Set Key saves one edit · scrubbing discards it')
+      setStatus('Pose staged · Add Keyframe saves one edit · scrubbing discards it')
       return
     }
     const sharedGesture = multiMoveGestureRef.current
@@ -3122,10 +3124,10 @@ export default function App() {
       setAnimateTool(tool)
       setStatus(
         tool === 'rotate'
-          ? 'Animate Rotate · drag the handle, then Set Key'
+          ? 'Animate Rotate · drag the handle, then Add Keyframe'
           : tool === 'resize'
-            ? 'Animate Resize · scale about the pivot, then Set Key'
-            : 'Animate Move · drag the handle, then Set Key',
+            ? 'Animate Resize · scale about the pivot, then Add Keyframe'
+            : 'Animate Move · drag the handle, then Add Keyframe',
       )
       return
     }
@@ -4621,18 +4623,73 @@ export default function App() {
     })
   }
 
+  const animationNodeName = (nodeId: string): string =>
+    document.parts.find((part) => part.id === nodeId)?.name ??
+    document.groups.find((group) => group.id === nodeId)?.name ??
+    nodeId
+
+  /** Select a timeline row's node in the Parts tree and viewport. */
+  const handleSelectAnimationNode = (nodeId: string): void => {
+    if (document.groups.some((group) => group.id === nodeId)) {
+      setSelectedGroupId(nodeId)
+      setSelectedPartIds([])
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+      return
+    }
+    selectOnly(nodeId)
+  }
+
+  const handleRenameAnimationClip = (name: string): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        return
+      }
+      const applied = session.apply(renameClipEdit(activeClip.id, name))
+      setStatus(
+        applied
+          ? `Renamed clip to ${name} · Cmd/Ctrl+Z to undo`
+          : 'Clip name unchanged',
+      )
+    })
+  }
+
+  const handleDeleteAnimationClip = (): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        return
+      }
+      const clipName = activeClip.name
+      const applied = session.apply(deleteClipEdit(activeClip.id))
+      setStatus(
+        applied
+          ? `Deleted clip ${clipName} · Cmd/Ctrl+Z to undo`
+          : 'Clip unchanged',
+      )
+    })
+  }
+
   const handleAnimationSetKey = (): void => {
     applyAction(() => {
       if (activeClip === null) {
-        setStatus('Add or choose a clip before setting a key')
+        setStatus('Add or choose a clip before adding a keyframe')
         return
       }
       if (selectedNodeId === null) {
         setStatus('Select a part or pivot group to key')
         return
       }
+      if (!selectedNodeTransformable) {
+        setStatus(
+          selectedGroupId !== null
+            ? 'Group contains a locked part · unlock it before adding a keyframe'
+            : 'Selected target is locked or hidden · unlock or show it to add a keyframe',
+        )
+        return
+      }
       if (animation.playing) {
-        setStatus('Pause playback before setting a key')
+        setStatus('Pause playback before adding a keyframe')
         return
       }
 
@@ -4661,35 +4718,39 @@ export default function App() {
     })
   }
 
-  const handleAnimationMoveKey = (fromFrame: number, toFrame: number): void => {
+  const handleAnimationMoveKey = (
+    nodeId: string,
+    fromFrame: number,
+    toFrame: number,
+  ): void => {
     applyAction(() => {
-      if (activeClip === null || selectedNodeId === null) {
+      if (activeClip === null) {
         setStatus('Select a keyed target first')
         return
       }
       const applied = session.apply(
-        moveKeyEdit(activeClip.id, selectedNodeId, fromFrame, toFrame),
+        moveKeyEdit(activeClip.id, nodeId, fromFrame, toFrame),
       )
       setStatus(
         applied
-          ? `Moved key ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
+          ? `Moved key for ${animationNodeName(nodeId)} ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
           : 'Key already at that frame',
       )
     })
   }
 
-  const handleAnimationDeleteKey = (frame: number): void => {
+  const handleAnimationDeleteKey = (nodeId: string, frame: number): void => {
     applyAction(() => {
-      if (activeClip === null || selectedNodeId === null) {
+      if (activeClip === null) {
         setStatus('Select a keyed target first')
         return
       }
       const applied = session.apply(
-        deleteKeyEdit(activeClip.id, selectedNodeId, frame),
+        deleteKeyEdit(activeClip.id, nodeId, frame),
       )
       setStatus(
         applied
-          ? `Deleted key at frame ${frame} · Cmd/Ctrl+Z to undo`
+          ? `Deleted key for ${animationNodeName(nodeId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Key unchanged',
       )
     })
@@ -6491,11 +6552,15 @@ export default function App() {
                 activeClip={activeClip}
                 selectedNodeId={selectedNodeId}
                 selectedNodeName={selectedNode?.name ?? null}
+                selectedNodeEditable={selectedNodeTransformable}
                 selectedScale={selectedAnimationScale}
                 frame={animation.frame}
                 playing={animation.playing}
                 staged={animationStaged}
                 onCreateClip={handleCreateAnimationClip}
+                onRenameClip={handleRenameAnimationClip}
+                onDeleteClip={handleDeleteAnimationClip}
+                onSelectNode={handleSelectAnimationNode}
                 onSelectClip={(clipId) =>
                   animationWorkspace.setActiveClip(clipId)
                 }
