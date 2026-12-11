@@ -504,6 +504,23 @@
           }
         ]
       }
+    },
+    {
+      "name": "mirror-group-wing",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Mirror wing assembly",
+        "commands": [
+          {
+            "type": "mirror-group",
+            "groupId": "group-wing",
+            "axis": "x",
+            "idPrefix": "mir",
+            "name": "Port wing"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1272,6 +1289,37 @@
             "sweepDegrees": 90,
             "count": 4,
             "idPrefix": "panel-ring"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mirror-group-bad-axis",
+      "expectedCodes": ["invalid-axis"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "mirror-group",
+            "groupId": "group-wing",
+            "axis": "w",
+            "idPrefix": "mir"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mirror-group-missing-group-id",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "mirror-group",
+            "axis": "x",
+            "idPrefix": "mir"
           }
         ]
       }

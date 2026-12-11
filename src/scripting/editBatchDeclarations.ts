@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 32 commands (migrated in
+ * command-field metadata of all 33 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1005,14 +1005,42 @@ export const RADIAL_ARRAY_DECLARATION: EditCommandDeclaration = {
     'Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step.',
 }
 
+/** `mirror-group`: duplicate a group subtree as an editable mirrored hierarchy. */
+export const MIRROR_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'mirror-group',
+  schemaName: 'mirrorGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'mirror-group' },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+    { name: 'axis', required: true, kind: 'enum', values: EDIT_AXIS_VALUES },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Every mirrored node keeps its source id behind the prefix: source id `wing` with prefix `mir` is created as `mir-wing`, source group `root` as `mir-root`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch.',
+    },
+    {
+      name: 'name',
+      required: false,
+      kind: 'clipName',
+      description:
+        'Display name for the mirrored root group only. Defaults to `${source root name} mirror`. Descendant groups and parts are always named `${source name} mirror`.',
+    },
+  ],
+  description:
+    'Duplicates one group subtree as an editable mirrored hierarchy (duplicate-part/mirror-part copy semantics per part: fresh part/vertex/face/texture ids, fresh atlas regions, reversed face loops with UVs paired to their corners). The mirror plane is the named axis plane through the origin of the source root group\'s parent space; the mirrored root is parented under that same parent, descendant ids are remapped as `${idPrefix}-${sourceId}`, and every descendant origin and vertex lands on the reflection of its source point in that parent space. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group mirrors to an empty mirrored group. The whole mirror is one undo step.',
+}
+
 /**
- * All 32 command declarations in published `oneOf` order (the order the
+ * All 33 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
  * commands, then the lowpoly-modler-mgu.4 worker-backed Weld command,
  * then the lowpoly-modler-1p3.5 bounded linear-array expansion command,
- * then the lowpoly-modler-1p3.6 bounded radial-array expansion command).
+ * then the lowpoly-modler-1p3.6 bounded radial-array expansion command,
+ * then the lowpoly-modler-1p3.7 mirrored-hierarchy mirror-group command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1048,6 +1076,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   WELD_PARTS_DECLARATION,
   LINEAR_ARRAY_DECLARATION,
   RADIAL_ARRAY_DECLARATION,
+  MIRROR_GROUP_DECLARATION,
 ]
 
 /**
@@ -1207,6 +1236,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'radial-array',
     rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics as for linear-array). A locked source or locked ancestor group rejects with part-locked on partId. axis must be x, y or z (invalid-axis); pivot is a strict finite vec3 (invalid-transform) and a computed position or rotation that overflows to non-finite rejects with invalid-transform on pivot. sweepDegrees must be finite with |sweepDegrees| <= 360 (invalid-sweep); phaseDegrees, when present, must be finite (invalid-phase) and alignRotation, when present, a boolean (invalid-rotation-alignment) defaulting to true; count must be a safe integer in 1..256 (invalid-count) and includeSource, when present, a boolean (invalid-source-inclusion). Endpoint rule: total steps is count (includeSource, the default) or count+1 (source uncounted); a complete circle (|sweepDegrees| = 360) divides the sweep by total steps so the last copy stops one step short of the seam and never duplicates the first position, while a partial arc divides by total steps - 1 so both endpoints are inclusive; step k sits at pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot) in the source parent space, the included source itself is never moved, and a source at the pivot (radius zero) stacks copies at the pivot with alignment still rotating them. Generated ids `${idPrefix}-${step}` must be unused across parts and groups (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh ids, independent paint, no animation tracks), keep the source parent, scale and pivot, are named `${source name} ${step}`, and take rotation axisRotation(stepAngle) * sourceRotation when alignRotation is true or the source rotation verbatim when false. Before any copy is created the command preflights the shared expansion budgets exactly as linear-array does; over-budget rejects with expansion-budget-exceeded on count and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
+  },
+  {
+    command: 'mirror-group',
+    rule: 'groupId must name an existing group in the working document (unknown-group; a part id is the wrong kind; sequential semantics: a group created earlier in the batch counts). axis must be x, y or z (invalid-axis). The mirror plane is the named axis plane through the origin of the source root group\'s parent space — a point in that parent space maps to itself with its axis coordinate negated — and the mirrored root is parented under that same parent. Every descendant node (root group first, then descendant groups DFS pre-order, then parts in document order) is remapped to `${idPrefix}-${sourceId}`: collisions with existing nodes or within the generated set reject with duplicate-id on idPrefix, and a generated id over 128 characters rejects with invalid-id on idPrefix (both preflighted before any copy); the prefix itself is never created. Names: the mirrored root takes the optional name or `${source name} mirror`; every other mirrored node is `${source name} mirror`. Policy, all preflighted with the document unchanged on rejection: any locked node in the subtree (root, descendant group or part) or a locked ancestor of the source root rejects with part-locked on groupId; any part or group in the subtree with authored keys in any clip rejects with keyed-subtree on groupId (keys are never copied or dropped silently); any Shared Rig control in the subtree rejects with mirror-group-rig-member on groupId. Non-finite node transforms or a zero part scale reject with invalid-transform on groupId. Copied parts follow mirror-part semantics (fresh part/vertex/face/texture ids, independent atlas regions with source pixels, reflected position/pivot, conjugated rotation, kept scale, reversed face loops with UVs paired to corners, no animation tracks) under remapped parents. Before creating anything the command preflights the shared expansion budgets over the whole subtree (faces against MAX_EXPANSION_FACES_PER_COMMAND; generated parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH); over-budget rejects with expansion-budget-exceeded on groupId. An empty group mirrors to a single empty mirrored group.',
   },
 ]
 
@@ -1510,7 +1543,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 32) and the shared defs
+ * envelope plus one `$defs` entry per command (all 33) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

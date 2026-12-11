@@ -39,6 +39,7 @@ import {
   EDIT_BATCH_RUNTIME_ONLY_RULES,
   EDIT_COMMAND_DECLARATIONS,
   LINEAR_ARRAY_DECLARATION,
+  MIRROR_GROUP_DECLARATION,
   RADIAL_ARRAY_DECLARATION,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_RESIZE_FACTOR,
@@ -179,7 +180,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 32 defs', () => {
+  it('is the full published apply schema, envelope and all 33 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -203,7 +204,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 32 command defs, in declaration order after the shared set.
+    // 11 shared defs + 33 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -254,6 +255,7 @@ describe('generated MCP apply_edits schema', () => {
       'weld-parts',
       'linear-array',
       'radial-array',
+      'mirror-group',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -273,6 +275,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(WELD_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LINEAR_ARRAY_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RADIAL_ARRAY_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(MIRROR_GROUP_DECLARATION)
     const countField = LINEAR_ARRAY_DECLARATION.fields.find(
       (field) => field.name === 'count',
     )
@@ -516,11 +519,17 @@ describe('generated MCP apply_edits schema', () => {
           count: 16,
           idPrefix: 'panel-ring',
         },
+        {
+          type: 'mirror-group',
+          groupId: 'group-sign',
+          axis: 'x',
+          idPrefix: 'mir',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 32
+    // The generated catalog describes the same batch: the demo covers all 33
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

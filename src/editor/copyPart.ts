@@ -19,6 +19,22 @@
  * corner loop is reversed together with its per-corner UVs. That keeps every
  * corner paired with its original UV while restoring outward winding.
  *
+ * A group mirror ({@link mirrorGroup}) extends the same semantics to a whole
+ * hierarchy. The mirror plane is the named axis plane through the origin of
+ * the source root group's parent space: a point `p` in that parent space maps
+ * to `p` with its axis coordinate negated, whatever transforms sit above the
+ * parent. Every descendant node (groups and parts alike) is copied with its
+ * local transform conjugated by that reflection — position and pivot
+ * reflected, scale kept (a diagonal scale commutes with an axis reflection),
+ * rotation replaced by `R * rotation * R^-1` — so each mirrored node's world
+ * matrix relative to the shared parent is `R * W * R^-1`. A part's mesh
+ * vertices reduce to the plain local reflection `R * v` under that transform
+ * (see `copyMesh`), face loops reverse as for a single-part mirror, and the
+ * mirrored root is parented under the same parent as the source root. The
+ * result is exact for nested subgroups and rotated or non-uniformly scaled
+ * ancestors inside the mirrored subtree: every descendant origin and vertex
+ * lands on the reflection of its source point in the root parent space.
+ *
  * All requests are validated before a replacement document is assembled, so
  * an unknown node, a group, a bad axis, an id collision or a malformed mesh
  * throws without mutating the committed snapshot.
@@ -26,6 +42,7 @@
 
 import type {
   Face,
+  GroupRecord,
   MappedFace,
   Mesh,
   MeshVertex,
@@ -889,4 +906,294 @@ export function mirrorPartEdit(
   options: CopyPartOptions = {},
 ): DocumentEdit {
   return (document) => mirrorPart(document, partId, axis, options).document
+}
+
+/** One group subtree: descendant groups in DFS pre-order, parts in document order. */
+export interface GroupSubtree {
+  /** The root group first, then every descendant group (DFS pre-order). */
+  groups: GroupRecord[]
+  /** Every part whose parent group is in the subtree, in document order. */
+  parts: PartRecord[]
+}
+
+/**
+ * Resolve a group and its whole subtree. Throws for an unknown id or a part
+ * id, with the same wrong-kind distinction as the single-part copy.
+ */
+export function collectGroupSubtree(
+  document: ProjectDocument,
+  groupId: string,
+): GroupSubtree {
+  const root = document.groups.find((group) => group.id === groupId)
+  if (root === undefined) {
+    if (document.parts.some((part) => part.id === groupId)) {
+      throw new Error(
+        `Cannot mirror group "${groupId}": "${groupId}" is a part, not a group`,
+      )
+    }
+    throw new Error(`Cannot mirror unknown group "${groupId}"`)
+  }
+
+  const childrenByParent = new Map<string, GroupRecord[]>()
+  for (const group of document.groups) {
+    if (group.parentGroupId !== null) {
+      const bucket = childrenByParent.get(group.parentGroupId) ?? []
+      bucket.push(group)
+      childrenByParent.set(group.parentGroupId, bucket)
+    }
+  }
+  const groups: GroupSubtree['groups'] = []
+  const seen = new Set<string>()
+  const visit = (group: GroupRecord): void => {
+    if (seen.has(group.id)) {
+      return
+    }
+    seen.add(group.id)
+    groups.push(group)
+    for (const child of childrenByParent.get(group.id) ?? []) {
+      visit(child)
+    }
+  }
+  visit(root)
+
+  const groupIds = new Set(groups.map((group) => group.id))
+  const parts = document.parts.filter(
+    (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+  )
+  return { groups, parts }
+}
+
+/**
+ * Rotation conjugated by an axis reflection: `R * Rot(q) * R^-1` is the proper
+ * rotation whose axis is the reflected axis turned by the negated angle, i.e.
+ * quaternion vector part `-R * vec(q)` with `w` unchanged. Sign flips preserve
+ * the norm, so a unit rotation stays unit.
+ */
+function reflectRotation(rotation: Quaternion, axis: MirrorAxis): Quaternion {
+  switch (axis) {
+    case 'x':
+      return { x: rotation.x, y: -rotation.y, z: -rotation.z, w: rotation.w }
+    case 'y':
+      return { x: -rotation.x, y: rotation.y, z: -rotation.z, w: rotation.w }
+    case 'z':
+      return { x: -rotation.x, y: -rotation.y, z: rotation.z, w: rotation.w }
+  }
+}
+
+function requireFiniteNode(node: NodeRecord): void {
+  for (const axis of ['x', 'y', 'z'] as const) {
+    requireFiniteNumber(node.position[axis], `node "${node.id}" position.${axis}`)
+    requireFiniteNumber(node.pivot[axis], `node "${node.id}" pivot.${axis}`)
+    requireFiniteNumber(node.scale[axis], `node "${node.id}" scale.${axis}`)
+  }
+  for (const axis of ['x', 'y', 'z', 'w'] as const) {
+    requireFiniteNumber(node.rotation[axis], `node "${node.id}" rotation.${axis}`)
+  }
+}
+
+/** Options for {@link mirrorGroup}: exact remaps for every source node id. */
+export interface MirrorGroupOptions {
+  /** New stable id for the root group and every descendant group/part. */
+  idBySourceId: ReadonlyMap<string, string>
+  /** New display name per source node id. Defaults to `${source name} mirror`. */
+  nameBySourceId?: ReadonlyMap<string, string>
+}
+
+/** Result of {@link mirrorGroup}. */
+export interface MirrorGroupResult {
+  /** Document with the mirrored hierarchy added after the source root. */
+  document: ProjectDocument
+  /** Source group ids (root first) mapped to their mirrored ids. */
+  groupIdBySourceId: ReadonlyMap<string, string>
+  /** Source part ids mapped to their mirrored ids. */
+  partIdBySourceId: ReadonlyMap<string, string>
+  /** Source vertex ids mapped to fresh ids, aggregated across copied parts. */
+  vertexIdBySourceId: ReadonlyMap<string, string>
+  /** Source face ids mapped to fresh ids, aggregated across copied parts. */
+  faceIdBySourceId: ReadonlyMap<string, string>
+}
+
+/**
+ * Mirror a whole group subtree across the named axis plane through the origin
+ * of the source root group's parent space, as an editable mirrored hierarchy
+ * parented under the same parent as the source root. See the module header
+ * for the reflection derivation. Every copied part gets fresh
+ * part/vertex/face/texture ids and its own atlas regions (paint-independent,
+ * exactly like {@link mirrorPart}); copied parts start without animation
+ * tracks (the source tracks are never read here — callers that must reject
+ * keyed subtrees or Shared Rig membership do so before calling). All remap
+ * ids are validated before any record is built, and the input document is
+ * never mutated, so a failure leaves the committed snapshot alone.
+ */
+export function mirrorGroup(
+  document: ProjectDocument,
+  groupId: string,
+  axis: MirrorAxis,
+  options: MirrorGroupOptions,
+): MirrorGroupResult {
+  requireAxis(axis)
+  const subtree = collectGroupSubtree(document, groupId)
+  const sourceNodes: NodeRecord[] = [...subtree.groups, ...subtree.parts]
+
+  const takenNodeIds = collectNodeIds(document)
+  const generatedIds = new Set<string>()
+  for (const node of sourceNodes) {
+    const newId = options.idBySourceId.get(node.id)
+    if (newId === undefined) {
+      throw new Error(
+        `Cannot mirror group "${groupId}": missing new id for node "${node.id}"`,
+      )
+    }
+    requireNonEmpty(newId, 'mirrored node id')
+    if (takenNodeIds.has(newId)) {
+      throw new Error(
+        `Cannot mirror group "${groupId}": id "${newId}" already exists`,
+      )
+    }
+    if (generatedIds.has(newId)) {
+      throw new Error(
+        `Cannot mirror group "${groupId}": duplicate generated id "${newId}"`,
+      )
+    }
+    generatedIds.add(newId)
+    requireFiniteNode(node)
+  }
+  for (const part of subtree.parts) {
+    requireCopyableMesh(document, part)
+    requireMirrorScale(part)
+  }
+
+  const nameFor = (node: NodeRecord): string => {
+    const supplied = options.nameBySourceId?.get(node.id)
+    if (supplied !== undefined) {
+      requireNonEmpty(supplied, 'mirrored node name')
+      return supplied
+    }
+    return `${node.name} mirror`
+  }
+  const remappedId = (sourceId: string): string =>
+    options.idBySourceId.get(sourceId)!
+
+  const mirroredGroups = subtree.groups.map((source) => ({
+    id: remappedId(source.id),
+    name: nameFor(source),
+    parentGroupId:
+      source.id === groupId
+        ? source.parentGroupId
+        : remappedId(source.parentGroupId!),
+    position: reflectVec3(source.position, axis),
+    rotation: reflectRotation(source.rotation, axis),
+    scale: { ...source.scale },
+    pivot: reflectVec3(source.pivot, axis),
+  }))
+
+  const atlasTextureIds = new Set(
+    document.textures
+      .filter(
+        (texture) =>
+          !isImportedTexture(texture) && isProjectAtlasTexture(texture),
+      )
+      .map((texture) => texture.id),
+  )
+
+  let working: ProjectDocument = {
+    ...document,
+    groups: document.groups.flatMap((group) =>
+      group.id === groupId
+        ? [group, ...mirroredGroups]
+        : [group],
+    ),
+  }
+
+  const vertexIdBySourceId = new Map<string, string>()
+  const faceIdBySourceId = new Map<string, string>()
+  const partIdBySourceId = new Map<string, string>()
+
+  for (const source of subtree.parts) {
+    const newPartId = remappedId(source.id)
+    partIdBySourceId.set(source.id, newPartId)
+    // The conjugated transform makes copyMesh's parent-space reflection
+    // reduce to the local reflection R * v: with M' = R * M * R^-1,
+    // M'^-1 * (R * M * v) = R * v. Face loops and UVs reverse inside
+    // copyMesh exactly as for a single-part mirror.
+    const newPart: PartRecord = {
+      id: newPartId,
+      name: nameFor(source),
+      parentGroupId:
+        source.parentGroupId === null
+          ? null
+          : remappedId(source.parentGroupId),
+      position: reflectVec3(source.position, axis),
+      rotation: reflectRotation(source.rotation, axis),
+      scale: { ...source.scale },
+      pivot: reflectVec3(source.pivot, axis),
+      mesh: { vertices: [], faces: [] },
+    }
+
+    const textures = copyReferencedTextures(
+      working,
+      source,
+      newPartId,
+      collectTextureIds(working),
+      atlasTextureIds,
+    )
+    const copy = copyMesh({
+      source,
+      mirrorAxis: axis,
+      newPart,
+      takenVertexIds: collectVertexIds(working),
+      takenFaceIds: collectFaceIds(working),
+      textureIdBySourceId: textures.idBySourceId,
+      atlasTextureIds,
+    })
+    newPart.mesh = copy.mesh
+    for (const [src, dst] of copy.vertexIdBySourceId) {
+      vertexIdBySourceId.set(src, dst)
+    }
+    for (const [src, dst] of copy.faceIdBySourceId) {
+      faceIdBySourceId.set(src, dst)
+    }
+
+    working = {
+      ...working,
+      parts: working.parts.flatMap((part) =>
+        part.id === source.id ? [part, newPart] : [part],
+      ),
+      textures: [...working.textures, ...textures.records],
+    }
+
+    if (copy.atlasFacesToAllocate.length > 0) {
+      const allocated = allocateUv(
+        working,
+        newPartId,
+        copy.atlasFacesToAllocate.map((request) => request.faceId),
+      )
+      working = transferAtlasRegions(
+        allocated.document,
+        working,
+        newPartId,
+        copy.atlasFacesToAllocate,
+        allocated.allocations,
+      )
+    }
+  }
+
+  return {
+    document: working,
+    groupIdBySourceId: new Map(
+      subtree.groups.map((group) => [group.id, remappedId(group.id)] as const),
+    ),
+    partIdBySourceId,
+    vertexIdBySourceId,
+    faceIdBySourceId,
+  }
+}
+
+/** Session-compatible edit for {@link mirrorGroup}. */
+export function mirrorGroupEdit(
+  groupId: string,
+  axis: MirrorAxis,
+  options: MirrorGroupOptions,
+): DocumentEdit {
+  return (document) => mirrorGroup(document, groupId, axis, options).document
 }

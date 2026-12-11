@@ -47,6 +47,10 @@
  *   explicit pivot with the same ids, copy semantics and budgets; its
  *   endpoint rule is seam-free for a complete circle and inclusive for a
  *   partial arc.
+ * - `mirror-group` duplicates a whole group subtree as an editable mirrored
+ *   hierarchy across the axis plane through the source root's parent origin,
+ *   with remapped descendant ids and the shared budgets; locked nodes,
+ *   authored keys and Shared Rig membership in the subtree reject explicitly.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -93,6 +97,7 @@ import {
   GROUP_PARTS_DECLARATION,
   LINEAR_ARRAY_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
+  MIRROR_GROUP_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -880,6 +885,59 @@ export interface RadialArrayCommand {
   includeSource?: boolean
 }
 
+/**
+ * Mirror a whole group subtree as an editable mirrored hierarchy.
+ *
+ * The mirror plane is the named axis plane through the origin of the source
+ * root group's parent space: a point `p` expressed in that parent space maps
+ * to `p` with its `axis` coordinate negated, regardless of any transforms
+ * above the parent. The mirrored root group is parented under the same
+ * parent as the source root. Every descendant group and part is copied with
+ * its local transform conjugated by that reflection (position and pivot
+ * reflected, scale kept, rotation replaced by `R * rotation * R^-1`), so for
+ * every descendant part both its world origin and every mesh vertex land
+ * exactly on the reflection of the source point in root-parent space — this
+ * holds through nested subgroups and rotated or non-uniformly scaled
+ * ancestors inside the subtree. Face corner loops reverse together with
+ * their UVs (winding and paint placement preserved), and each copied part
+ * gets fresh part/vertex/face/texture ids and independent atlas regions, so
+ * the mirrored side paints and edits independently. Copied parts start
+ * without animation tracks.
+ *
+ * Descendant ids are remapped deterministically as `${idPrefix}-${sourceId}`
+ * (root included); collisions with existing nodes, collisions inside the
+ * generated set, and generated ids over the 128-character stable-id limit
+ * are preflight-rejected (`duplicate-id` / `invalid-id` on `idPrefix`)
+ * before anything is copied. The mirrored root takes the optional `name`
+ * (default `${source name} mirror`); every other mirrored node is named
+ * `${source name} mirror`. An empty group mirrors to a single empty mirrored
+ * group under the same parent.
+ *
+ * Unsupported subtrees reject explicitly with the document unchanged (never
+ * silently dropped or partially copied): any locked node in the subtree or a
+ * locked ancestor of the source root (`part-locked` on `groupId`); any part
+ * or group in the subtree with authored keys in any clip (`keyed-subtree` on
+ * `groupId`); any Shared Rig control in the subtree
+ * (`mirror-group-rig-member` on `groupId`). The subtree's generated parts,
+ * faces and vertices are preflighted against the shared expansion budgets
+ * before creation (`expansion-budget-exceeded` on `groupId`). The whole
+ * mirror commits as one undo step.
+ */
+export interface MirrorGroupCommand {
+  type: 'mirror-group'
+  /** Exact stored id of an existing group (or one created earlier in the batch). */
+  groupId: string
+  /** Axis of the mirror plane in the source root's parent space. */
+  axis: EditAxis
+  /**
+   * Stable id base for remapped nodes: source id `x` becomes `${idPrefix}-x`.
+   * Every generated id must fit the 128-character stable-id limit.
+   */
+  idPrefix: string
+  /** Display name for the mirrored root group; defaults to `${source name} mirror`. */
+  name?: string
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -938,6 +996,7 @@ export type EditCommand =
   | WeldPartsCommand
   | LinearArrayCommand
   | RadialArrayCommand
+  | MirrorGroupCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1919,6 +1978,7 @@ export type EditDslIssueCode =
   | 'invalid-phase'
   | 'invalid-rotation-alignment'
   | 'expansion-budget-exceeded'
+  | 'mirror-group-rig-member'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2032,6 +2092,9 @@ const LINEAR_ARRAY_FIELDS = LINEAR_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -4453,6 +4516,63 @@ function validateRadialArray(
   }
 }
 
+function validateMirrorGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MIRROR_GROUP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  // Generated ids are `${idPrefix}-${sourceId}`: their length depends on the
+  // source subtree ids, so the stable-id length check happens at planning
+  // time against the working document (invalid-id on idPrefix).
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -4577,6 +4697,9 @@ function validateCommand(
       return
     case 'radial-array':
       validateRadialArray(value, path, index, issues)
+      return
+    case 'mirror-group':
+      validateMirrorGroup(value, path, index, issues)
       return
     default:
       issues.push(

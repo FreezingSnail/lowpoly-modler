@@ -846,6 +846,40 @@ result reports created parts and faces in step order plus changed
 textures; the compact result and changes journal pick the ring up
 automatically from the committed diff.
 
+### Mirror-group command
+
+`mirror-group` duplicates a group subtree as an editable mirrored hierarchy
+inside the same planner and shared expansion ledger as the array commands.
+The mirror plane is the named axis plane through the origin of the source
+root group's parent space — a point in that parent space maps to itself with
+its axis coordinate negated — and the mirrored root is parented under that
+same parent. The reflection is applied per node by conjugating each local
+transform (`position`/`pivot` reflected, `scale` kept, rotation replaced by
+`R * rotation * R⁻¹`, implemented as `mirrorGroup` in
+`src/editor/copyPart.ts` on top of the same `copyMesh`/texture/atlas
+machinery `mirrorPart` uses), so every descendant origin and mesh vertex
+lands on the reflection of its source point in root-parent space through
+nested subgroups and rotated or non-uniformly scaled ancestors; face loops
+reverse with their UVs (outward winding, paint paired to corners) and every
+copied part gets fresh ids and atlas regions. Ids remap as
+`${idPrefix}-${sourceId}` (root first, descendant groups depth-first, then
+parts in document order); the mirrored root takes the optional `name`
+(default `${source name} mirror`), every other mirrored node is
+`${source name} mirror`, and an empty group mirrors to one empty group. The
+applier mirrors `applyRadialArray`: sequential source resolution (unknown
+group or part-as-group is `unknown-group` on `groupId`), then preflighted
+policy — locks on any subtree node or a locked ancestor (`part-locked`),
+authored keys on any subtree part or group (`keyed-subtree`), Shared Rig
+controls in the subtree (`mirror-group-rig-member`), finite transforms and
+non-zero part scales (`invalid-transform`), generated-id length and
+collisions (`invalid-id`/`duplicate-id` on `idPrefix`) — and the shared
+budget preflight over the whole subtree, all before creating a single
+record, so a rejection discards the candidate whole (one undo step on
+success, through both `execute` and `executeAsync`). The result reports
+created groups, parts and faces in remap order plus changed textures; the
+compact result and changes journal pick the hierarchy up automatically from
+the committed diff.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

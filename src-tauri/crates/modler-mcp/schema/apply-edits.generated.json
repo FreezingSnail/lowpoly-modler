@@ -32,7 +32,8 @@
     "group-parts",
     "weld-parts",
     "linear-array",
-    "radial-array"
+    "radial-array",
+    "mirror-group"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -167,6 +168,9 @@
             },
             {
               "$ref": "#/$defs/radialArray"
+            },
+            {
+              "$ref": "#/$defs/mirrorGroup"
             }
           ]
         }
@@ -1445,6 +1449,40 @@
           }
         },
         "description": "Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step."
+      },
+      "mirrorGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId",
+          "axis",
+          "idPrefix"
+        ],
+        "properties": {
+          "type": {
+            "const": "mirror-group"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ]
+          },
+          "idPrefix": {
+            "$ref": "#/$defs/stableId",
+            "description": "Caller-supplied stable id base. Every mirrored node keeps its source id behind the prefix: source id `wing` with prefix `mir` is created as `mir-wing`, source group `root` as `mir-root`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch."
+          },
+          "name": {
+            "$ref": "#/$defs/clipName",
+            "description": "Display name for the mirrored root group only. Defaults to `${source root name} mirror`. Descendant groups and parts are always named `${source name} mirror`."
+          }
+        },
+        "description": "Duplicates one group subtree as an editable mirrored hierarchy (duplicate-part/mirror-part copy semantics per part: fresh part/vertex/face/texture ids, fresh atlas regions, reversed face loops with UVs paired to their corners). The mirror plane is the named axis plane through the origin of the source root group's parent space; the mirrored root is parented under that same parent, descendant ids are remapped as `${idPrefix}-${sourceId}`, and every descendant origin and vertex lands on the reflection of its source point in that parent space. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group mirrors to an empty mirrored group. The whole mirror is one undo step."
       }
     }
   }

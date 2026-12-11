@@ -926,6 +926,76 @@ for any rejected batch. Atlas allocation or copy failures are
 `paint-allocation-failed` or `copy-failed` on `idPrefix` and likewise roll
 the whole batch back.
 
+### `mirror-group`
+
+Duplicate a whole group subtree as an editable mirrored hierarchy — the
+declarative replacement for mirroring every part and subgroup by hand. The
+**mirror plane is the named axis plane through the origin of the source root
+group's parent space**: a point expressed in that parent space maps to itself
+with its `axis` coordinate negated, whatever transforms sit above the parent
+(the same parent-origin convention as `duplicate-part` with `mirrorAxis`,
+applied once at the subtree root rather than per part). The mirrored root
+group is parented under that same parent, and every descendant group and part
+keeps its place in the hierarchy under remapped ids. Each copied node's local
+transform is conjugated by the reflection — position and pivot reflected,
+scale kept, rotation replaced by `R * rotation * R⁻¹` — and each copied part's
+mesh vertices reduce to the local reflection, with face loops reversed
+together with their UVs so winding stays outward and paint stays paired to
+its corners. The result is exact at any nesting depth: for every descendant
+part, its world origin and every mesh vertex land on the reflection of the
+source point in the root parent space, including through rotated and
+non-uniformly scaled ancestors inside the subtree. The whole mirror is one
+command in the 64-command envelope and commits as one undo step.
+
+```json
+{
+  "type": "mirror-group",
+  "groupId": "group-wing",
+  "axis": "x",
+  "idPrefix": "mir"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` | Exact stored id of an existing group (or one created earlier in the batch). Unknown is `unknown-group` on `groupId`; a part id is rejected the same way with an “is a part, not a group” message. |
+| `axis` | Required mirror-plane axis in the source root's parent space: one of `"x"`, `"y"`, `"z"`. Anything else is `invalid-axis` on `axis`. |
+| `idPrefix` | Required stable id base. Every mirrored node is created with id `${idPrefix}-${sourceId}` (for example source `wing` with prefix `mir` becomes `mir-wing`); the prefix itself is never created. A generated id already used by a part or group — including one created earlier in the batch, or a duplicate inside the generated set — is `duplicate-id` on `idPrefix`, preflighted before any copy. A generated id over 128 characters is `invalid-id` on `idPrefix`. |
+| `name` | Optional display name for the mirrored root group only; defaults to `${source root name} mirror`. Every other mirrored group and part is named `${source name} mirror`. |
+
+Copied parts follow `mirror-part` semantics exactly: fresh part, vertex, face
+and texture ids; owned and referenced imported textures copied by value;
+atlas-mapped faces allocated fresh project-wide slots with the source pixels
+carried over and UVs translated by the same offset, so repainting one side
+never changes the other. Copied parts keep their (reflected) pivot and scale,
+start without animation tracks, and sit under the remapped parent groups.
+An **empty group mirrors to a single empty mirrored group** under the same
+parent (no parts are generated, so no budget is consumed).
+
+Three subtree policies reject explicitly with the document unchanged — keys
+and rig membership are never copied, dropped or partially mirrored:
+
+- any locked node in the subtree (the root, a descendant group or part) or a
+  locked ancestor of the source root rejects with `part-locked` on `groupId`;
+- any part or group in the subtree with authored keys in any clip rejects
+  with `keyed-subtree` on `groupId` (the message names the node and clip);
+- any Shared Rig control in the subtree rejects with
+  `mirror-group-rig-member` on `groupId` (the message names the binding).
+
+Non-finite node transforms and zero part scales reject with
+`invalid-transform` on `groupId`. Generation is preflighted against the
+shared expansion budgets — the same ledger as the array commands, summed over
+the whole subtree and across the batch — before anything is created:
+subtree faces against the per-command cap (4,096), and generated parts
+(512), faces (8,192) and work (32,768) against the per-batch caps.
+Over-budget input rejects with `expansion-budget-exceeded` on `groupId` and
+publishes nothing, exactly as for any rejected batch. Atlas allocation or
+copy failures are `paint-allocation-failed` on `idPrefix` or `copy-failed`
+on `groupId` and likewise roll the whole batch back. The result reports
+every created group and part (in remap order: root group first, then
+descendant groups depth-first, then parts in document order) and every
+created face.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -1332,6 +1402,16 @@ command codes above.
   exceeded. Detected before any copy is created; nothing is published.
 - `paint-allocation-failed` or `copy-failed` on `idPrefix` when a copy's
   atlas region or pixels cannot be produced; the whole batch rolls back.
+- `unknown-group` on `groupId` when a `mirror-group` source is missing or
+  names a part; `part-locked` on `groupId` when any subtree node or a locked
+  ancestor of the source root is locked; `keyed-subtree` on `groupId` when
+  any subtree part or group has authored keys in a clip;
+  `mirror-group-rig-member` on `groupId` when any subtree group is a Shared
+  Rig control; `invalid-transform` on `groupId` for non-finite subtree
+  transforms or a zero part scale; `invalid-id` / `duplicate-id` on
+  `idPrefix` for over-length or colliding `${idPrefix}-${sourceId}` ids;
+  `expansion-budget-exceeded` on `groupId` for over-budget subtrees. All are
+  preflighted before any copy is created; nothing is published.
 
 An unexpected planner or commit failure on the new command path reports a
 generic `edit-failed` at `$` and does not leak an internal message. Legacy

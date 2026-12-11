@@ -73,6 +73,7 @@ import {
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
+  MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   PART_INSPECTION_FIELDS,
   validateEditBatch,
@@ -134,7 +135,12 @@ import {
   partLockedBlock,
   type EditPolicyBlock,
 } from '../editor/editPolicy'
-import { duplicatePart, mirrorPart } from '../editor/copyPart'
+import {
+  collectGroupSubtree,
+  duplicatePart,
+  mirrorGroup,
+  mirrorPart,
+} from '../editor/copyPart'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
@@ -379,6 +385,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'weld-parts',
   'linear-array',
   'radial-array',
+  'mirror-group',
 ])
 
 function issue(
@@ -3615,6 +3622,332 @@ function applyRadialArray(
   return working
 }
 
+/**
+ * Mirror one group subtree across the named axis plane through the origin of
+ * the source root group's parent space, as an editable mirrored hierarchy
+ * parented under that same parent (see `mirrorGroup` in `../editor/copyPart`
+ * for the reflection derivation: every node local is conjugated by the
+ * reflection, so origins and vertices land on their reflections in
+ * root-parent space at any nesting depth, rotation or non-uniform scale).
+ * Descendant ids remap as `${idPrefix}-${sourceId}`; the mirrored root takes
+ * the optional `name`, every other mirrored node `${source name} mirror`.
+ * An empty group mirrors to one empty mirrored group.
+ *
+ * Everything is preflighted against the working document before the first
+ * record is created: source existence and kind (sequential semantics), locks
+ * (any subtree node or a locked ancestor of the source root), authored keys
+ * anywhere in the subtree, Shared Rig controls in the subtree, finite node
+ * transforms and non-zero part scales, deterministic generated-id length and
+ * collisions, and the shared expansion budgets summed over the whole subtree
+ * — exactly as `applyLinearArray`/`applyRadialArray`. Any failure throws
+ * before a copy exists in the candidate, and the candidate is discarded
+ * whole, so the committed document, revision and undo history are untouched.
+ * Keyed and rig-member subtrees are rejected outright: keys and Shared Rig
+ * membership are never copied, dropped or partially mirrored.
+ */
+function applyMirrorGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'mirror-group' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const root = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (root === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  const subtree = collectGroupSubtree(working, root.id)
+  const lockedFail = (message: string): never =>
+    fail(issue('part-locked', `${commandPath}.groupId`, index, 'groupId', message))
+
+  // Locks: unlike duplicate-part (which deliberately reads locked geometry
+  // into fresh ids), expansion is gated on the whole source chain — a locked
+  // ancestor of the root, the root or any descendant group, or any locked
+  // descendant part rejects the command. Lock entries are keyed by node id
+  // in the session view state; the ancestor walk also honours a host that
+  // records a group id as locked, exactly as the array commands do.
+  const ancestorSeen = new Set<string>([root.id])
+  let ancestorId = root.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      lockedFail(`ancestor group "${ancestorId}" is locked`)
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)?.parentGroupId ??
+      null
+  }
+  for (const group of subtree.groups) {
+    if (viewState.lockedPartIds.has(group.id)) {
+      lockedFail(`group "${group.id}" is locked`)
+    }
+  }
+  for (const part of subtree.parts) {
+    if (viewState.lockedPartIds.has(part.id)) {
+      lockedFail(`part "${part.id}" is locked`)
+    }
+  }
+
+  // Authored keys: a keyed part or group anywhere in the subtree rejects —
+  // mirrored animation is unsupported and must never silently drop keys.
+  const subtreeNodeIds = new Set<string>([
+    ...subtree.groups.map((group) => group.id),
+    ...subtree.parts.map((part) => part.id),
+  ])
+  const subtreePartIds = new Set(subtree.parts.map((part) => part.id))
+  for (const clip of working.clips) {
+    for (const track of clip.tracks) {
+      if (track.keys.length > 0 && subtreeNodeIds.has(track.nodeId)) {
+        const kind = subtreePartIds.has(track.nodeId) ? 'part' : 'group'
+        fail(
+          issue(
+            'keyed-subtree',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `${kind} "${track.nodeId}" has authored keys in clip "${clip.id}"; mirror-group does not copy animation`,
+          ),
+        )
+      }
+    }
+  }
+
+  // Shared Rig: a recorded control anywhere in the subtree rejects — the
+  // mirrored hierarchy would otherwise sit outside the declared binding
+  // layout while looking like a copy of it.
+  const rig = working.sharedRig
+  if (rig !== undefined) {
+    const controlByGroupId = new Map(
+      rig.controls.map((control) => [control.groupId, control] as const),
+    )
+    for (const group of subtree.groups) {
+      const control = controlByGroupId.get(group.id)
+      if (control !== undefined) {
+        fail(
+          issue(
+            'mirror-group-rig-member',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `group "${group.id}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; mirror-group does not copy Shared Rig membership`,
+          ),
+        )
+      }
+    }
+  }
+
+  // Finite transforms and mirrorable part scales, for every subtree node.
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    const components = [
+      node.position.x, node.position.y, node.position.z,
+      node.pivot.x, node.pivot.y, node.pivot.z,
+      node.scale.x, node.scale.y, node.scale.z,
+      node.rotation.x, node.rotation.y, node.rotation.z, node.rotation.w,
+    ]
+    if (components.some((value) => !Number.isFinite(value))) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `node "${node.id}" has a non-finite transform component`,
+        ),
+      )
+    }
+  }
+  for (const part of subtree.parts) {
+    if (part.scale.x === 0 || part.scale.y === 0 || part.scale.z === 0) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `part "${part.id}" scale must be non-zero to mirror`,
+        ),
+      )
+    }
+  }
+
+  const idBySourceId = new Map<string, string>()
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    const generatedId = `${command.idPrefix}-${node.id}`
+    if (generatedId.length > MAX_STABLE_ID_LENGTH) {
+      fail(
+        issue(
+          'invalid-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${generatedId}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+    idBySourceId.set(node.id, generatedId)
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        message,
+      ),
+    )
+  const generatedParts = subtree.parts.length
+  if (generatedParts > 0) {
+    const generatedFaces = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.faces.length,
+      0,
+    )
+    const generatedVertices = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.vertices.length,
+      0,
+    )
+    const generatedWork = generatedParts + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `mirror-group would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + generatedParts
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const nameBySourceId = new Map<string, string>()
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    nameBySourceId.set(
+      node.id,
+      node.id === root.id && command.name !== undefined
+        ? command.name
+        : `${node.name} mirror`,
+    )
+  }
+
+  const initialWorking = working
+  let result: ReturnType<typeof mirrorGroup>
+  try {
+    result = mirrorGroup(working, root.id, command.axis, {
+      idBySourceId,
+      nameBySourceId,
+    })
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `could not allocate a paint region for a mirrored part of group "${command.groupId}"`,
+        ),
+      )
+    }
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('already exists') || message.includes('duplicate generated id')) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown group') || message.includes('is a part')) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'copy-failed',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        message || 'failed to mirror the group',
+      ),
+    )
+  }
+
+  for (const mirroredGroupId of result.groupIdBySourceId.values()) {
+    recordAffected(affected, 'group', mirroredGroupId)
+  }
+  for (const mirroredPartId of result.partIdBySourceId.values()) {
+    recordAffected(affected, 'part', mirroredPartId)
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === mirroredPartId,
+    )
+    if (copy !== undefined) {
+      for (const face of copy.mesh.faces) {
+        recordAffected(affected, 'face', face.id)
+      }
+    }
+  }
+  recordTextureChanges(initialWorking, result.document, affected)
+  recordClipChanges(initialWorking, result.document, affected)
+  return result.document
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -5664,6 +5997,8 @@ function applyPlannedCommand(
       return applyLinearArray(working, command, index, viewState, affected)
     case 'radial-array':
       return applyRadialArray(working, command, index, viewState, affected)
+    case 'mirror-group':
+      return applyMirrorGroup(working, command, index, viewState, affected)
   }
 }
 
@@ -5734,7 +6069,9 @@ function accountGeneratedExpansion(
     const field =
       command.type === 'linear-array' || command.type === 'radial-array'
         ? 'count'
-        : 'type'
+        : command.type === 'mirror-group'
+          ? 'groupId'
+          : 'type'
     fail(
       issue(
         'expansion-budget-exceeded',

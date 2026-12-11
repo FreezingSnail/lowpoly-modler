@@ -521,6 +521,36 @@ shared generation budgets as `linear-array` (over-budget input fails with
 }
 ```
 
+### Mirrored groups
+
+`mirror-group` duplicates a whole group subtree as an editable mirrored
+hierarchy in one command. The mirror plane is the axis plane through the
+origin of the source root group's parent space (the same parent-origin
+convention as `duplicate-part` with `mirrorAxis`), and the mirrored root is
+parented under that same parent. Descendant ids remap deterministically as
+`${idPrefix}-${sourceId}`; the mirrored root takes the optional `name`
+(default `${source name} mirror`) and every other mirrored node is named
+`${source name} mirror`. Every copied part keeps mirror-part semantics —
+fresh ids, fresh paint regions, reversed face loops with UVs paired to their
+corners — so the mirrored side edits and paints independently, and every
+descendant origin and vertex lands on the reflection of its source point in
+the root parent space at any nesting depth. Locked nodes in (or above) the
+subtree reject with `part-locked`, authored keys anywhere in the subtree
+reject with `keyed-subtree`, and Shared Rig controls in the subtree reject
+with `mirror-group-rig-member` — keys and rig membership are never silently
+dropped. Generation is preflighted against the shared expansion budgets
+before anything changes, an empty group mirrors to one empty group, and the
+mirror commits — and undoes — as one step.
+
+```json
+{
+  "type": "mirror-group",
+  "groupId": "group-wing",
+  "axis": "x",
+  "idPrefix": "mir"
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

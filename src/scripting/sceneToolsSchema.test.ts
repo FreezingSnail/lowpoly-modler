@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-two commands with canonical kinds and limits', () => {
+  it('documents all thirty-three commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -486,6 +486,7 @@ describe('MCP scene tool schema', () => {
       'weldParts',
       'linearArray',
       'radialArray',
+      'mirrorGroup',
     ])
 
     const definitions = schemaDefinitions()
@@ -957,6 +958,29 @@ describe('MCP scene tool schema', () => {
     expect(radialArray.description).toContain('expansion-budget-exceeded')
     expect(radialArray.description).toContain('seam')
 
+    const mirrorGroup = object(definitions.mirrorGroup)
+    expect(mirrorGroup.required).toEqual(['type', 'groupId', 'axis', 'idPrefix'])
+    expect(object(object(mirrorGroup.properties).type).const).toBe(
+      'mirror-group',
+    )
+    expect(object(object(mirrorGroup.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(mirrorGroup.properties).axis).enum).toEqual([
+      'x',
+      'y',
+      'z',
+    ])
+    expect(object(object(mirrorGroup.properties).idPrefix).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(mirrorGroup.properties).name).$ref).toBe(
+      '#/$defs/clipName',
+    )
+    expect(mirrorGroup.description).toContain('expansion-budget-exceeded')
+    expect(mirrorGroup.description).toContain('Shared Rig')
+    expect(mirrorGroup.description).toContain('parent space')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1008,6 +1032,7 @@ describe('MCP scene tool schema', () => {
       'group-parts',
       'linear-array',
       'make-face-paintable',
+      'mirror-group',
       'move-key',
       'radial-array',
       'reparent-node',
