@@ -1,6 +1,17 @@
 {
   "valid": [
     {
+      "name": "summary-first-page",
+      "query": { "kind": "summary" }
+    },
+    {
+      "name": "summary-next-page",
+      "query": {
+        "kind": "summary",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
       "name": "clips-first-page",
       "query": { "kind": "clips" }
     },
@@ -88,6 +99,19 @@
     }
   ],
   "invalid": [
+    {
+      "name": "summary-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "summary", "faceId": "part-sign-face-front" }
+    },
+    {
+      "name": "summary-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "summary",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
     {
       "name": "unknown-kind",
       "expectedCodes": ["invalid-arguments"],

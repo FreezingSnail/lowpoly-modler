@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one {query} object it returns one committed inspection page from liveApi.inspectDetails(): clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: with {query:{kind:\"summary\"}} it returns one page from liveApi.inspectDetails() with revision, selection counts, part/group/face/paintable/clip totals and bounded direct-child group counts with a cursor, counted directly from the document without constructing full-inspection face rows. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one other {query} object it returns one committed inspection page: clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -15,11 +15,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one clip, key, face-paint, intersections, shared-rig or part-topology page. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first: it returns revision, selection counts, part/group/face/paintable/clip totals and one bounded page of direct-child group counts with a cursor, with no face rows. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
         "type": "object",
         "properties": {
           "query": {
             "oneOf": [
+              { "$ref": "#/$defs/summaryQuery" },
               { "$ref": "#/$defs/clipsQuery" },
               { "$ref": "#/$defs/keysQuery" },
               { "$ref": "#/$defs/facePaintQuery" },
@@ -52,6 +53,16 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S"
+          },
+          "summaryQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Compact scene summary counted directly from the document: revision, selection counts, part/group/face/paintable/clip totals on every page, plus one bounded page of direct-child group counts (partCount, groupCount, faceCount, paintableFaceCount) with a cursor. No face rows.",
+            "properties": {
+              "kind": { "const": "summary" },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
           },
           "clipsQuery": {
             "type": "object",

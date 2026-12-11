@@ -448,9 +448,53 @@ and issue codes.
 
 ### Full and detail reads
 
-`inspect_scene({})` returns the complete `SceneInspection`. To read committed
-animation or paint state without the full payload, pass exactly one `query`
-object:
+Start with the compact summary to connect and plan work without loading face
+records. One call returns the current `revision`, selection counts,
+part/group/face/paintable/clip totals and one bounded page of direct-child
+group counts with a cursor, counted directly from the document:
+
+```json
+{ "query": { "kind": "summary" } }
+```
+
+```json
+{
+  "kind": "summary",
+  "revision": 3,
+  "selection": { "partCount": 1, "groupCount": 0, "faceCount": 1 },
+  "totals": {
+    "partCount": 2,
+    "groupCount": 1,
+    "faceCount": 2,
+    "paintableFaceCount": 1,
+    "clipCount": 0
+  },
+  "groups": [
+    {
+      "groupId": "group-building",
+      "parentGroupId": null,
+      "partCount": 2,
+      "groupCount": 0,
+      "faceCount": 2,
+      "paintableFaceCount": 1
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+Group counts are direct-child only: a group's `partCount`, `faceCount` and
+`paintableFaceCount` cover parts parented to that group, and `groupCount`
+counts immediate subgroups; loose root parts appear in no row. Totals are
+global on every page. A summary page holds at most 64 group rows and at most
+4,000 UTF-8 bytes of serialized group rows, so the first page stays under
+5,000 bytes of structured JSON with no face rows; reuse `nextCursor` with the
+same query for later group pages. A cursor from another revision is
+`stale-revision`.
+
+`inspect_scene({})` returns the complete `SceneInspection`, retained as the
+recovery path. To read committed animation or paint state without the full
+payload, pass exactly one other `query` object:
 
 ```json
 { "query": { "kind": "clips" } }
@@ -755,7 +799,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the six query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the seven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |

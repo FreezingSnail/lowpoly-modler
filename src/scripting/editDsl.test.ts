@@ -2666,8 +2666,10 @@ describe('edit DSL draw-face-shape command', () => {
 })
 
 describe('edit DSL inspection query validation', () => {
-  it('accepts the six strict query shapes and cursors', () => {
+  it('accepts the seven strict query shapes and cursors', () => {
     const queries = [
+      { kind: 'summary' },
+      { kind: 'summary', cursor: { revision: 0, offset: 1 } },
       { kind: 'clips' },
       { kind: 'clips', cursor: { revision: 0, offset: 1 } },
       { kind: 'clips', includeLibraryEligibility: true },
@@ -2711,6 +2713,8 @@ describe('edit DSL inspection query validation', () => {
       {},
       { kind: 3 },
       { kind: 'frames' },
+      { kind: 'summary', faceId: 'face-a' },
+      { kind: 'summary', cursor: { revision: 7, offset: 0 } },
       { kind: 'clips', clipId: 'clip-a' },
       { kind: 'keys' },
       { kind: 'face-paint' },

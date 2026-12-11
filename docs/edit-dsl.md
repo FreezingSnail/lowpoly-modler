@@ -1243,7 +1243,11 @@ per-command touches, not a diff of the final document.
 
 ## Read queries
 
-Detail reads use the six strict query objects below. Their field rules,
+Detail reads use the seven strict query objects below. Prefer the `summary`
+query first: it returns revision, selection counts,
+part/group/face/paintable/clip totals and one bounded page of direct-child
+group counts with a cursor, counted directly from the document with no face
+rows. Their field rules,
 pagination and result schemas are documented in
 [live-editor-api.md](./live-editor-api.md#detail-inspection) and are forwarded
 unchanged by the desktop MCP tool. A `clips` row reports `loopClosed` and
@@ -1255,6 +1259,7 @@ query reports the declared rig's readiness, canonical carrier paths and
 rest-layout diagnostics. A `part-topology` query reports one exact part's
 vertices, canonical edges or ordered face loops for a chosen `element`.
 
+- `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }`
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
 - `{ "kind": "face-paint", "faceId": "..." }`

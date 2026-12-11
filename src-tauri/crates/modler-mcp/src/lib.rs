@@ -568,7 +568,9 @@ impl ServerHandler for SceneServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Lowpoly Modler scene tools. inspect_scene is read-only. \
+                "Lowpoly Modler scene tools. Start with the compact inspect_scene summary \
+                 query ({query:{kind:\"summary\"}}) for revision, selection counts and \
+                 part/group/face/paintable/clip totals without face rows; inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
@@ -783,6 +785,7 @@ mod tests {
         assert_eq!(
             refs,
             vec![
+                "#/$defs/summaryQuery",
                 "#/$defs/clipsQuery",
                 "#/$defs/keysQuery",
                 "#/$defs/facePaintQuery",
@@ -792,6 +795,21 @@ mod tests {
             ]
         );
         let defs = &schema["$defs"];
+        let summary = &defs["summaryQuery"];
+        assert_eq!(summary["properties"]["kind"]["const"], "summary");
+        assert_eq!(summary["additionalProperties"], false);
+        assert_eq!(
+            summary["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            summary["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("compact summary"));
         let shared_rig = &defs["sharedRigQuery"];
         assert_eq!(shared_rig["properties"]["kind"]["const"], "shared-rig");
         assert_eq!(shared_rig["additionalProperties"], false);
@@ -1257,6 +1275,11 @@ mod tests {
         let server = SceneServer::new(transport.clone());
 
         for query in [
+            json!({ "kind": "summary" }),
+            json!({
+                "kind": "summary",
+                "cursor": { "revision": 7, "offset": 64 }
+            }),
             json!({
                 "kind": "shared-rig",
                 "cursor": { "revision": 7, "offset": 64 }

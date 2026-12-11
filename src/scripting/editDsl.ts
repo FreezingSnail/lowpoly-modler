@@ -145,6 +145,13 @@ export const DEFAULT_CLIP_LOOP = false
 /** Maximum number of rows in one clip or key inspection page. */
 export const MAX_INSPECTION_PAGE_ROWS = 64
 
+/**
+ * UTF-8 byte budget for the `groups` array of one summary page. The page
+ * also carries totals and a cursor, so this stays below 5,000 bytes of
+ * structured JSON for any page whose rows are each within budget.
+ */
+export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
+
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 const STABLE_ID_PATTERN = new RegExp(STABLE_ID_PATTERN_SOURCE)
 
@@ -939,6 +946,58 @@ export interface SceneInspectionBounds {
   height: number
 }
 
+/**
+ * Compact scene summary counted directly from the document, without
+ * constructing full-inspection face or node rows. `cursor` pages the
+ * bounded direct-child group counts; totals are global on every page.
+ */
+export interface SummaryInspectionQuery {
+  kind: 'summary'
+  cursor?: SceneInspectionCursor
+}
+
+/** Selection sizes for a summary page; ids stay available via full inspection. */
+export interface SceneSummarySelectionCounts {
+  partCount: number
+  groupCount: number
+  faceCount: number
+}
+
+/** Global scene totals for a summary page. */
+export interface SceneSummaryTotals {
+  partCount: number
+  groupCount: number
+  faceCount: number
+  /** Faces with a texture mapping ready for fill or draw, as in full inspection. */
+  paintableFaceCount: number
+  clipCount: number
+}
+
+/**
+ * Direct-child counts for one group: `partCount`/`faceCount`/
+ * `paintableFaceCount` cover only parts whose parent is this group, and
+ * `groupCount` counts only immediate subgroups. Descendants are not folded
+ * in, so root-level parts appear in no row.
+ */
+export interface SceneInspectionGroupCount {
+  groupId: string
+  parentGroupId: string | null
+  partCount: number
+  groupCount: number
+  faceCount: number
+  paintableFaceCount: number
+}
+
+/** Result of a summary inspection query. Contains no face rows. */
+export interface SummaryInspectionResult {
+  kind: 'summary'
+  revision: ProjectRevision
+  selection: SceneSummarySelectionCounts
+  totals: SceneSummaryTotals
+  groups: SceneInspectionGroupCount[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** List clips with an optional next-page cursor. */
 export interface ClipsInspectionQuery {
   kind: 'clips'
@@ -1003,6 +1062,7 @@ export interface IntersectionsInspectionQuery {
 
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
+  | SummaryInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
@@ -1149,6 +1209,7 @@ export type PartTopologyInspectionResult =
 
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
+  | SummaryInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
@@ -3862,6 +3923,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
   }
 
   switch (value.kind) {
+    case 'summary': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
     case 'clips': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'cursor', 'includeLibraryEligibility'].includes(field)) {

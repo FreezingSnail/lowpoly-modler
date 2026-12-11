@@ -35,6 +35,7 @@ import type {
   SceneInspectionQuery,
   SceneInspectionQueryResult,
   SceneInspectionSelection,
+  SceneInspectionGroupCount,
   SceneInspectionSharedRigControl,
   SceneInspectionTexture,
   SceneInspectionTextureKind,
@@ -43,10 +44,12 @@ import type {
   SceneInspectionVertex,
   PartTopologyInspectionResult,
   SharedRigInspectionResult,
+  SummaryInspectionResult,
 } from './editDsl'
 import {
   InspectionError,
   MAX_INSPECTION_PAGE_ROWS,
+  MAX_SUMMARY_GROUPS_PAGE_BYTES,
   validateEditBatch,
   validateInspectionQuery,
 } from './editDsl'
@@ -228,7 +231,7 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one clip, key, face-paint, intersections, shared-rig or
+   * Read one summary, clip, key, face-paint, intersections, shared-rig or
    * part-topology page at the committed revision. Invalid arguments and
    * stale cursors throw a typed `InspectionError`.
    */
@@ -628,6 +631,125 @@ function inspectionLibraryEligibility(
     eligible: false,
     reason: eligibility.reason!,
     ...(eligibility.nodeId !== undefined ? { nodeId: eligibility.nodeId } : {}),
+  }
+}
+
+const utf8Encoder = new TextEncoder()
+
+function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).length
+}
+
+interface MutableGroupCount {
+  partCount: number
+  groupCount: number
+  faceCount: number
+  paintableFaceCount: number
+}
+
+/**
+ * Compact summary counted directly from the committed document arrays.
+ *
+ * No full-inspection rows are built: face totals come from array lengths
+ * and the paintable total reads only each face's `textureId`. Group rows
+ * carry direct-child counts in document order and are bounded by both the
+ * shared 64-row page limit and {@link MAX_SUMMARY_GROUPS_PAGE_BYTES} of
+ * serialized rows, so the first page stays small even with many groups.
+ */
+function inspectSummary(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'summary' }>,
+  selection: LiveEditorSelection,
+): SummaryInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const offset = pageOffset(query.cursor, document.groups.length)
+
+  const textureIds = new Set(document.textures.map((texture) => texture.id))
+  const countsByGroupId = new Map<string, MutableGroupCount>()
+  for (const group of document.groups) {
+    countsByGroupId.set(group.id, {
+      partCount: 0,
+      groupCount: 0,
+      faceCount: 0,
+      paintableFaceCount: 0,
+    })
+  }
+  for (const group of document.groups) {
+    if (group.parentGroupId !== null) {
+      const parent = countsByGroupId.get(group.parentGroupId)
+      if (parent !== undefined) {
+        parent.groupCount += 1
+      }
+    }
+  }
+
+  let faceCount = 0
+  let paintableFaceCount = 0
+  for (const part of document.parts) {
+    let partPaintableFaceCount = 0
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== null && textureIds.has(face.textureId)) {
+        partPaintableFaceCount += 1
+      }
+    }
+    faceCount += part.mesh.faces.length
+    paintableFaceCount += partPaintableFaceCount
+    if (part.parentGroupId !== null) {
+      const parent = countsByGroupId.get(part.parentGroupId)
+      if (parent !== undefined) {
+        parent.partCount += 1
+        parent.faceCount += part.mesh.faces.length
+        parent.paintableFaceCount += partPaintableFaceCount
+      }
+    }
+  }
+
+  const groups: SceneInspectionGroupCount[] = []
+  let groupsBytes = 0
+  for (let index = offset; index < document.groups.length; index += 1) {
+    if (groups.length >= MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+    const group = document.groups[index]
+    const counts = countsByGroupId.get(group.id)!
+    const row: SceneInspectionGroupCount = {
+      groupId: group.id,
+      parentGroupId: group.parentGroupId,
+      partCount: counts.partCount,
+      groupCount: counts.groupCount,
+      faceCount: counts.faceCount,
+      paintableFaceCount: counts.paintableFaceCount,
+    }
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (groups.length > 0 && groupsBytes + rowBytes > MAX_SUMMARY_GROUPS_PAGE_BYTES) {
+      break
+    }
+    groups.push(row)
+    groupsBytes += rowBytes
+  }
+  const nextOffset = offset + groups.length
+
+  return {
+    kind: 'summary',
+    revision,
+    selection: {
+      partCount: selection.partIds.length,
+      groupCount: selection.groupIds.length,
+      faceCount: selection.faceIds.length,
+    },
+    totals: {
+      partCount: document.parts.length,
+      groupCount: document.groups.length,
+      faceCount,
+      paintableFaceCount,
+      clipCount: document.clips.length,
+    },
+    groups,
+    nextCursor:
+      nextOffset < document.groups.length
+        ? { revision, offset: nextOffset }
+        : null,
   }
 }
 
@@ -4322,6 +4444,15 @@ export function createLiveEditorApi(
       const document = session.committedDocument
 
       switch (query.kind) {
+        case 'summary':
+          // Revision and document were captured above, before the live
+          // selection callback, mirroring `inspect`.
+          return inspectSummary(
+            document,
+            revision,
+            query,
+            getSelection?.() ?? EMPTY_SELECTION,
+          )
         case 'clips':
           return inspectClips(document, revision, query)
         case 'keys':

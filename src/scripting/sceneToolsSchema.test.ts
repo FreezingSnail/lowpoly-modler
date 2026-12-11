@@ -229,6 +229,7 @@ describe('MCP scene tool schema', () => {
     expect(Object.keys(properties)).toEqual(['query'])
     const query = object(properties.query)
     expect((query.oneOf as JsonObject[]).map((entry) => entry.$ref)).toEqual([
+      '#/$defs/summaryQuery',
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
@@ -237,11 +238,27 @@ describe('MCP scene tool schema', () => {
       '#/$defs/partTopologyQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
+    expect(inspect.description).toContain('compact summary')
+    expect(inspect.description.indexOf('compact summary')).toBeLessThan(
+      inspect.description.indexOf('complete SceneInspection'),
+    )
+    expect(inspect.inputSchema.description).toContain('summary')
     expect(inspect.description).toContain('Shared Rig')
     expect(inspect.description).toContain('part-topology')
     expect(inspect.inputSchema.description).toContain('part-topology')
 
     const definitions = object(inspect.inputSchema.$defs)
+    const summaryQuery = object(definitions.summaryQuery)
+    expect(summaryQuery.required).toEqual(['kind'])
+    expect(summaryQuery.additionalProperties).toBe(false)
+    expect(object(object(summaryQuery.properties).kind).const).toBe('summary')
+    expect(object(object(summaryQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(summaryQuery.properties))).toEqual([
+      'kind',
+      'cursor',
+    ])
     expect(object(definitions.clipsQuery).required).toEqual(['kind'])
     expect(
       object(object(definitions.clipsQuery).properties)

@@ -51,10 +51,11 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The six strict query
+`inspectDetails(query)` returns one committed page. The seven strict query
 objects are:
 
 ```ts
+{ kind: 'summary', cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
@@ -65,6 +66,47 @@ objects are:
 
 `clipId`, `faceId`, `partId` and each `nodeIds` entry are exact nonblank
 stored ids. They are not trimmed.
+
+### summary
+
+Prefer this query first to connect and plan work without loading face
+records. It counts directly from the committed document arrays — face totals
+from array lengths and the paintable total from each face's `textureId` — so
+no full-inspection face or node rows are constructed:
+
+```json
+{
+  "kind": "summary",
+  "revision": 7,
+  "selection": { "partCount": 1, "groupCount": 0, "faceCount": 1 },
+  "totals": {
+    "partCount": 2,
+    "groupCount": 1,
+    "faceCount": 2,
+    "paintableFaceCount": 1,
+    "clipCount": 0
+  },
+  "groups": [
+    {
+      "groupId": "group-building",
+      "parentGroupId": null,
+      "partCount": 2,
+      "groupCount": 0,
+      "faceCount": 2,
+      "paintableFaceCount": 1
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+`totals` are global on every page and match the corresponding counts derived
+from `inspect()`. Group rows are direct-child counts in document order:
+`partCount`, `faceCount` and `paintableFaceCount` cover only parts parented
+to that group, and `groupCount` counts immediate subgroups; root parts appear
+in no row. A page holds at most 64 group rows and at most 4,000 UTF-8 bytes
+of serialized group rows, keeping the first page under 5,000 bytes of
+structured JSON. Reuse `nextCursor` with the same query for later pages.
 
 ### clips
 
@@ -279,8 +321,10 @@ mesh. The query is read-only.
 
 ### Pagination
 
-Clip, key, intersection pair, shared-rig control and part-topology pages
-contain at most 64 rows. Omit `cursor`
+Clip, key, intersection pair, shared-rig control, part-topology and summary
+group pages
+contain at most 64 rows (summary group rows are additionally byte-bounded;
+see above). Omit `cursor`
 to start at offset zero. A cursor is exactly:
 
 ```json
