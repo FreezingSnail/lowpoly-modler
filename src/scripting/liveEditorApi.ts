@@ -23,6 +23,7 @@ import type {
   EditDslIssue,
   EditDslIssueCode,
   FacePaintInspectionResult,
+  FacesInspectionResult,
   InspectionErrorCode,
   KeysInspectionResult,
   SceneInspection,
@@ -43,13 +44,19 @@ import type {
   SceneInspectionTopologyFace,
   SceneInspectionVertex,
   PartTopologyInspectionResult,
+  PartsInspectionResult,
+  SceneInspectionFaceRow,
+  SceneInspectionPartRow,
   SharedRigInspectionResult,
   SummaryInspectionResult,
 } from './editDsl'
 import {
+  FACE_INSPECTION_FIELDS,
   InspectionError,
   MAX_INSPECTION_PAGE_ROWS,
+  MAX_PARTS_FACES_PAGE_BYTES,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
+  PART_INSPECTION_FIELDS,
   validateEditBatch,
   validateInspectionQuery,
 } from './editDsl'
@@ -231,9 +238,10 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one summary, clip, key, face-paint, intersections, shared-rig or
-   * part-topology page at the committed revision. Invalid arguments and
-   * stale cursors throw a typed `InspectionError`.
+   * Read one summary, scoped parts/faces, clip, key, face-paint,
+   * intersections, shared-rig or part-topology page at the committed
+   * revision. Invalid arguments and stale cursors throw a typed
+   * `InspectionError`.
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
   /**
@@ -1193,6 +1201,250 @@ function inspectPartTopology(
       nextOffset < mesh.faces.length
         ? { revision, offset: nextOffset }
         : null,
+  }
+}
+
+/** Group ids in the subtree rooted at `rootGroupId` (inclusive), cycle-safe. */
+function descendantGroupIds(
+  document: ProjectDocument,
+  rootGroupId: string,
+): Set<string> {
+  const childrenByParentId = new Map<string, string[]>()
+  for (const group of document.groups) {
+    if (group.parentGroupId !== null) {
+      const siblings = childrenByParentId.get(group.parentGroupId) ?? []
+      siblings.push(group.id)
+      childrenByParentId.set(group.parentGroupId, siblings)
+    }
+  }
+  const result = new Set<string>()
+  const stack = [rootGroupId]
+  while (stack.length > 0) {
+    const groupId = stack.pop()!
+    if (result.has(groupId)) {
+      continue
+    }
+    result.add(groupId)
+    for (const childId of childrenByParentId.get(groupId) ?? []) {
+      stack.push(childId)
+    }
+  }
+  return result
+}
+
+interface ScopedPartQuery {
+  groupId?: string
+  partId?: string
+  includeDescendants?: boolean
+}
+
+/**
+ * Parts named by one scoped query, in document order. Scope resolution reads
+ * only part ids and parent links: no mesh or face fields are touched, so an
+ * unscoped part's faces are never read. An unknown part scope is
+ * `unknown-part` (including a group id) and an unknown group scope is
+ * `unknown-group` (including a part id); a valid scope with no parts simply
+ * resolves to an empty list. Group scopes are direct children unless
+ * `includeDescendants` folds in the whole subtree.
+ */
+function resolveScopedParts(
+  document: ProjectDocument,
+  query: ScopedPartQuery,
+): PartRecord[] {
+  if (query.partId !== undefined) {
+    const part = document.parts.find((candidate) => candidate.id === query.partId)
+    if (part === undefined) {
+      failInspection('unknown-part', 'unknown part')
+    }
+    return [part]
+  }
+  if (query.groupId !== undefined) {
+    const group = document.groups.find((candidate) => candidate.id === query.groupId)
+    if (group === undefined) {
+      failInspection('unknown-group', 'unknown group')
+    }
+    if (query.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, query.groupId)
+      return document.parts.filter(
+        (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+      )
+    }
+    return document.parts.filter((part) => part.parentGroupId === query.groupId)
+  }
+  return [...document.parts]
+}
+
+/** Normalized scope echoed on scoped parts and faces results. */
+function scopedEcho(query: ScopedPartQuery) {
+  return {
+    groupId: query.groupId ?? null,
+    partId: query.partId ?? null,
+    includeDescendants: query.includeDescendants ?? false,
+  }
+}
+
+/**
+ * One projected part row. Only requested fields are read from the part;
+ * `bounds` (the only field that inspects the mesh) is computed only when
+ * requested, and omitted for a vertex-less part as in full inspection.
+ */
+function scopedPartRow(
+  part: PartRecord,
+  fields: ReadonlySet<string>,
+): SceneInspectionPartRow {
+  const row: SceneInspectionPartRow = { id: part.id }
+  if (fields.has('name')) {
+    row.name = part.name
+  }
+  if (fields.has('parentGroupId')) {
+    row.parentGroupId = part.parentGroupId
+  }
+  if (fields.has('position')) {
+    row.position = cloneVec3(part.position)
+  }
+  if (fields.has('rotation')) {
+    row.rotation = { ...part.rotation }
+  }
+  if (fields.has('scale')) {
+    row.scale = cloneVec3(part.scale)
+  }
+  if (fields.has('pivot')) {
+    row.pivot = cloneVec3(part.pivot)
+  }
+  if (fields.has('bounds')) {
+    const bounds = partBounds(part)
+    if (bounds !== null) {
+      row.bounds = bounds
+    }
+  }
+  return row
+}
+
+/**
+ * One projected face row. Only `id` plus requested fields are read from the
+ * face; `paintable` consults the prebuilt texture-id set only when requested.
+ */
+function scopedFaceRow(
+  partId: string,
+  face: Face,
+  fields: ReadonlySet<string>,
+  textureIds: ReadonlySet<string> | null,
+): SceneInspectionFaceRow {
+  const row: SceneInspectionFaceRow = { id: face.id, partId }
+  if (fields.has('baseColor')) {
+    row.baseColor = cloneRgba(face.baseColor)
+  }
+  const wantsTextureId = fields.has('textureId')
+  const wantsPaintable = fields.has('paintable')
+  if (wantsTextureId || wantsPaintable) {
+    const textureId = face.textureId
+    if (wantsTextureId) {
+      row.textureId = textureId
+    }
+    if (wantsPaintable) {
+      row.paintable = textureId !== null && textureIds!.has(textureId)
+    }
+  }
+  return row
+}
+
+/**
+ * Scoped parts page in document order. Scope resolution and counting read
+ * only part ids and parent links; mesh data is touched only for `bounds` on
+ * rows actually returned.
+ */
+function inspectParts(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'parts' }>,
+): PartsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  const offset = pageOffset(query.cursor, scoped.length)
+  const fields = new Set<string>(query.fields ?? PART_INSPECTION_FIELDS)
+
+  const items: SceneInspectionPartRow[] = []
+  let itemsBytes = 0
+  for (let index = offset; index < scoped.length; index += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+    const row = scopedPartRow(scoped[index], fields)
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (items.length > 0 && itemsBytes + rowBytes > MAX_PARTS_FACES_PAGE_BYTES) {
+      break
+    }
+    items.push(row)
+    itemsBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+
+  return {
+    kind: 'parts',
+    revision,
+    scope: scopedEcho(query),
+    items,
+    nextCursor:
+      nextOffset < scoped.length ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/**
+ * Scoped faces page in document order (parts in document order, then mesh
+ * order). Totals and skipping use face-array lengths of scoped parts only;
+ * face fields are read only for rows on the returned page, so unrelated
+ * parts' faces are never touched.
+ */
+function inspectFaces(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'faces' }>,
+): FacesInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+
+  let total = 0
+  for (const part of scoped) {
+    total += part.mesh.faces.length
+  }
+  const offset = pageOffset(query.cursor, total)
+  const fields = new Set<string>(query.fields ?? FACE_INSPECTION_FIELDS)
+  const textureIds = fields.has('paintable')
+    ? new Set(document.textures.map((texture) => texture.id))
+    : null
+
+  const items: SceneInspectionFaceRow[] = []
+  let itemsBytes = 0
+  let skip = offset
+  pageLoop: for (const part of scoped) {
+    const faces = part.mesh.faces
+    if (skip >= faces.length) {
+      skip -= faces.length
+      continue
+    }
+    const start = skip
+    skip = 0
+    for (let index = start; index < faces.length; index += 1) {
+      if (items.length >= MAX_INSPECTION_PAGE_ROWS) {
+        break pageLoop
+      }
+      const row = scopedFaceRow(part.id, faces[index], fields, textureIds)
+      const rowBytes = utf8ByteLength(JSON.stringify(row))
+      if (items.length > 0 && itemsBytes + rowBytes > MAX_PARTS_FACES_PAGE_BYTES) {
+        break pageLoop
+      }
+      items.push(row)
+      itemsBytes += rowBytes
+    }
+  }
+  const nextOffset = offset + items.length
+
+  return {
+    kind: 'faces',
+    revision,
+    scope: scopedEcho(query),
+    items,
+    nextCursor: nextOffset < total ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -4453,6 +4705,10 @@ export function createLiveEditorApi(
             query,
             getSelection?.() ?? EMPTY_SELECTION,
           )
+        case 'parts':
+          return inspectParts(document, revision, query)
+        case 'faces':
+          return inspectFaces(document, revision, query)
         case 'clips':
           return inspectClips(document, revision, query)
         case 'keys':

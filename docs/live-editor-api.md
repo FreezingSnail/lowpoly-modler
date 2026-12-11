@@ -51,11 +51,13 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The seven strict query
+`inspectDetails(query)` returns one committed page. The nine strict query
 objects are:
 
 ```ts
 { kind: 'summary', cursor?: { revision: number, offset: number } }
+{ kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
+{ kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
@@ -107,6 +109,56 @@ to that group, and `groupCount` counts immediate subgroups; root parts appear
 in no row. A page holds at most 64 group rows and at most 4,000 UTF-8 bytes
 of serialized group rows, keeping the first page under 5,000 bytes of
 structured JSON. Reuse `nextCursor` with the same query for later pages.
+
+### parts
+
+```json
+{ "query": { "kind": "parts", "groupId": "group-building", "fields": ["name", "position", "rotation", "scale", "pivot"] } }
+```
+
+Returns one page of projected part rows in document order:
+`{ kind: 'parts', revision, scope, items, nextCursor }`, where `scope` is
+the normalized `{ groupId, partId, includeDescendants }` echo (`null` for an
+unset id, `false` when descendants are not folded in). Omit both ids to page
+every part, set `partId` for one exact part, or set `groupId` for the
+direct-child parts of one group. `"includeDescendants": true` is valid only
+with `groupId` and folds in parts of descendant subgroups; the default is
+direct children only. Setting both `groupId` and `partId` is
+`invalid-arguments`.
+
+`fields` is an allowlist drawn from `id`, `name`, `parentGroupId`,
+`position`, `rotation`, `scale`, `pivot` and `bounds` — the fields of a
+full-inspection part row. Omit it to return every field, or send `[]` for
+ids only. Each row always carries `id`, even when unlisted, and carries no
+other field unless requested. An unknown or duplicate field is
+`invalid-arguments`, never silently ignored, and projected values equal the
+same fields from full inspection. `bounds` is present only when requested
+and the part has vertices, exactly as in full inspection; it is the only
+field that inspects the mesh. An unknown group scope (including a part id)
+is `unknown-group`; an unknown part scope (including a group id) is
+`unknown-part`. A valid scope with no parts returns an empty page with
+`nextCursor: null`. Rows are clones, like full inspection.
+
+### faces
+
+```json
+{ "query": { "kind": "faces", "partId": "part-wall", "fields": ["baseColor"] } }
+```
+
+Returns one page of projected face rows in document order (parts in
+document order, then mesh order): `{ kind: 'faces', revision, scope, items,
+nextCursor }` with the same scope rules as the parts query. `fields` is an
+allowlist drawn from `id`, `partId`, `baseColor`, `textureId` and
+`paintable` — the fields of a full-inspection face row. Omit it for every
+field, or send `[]` for ids only. Each row always carries `id` and its
+owning `partId`, even when unlisted. Unknown or duplicate fields are
+`invalid-arguments`; an unknown group is `unknown-group` and an unknown part
+is `unknown-part`; a valid empty scope returns an empty page. Projected
+values equal the same fields from full inspection, counting and paging read
+only face-array lengths of scoped parts, and face fields are read only for
+rows on the returned page — unrelated parts' faces are never touched. Use
+the `face-paint` query for one face's texture mapping and paint bounds, and
+`part-topology` for vertex loops and shading flags.
 
 ### clips
 
@@ -321,10 +373,11 @@ mesh. The query is read-only.
 
 ### Pagination
 
-Clip, key, intersection pair, shared-rig control, part-topology and summary
-group pages
-contain at most 64 rows (summary group rows are additionally byte-bounded;
-see above). Omit `cursor`
+Clip, key, intersection pair, shared-rig control, part-topology, scoped
+parts/faces and summary group pages
+contain at most 64 rows (summary group rows and scoped parts/faces items are
+additionally byte-bounded — at most 4,000 UTF-8 bytes of serialized rows per
+page, always at least one row; see above). Omit `cursor`
 to start at offset zero. A cursor is exactly:
 
 ```json
@@ -333,7 +386,8 @@ to start at offset zero. A cursor is exactly:
 
 Both fields are safe integers. `offset` is positive. The cursor is a
 stateless offset, so the caller must reuse the same query selector,
-`clipId` (keys) or `partId` and `element` (part-topology) that produced
+`clipId` (keys), `partId` and `element` (part-topology), or scope and
+`fields` (parts/faces) that produced
 the earlier page. Return `nextCursor` for the next
 offset, or `null` at the end. A valid empty clip or project returns an empty
 page with `nextCursor: null`.
@@ -345,8 +399,8 @@ page with `nextCursor: null`.
 ### Detail errors
 
 Invalid arguments and lookup failures are typed direct-API failures:
-`invalid-arguments`, `unknown-clip`, `unknown-face`, `unknown-node`,
-`unknown-part`, `missing-texture`, and `stale-revision`. They throw
+`invalid-arguments`, `unknown-clip`, `unknown-face`, `unknown-group`,
+`unknown-node`, `unknown-part`, `missing-texture`, and `stale-revision`. They throw
 `InspectionError` with a
 stable `code`. Over the
 desktop MCP bridge they become `isError` results with a `{ code, message }`

@@ -1243,7 +1243,7 @@ per-command touches, not a diff of the final document.
 
 ## Read queries
 
-Detail reads use the seven strict query objects below. Prefer the `summary`
+Detail reads use the nine strict query objects below. Prefer the `summary`
 query first: it returns revision, selection counts,
 part/group/face/paintable/clip totals and one bounded page of direct-child
 group counts with a cursor, counted directly from the document with no face
@@ -1258,8 +1258,17 @@ eligibility (absent or `false` keeps the legacy row shape), and a `shared-rig`
 query reports the declared rig's readiness, canonical carrier paths and
 rest-layout diagnostics. A `part-topology` query reports one exact part's
 vertices, canonical edges or ordered face loops for a chosen `element`.
+Scoped `parts` and `faces` queries page projected rows in document order
+for the whole scene, one part, or one group (direct children unless
+`"includeDescendants": true` folds in descendant subgroups), with an
+allowlisted `fields` projection whose ids are always returned; unknown
+fields, combined group+part scopes and `includeDescendants` without a group
+are `invalid-arguments`, an unknown group is `unknown-group` and an unknown
+part is `unknown-part`.
 
 - `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }`
+- `{ "kind": "parts", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "name" | "parentGroupId" | "position" | "rotation" | "scale" | "pivot" | "bounds"], "cursor"?: { ... } }`
+- `{ "kind": "faces", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "partId" | "baseColor" | "textureId" | "paintable"], "cursor"?: { ... } }`
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
 - `{ "kind": "face-paint", "faceId": "..." }`

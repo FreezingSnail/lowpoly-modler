@@ -96,6 +96,61 @@
         "element": "edges",
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "parts-all-fields",
+      "query": { "kind": "parts" }
+    },
+    {
+      "name": "parts-group-names-and-transforms",
+      "query": {
+        "kind": "parts",
+        "groupId": "group-building",
+        "fields": ["name", "position", "rotation", "scale", "pivot"]
+      }
+    },
+    {
+      "name": "parts-group-descendants-ids-only",
+      "query": {
+        "kind": "parts",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "fields": []
+      }
+    },
+    {
+      "name": "parts-one-part-next-page",
+      "query": {
+        "kind": "parts",
+        "partId": "part-wall",
+        "fields": ["parentGroupId", "bounds"],
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "faces-all-fields",
+      "query": { "kind": "faces" }
+    },
+    {
+      "name": "faces-one-part-ids-and-colors",
+      "query": { "kind": "faces", "partId": "part-wall", "fields": ["baseColor"] }
+    },
+    {
+      "name": "faces-group-descendants-paintable",
+      "query": {
+        "kind": "faces",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "fields": ["baseColor", "textureId", "paintable"]
+      }
+    },
+    {
+      "name": "faces-next-page",
+      "query": {
+        "kind": "faces",
+        "groupId": "group-building",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -223,6 +278,79 @@
         "kind": "part-topology",
         "partId": "part-wall",
         "element": "faces",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "parts-unknown-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "fields": ["bogus"] }
+    },
+    {
+      "name": "parts-face-field-not-allowed",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "fields": ["name", "textureId"] }
+    },
+    {
+      "name": "parts-duplicate-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "fields": ["name", "name"] }
+    },
+    {
+      "name": "parts-fields-not-array",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "fields": "name" }
+    },
+    {
+      "name": "parts-both-group-and-part-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "groupId": "group-building", "partId": "part-wall" }
+    },
+    {
+      "name": "parts-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "includeDescendants": true }
+    },
+    {
+      "name": "parts-blank-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "parts", "groupId": "   " }
+    },
+    {
+      "name": "faces-unknown-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "fields": ["vertexIds"] }
+    },
+    {
+      "name": "faces-transform-field-not-allowed",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "fields": ["position"] }
+    },
+    {
+      "name": "faces-both-group-and-part-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "groupId": "group-building", "partId": "part-wall" }
+    },
+    {
+      "name": "faces-descendants-with-part-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "partId": "part-wall", "includeDescendants": false }
+    },
+    {
+      "name": "faces-blank-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "partId": "" }
+    },
+    {
+      "name": "faces-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "faces", "nodeIds": ["part-wall"] }
+    },
+    {
+      "name": "faces-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "faces",
         "cursor": { "revision": 7, "offset": 0 }
       }
     }

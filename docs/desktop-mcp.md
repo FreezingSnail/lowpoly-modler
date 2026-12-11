@@ -492,6 +492,40 @@ global on every page. A summary page holds at most 64 group rows and at most
 same query for later group pages. A cursor from another revision is
 `stale-revision`.
 
+Scoped `parts` and `faces` queries then read only the projected rows needed
+for the next edit, in document order:
+
+```json
+{ "query": { "kind": "parts", "groupId": "group-building", "fields": ["name", "position", "rotation", "scale", "pivot"] } }
+```
+
+```json
+{ "query": { "kind": "faces", "partId": "part-wall", "fields": ["baseColor"] } }
+```
+
+Both return `{ kind, revision, scope, items, nextCursor }`, where `scope` is
+the normalized `{ groupId, partId, includeDescendants }` echo. Scope rules
+are explicit: omit both ids for the whole scene, set `partId` for one part,
+or set `groupId` for that group's direct-child parts. Add
+`"includeDescendants": true` (group scope only; the default is `false`) to
+fold in descendant subgroups. Setting both `groupId` and `partId`, or
+`includeDescendants` without a group, is `invalid-arguments`. `fields`
+selects from an allowlist: parts allow `id`, `name`, `parentGroupId`,
+`position`, `rotation`, `scale`, `pivot` and `bounds`; faces allow `id`,
+`partId`, `baseColor`, `textureId` and `paintable`. Omit `fields` for every
+field, or send `[]` for ids only. Ids are always returned (`id` for parts,
+`id` plus owning `partId` for faces) even for narrow projections; an unknown
+or duplicate field is `invalid-arguments`, never silently ignored. Projected
+values equal the same fields from full inspection, and no unrelated nodes,
+vertices, UVs or texture bytes appear — `bounds` is the only part field that
+inspects a mesh, and only when requested. A valid scope with no rows returns
+an empty page; an unknown group is `unknown-group` and an unknown part is
+`unknown-part`. Faces are ordered by document part order, then mesh order.
+Reuse the same scope and fields with each `nextCursor`; a page holds at most
+64 rows and at most 4,000 UTF-8 bytes of items (always at least one row).
+Use the `face-paint` and `part-topology` queries below for texture mapping
+and mesh topology detail.
+
 `inspect_scene({})` returns the complete `SceneInspection`, retained as the
 recovery path. To read committed animation or paint state without the full
 payload, pass exactly one other `query` object:
@@ -799,7 +833,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the seven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the nine query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
@@ -810,7 +844,8 @@ Common results:
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
-| `unknown-part` | A detail part-topology query names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
+| `unknown-group` | A scoped parts/faces query names a `groupId` that is not a stored group. | Read the summary or full inspection and use an exact group id. |
+| `unknown-part` | A scoped parts/faces or detail part-topology query names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |

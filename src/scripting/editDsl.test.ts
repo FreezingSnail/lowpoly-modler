@@ -2666,9 +2666,28 @@ describe('edit DSL draw-face-shape command', () => {
 })
 
 describe('edit DSL inspection query validation', () => {
-  it('accepts the seven strict query shapes and cursors', () => {
+  it('accepts the nine strict query shapes and cursors', () => {
     const queries = [
       { kind: 'summary' },
+      { kind: 'parts' },
+      { kind: 'parts', groupId: 'group-a', fields: ['name', 'position'] },
+      {
+        kind: 'parts',
+        groupId: 'group-a',
+        includeDescendants: true,
+        fields: [],
+        cursor: { revision: 7, offset: 64 },
+      },
+      { kind: 'parts', partId: 'part-a', fields: ['id', 'bounds'] },
+      { kind: 'faces' },
+      { kind: 'faces', partId: 'part-a', fields: ['baseColor'] },
+      {
+        kind: 'faces',
+        groupId: 'group-a',
+        includeDescendants: false,
+        fields: ['id', 'partId', 'paintable'],
+        cursor: { revision: 7, offset: 64 },
+      },
       { kind: 'summary', cursor: { revision: 0, offset: 1 } },
       { kind: 'clips' },
       { kind: 'clips', cursor: { revision: 0, offset: 1 } },
@@ -2744,6 +2763,18 @@ describe('edit DSL inspection query validation', () => {
       { kind: 'clips', includeLibraryEligibility: 'yes' },
       { kind: 'clips', includeLibraryEligibility: null },
       { kind: 'clips', includeLibraryEligibility: 1 },
+      { kind: 'parts', fields: ['bogus'] },
+      { kind: 'parts', fields: ['name', 'name'] },
+      { kind: 'parts', fields: 'name' },
+      { kind: 'parts', groupId: 'group-a', partId: 'part-a' },
+      { kind: 'parts', includeDescendants: true },
+      { kind: 'parts', groupId: 'group-a', includeDescendants: 'yes' },
+      { kind: 'parts', faceId: 'face-a' },
+      { kind: 'faces', fields: ['vertexIds'] },
+      { kind: 'faces', fields: ['baseColor', 'baseColor'] },
+      { kind: 'faces', groupId: 'group-a', partId: 'part-a' },
+      { kind: 'faces', partId: 'part-a', includeDescendants: true },
+      { kind: 'faces', fields: [3] },
     ]) {
       const issues = validateInspectionQuery(query)
       expect(issues.length).toBeGreaterThan(0)

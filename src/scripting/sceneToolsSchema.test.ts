@@ -236,6 +236,8 @@ describe('MCP scene tool schema', () => {
       '#/$defs/intersectionsQuery',
       '#/$defs/sharedRigQuery',
       '#/$defs/partTopologyQuery',
+      '#/$defs/partsQuery',
+      '#/$defs/facesQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -306,6 +308,71 @@ describe('MCP scene tool schema', () => {
       'element',
       'cursor',
     ])
+    const partsQuery = object(definitions.partsQuery)
+    expect(partsQuery.required).toEqual(['kind'])
+    expect(partsQuery.additionalProperties).toBe(false)
+    expect(object(object(partsQuery.properties).kind).const).toBe('parts')
+    expect(object(object(partsQuery.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(partsQuery.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(partsQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(object(object(partsQuery.properties).fields).type).toBe('array')
+    expect(
+      object(object(object(partsQuery.properties).fields).items).enum,
+    ).toEqual([
+      'id',
+      'name',
+      'parentGroupId',
+      'position',
+      'rotation',
+      'scale',
+      'pivot',
+      'bounds',
+    ])
+    expect(object(object(partsQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(partsQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'fields',
+      'cursor',
+    ])
+    const facesQuery = object(definitions.facesQuery)
+    expect(facesQuery.required).toEqual(['kind'])
+    expect(facesQuery.additionalProperties).toBe(false)
+    expect(object(object(facesQuery.properties).kind).const).toBe('faces')
+    expect(object(object(facesQuery.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(facesQuery.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(facesQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(
+      object(object(object(facesQuery.properties).fields).items).enum,
+    ).toEqual(['id', 'partId', 'baseColor', 'textureId', 'paintable'])
+    expect(object(object(facesQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(facesQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'fields',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('Scoped parts and faces')
     expect(
       object(object(definitions.intersectionsQuery).properties).nodeIds,
     ).toMatchObject({

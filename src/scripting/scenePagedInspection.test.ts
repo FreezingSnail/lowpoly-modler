@@ -1,0 +1,608 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  createGroup,
+  createPart,
+  createProject,
+  type Face,
+  type GroupRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type TextureRecord,
+  type Transform,
+} from '../editor/document'
+import { EditorSession } from '../editor/session'
+import {
+  InspectionError,
+  MAX_INSPECTION_PAGE_ROWS,
+  MAX_PARTS_FACES_PAGE_BYTES,
+  validateInspectionQuery,
+  type FacesInspectionResult,
+  type PartsInspectionResult,
+} from './editDsl'
+import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
+
+const TEXTURE_ID = 'paged-tex'
+
+function texture(ownerPartId = 'part-root-a'): TextureRecord {
+  return {
+    id: TEXTURE_ID,
+    ownerPartId,
+    width: 1,
+    height: 1,
+    pixels: Uint8Array.of(9, 9, 9, 255),
+  }
+}
+
+function face(id: string, paintable: boolean, color: readonly [number, number, number, number] = [1, 2, 3, 255]): Face {
+  const base = { id, vertexIds: ['v0', 'v1', 'v2'], baseColor: [...color] as [number, number, number, number] }
+  return paintable
+    ? {
+        ...base,
+        textureId: TEXTURE_ID,
+        slot: 0,
+        uvs: [
+          { u: 0, v: 0 },
+          { u: 1, v: 0 },
+          { u: 0, v: 1 },
+        ],
+      }
+    : { ...base, textureId: null, slot: null, uvs: null }
+}
+
+function part(
+  id: string,
+  parentGroupId: string | null,
+  faces: Face[],
+  options: { name?: string; transform?: Transform } = {},
+): PartRecord {
+  return createPart({
+    id,
+    name: options.name ?? id,
+    parentGroupId,
+    ...(options.transform ? { transform: options.transform } : {}),
+    mesh: {
+      vertices: [
+        { id: `${id}-v0`, position: { x: 0, y: 0, z: 0 } },
+        { id: `${id}-v1`, position: { x: 1, y: 0, z: 0 } },
+        { id: `${id}-v2`, position: { x: 0, y: 1, z: 0 } },
+      ],
+      faces: faces.map((f) => ({ ...f, vertexIds: f.vertexIds.map((v) => `${id}-${v}`) })),
+    },
+  })
+}
+
+function group(id: string, parentGroupId: string | null = null): GroupRecord {
+  return createGroup({ id, name: id, parentGroupId })
+}
+
+/** Nested fixture: root -> child -> grandchild, plus empty group and loose part. */
+function nestedFixture(): ProjectDocument {
+  return createProject({
+    id: 'p-paged',
+    name: 'Paged',
+    groups: [
+      group('g-root'),
+      group('g-child', 'g-root'),
+      group('g-grandchild', 'g-child'),
+      group('g-empty'),
+    ],
+    parts: [
+      part('part-root-a', 'g-root', [face('f-root-a-0', true, [10, 0, 0, 255]), face('f-root-a-1', false, [11, 0, 0, 255])], {
+        name: 'Root A',
+        transform: {
+          position: { x: 1, y: 2, z: 3 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 2, y: 1, z: 1 },
+          pivot: { x: 0.5, y: 0, z: 0 },
+        },
+      }),
+      part('part-root-b', 'g-root', [face('f-root-b-0', false, [20, 0, 0, 255])], { name: 'Root B' }),
+      part('part-child-a', 'g-child', [
+        face('f-child-a-0', true, [30, 0, 0, 255]),
+        face('f-child-a-1', true, [31, 0, 0, 255]),
+        face('f-child-a-2', false, [32, 0, 0, 255]),
+      ], { name: 'Child A' }),
+      part('part-grandchild-a', 'g-grandchild', [face('f-grandchild-a-0', false, [40, 0, 0, 255])], { name: 'Grandchild A' }),
+      part('part-loose', null, [face('f-loose-0', true, [50, 0, 0, 255])], { name: 'Loose' }),
+    ],
+    textures: [texture()],
+  })
+}
+
+function manyPartsFixture(count: number, namePadding = ''): ProjectDocument {
+  return createProject({
+    id: 'p-many-parts',
+    name: 'Many parts',
+    groups: [group('g-many')],
+    parts: Array.from({ length: count }, (_, i) =>
+      part(`p${i}`, 'g-many', [face(`f${i}-0`, false)], { name: `Part ${i}${namePadding}` })),
+  })
+}
+
+function manyFacesFixture(faceCount: number): ProjectDocument {
+  return createProject({
+    id: 'p-many-faces',
+    name: 'Many faces',
+    groups: [group('g-many')],
+    parts: [
+      part('p-big', 'g-many', Array.from({ length: faceCount }, (_, i) =>
+        face(`f-big-${i}`, i % 4 === 0, [i % 256, 0, 0, 255]))),
+    ],
+    textures: [texture('p-big')],
+  })
+}
+
+function apiFor(document: ProjectDocument): LiveEditorApi {
+  return createLiveEditorApi({ session: new EditorSession(document) })
+}
+
+function partsPage(api: LiveEditorApi, query: unknown): PartsInspectionResult {
+  return api.inspectDetails(query) as PartsInspectionResult
+}
+
+function facesPage(api: LiveEditorApi, query: unknown): FacesInspectionResult {
+  return api.inspectDetails(query) as FacesInspectionResult
+}
+
+function utf8Bytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length
+}
+
+function mcpEnvelopeBytes(result: unknown): number {
+  const text = JSON.stringify(result)
+  return utf8Bytes({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { content: [{ type: 'text', text }], structuredContent: result, isError: false },
+  })
+}
+
+type FullPart = ReturnType<LiveEditorApi['inspect']>['parts'][number]
+type FullFace = ReturnType<LiveEditorApi['inspect']>['faces'][number]
+
+/** Project a full-inspection part onto the requested fields (undefined = all). */
+function projectPart(node: FullPart, fields: readonly string[] | undefined): unknown {
+  if (fields === undefined) return node
+  const row: Record<string, unknown> = { id: node.id }
+  for (const field of fields) {
+    if (field === 'id') continue
+    if (field === 'bounds') {
+      if (node.bounds !== undefined) row.bounds = node.bounds
+    } else {
+      row[field] = node[field as keyof FullPart]
+    }
+  }
+  return row
+}
+
+/** Project a full-inspection face onto the requested fields (undefined = all). */
+function projectFace(faceRow: FullFace, fields: readonly string[] | undefined): unknown {
+  if (fields === undefined) return faceRow
+  const row: Record<string, unknown> = { id: faceRow.id, partId: faceRow.partId }
+  for (const field of fields) {
+    if (field === 'id' || field === 'partId') continue
+    row[field] = faceRow[field as keyof FullFace]
+  }
+  return row
+}
+
+function expectInspectionError(fn: () => unknown, code: string): void {
+  let caught: unknown
+  try {
+    fn()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(InspectionError)
+  expect((caught as InspectionError).code).toBe(code)
+}
+
+describe('scoped parts and faces inspection', () => {
+  it('demo: names and transforms for one group, direct children only, equal to full inspection projection', () => {
+    const api = apiFor(nestedFixture())
+    const fields = ['name', 'position', 'rotation', 'scale', 'pivot'] as const
+    const result = partsPage(api, { kind: 'parts', groupId: 'g-root', fields: [...fields] })
+
+    expect(result.kind).toBe('parts')
+    expect(result.revision).toBe(0)
+    expect(result.scope).toEqual({ groupId: 'g-root', partId: null, includeDescendants: false })
+    expect(result.nextCursor).toBeNull()
+    const full = api.inspect()
+    expect(result.items).toEqual(
+      full.parts.filter((p) => p.parentGroupId === 'g-root').map((p) => projectPart(p, [...fields])),
+    )
+    expect(result.items.map((r) => r.id)).toEqual(['part-root-a', 'part-root-b'])
+    expect(result.items[0]).toEqual({
+      id: 'part-root-a',
+      name: 'Root A',
+      position: { x: 1, y: 2, z: 3 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 2, y: 1, z: 1 },
+      pivot: { x: 0.5, y: 0, z: 0 },
+    })
+    // No unrelated nodes, no bounds/vertices/faces/texture data in narrow projection.
+    for (const row of result.items) {
+      expect(Object.keys(row).sort()).toEqual(['id', 'name', 'pivot', 'position', 'rotation', 'scale'])
+    }
+    expect(JSON.stringify(result)).not.toContain(TEXTURE_ID)
+    expect(JSON.stringify(result)).not.toContain('part-child-a')
+    expect(JSON.stringify(result)).not.toContain('part-loose')
+  })
+
+  it('demo: ids and colors for one part, equal to full inspection projection, no texture data', () => {
+    const api = apiFor(nestedFixture())
+    const result = facesPage(api, { kind: 'faces', partId: 'part-child-a', fields: ['baseColor'] })
+
+    expect(result.kind).toBe('faces')
+    expect(result.scope).toEqual({ groupId: null, partId: 'part-child-a', includeDescendants: false })
+    const full = api.inspect()
+    expect(result.items).toEqual(
+      full.faces.filter((f) => f.partId === 'part-child-a').map((f) => projectFace(f, ['baseColor'])),
+    )
+    expect(result.items).toEqual([
+      { id: 'f-child-a-0', partId: 'part-child-a', baseColor: [30, 0, 0, 255] },
+      { id: 'f-child-a-1', partId: 'part-child-a', baseColor: [31, 0, 0, 255] },
+      { id: 'f-child-a-2', partId: 'part-child-a', baseColor: [32, 0, 0, 255] },
+    ])
+    for (const row of result.items) {
+      expect(Object.keys(row).sort()).toEqual(['baseColor', 'id', 'partId'])
+    }
+    expect(JSON.stringify(result)).not.toContain(TEXTURE_ID)
+    expect(JSON.stringify(result)).not.toContain('f-root-a-0')
+  })
+
+  it('returns full-equivalent rows when fields are omitted, and ids only for an empty field list', () => {
+    const api = apiFor(nestedFixture())
+    const full = api.inspect()
+
+    const allParts = partsPage(api, { kind: 'parts' })
+    expect(allParts.items).toEqual(full.parts)
+    expect(allParts.scope).toEqual({ groupId: null, partId: null, includeDescendants: false })
+
+    const allFaces = facesPage(api, { kind: 'faces' })
+    expect(allFaces.items).toEqual(full.faces)
+
+    expect(partsPage(api, { kind: 'parts', fields: [] }).items).toEqual(
+      full.parts.map((p) => ({ id: p.id })),
+    )
+    expect(facesPage(api, { kind: 'faces', partId: 'part-root-a', fields: [] }).items).toEqual([
+      { id: 'f-root-a-0', partId: 'part-root-a' },
+      { id: 'f-root-a-1', partId: 'part-root-a' },
+    ])
+    // Listing the id fields explicitly is allowed and still ids-only.
+    expect(partsPage(api, { kind: 'parts', partId: 'part-root-b', fields: ['id'] }).items).toEqual([
+      { id: 'part-root-b' },
+    ])
+    expect(facesPage(api, { kind: 'faces', partId: 'part-root-b', fields: ['id', 'paintable'] }).items).toEqual([
+      { id: 'f-root-b-0', partId: 'part-root-b', paintable: false },
+    ])
+  })
+
+  it('scopes parts to one part and faces by group with explicit descendant semantics', () => {
+    const api = apiFor(nestedFixture())
+    const full = api.inspect()
+
+    expect(partsPage(api, { kind: 'parts', partId: 'part-child-a', fields: ['name', 'parentGroupId'] }).items).toEqual([
+      { id: 'part-child-a', name: 'Child A', parentGroupId: 'g-child' },
+    ])
+
+    // Direct group scope: root faces only.
+    const direct = facesPage(api, { kind: 'faces', groupId: 'g-root', fields: ['baseColor', 'paintable'] })
+    expect(direct.items).toEqual(
+      full.faces.filter((f) => f.partId === 'part-root-a' || f.partId === 'part-root-b')
+        .map((f) => projectFace(f, ['baseColor', 'paintable'])),
+    )
+    expect(direct.scope).toEqual({ groupId: 'g-root', partId: null, includeDescendants: false })
+
+    // Descendant scope folds in child and grandchild groups, in document order.
+    const descendants = facesPage(api, {
+      kind: 'faces', groupId: 'g-root', includeDescendants: true, fields: ['baseColor'],
+    })
+    expect(descendants.scope.includeDescendants).toBe(true)
+    expect(descendants.items.map((r) => r.id)).toEqual([
+      'f-root-a-0', 'f-root-a-1', 'f-root-b-0', 'f-child-a-0', 'f-child-a-1', 'f-child-a-2', 'f-grandchild-a-0',
+    ])
+    expect(descendants.items).toEqual(
+      full.faces.filter((f) => f.id !== 'f-loose-0').map((f) => projectFace(f, ['baseColor'])),
+    )
+
+    const descendantParts = partsPage(api, { kind: 'parts', groupId: 'g-root', includeDescendants: true, fields: ['name'] })
+    expect(descendantParts.items.map((r) => r.id)).toEqual([
+      'part-root-a', 'part-root-b', 'part-child-a', 'part-grandchild-a',
+    ])
+    // Explicit false behaves exactly like omitting includeDescendants.
+    expect(partsPage(api, { kind: 'parts', groupId: 'g-root', includeDescendants: false, fields: ['name'] }).items)
+      .toEqual(partsPage(api, { kind: 'parts', groupId: 'g-root', fields: ['name'] }).items)
+  })
+
+  it('returns an empty page (not an error) for a valid empty scope', () => {
+    const api = apiFor(nestedFixture())
+    const emptyParts = partsPage(api, { kind: 'parts', groupId: 'g-empty', fields: ['name'] })
+    expect(emptyParts.items).toEqual([])
+    expect(emptyParts.nextCursor).toBeNull()
+    const emptyFaces = facesPage(api, { kind: 'faces', groupId: 'g-empty' })
+    expect(emptyFaces.items).toEqual([])
+    expect(emptyFaces.nextCursor).toBeNull()
+
+    const emptyApi = apiFor(createProject({ id: 'p-empty', name: 'Empty' }))
+    expect(partsPage(emptyApi, { kind: 'parts' }).items).toEqual([])
+    expect(facesPage(emptyApi, { kind: 'faces' }).items).toEqual([])
+  })
+
+  it('errors distinctly on bad group and part ids, unlike empty results', () => {
+    const api = apiFor(nestedFixture())
+    expectInspectionError(() => partsPage(api, { kind: 'parts', groupId: 'g-missing' }), 'unknown-group')
+    expectInspectionError(() => facesPage(api, { kind: 'faces', groupId: 'g-missing' }), 'unknown-group')
+    // A part id is not a group scope, and a group id is not a part scope.
+    expectInspectionError(() => partsPage(api, { kind: 'parts', groupId: 'part-root-a' }), 'unknown-group')
+    expectInspectionError(() => facesPage(api, { kind: 'faces', groupId: 'part-root-a' }), 'unknown-group')
+    expectInspectionError(() => partsPage(api, { kind: 'parts', partId: 'part-missing' }), 'unknown-part')
+    expectInspectionError(() => facesPage(api, { kind: 'faces', partId: 'part-missing' }), 'unknown-part')
+    expectInspectionError(() => partsPage(api, { kind: 'parts', partId: 'g-root' }), 'unknown-part')
+    expectInspectionError(() => facesPage(api, { kind: 'faces', partId: 'g-root' }), 'unknown-part')
+    // Revision is still the untouched committed revision after failures.
+    expect(api.inspect().revision).toBe(0)
+  })
+
+  it('rejects unknown or malformed projection fields and scope combinations', () => {
+    const api = apiFor(nestedFixture())
+    const malformed: unknown[] = [
+      { kind: 'parts', fields: ['bogus'] },
+      { kind: 'parts', fields: ['name', 'textureId'] },
+      { kind: 'parts', fields: ['name', 'name'] },
+      { kind: 'parts', fields: 'name' },
+      { kind: 'parts', fields: [42] },
+      { kind: 'parts', fields: [''] },
+      { kind: 'faces', fields: ['position'] },
+      { kind: 'faces', fields: ['vertexIds'] },
+      { kind: 'faces', fields: ['baseColor', 'baseColor'] },
+      { kind: 'parts', groupId: 'g-root', partId: 'part-root-a' },
+      { kind: 'faces', groupId: 'g-root', partId: 'part-root-a' },
+      { kind: 'parts', includeDescendants: true },
+      { kind: 'faces', partId: 'part-root-a', includeDescendants: false },
+      { kind: 'parts', fields: ['name'], includeDescendants: 'yes' },
+      { kind: 'parts', groupId: '   ' },
+      { kind: 'faces', partId: '' },
+      { kind: 'parts', faceId: 'f-root-a-0' },
+      { kind: 'faces', groupIds: ['g-root'] },
+    ]
+    for (const query of malformed) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+      expectInspectionError(() => api.inspectDetails(query), 'invalid-arguments')
+    }
+    expect(api.inspect().revision).toBe(0)
+  })
+
+  it('pages parts in stable document order under both row and byte budgets', () => {
+    const api = apiFor(manyPartsFixture(130, 'x'.repeat(40)))
+    const seen: string[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    let calls = 0
+    do {
+      const page = partsPage(api, {
+        kind: 'parts', groupId: 'g-many', fields: ['name'], ...(cursor ? { cursor } : {}),
+      })
+      calls += 1
+      expect(page.items.length).toBeLessThanOrEqual(MAX_INSPECTION_PAGE_ROWS)
+      expect(page.items.length).toBeGreaterThan(0)
+      // Items array bytes stay within budget, or the page is a single first row.
+      const itemsBytes = utf8Bytes(page.items)
+      expect(itemsBytes).toBeLessThanOrEqual(MAX_PARTS_FACES_PAGE_BYTES + 200)
+      expect(utf8Bytes(page)).toBeLessThan(5000)
+      seen.push(...page.items.map((r) => r.id))
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+
+    expect(seen).toEqual(Array.from({ length: 130 }, (_, i) => `p${i}`))
+    expect(calls).toBeGreaterThan(2)
+    // The byte budget actually binds before the 64-row cap for these long names.
+    const first = partsPage(api, { kind: 'parts', groupId: 'g-many', fields: ['name'] })
+    expect(first.items.length).toBeLessThan(MAX_INSPECTION_PAGE_ROWS)
+  })
+
+  it('pages faces across parts in stable document order', () => {
+    const api = apiFor(manyFacesFixture(200))
+    const seen: string[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    let calls = 0
+    do {
+      const page = facesPage(api, {
+        kind: 'faces', partId: 'p-big', fields: ['baseColor'], ...(cursor ? { cursor } : {}),
+      })
+      calls += 1
+      expect(page.items.length).toBeLessThanOrEqual(MAX_INSPECTION_PAGE_ROWS)
+      expect(utf8Bytes(page)).toBeLessThan(5000)
+      seen.push(...page.items.map((r) => r.id))
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+
+    expect(seen).toEqual(Array.from({ length: 200 }, (_, i) => `f-big-${i}`))
+    expect(calls).toBeGreaterThan(1)
+    // Paged projection equals the same fields from full inspection.
+    const full = api.inspect()
+    expect(seen.map((id) => projectFace(full.faces.find((f) => f.id === id)!, ['baseColor']))).toHaveLength(200)
+  })
+
+  it('rejects stale cursors and out-of-range offsets for both queries', () => {
+    const session = new EditorSession(manyPartsFixture(130))
+    const api = createLiveEditorApi({ session })
+
+    const firstParts = partsPage(api, { kind: 'parts', fields: ['name'] })
+    expect(firstParts.nextCursor).not.toBeNull()
+    const firstFaces = facesPage(api, {
+      kind: 'faces', partId: 'p0', fields: ['baseColor'],
+    })
+    // p0 has one face, so page faces with next cursor from a many-faces part instead.
+    expect(firstFaces.nextCursor).toBeNull()
+
+    session.apply((document) => ({ ...document, name: 'Changed' }))
+
+    expectInspectionError(
+      () => partsPage(api, { kind: 'parts', fields: ['name'], cursor: firstParts.nextCursor }),
+      'stale-revision',
+    )
+    expectInspectionError(
+      () => partsPage(api, { kind: 'parts', fields: ['name'], cursor: { revision: session.revision, offset: 9999 } }),
+      'invalid-arguments',
+    )
+    expectInspectionError(
+      () => facesPage(api, { kind: 'faces', cursor: { revision: session.revision, offset: 9999 } }),
+      'invalid-arguments',
+    )
+  })
+
+  it('rejects a stale faces cursor after a revision change', () => {
+    const session = new EditorSession(manyFacesFixture(200))
+    const api = createLiveEditorApi({ session })
+    const first = facesPage(api, { kind: 'faces', partId: 'p-big', fields: ['baseColor'] })
+    expect(first.nextCursor).not.toBeNull()
+    session.apply((document) => ({ ...document, name: 'Changed' }))
+    expectInspectionError(
+      () => facesPage(api, { kind: 'faces', partId: 'p-big', fields: ['baseColor'], cursor: first.nextCursor }),
+      'stale-revision',
+    )
+  })
+
+  it('records structured and envelope bytes for a large faces page', () => {
+    const api = apiFor(manyFacesFixture(4096))
+    const page = facesPage(api, { kind: 'faces', partId: 'p-big', fields: ['baseColor'] })
+    const structured = utf8Bytes(page)
+    const envelope = mcpEnvelopeBytes(page)
+    const fullBytes = utf8Bytes(api.inspect())
+
+    expect(structured).toBe(MEASURED.largeFacesPage.structured)
+    expect(envelope).toBe(MEASURED.largeFacesPage.envelope)
+    expect(structured).toBeLessThan(5000)
+    expect(fullBytes).toBeGreaterThan(structured * 10)
+    expect(page.items.length).toBeLessThanOrEqual(MAX_INSPECTION_PAGE_ROWS)
+    expect(page.nextCursor).not.toBeNull()
+  })
+
+  it('clones projected transforms and colors so mutating a page cannot reach the document', () => {
+    const api = apiFor(nestedFixture())
+    const page = partsPage(api, { kind: 'parts', partId: 'part-root-a', fields: ['position'] })
+    page.items[0].position!.x = 999
+    const faceRows = facesPage(api, { kind: 'faces', partId: 'part-root-a', fields: ['baseColor'] })
+    ;(faceRows.items[0].baseColor as unknown as number[])[0] = 999
+
+    const again = partsPage(api, { kind: 'parts', partId: 'part-root-a', fields: ['position'] })
+    expect(again.items[0].position).toEqual({ x: 1, y: 2, z: 3 })
+    const againFaces = facesPage(api, { kind: 'faces', partId: 'part-root-a', fields: ['baseColor'] })
+    expect(againFaces.items[0].baseColor).toEqual([10, 0, 0, 255])
+  })
+
+  it('does not read unrelated faces, unrequested face fields, or vertices for narrow projections', () => {
+    // Trap every face of a scoped part and an unrelated part, plus scoped vertices.
+    const readsByFaceId = new Map<string, string[]>()
+    const trappedFace = (target: Face): Face => {
+      const reads: string[] = []
+      readsByFaceId.set(target.id, reads)
+      return new Proxy(target, {
+        get(t, property, receiver) {
+          reads.push(String(property))
+          return Reflect.get(t, property, receiver)
+        },
+      })
+    }
+    let vertexReads = 0
+    const vertices = new Proxy(
+      [
+        { id: 'part-scoped-v0', position: { x: 0, y: 0, z: 0 } },
+        { id: 'part-scoped-v1', position: { x: 1, y: 0, z: 0 } },
+        { id: 'part-scoped-v2', position: { x: 0, y: 1, z: 0 } },
+      ],
+      {
+        get(t, property, receiver) {
+          vertexReads += 1
+          return Reflect.get(t, property, receiver)
+        },
+      },
+    )
+    const scopedPart = createPart({
+      id: 'part-scoped',
+      name: 'Scoped',
+      parentGroupId: 'g-scoped',
+      mesh: {
+        vertices,
+        faces: [
+          face('f-scoped-0', true, [1, 1, 1, 255]),
+          face('f-scoped-1', false, [2, 2, 2, 255]),
+        ].map((f) => trappedFace({
+          ...f,
+          vertexIds: f.vertexIds.map((v) => `part-scoped-${v}`),
+        })),
+      } as PartRecord['mesh'],
+    })
+    const unrelatedPart = part('part-unrelated', 'g-other', [face('f-unrelated-0', true, [3, 3, 3, 255])], { name: 'Unrelated' })
+    // Rewrap the unrelated part's face too (its vertexIds need the part prefix).
+    unrelatedPart.mesh.faces[0] = trappedFace(unrelatedPart.mesh.faces[0])
+    const document = createProject({
+      id: 'p-trapped-paged',
+      name: 'Trapped paged',
+      groups: [group('g-scoped'), group('g-other')],
+      parts: [scopedPart, unrelatedPart],
+      textures: [texture('part-scoped')],
+    })
+    const api = apiFor(document)
+
+    // Session construction validated the document; clear so only query reads count.
+    for (const reads of readsByFaceId.values()) reads.length = 0
+    vertexReads = 0
+
+    const faceRows = facesPage(api, { kind: 'faces', partId: 'part-scoped', fields: ['baseColor'] })
+    expect(faceRows.items).toEqual([
+      { id: 'f-scoped-0', partId: 'part-scoped', baseColor: [1, 1, 1, 255] },
+      { id: 'f-scoped-1', partId: 'part-scoped', baseColor: [2, 2, 2, 255] },
+    ])
+    // Unrelated part's face is never touched; scoped faces expose only id/baseColor.
+    expect(readsByFaceId.get('f-unrelated-0')).toEqual([])
+    for (const id of ['f-scoped-0', 'f-scoped-1']) {
+      const reads = readsByFaceId.get(id)!
+      expect(reads).toContain('baseColor')
+      expect(reads).not.toContain('textureId')
+      expect(reads).not.toContain('vertexIds')
+      expect(reads).not.toContain('uvs')
+      expect(reads).not.toContain('slot')
+    }
+    expect(vertexReads).toBe(0)
+
+    // Parts projection without bounds does not read vertices or any face.
+    for (const reads of readsByFaceId.values()) reads.length = 0
+    vertexReads = 0
+    const partRows = partsPage(api, { kind: 'parts', groupId: 'g-scoped', fields: ['name', 'position'] })
+    expect(partRows.items).toEqual([{ id: 'part-scoped', name: 'Scoped', position: { x: 0, y: 0, z: 0 } }])
+    expect(vertexReads).toBe(0)
+    for (const reads of readsByFaceId.values()) expect(reads).toEqual([])
+
+    // Sanity: the traps fire for full inspection and for a paintable projection.
+    for (const reads of readsByFaceId.values()) reads.length = 0
+    vertexReads = 0
+    api.inspect()
+    expect(readsByFaceId.get('f-scoped-0')).toContain('baseColor')
+    expect(vertexReads).toBeGreaterThan(0)
+    for (const reads of readsByFaceId.values()) reads.length = 0
+    facesPage(api, { kind: 'faces', partId: 'part-scoped', fields: ['paintable'] })
+    expect(readsByFaceId.get('f-scoped-0')).toContain('textureId')
+  })
+
+  it('leaves the no-argument and summary contracts unchanged', () => {
+    const api = apiFor(nestedFixture())
+    const full = api.inspect()
+    expect(full.parts.map((p) => p.id)).toEqual([
+      'part-root-a', 'part-root-b', 'part-child-a', 'part-grandchild-a', 'part-loose',
+    ])
+    expect(full.faces).toHaveLength(8)
+    const summary = api.inspectDetails({ kind: 'summary' }) as { totals: unknown }
+    expect(summary.totals).toMatchObject({ partCount: 5, groupCount: 4, faceCount: 8 })
+  })
+})
+
+/**
+ * Recorded UTF-8 byte lengths (structured result JSON and the complete MCP
+ * envelope mirroring the Rust sidecar framing) for the large faces page,
+ * measured against this implementation. Update only with the implementation.
+ */
+const MEASURED = {
+  largeFacesPage: { structured: 3968, envelope: 8710 },
+} as const

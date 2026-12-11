@@ -570,7 +570,8 @@ impl ServerHandler for SceneServer {
             .with_instructions(
                 "Lowpoly Modler scene tools. Start with the compact inspect_scene summary \
                  query ({query:{kind:\"summary\"}}) for revision, selection counts and \
-                 part/group/face/paintable/clip totals without face rows; inspect_scene is read-only. \
+                 part/group/face/paintable/clip totals without face rows; scoped \
+                 parts/faces queries page projected rows for one group or part; inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
@@ -792,6 +793,8 @@ mod tests {
                 "#/$defs/intersectionsQuery",
                 "#/$defs/sharedRigQuery",
                 "#/$defs/partTopologyQuery",
+                "#/$defs/partsQuery",
+                "#/$defs/facesQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -849,6 +852,49 @@ mod tests {
             topology["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
         );
+        let parts = &defs["partsQuery"];
+        assert_eq!(parts["properties"]["kind"]["const"], "parts");
+        assert_eq!(parts["additionalProperties"], false);
+        assert_eq!(parts["required"].as_array().unwrap(), &vec![json!("kind")]);
+        assert_eq!(
+            parts["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(parts["properties"]["partId"]["$ref"], "#/$defs/referenceId");
+        assert_eq!(parts["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            parts["properties"]["fields"]["items"]["enum"],
+            json!([
+                "id", "name", "parentGroupId", "position", "rotation", "scale",
+                "pivot", "bounds"
+            ])
+        );
+        assert_eq!(
+            parts["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        let faces = &defs["facesQuery"];
+        assert_eq!(faces["properties"]["kind"]["const"], "faces");
+        assert_eq!(faces["additionalProperties"], false);
+        assert_eq!(faces["required"].as_array().unwrap(), &vec![json!("kind")]);
+        assert_eq!(
+            faces["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(faces["properties"]["partId"]["$ref"], "#/$defs/referenceId");
+        assert_eq!(faces["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            faces["properties"]["fields"]["items"]["enum"],
+            json!(["id", "partId", "baseColor", "textureId", "paintable"])
+        );
+        assert_eq!(
+            faces["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("Scoped parts and faces"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();
@@ -1287,6 +1333,17 @@ mod tests {
             json!({
                 "kind": "clips",
                 "includeLibraryEligibility": true
+            }),
+            json!({
+                "kind": "parts",
+                "groupId": "group-building",
+                "fields": ["name", "position"]
+            }),
+            json!({
+                "kind": "faces",
+                "partId": "part-wall",
+                "fields": ["baseColor"],
+                "cursor": { "revision": 7, "offset": 64 }
             }),
         ] {
             let arguments = Map::from_iter([(

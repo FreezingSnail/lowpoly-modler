@@ -152,6 +152,14 @@ export const MAX_INSPECTION_PAGE_ROWS = 64
  */
 export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
 
+/**
+ * UTF-8 byte budget for the `items` array of one scoped parts or faces page.
+ * Pages also carry the shared 64-row cap ({@link MAX_INSPECTION_PAGE_ROWS}),
+ * so a page is bounded by whichever limit binds first and always holds at
+ * least one row.
+ */
+export const MAX_PARTS_FACES_PAGE_BYTES = 4000
+
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 const STABLE_ID_PATTERN = new RegExp(STABLE_ID_PATTERN_SOURCE)
 
@@ -998,6 +1006,141 @@ export interface SummaryInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** Allowlisted part-row fields for a scoped parts query. `id` is always returned. */
+export type PartInspectionField =
+  | 'id'
+  | 'name'
+  | 'parentGroupId'
+  | 'position'
+  | 'rotation'
+  | 'scale'
+  | 'pivot'
+  | 'bounds'
+
+/** Every allowlisted part-row field, in full-inspection row order. */
+export const PART_INSPECTION_FIELDS: readonly PartInspectionField[] = [
+  'id',
+  'name',
+  'parentGroupId',
+  'position',
+  'rotation',
+  'scale',
+  'pivot',
+  'bounds',
+]
+
+/** Allowlisted face-row fields for a scoped faces query. `id` and `partId` are always returned. */
+export type FaceInspectionField =
+  | 'id'
+  | 'partId'
+  | 'baseColor'
+  | 'textureId'
+  | 'paintable'
+
+/** Every allowlisted face-row field, in full-inspection row order. */
+export const FACE_INSPECTION_FIELDS: readonly FaceInspectionField[] = [
+  'id',
+  'partId',
+  'baseColor',
+  'textureId',
+  'paintable',
+]
+
+/**
+ * Normalized scope echoed by a scoped parts or faces result. At most one of
+ * `groupId` and `partId` is non-null. `includeDescendants` is true only for
+ * a group scope that folds in descendant subgroups.
+ */
+export interface ScopedInspectionScope {
+  groupId: string | null
+  partId: string | null
+  includeDescendants: boolean
+}
+
+/**
+ * Page parts in document order, optionally scoped to one part or to the
+ * direct-child parts of one group (`includeDescendants: true` folds in
+ * descendant subgroups). `fields` selects an allowlist of full-inspection
+ * part fields; omitting it returns every field, and `[]` returns ids only.
+ * Ids are always returned. `cursor` pages the scoped result set.
+ */
+export interface PartsInspectionQuery {
+  kind: 'parts'
+  /** Exact stored group id scope; direct children unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Allowlisted fields to return; omit for all fields, `[]` for ids only. */
+  fields?: PartInspectionField[]
+  cursor?: SceneInspectionCursor
+}
+
+/**
+ * Page faces in document order (parts in document order, then mesh order),
+ * optionally scoped to one part or to one group as in {@link PartsInspectionQuery}.
+ * `fields` selects an allowlist of full-inspection face fields; omitting it
+ * returns every field, and `[]` returns ids only. Face `id` and owning
+ * `partId` are always returned. Use the `face-paint` and `part-topology`
+ * queries for texture mappings and mesh topology detail.
+ */
+export interface FacesInspectionQuery {
+  kind: 'faces'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes faces of parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Allowlisted fields to return; omit for all fields, `[]` for ids only. */
+  fields?: FaceInspectionField[]
+  cursor?: SceneInspectionCursor
+}
+
+/** One projected part row: always `id`, plus only the requested fields. */
+export interface SceneInspectionPartRow {
+  id: string
+  name?: string
+  parentGroupId?: string | null
+  position?: Vec3
+  rotation?: Quaternion
+  scale?: Vec3
+  pivot?: Vec3
+  /** Present only when requested and the part has vertices, as in full inspection. */
+  bounds?: {
+    min: Vec3
+    max: Vec3
+  }
+}
+
+/** One projected face row: always `id` and `partId`, plus only the requested fields. */
+export interface SceneInspectionFaceRow {
+  id: string
+  partId: string
+  baseColor?: Rgba
+  textureId?: string | null
+  paintable?: boolean
+}
+
+/** Result of a scoped parts inspection query. */
+export interface PartsInspectionResult {
+  kind: 'parts'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  items: SceneInspectionPartRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a scoped faces inspection query. */
+export interface FacesInspectionResult {
+  kind: 'faces'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  items: SceneInspectionFaceRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** List clips with an optional next-page cursor. */
 export interface ClipsInspectionQuery {
   kind: 'clips'
@@ -1063,6 +1206,8 @@ export interface IntersectionsInspectionQuery {
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | SummaryInspectionQuery
+  | PartsInspectionQuery
+  | FacesInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
@@ -1210,6 +1355,8 @@ export type PartTopologyInspectionResult =
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
+  | PartsInspectionResult
+  | FacesInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
@@ -1222,6 +1369,7 @@ export type InspectionErrorCode =
   | 'invalid-arguments'
   | 'unknown-clip'
   | 'unknown-face'
+  | 'unknown-group'
   | 'unknown-node'
   | 'unknown-part'
   | 'missing-texture'
@@ -3894,6 +4042,106 @@ function validateInspectionReference(
 }
 
 /**
+ * Validate the shared shape of a scoped parts or faces query: strict query
+ * fields, at most one of the `groupId`/`partId` scopes, `includeDescendants`
+ * only with a group scope, and an allowlisted duplicate-free `fields` list.
+ */
+function validateScopedInspectionQuery(
+  value: Record<string, unknown>,
+  allowedProjectionFields: readonly string[],
+  issues: InspectionQueryIssue[],
+): void {
+  for (const field of Object.keys(value)) {
+    if (
+      ![
+        'kind',
+        'groupId',
+        'partId',
+        'includeDescendants',
+        'fields',
+        'cursor',
+      ].includes(field)
+    ) {
+      issues.push(
+        inspectionQueryIssue(
+          `${field}`,
+          field,
+          `unknown query field "${field}"`,
+        ),
+      )
+    }
+  }
+  if ('groupId' in value) {
+    validateInspectionReference(value.groupId, 'groupId', 'groupId', issues)
+  }
+  if ('partId' in value) {
+    validateInspectionReference(value.partId, 'partId', 'partId', issues)
+  }
+  if ('groupId' in value && 'partId' in value) {
+    issues.push(
+      inspectionQueryIssue(
+        'partId',
+        'partId',
+        'groupId and partId scopes are mutually exclusive',
+      ),
+    )
+  }
+  if ('includeDescendants' in value) {
+    if (typeof value.includeDescendants !== 'boolean') {
+      issues.push(
+        inspectionQueryIssue(
+          'includeDescendants',
+          'includeDescendants',
+          'expected a boolean',
+        ),
+      )
+    } else if (!('groupId' in value)) {
+      issues.push(
+        inspectionQueryIssue(
+          'includeDescendants',
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+  if ('fields' in value) {
+    if (!Array.isArray(value.fields)) {
+      issues.push(
+        inspectionQueryIssue(
+          'fields',
+          'fields',
+          'expected an array of field names',
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      value.fields.forEach((field, index) => {
+        const path = `fields[${index}]`
+        if (typeof field !== 'string') {
+          issues.push(
+            inspectionQueryIssue(path, 'fields', 'expected a field name string'),
+          )
+        } else if (!allowedProjectionFields.includes(field)) {
+          issues.push(
+            inspectionQueryIssue(path, 'fields', `unknown field "${field}"`),
+          )
+        } else if (seen.has(field)) {
+          issues.push(
+            inspectionQueryIssue(path, 'fields', `duplicate field "${field}"`),
+          )
+        } else {
+          seen.add(field)
+        }
+      })
+    }
+  }
+  if ('cursor' in value) {
+    validateInspectionCursor(value.cursor, 'cursor', issues)
+  }
+}
+
+/**
  * Validate one inspection query. Returns every invalid-arguments problem and
  * an empty array for a valid `SceneInspectionQuery`. Revision and offset
  * lookup against the current document belongs to the inspection slice.
@@ -3938,6 +4186,14 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       if ('cursor' in value) {
         validateInspectionCursor(value.cursor, 'cursor', issues)
       }
+      return issues
+    }
+    case 'parts': {
+      validateScopedInspectionQuery(value, PART_INSPECTION_FIELDS, issues)
+      return issues
+    }
+    case 'faces': {
+      validateScopedInspectionQuery(value, FACE_INSPECTION_FIELDS, issues)
       return issues
     }
     case 'clips': {
