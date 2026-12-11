@@ -35,6 +35,7 @@ import {
   CUT_FACE_MIN_FRACTION,
   DRAW_FACE_SHAPE_DECLARATION,
   EDIT_BATCH_ENVELOPE_DECLARATION,
+  GROUP_PARTS_DECLARATION,
   EDIT_BATCH_RUNTIME_ONLY_RULES,
   EDIT_COMMAND_DECLARATIONS,
   MAX_RESIZE_FACTOR,
@@ -50,6 +51,7 @@ import {
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
   TRANSFORM_PART_DECLARATION,
+  TRANSFORM_PARTS_DECLARATION,
   buildGeneratedApplyEditsSchema,
   buildGeneratedApplyEditsSlice,
 } from './editBatchDeclarations'
@@ -173,7 +175,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 27 defs', () => {
+  it('is the full published apply schema, envelope and all 29 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -197,7 +199,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 27 command defs, in declaration order after the shared set.
+    // 11 shared defs + 29 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -243,6 +245,8 @@ describe('generated MCP apply_edits schema', () => {
       'set-face-shading',
       'cut-face',
       'bevel-edge',
+      'transform-parts',
+      'group-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -257,6 +261,8 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_FACE_SHADING_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CUT_FACE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(BEVEL_EDGE_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(TRANSFORM_PARTS_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(GROUP_PARTS_DECLARATION)
     // The dependency-free cut range and bevel segment copies stay pinned to
     // the editor operation constants.
     expect(CUT_FACE_MIN_FRACTION).toBe(EDITOR_CUT_MIN_FRACTION)
@@ -448,11 +454,24 @@ describe('generated MCP apply_edits schema', () => {
           width: 0.1,
           segments: 2,
         },
+        {
+          type: 'transform-parts',
+          partIds: ['part-sign', 'part-wall'],
+          translation: { x: 0.5, y: 0, z: -1 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1.5, y: 1, z: 1 },
+        },
+        {
+          type: 'group-parts',
+          partIds: ['part-sign', 'part-wall'],
+          groupId: 'group-pair',
+          name: 'Pair',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 27
+    // The generated catalog describes the same batch: the demo covers all 29
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

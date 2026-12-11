@@ -248,6 +248,12 @@
                 },
                 {
                   "$ref": "#/$defs/bevelEdge"
+                },
+                {
+                  "$ref": "#/$defs/transformParts"
+                },
+                {
+                  "$ref": "#/$defs/groupParts"
                 }
               ]
             }
@@ -1319,6 +1325,87 @@
               }
             },
             "description": "Bevels one eligible convex edge, preserving the retained patches and allocating paint for the new strip in the candidate. The whole batch is discarded when the width, topology, paint map or allocation fails."
+          },
+          "transformParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partIds"
+            ],
+            "properties": {
+              "type": {
+                "const": "transform-parts"
+              },
+              "partIds": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Unique stored part ids to transform together; at least two members at runtime."
+              },
+              "translation": {
+                "$ref": "#/$defs/vec3",
+                "description": "Optional world-space translation delta applied about the shared centre."
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion",
+                "description": "Optional world-space XYZW quaternion delta about the shared centre; defaults to identity."
+              },
+              "scale": {
+                "$ref": "#/$defs/positiveScale",
+                "description": "Optional positive world-space scale multipliers about the shared centre; defaults to unit scale."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "translation"
+                ]
+              },
+              {
+                "required": [
+                  "rotation"
+                ]
+              },
+              {
+                "required": [
+                  "scale"
+                ]
+              }
+            ],
+            "description": "Applies one world-space delta about the combined world-bounds centre of the listed parts: T(c+t) * R * S * T(-c). A translation-only delta preserves each part rotation and signed scale; a singular or shear-producing result for any member rejects the whole batch with transform-not-representable."
+          },
+          "groupParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partIds",
+              "groupId",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "const": "group-parts"
+              },
+              "partIds": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Unique stored sibling part ids to group; at least two members at runtime."
+              },
+              "groupId": {
+                "$ref": "#/$defs/stableId"
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              }
+            },
+            "description": "Groups unique sibling parts under a new caller-supplied group whose local matrix is identity with its pivot at the group centre, so every child keeps its world placement. Reports the new group and the old parent when its child links change."
           }
         }
       }

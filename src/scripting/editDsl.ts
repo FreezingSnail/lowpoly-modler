@@ -33,6 +33,9 @@
  * - `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose
  *   the editor's discrete Shape-mode modeling operations on exact stored
  *   part, vertex and face ids discovered through topology inspection.
+ * - `transform-parts` applies one world-space delta about the shared
+ *   selection centre to explicit parts under distinct parents, and
+ *   `group-parts` groups sibling parts under a new identity group.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -76,6 +79,7 @@ import {
   EDIT_COORDINATE_SPACE_VALUES,
   EDIT_DSL_VERSION,
   FILL_FACE_DECLARATION,
+  GROUP_PARTS_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
@@ -101,6 +105,7 @@ import {
   STABLE_ID_PATTERN_SOURCE,
   TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
+  TRANSFORM_PARTS_DECLARATION,
   UPDATE_CLIP_DECLARATION,
 } from './editBatchDeclarations'
 
@@ -601,6 +606,46 @@ export interface BevelEdgeCommand {
   segments: BevelEdgeSegments
 }
 
+/**
+ * Apply one world-space delta to two or more explicit parts about their
+ * combined world-bounds centre, the same centre the shared viewport gizmo
+ * uses. With centre `c` and translation `t`, the delta is
+ * `T(c + t) * R * S * T(-c)`: `rotation` is a world XYZW quaternion
+ * (identity when omitted) and `scale` holds positive world multipliers
+ * (unit when omitted). At least one delta field is required. A
+ * translation-only delta preserves each part's rotation and signed scale;
+ * a singular or shear-producing result for any member rejects atomically.
+ */
+export interface TransformPartsCommand {
+  type: 'transform-parts'
+  /** Unique stored part ids, at least two members. */
+  partIds: string[]
+  /** Optional world-space translation delta about the shared centre. */
+  translation?: Vec3
+  /** Optional world-space quaternion delta about the shared centre. */
+  rotation?: Quaternion
+  /** Optional positive world-space scale multipliers about the centre. */
+  scale?: Vec3
+}
+
+/**
+ * Group two or more sibling parts under a new caller-supplied group.
+ *
+ * The new group keeps an identity local matrix with its pivot at the group
+ * centre, so every child keeps its local transform, world placement and
+ * animation tracks. The caller chooses `groupId` so later commands in the
+ * same batch can reference the new group.
+ */
+export interface GroupPartsCommand {
+  type: 'group-parts'
+  /** Unique stored sibling part ids, at least two members. */
+  partIds: string[]
+  /** New stable group id, unique across parts and groups. */
+  groupId: string
+  /** Nonblank display name of at most 120 Unicode code points. */
+  name: string
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
@@ -630,6 +675,8 @@ export type EditCommand =
   | SetFaceShadingCommand
   | CutFaceCommand
   | BevelEdgeCommand
+  | TransformPartsCommand
+  | GroupPartsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1204,6 +1251,9 @@ export type EditDslIssueCode =
   | 'ineligible-cut'
   | 'ineligible-bevel'
   | 'unsupported-paint-mapping'
+  | 'invalid-part-ids'
+  | 'transform-not-representable'
+  | 'not-siblings'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -1302,6 +1352,12 @@ const SET_FACE_SHADING_FIELDS = SET_FACE_SHADING_DECLARATION.fields.map(
 )
 const CUT_FACE_FIELDS = CUT_FACE_DECLARATION.fields.map((field) => field.name)
 const BEVEL_EDGE_FIELDS = BEVEL_EDGE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const TRANSFORM_PARTS_FIELDS = TRANSFORM_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const GROUP_PARTS_FIELDS = GROUP_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -1590,6 +1646,55 @@ function validateStrictVec3(
           commandIndex,
           field,
           `expected ${field}.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+}
+
+/** Strict positive Vec3 for scale multipliers: exact members, finite, > 0. */
+function validateStrictPositiveScale(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'scale',
+        'expected a { x, y, z } scale object',
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          'scale',
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis]) || (value[axis] as number) <= 0) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${axis}`,
+          commandIndex,
+          'scale',
+          `expected scale.${axis} to be a finite positive number`,
         ),
       )
     }
@@ -3165,6 +3270,169 @@ function validateBevelEdge(
   }
 }
 
+/** A unique stored part-id list with at least two members (`partIds`). */
+function validatePartIdList(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('partIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.partIds`,
+        commandIndex,
+        'partIds',
+        'missing partIds',
+      ),
+    )
+    return
+  }
+
+  const value = command.partIds
+  if (!Array.isArray(value)) {
+    issues.push(
+      issue(
+        'invalid-part-ids',
+        `${path}.partIds`,
+        commandIndex,
+        'partIds',
+        'expected an array of stored part id strings',
+      ),
+    )
+    return
+  }
+
+  if (value.length < 2) {
+    issues.push(
+      issue(
+        'invalid-part-ids',
+        `${path}.partIds`,
+        commandIndex,
+        'partIds',
+        'expected at least two part ids',
+      ),
+    )
+  }
+
+  const seen = new Set<string>()
+  value.forEach((partId, partIndex) => {
+    validateReferenceId(
+      partId,
+      `${path}.partIds[${partIndex}]`,
+      commandIndex,
+      'partIds',
+      issues,
+    )
+    if (typeof partId === 'string') {
+      if (seen.has(partId)) {
+        issues.push(
+          issue(
+            'invalid-part-ids',
+            `${path}.partIds[${partIndex}]`,
+            commandIndex,
+            'partIds',
+            `duplicate part id "${partId}"`,
+          ),
+        )
+      }
+      seen.add(partId)
+    }
+  })
+}
+
+function validateTransformParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TRANSFORM_PARTS_FIELDS, path, commandIndex, issues)
+  validatePartIdList(command, path, commandIndex, issues)
+
+  let hasDeltaField = false
+  if ('translation' in command) {
+    hasDeltaField = true
+    validateStrictVec3(
+      command.translation,
+      `${path}.translation`,
+      commandIndex,
+      'translation',
+      issues,
+    )
+  }
+  if ('rotation' in command) {
+    hasDeltaField = true
+    validateStrictQuaternion(
+      command.rotation,
+      `${path}.rotation`,
+      commandIndex,
+      'rotation',
+      issues,
+    )
+  }
+  if ('scale' in command) {
+    hasDeltaField = true
+    validateStrictPositiveScale(
+      command.scale,
+      `${path}.scale`,
+      commandIndex,
+      issues,
+    )
+  }
+
+  if (!hasDeltaField) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'transform',
+        'expected at least one of translation, rotation or scale',
+      ),
+    )
+  }
+}
+
+function validateGroupParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, GROUP_PARTS_FIELDS, path, commandIndex, issues)
+  validatePartIdList(command, path, commandIndex, issues)
+
+  if (!('groupId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.groupId`,
+        commandIndex,
+        'groupId',
+        'missing groupId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.groupId,
+      `${path}.groupId`,
+      commandIndex,
+      'groupId',
+      issues,
+    )
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -3274,6 +3542,12 @@ function validateCommand(
       return
     case 'bevel-edge':
       validateBevelEdge(value, path, index, issues)
+      return
+    case 'transform-parts':
+      validateTransformParts(value, path, index, issues)
+      return
+    case 'group-parts':
+      validateGroupParts(value, path, index, issues)
       return
     default:
       issues.push(

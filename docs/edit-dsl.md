@@ -54,7 +54,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these twenty-seven command names.
+`type` is the required discriminant. V1 accepts these twenty-nine command names.
 
 ### `add-part`
 
@@ -682,6 +682,71 @@ Other ineligible topology or geometry rejects with `ineligible-bevel` on
 incident and end faces, the new strip faces, the changed texture records,
 and every newly allocated profile vertex id.
 
+### `transform-parts`
+
+Apply one world-space delta to two or more explicit parts about their
+combined world-bounds centre, the same centre the shared viewport gizmo
+uses, through the editor's shared move/transform planners. Members may sit
+under different parents; each keeps its parent, pivot, mesh and clips. With
+centre `c` and translation `t`, the delta is `T(c + t) * R * S * T(-c)`.
+A translation-only delta uses the move planner and preserves each part's
+rotation and signed scale exactly. At least one delta field is required.
+
+```json
+{
+  "type": "transform-parts",
+  "partIds": ["part-seat-base", "part-seat-back"],
+  "translation": { "x": 0.5, "y": 0, "z": -1 },
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
+  "scale": { "x": 1.5, "y": 1, "z": 1 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partIds` | Unique list of at least two stored part ids. A short, malformed or duplicate list is `invalid-part-ids`; an unknown member (or a group id) is `unknown-part` on `partIds[i]`. |
+| `translation` | Optional world-space translation delta `{ x, y, z }` with finite components. Defaults to zero. |
+| `rotation` | Optional world-space `{ x, y, z, w }` quaternion delta with finite components and non-zero length; non-unit input is normalized. Defaults to identity. |
+| `scale` | Optional positive world-space scale multipliers `{ x, y, z }`. Defaults to unit scale. |
+| (at least one) | Omitting `translation`, `rotation` and `scale` is `invalid-transform`. |
+
+Locked members reject with `part-locked` and hidden members with
+`part-hidden` on `partIds[i]`, mirroring the shared gizmo. A singular delta
+or a result that would need shear for any member rejects the whole batch
+with `transform-not-representable` (on `partIds`, or on the offending
+`partIds[i]`) and publishes nothing. Keyed parts follow the rest-transform
+rules used by `transform-part`: their rest pose moves and existing clips
+are preserved. An identity delta is a no-op. Changed members are reported
+in `partIds`.
+
+### `group-parts`
+
+Group two or more sibling parts under a new caller-supplied group through
+the editor's sibling-group operation. The new group keeps an identity local
+matrix with its saved pivot at the group centre, so every child keeps its
+local transform, world placement, pivot and animation tracks. The caller
+chooses `groupId` so later commands in the same batch can reference the new
+group.
+
+```json
+{
+  "type": "group-parts",
+  "partIds": ["part-seat-base", "part-seat-back"],
+  "groupId": "group-seat",
+  "name": "Seat"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partIds` | Unique list of at least two stored sibling part ids. A short, malformed or duplicate list is `invalid-part-ids`; an unknown member (or a group id) is `unknown-part` on `partIds[i]`; members under different parents are `not-siblings` on the first mismatching `partIds[i]`. |
+| `groupId` | New stable id, unique across every part and group. A collision is `duplicate-id` on `groupId`. |
+| `name` | Nonblank display name of at most 120 Unicode code points. |
+
+Locked members reject with `part-locked` on `partIds[i]`. The result
+reports the regrouped parts in `partIds`, the new group in `groupIds`, and
+the previous parent group too when it is not the scene root.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -905,6 +970,10 @@ To paint a new primitive, split allocation from the mixed batch:
 | Shading face list | nonempty, unique stored face ids when present | `invalid-face-ids` |
 | Cut direction | `0` or `1` | `invalid-cut-direction` |
 | Cut fraction | finite number in inclusive `0.05`-`0.95` | `invalid-cut-fraction` |
+| Shared part list | unique stored part ids, at least two members | `invalid-part-ids` |
+| Shared scale | finite positive world multipliers | `invalid-transform` |
+| Shared delta result | representable without shear for every member | `transform-not-representable` |
+| Group siblings | one shared parent for every member | `not-siblings` |
 
 An oversized batch is rejected before its commands are examined, so
 validation work stays bounded for untrusted input.
@@ -944,7 +1013,8 @@ Example: the second command has an unknown field `speed`.
 `invalid-coordinate-space`, `invalid-pixel-coordinate`, `invalid-rig-namespace`,
 `invalid-replace`, `invalid-vertex-pair`, `invalid-edge-length`,
 `invalid-bevel-width`, `invalid-face-ids`, `invalid-cut-direction`,
-`invalid-cut-fraction`, plus the envelope and legacy command codes above.
+`invalid-cut-fraction`, `invalid-part-ids`, plus the envelope and legacy
+command codes above.
 
 ### Part planning codes
 
@@ -1024,6 +1094,18 @@ Example: the second command has an unknown field `speed`.
   UV mapping is non-affine or otherwise cannot be preserved.
 - `paint-allocation-failed` on `vertexIds` when bevel strip paint cannot be
   allocated; the candidate is discarded whole.
+
+### Shared transform and grouping planning codes
+
+- `unknown-part` on `partIds[i]` when a shared member is missing or names a
+  group; `part-locked` / `part-hidden` on `partIds[i]` mirror the shared
+  gizmo for `transform-parts` (locked only for `group-parts`).
+- `transform-not-representable` on `partIds` (or the offending
+  `partIds[i]`) when the shared delta is singular or would need shear for
+  some member; the whole batch is discarded.
+- `duplicate-id` on `groupId` when `group-parts` reuses a part or group id.
+- `not-siblings` on the first mismatching `partIds[i]` when grouped parts
+  do not share one parent.
 
 An unexpected planner or commit failure on the new command path reports a
 generic `edit-failed` at `$` and does not leak an internal message. Legacy

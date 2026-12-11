@@ -2,11 +2,12 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 27 commands (migrated in
+ * command-field metadata of all 29 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
- * added in lowpoly-modler-mgu.2). `src/scripting/editDsl.ts` consumes these
+ * added in lowpoly-modler-mgu.2; shared transforms and sibling grouping
+ * added in lowpoly-modler-mgu.3). `src/scripting/editDsl.ts` consumes these
  * declarations for runtime shape validation, and
  * `scripts/generate-edit-batch-schema.mjs` consumes
  * {@link buildGeneratedApplyEditsSchema} to emit the deterministic checked-in
@@ -762,10 +763,71 @@ export const BEVEL_EDGE_DECLARATION: EditCommandDeclaration = {
     'Bevels one eligible convex edge, preserving the retained patches and allocating paint for the new strip in the candidate. The whole batch is discarded when the width, topology, paint map or allocation fails.',
 }
 
+/** `transform-parts`: one world delta about the shared selection centre. */
+export const TRANSFORM_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'transform-parts',
+  schemaName: 'transformParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'transform-parts' },
+    {
+      name: 'partIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'Unique stored part ids to transform together; at least two members at runtime.',
+    },
+    {
+      name: 'translation',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Optional world-space translation delta applied about the shared centre.',
+    },
+    {
+      name: 'rotation',
+      required: false,
+      kind: 'quaternion',
+      description:
+        'Optional world-space XYZW quaternion delta about the shared centre; defaults to identity.',
+    },
+    {
+      name: 'scale',
+      required: false,
+      kind: 'positiveScale',
+      description:
+        'Optional positive world-space scale multipliers about the shared centre; defaults to unit scale.',
+    },
+  ],
+  atLeastOneOf: [['translation'], ['rotation'], ['scale']],
+  description:
+    'Applies one world-space delta about the combined world-bounds centre of the listed parts: T(c+t) * R * S * T(-c). A translation-only delta preserves each part rotation and signed scale; a singular or shear-producing result for any member rejects the whole batch with transform-not-representable.',
+}
+
+/** `group-parts`: caller-id sibling grouping with an identity group. */
+export const GROUP_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'group-parts',
+  schemaName: 'groupParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'group-parts' },
+    {
+      name: 'partIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'Unique stored sibling part ids to group; at least two members at runtime.',
+    },
+    { name: 'groupId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+  ],
+  description:
+    'Groups unique sibling parts under a new caller-supplied group whose local matrix is identity with its pivot at the group centre, so every child keeps its world placement. Reports the new group and the old parent when its child links change.',
+}
+
 /**
- * All 27 command declarations in published `oneOf` order (the order the
+ * All 29 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
+ * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
  * commands). The generator emits `$defs` and the
  * command `oneOf` in exactly this order.
  */
@@ -797,6 +859,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_FACE_SHADING_DECLARATION,
   CUT_FACE_DECLARATION,
   BEVEL_EDGE_DECLARATION,
+  TRANSFORM_PARTS_DECLARATION,
+  GROUP_PARTS_DECLARATION,
 ]
 
 /**
@@ -932,6 +996,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'bevel-edge',
     rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked and hidden parts with part-hidden, mirroring the editor Bevel Edge action; both vertexIds must exist on the part (unknown-vertex) and form one edge (unknown-edge); width must be finite and positive (invalid-bevel-width) and segments must be 1, 2 or 3 (invalid-segments); ineligible topology, width or geometry rejects with ineligible-bevel, a non-affine paint mapping with unsupported-paint-mapping, and strip paint allocation failure with paint-allocation-failed. The bevel is planned on the candidate document, so an allocation failure publishes nothing.',
+  },
+  {
+    command: 'transform-parts',
+    rule: 'partIds must be a unique list of at least two stored part ids (invalid-part-ids; unknown-part or a group id at the offending index); locked members reject with part-locked and hidden members with part-hidden on partIds[i], mirroring the shared viewport gizmo; translation/rotation/scale are strict finite records (invalid-transform), rotation defaults to identity and scale to unit multipliers, and at least one delta field is required. The delta is T(c+t) * R * S * T(-c) about the combined world-bounds centre c; a translation-only delta uses the move planner and preserves each part rotation and signed scale, while a singular or shear-producing result for any member rejects the whole batch with transform-not-representable. Keyed parts follow the transform lock rules: rest transforms may move and clips are preserved.',
+  },
+  {
+    command: 'group-parts',
+    rule: 'partIds must be a unique sibling list of at least two stored part ids (invalid-part-ids; unknown-part or a group id at the offending index); groupId must be a fresh stable id unused across parts and groups (duplicate-id) and name must be nonblank at most 120 code points. Locked members reject with part-locked on partIds[i]; non-sibling members reject with not-siblings. The new group keeps an identity local matrix with its pivot at the group centre so children keep their world placement; keyed members keep their tracks because local transforms are unchanged.',
   },
 ]
 
@@ -1235,7 +1307,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 27) and the shared defs
+ * envelope plus one `$defs` entry per command (all 29) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

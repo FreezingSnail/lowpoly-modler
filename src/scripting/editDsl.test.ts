@@ -924,6 +924,252 @@ describe('edit DSL discrete modeling commands', () => {
   })
 })
 
+describe('edit DSL shared transform and grouping commands', () => {
+  function batch(command: unknown): unknown {
+    return { dslVersion: 1, baseRevision: 0, commands: [command] }
+  }
+
+  it('accepts explicit sibling/shared part lists with strict delta records', () => {
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'transform-parts',
+          partIds: ['part seat a', 'part-seat-b'],
+          translation: { x: 0.5, y: 0, z: -1 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          rotation: { x: 0, y: 0, z: 0, w: 2 },
+          scale: { x: 1.5, y: 1, z: 1 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-seat',
+          name: 'Seat',
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires a unique part list of at least two stored ids', () => {
+    for (const command of [
+      { type: 'transform-parts', translation: { x: 1, y: 0, z: 0 } },
+      { type: 'group-parts', groupId: 'group-a', name: 'A' },
+    ]) {
+      expect(codes(batch(command)), JSON.stringify(command)).toContain(
+        'missing-field',
+      )
+    }
+    for (const partIds of [
+      [],
+      ['part-a'],
+      'part-a',
+      ['part-a', 'part-a'],
+      ['part-a', 'part-b', 'part-a'],
+    ]) {
+      expect(
+        codes(
+          batch({
+            type: 'transform-parts',
+            partIds,
+            translation: { x: 1, y: 0, z: 0 },
+          }),
+        ),
+        JSON.stringify(partIds),
+      ).toContain('invalid-part-ids')
+      expect(
+        codes(
+          batch({
+            type: 'group-parts',
+            partIds,
+            groupId: 'group-a',
+            name: 'A',
+          }),
+        ),
+        JSON.stringify(partIds),
+      ).toContain('invalid-part-ids')
+    }
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-a'],
+          translation: { x: 1, y: 0, z: 0 },
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-part-ids',
+        path: 'commands[0].partIds[1]',
+        field: 'partIds',
+      }),
+    )
+    expect(
+      codes(
+        batch({
+          type: 'group-parts',
+          partIds: ['part-a', ' '],
+          groupId: 'group-a',
+          name: 'A',
+        }),
+      ),
+    ).toContain('invalid-id')
+  })
+
+  it('requires at least one strict delta field for transform-parts', () => {
+    expect(
+      validateEditBatch(
+        batch({ type: 'transform-parts', partIds: ['part-a', 'part-b'] }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-transform',
+        path: 'commands[0]',
+        field: 'transform',
+      }),
+    )
+    for (const translation of [
+      { x: 0, y: 0 },
+      { x: 0, y: 0, z: 0, w: 1 },
+      { x: Number.NaN, y: 0, z: 0 },
+      'east',
+    ]) {
+      expect(
+        codes(
+          batch({
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-b'],
+            translation,
+          }),
+        ),
+        JSON.stringify(translation),
+      ).toContain(
+        typeof translation === 'object' &&
+          translation !== null &&
+          Object.keys(translation).length === 4
+          ? 'unknown-field'
+          : 'invalid-transform',
+      )
+    }
+    for (const rotation of [
+      { x: 0, y: 0, z: 0, w: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: Number.POSITIVE_INFINITY, y: 0, z: 0, w: 1 },
+    ]) {
+      expect(
+        codes(
+          batch({
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-b'],
+            rotation,
+          }),
+        ),
+      ).toContain('invalid-transform')
+    }
+    for (const scale of [
+      { x: 0, y: 1, z: 1 },
+      { x: -1, y: 1, z: 1 },
+      { x: 1, y: 1 },
+      { x: 1, y: 1, z: 1, q: 1 },
+      { x: Number.NaN, y: 1, z: 1 },
+    ]) {
+      expect(
+        codes(
+          batch({
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-b'],
+            scale,
+          }),
+        ),
+        JSON.stringify(scale),
+      ).toContain(
+        'q' in scale ? 'unknown-field' : 'invalid-transform',
+      )
+    }
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          translation: { x: 1, y: 0, z: 0 },
+          speed: 2,
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].speed',
+        field: 'speed',
+      }),
+    )
+  })
+
+  it('requires a fresh stable group id and a nonblank name for group-parts', () => {
+    for (const groupId of ['', 'group seat', ' group-a', '-group', 7]) {
+      expect(
+        codes(
+          batch({
+            type: 'group-parts',
+            partIds: ['part-a', 'part-b'],
+            groupId,
+            name: 'Seat',
+          }),
+        ),
+        String(groupId),
+      ).toContain('invalid-id')
+    }
+    expect(
+      codes(
+        batch({
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-a',
+        }),
+      ),
+    ).toContain('missing-field')
+    for (const name of ['', '  ', 'x'.repeat(121), 9]) {
+      expect(
+        codes(
+          batch({
+            type: 'group-parts',
+            partIds: ['part-a', 'part-b'],
+            groupId: 'group-a',
+            name,
+          }),
+        ),
+        String(name),
+      ).toContain('invalid-name')
+    }
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-a',
+          name: 'Seat',
+          parentGroupId: null,
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].parentGroupId',
+        field: 'parentGroupId',
+      }),
+    )
+  })
+})
+
 describe('edit DSL delete-part and duplicate-part commands', () => {
   function batch(command: unknown): unknown {
     return { dslVersion: 1, baseRevision: 0, commands: [command] }

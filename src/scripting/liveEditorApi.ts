@@ -50,6 +50,7 @@ import {
   validateEditBatch,
   validateInspectionQuery,
 } from './editDsl'
+import * as THREE from 'three'
 import type {
   Face,
   GroupRecord,
@@ -80,6 +81,15 @@ import {
   isPartHidden,
   type PartViewState,
 } from '../editor/editability'
+import { groupSiblings } from '../editor/partEdits'
+import {
+  captureMultiPartMove,
+  captureMultiPartTransform,
+  planMultiPartMove,
+  planMultiPartTransform,
+  setNodeLocalTransforms,
+} from '../viewport/partTransform'
+import { createPartWorldMatrix } from '../scene/sceneMath'
 import { resizeEdgeLength } from '../editor/editCorners'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { cutFace } from '../editor/cutFace'
@@ -268,6 +278,8 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-face-shading',
   'cut-face',
   'bevel-edge',
+  'transform-parts',
+  'group-parts',
 ])
 
 function issue(
@@ -3338,6 +3350,386 @@ function applyBevelEdge(
   return result.document
 }
 
+/**
+ * Combined world-bounds centre of `parts`, matching the shared viewport
+ * gizmo: the union of each part's world bounds (its local geometry box
+ * carried by its world matrix), centred. Vertex-less parts contribute no
+ * bounds; when no member has geometry the centre falls back to the mean of
+ * the members' world pivot points so the delta stays well defined.
+ */
+function combinedWorldBoundsCenter(
+  document: ProjectDocument,
+  parts: readonly PartRecord[],
+): Vec3 {
+  const combined = new THREE.Box3()
+  let found = false
+
+  for (const part of parts) {
+    if (part.mesh.vertices.length === 0) {
+      continue
+    }
+    let minX = Infinity
+    let minY = Infinity
+    let minZ = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let maxZ = -Infinity
+    for (const vertex of part.mesh.vertices) {
+      minX = Math.min(minX, vertex.position.x)
+      minY = Math.min(minY, vertex.position.y)
+      minZ = Math.min(minZ, vertex.position.z)
+      maxX = Math.max(maxX, vertex.position.x)
+      maxY = Math.max(maxY, vertex.position.y)
+      maxZ = Math.max(maxZ, vertex.position.z)
+    }
+    const world = createPartWorldMatrix(part, document)
+    for (const x of [minX, maxX]) {
+      for (const y of [minY, maxY]) {
+        for (const z of [minZ, maxZ]) {
+          combined.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(world))
+          found = true
+        }
+      }
+    }
+  }
+
+  if (found) {
+    const center = combined.getCenter(new THREE.Vector3())
+    return { x: center.x, y: center.y, z: center.z }
+  }
+
+  let x = 0
+  let y = 0
+  let z = 0
+  for (const part of parts) {
+    const pivotWorld = new THREE.Vector3(
+      part.pivot.x,
+      part.pivot.y,
+      part.pivot.z,
+    ).applyMatrix4(createPartWorldMatrix(part, document))
+    x += pivotWorld.x
+    y += pivotWorld.y
+    z += pivotWorld.z
+  }
+  const count = parts.length
+  return { x: x / count, y: y / count, z: z / count }
+}
+
+function isIdentityRotation(value: Quaternion): boolean {
+  return (
+    value.x === 0 &&
+    value.y === 0 &&
+    value.z === 0 &&
+    (value.w === 1 || value.w === -1)
+  )
+}
+
+/** Fail a shared transform that no member (or no delta) can represent. */
+function failTransformNotRepresentable(
+  reason: string,
+  commandPath: string,
+  index: number,
+  partIds: readonly string[],
+): never {
+  const match = /part "([^"]+)"/.exec(reason)
+  const memberIndex = match === null ? -1 : partIds.indexOf(match[1])
+  fail(
+    issue(
+      'transform-not-representable',
+      memberIndex >= 0
+        ? `${commandPath}.partIds[${memberIndex}]`
+        : `${commandPath}.partIds`,
+      index,
+      'partIds',
+      reason,
+    ),
+  )
+}
+
+/** Resolve one `partIds` member of a shared command against the candidate. */
+function resolveSharedPart(
+  working: ProjectDocument,
+  partId: string,
+  memberIndex: number,
+  commandPath: string,
+  index: number,
+): PartRecord {
+  const part = working.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === partId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partIds[${memberIndex}]`,
+        index,
+        'partIds',
+        wrongKind
+          ? `"${partId}" is a group, not a part`
+          : `unknown part "${partId}"`,
+      ),
+    )
+  }
+  return part
+}
+
+/**
+ * Apply one world-space delta to several explicit parts about their combined
+ * world-bounds centre through the shared gizmo planners. A translation-only
+ * delta keeps each part's rotation and signed scale; any other delta goes
+ * through the general planner, which rejects shear or singular results for
+ * any member as a whole. Locked or hidden members block the gesture exactly
+ * as the viewport does; rest-transform moves keep clips and pivots intact.
+ */
+function applyTransformParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'transform-parts' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const parts = command.partIds.map((partId, memberIndex) => {
+    const part = resolveSharedPart(
+      working,
+      partId,
+      memberIndex,
+      commandPath,
+      index,
+    )
+    const lockBlock = partLockedBlock(working, part.id, viewState)
+    if (lockBlock !== null) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          lockBlock.message,
+        ),
+      )
+    }
+    if (isPartHidden(part.id, viewState)) {
+      fail(
+        issue(
+          'part-hidden',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${part.id}" is hidden`,
+        ),
+      )
+    }
+    return part
+  })
+
+  const center = combinedWorldBoundsCenter(working, parts)
+  const translation: Vec3 = command.translation
+    ? cloneVec3(command.translation)
+    : { x: 0, y: 0, z: 0 }
+  const rotation = command.rotation
+    ? normalizeQuaternion(command.rotation)
+    : cloneQuaternion(IDENTITY_ROTATION)
+  const scale: Vec3 = command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE)
+  const translationOnly =
+    isIdentityRotation(rotation) &&
+    scale.x === 1 &&
+    scale.y === 1 &&
+    scale.z === 1
+
+  let transforms: ReadonlyMap<string, { position: Vec3; rotation: Quaternion; scale: Vec3 }>
+  if (translationOnly) {
+    const capture = captureMultiPartMove(
+      working,
+      command.partIds,
+      center,
+      viewState,
+    )
+    if (!capture.ok) {
+      failTransformNotRepresentable(capture.reason, commandPath, index, command.partIds)
+    }
+    const plan = planMultiPartMove(capture.baseline, translation)
+    if (!plan.ok) {
+      failTransformNotRepresentable(plan.reason, commandPath, index, command.partIds)
+    }
+    transforms = plan.transforms
+  } else {
+    const capture = captureMultiPartTransform(
+      working,
+      command.partIds,
+      center,
+      viewState,
+    )
+    if (!capture.ok) {
+      failTransformNotRepresentable(capture.reason, commandPath, index, command.partIds)
+    }
+    // One world delta about the centre: T(c+t) * R * S * T(-c).
+    const delta = new THREE.Matrix4()
+      .makeTranslation(center.x + translation.x, center.y + translation.y, center.z + translation.z)
+      .multiply(
+        new THREE.Matrix4().makeRotationFromQuaternion(
+          new THREE.Quaternion(rotation.x, rotation.y, rotation.z, rotation.w),
+        ),
+      )
+      .multiply(new THREE.Matrix4().makeScale(scale.x, scale.y, scale.z))
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
+    const plan = planMultiPartTransform(capture.baseline, delta)
+    if (!plan.ok) {
+      failTransformNotRepresentable(plan.reason, commandPath, index, command.partIds)
+    }
+    transforms = plan.transforms
+  }
+
+  const changed = new Map<string, { position: Vec3; rotation: Quaternion; scale: Vec3 }>()
+  command.partIds.forEach((partId) => {
+    const part = parts.find((candidate) => candidate.id === partId)!
+    const transform = transforms.get(partId)!
+    if (
+      !vec3Equal(transform.position, part.position) ||
+      !quaternionEqual(transform.rotation, part.rotation) ||
+      !vec3Equal(transform.scale, part.scale)
+    ) {
+      changed.set(partId, transform)
+      recordAffected(affected, 'part', partId)
+    }
+  })
+
+  if (changed.size === 0) {
+    return working
+  }
+  return setNodeLocalTransforms(working, changed)
+}
+
+/**
+ * Group sibling parts under a new caller-supplied identity group through the
+ * editor's `groupSiblings` operation. Children keep their local transforms,
+ * world placement, pivots and animation tracks; only the parent link
+ * changes. The new group and the previous parent (when its links change)
+ * are reported alongside the regrouped parts.
+ */
+function applyGroupParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'group-parts' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const usedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+  ])
+  if (usedIds.has(command.groupId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        `id "${command.groupId}" is already used by another node`,
+      ),
+    )
+  }
+
+  const parts = command.partIds.map((partId, memberIndex) => {
+    const part = resolveSharedPart(
+      working,
+      partId,
+      memberIndex,
+      commandPath,
+      index,
+    )
+    const block = partLockedBlock(working, part.id, viewState)
+    if (block !== null) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          block.message,
+        ),
+      )
+    }
+    return part
+  })
+
+  const parentGroupId = parts[0].parentGroupId
+  for (let memberIndex = 1; memberIndex < parts.length; memberIndex += 1) {
+    if (parts[memberIndex].parentGroupId !== parentGroupId) {
+      fail(
+        issue(
+          'not-siblings',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${parts[memberIndex].id}" does not share a parent with part "${parts[0].id}"`,
+        ),
+      )
+    }
+  }
+
+  let next: ProjectDocument
+  try {
+    next = groupSiblings(working, command.partIds, {
+      id: command.groupId,
+      name: command.name,
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('already exists')) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('not siblings')) {
+      fail(
+        issue(
+          'not-siblings',
+          `${commandPath}.partIds`,
+          index,
+          'partIds',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown node')) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.partIds`,
+          index,
+          'partIds',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to group the parts',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'group', command.groupId)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  for (const partId of command.partIds) {
+    recordAffected(affected, 'part', partId)
+  }
+  return next
+}
+
 /** Plan the entire resulting document without touching the session. */
 function planBatch(
   document: ProjectDocument,
@@ -3438,6 +3830,12 @@ function planBatch(
         return
       case 'bevel-edge':
         working = applyBevelEdge(working, command, index, viewState, affected)
+        return
+      case 'transform-parts':
+        working = applyTransformParts(working, command, index, viewState, affected)
+        return
+      case 'group-parts':
+        working = applyGroupParts(working, command, index, viewState, affected)
         return
     }
   })

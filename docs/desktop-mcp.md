@@ -395,6 +395,29 @@ topology query at the committed revision. See
 }
 ```
 
+### Shared transforms and grouping
+
+`transform-parts` moves, rotates or resizes explicit part ids through MCP
+about their combined world-bounds centre — the same centre as the shared
+viewport gizmo — including parts under different parents. Locked members
+reject with `part-locked` and hidden members with `part-hidden`; a singular
+or shear-producing result for any member rejects the whole batch with
+`transform-not-representable` and publishes nothing. `group-parts` groups
+sibling parts under a caller-supplied group id with an identity group
+matrix, so world placement, pivots and animation tracks are preserved. The
+result reports the changed parts, the new group and the previous parent.
+See [edit-dsl.md](./edit-dsl.md) for the exact fields and issue codes.
+
+```json
+{
+  "type": "transform-parts",
+  "partIds": ["part-seat-base", "part-seat-back"],
+  "translation": { "x": 0.5, "y": 0, "z": -1 },
+  "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
+  "scale": { "x": 1.5, "y": 1, "z": 1 }
+}
+```
+
 ### Full and detail reads
 
 `inspect_scene({})` returns the complete `SceneInspection`. To read committed

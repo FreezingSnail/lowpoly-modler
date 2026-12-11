@@ -584,6 +584,34 @@ exactly one undo step when it succeeds.
 edited or allocated vertices; legacy commands keep the previous result
 shape exactly.
 
+### Shared transform and grouping commands
+
+`transform-parts` and `group-parts` plan against the working candidate
+document with the same helpers the editor uses, so commands run sequentially
+and a later command may name the group a `group-parts` command just created.
+Neither command changes the UI selection.
+
+- `transform-parts` applies one world-space delta about the members'
+  combined world-bounds centre — `T(c+t) * R * S * T(-c)` — through the
+  shared gizmo planners (`captureMultiPartMove`/`planMultiPartMove` for a
+  translation-only delta, which preserves each part's rotation and signed
+  scale exactly, and `captureMultiPartTransform`/`planMultiPartTransform`
+  otherwise). Members may sit under different parents; each keeps its
+  parent, pivot, mesh and clips. Locked members reject with `part-locked`
+  and hidden members with `part-hidden` on `partIds[i]`, as the gizmo
+  blocks them; a singular delta or a shear-producing result for any member
+  rejects the whole batch with `transform-not-representable` and publishes
+  nothing. Keyed parts follow the `transform-part` rest rules: clips are
+  preserved. An identity delta is a no-op; changed members are reported in
+  `partIds`.
+- `group-parts` calls the editor's `groupSiblings`: the new group has an
+  identity local matrix with its pivot at the group centre, so children
+  keep their local transforms, world placement, pivots and tracks. Locked
+  members reject with `part-locked`; non-siblings reject with
+  `not-siblings`; a reused `groupId` rejects with `duplicate-id`. The
+  command reports the parts, the new group, and the previous parent when
+  its child links change.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one
@@ -643,8 +671,10 @@ Failure:
 The open document is never changed by a failed result.
 
 `affected` always keeps `partIds` and `faceIds`. `groupIds` appears only when a
-group was created or edited (including a `set-group-pivot`), or when a node's
-parent link changed. `clipIds`
+group was created or edited (including a `set-group-pivot` or a `group-parts`
+grouping, which also reports the regrouped parts and the previous parent), or
+when a node's parent link changed. `transform-parts` reports each member
+whose rest transform actually changed in `partIds`. `clipIds`
 appears only for clip or key changes, including loop seams closed by
 `close-loop`. `sharedRigChanged: true` appears only when the committed batch
 changed or removed the stored Shared Rig declaration; it is omitted when the

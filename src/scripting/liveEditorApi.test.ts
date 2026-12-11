@@ -2751,6 +2751,855 @@ describe('live editor api discrete modeling planner', () => {
   })
 })
 
+describe('live editor api shared transform and sibling grouping planner', () => {
+  function sharedApi(
+    document: ProjectDocument,
+    options?: {
+      viewState?: ReturnType<typeof createPartViewState>
+      selection?: LiveEditorSelection
+    },
+  ) {
+    const session = new EditorSession(document)
+    const selection = options?.selection
+    const viewState = options?.viewState
+    const api = createLiveEditorApi({
+      session,
+      ...(selection === undefined ? {} : { getSelection: () => selection }),
+      ...(viewState === undefined
+        ? {}
+        : { getPartViewState: () => viewState }),
+    })
+    return { session, api }
+  }
+
+  function transformWith(
+    overrides: Partial<ReturnType<typeof createIdentityTransform>>,
+  ): ReturnType<typeof createIdentityTransform> {
+    return { ...createIdentityTransform(), ...overrides }
+  }
+
+  function quatY(radians: number) {
+    const quaternion = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      radians,
+    )
+    return { x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w }
+  }
+
+  function boxPart(
+    id: string,
+    parentGroupId: string | null,
+    transform: ReturnType<typeof createIdentityTransform>,
+  ): PartRecord {
+    return createPrimitivePart({
+      id,
+      name: id,
+      kind: 'box',
+      parentGroupId,
+      transform,
+    })
+  }
+
+  function rootPair(): ProjectDocument {
+    return createProject({
+      parts: [
+        boxPart('part-a', null, transformWith({
+          position: { x: 1, y: 0.5, z: 0 },
+          rotation: quatY(0.25),
+          scale: { x: 1.5, y: 1, z: 1 },
+          pivot: { x: 0.25, y: 0.15, z: -0.1 },
+        })),
+        boxPart('part-b', null, transformWith({
+          position: { x: -1.5, y: 1, z: 2 },
+          rotation: quatY(-0.5),
+          scale: { x: -1, y: 2, z: 1 },
+          pivot: { x: -0.2, y: 0.4, z: 0.1 },
+        })),
+      ],
+    })
+  }
+
+  function independentParents(): ProjectDocument {
+    const groupA = createGroup({
+      id: 'group-a',
+      name: 'Group A',
+      transform: transformWith({
+        position: { x: 2, y: -1, z: 0.5 },
+        rotation: quatY(Math.PI / 2),
+      }),
+    })
+    const groupB = createGroup({
+      id: 'group-b',
+      name: 'Group B',
+      transform: transformWith({
+        position: { x: -1, y: 3, z: 0 },
+        rotation: quatY(-Math.PI / 2),
+        scale: { x: 2, y: 1, z: 0.5 },
+      }),
+    })
+    return createProject({
+      groups: [groupA, groupB],
+      parts: [
+        boxPart('part-a', groupA.id, transformWith({
+          position: { x: 1, y: 0.5, z: 0 },
+          rotation: quatY(0.25),
+          scale: { x: 1.5, y: 1, z: 1 },
+          pivot: { x: 0.25, y: 0.15, z: -0.1 },
+        })),
+        boxPart('part-b', groupB.id, transformWith({
+          position: { x: -0.5, y: 2, z: 1 },
+          rotation: quatY(-0.5),
+          scale: { x: -1, y: 2, z: 1 },
+          pivot: { x: -0.2, y: 0.4, z: 0.1 },
+        })),
+      ],
+    })
+  }
+
+  /** Combined world-bounds centre by the gizmo rule (local box corners). */
+  function gizmoCenter(document: ProjectDocument, partIds: string[]) {
+    const combined = new THREE.Box3()
+    for (const partId of partIds) {
+      const part = findPart(document, partId)
+      const min = new THREE.Vector3()
+      const max = new THREE.Vector3()
+      part.mesh.vertices.forEach((vertex, vertexIndex) => {
+        const point = new THREE.Vector3(
+          vertex.position.x,
+          vertex.position.y,
+          vertex.position.z,
+        )
+        if (vertexIndex === 0) {
+          min.copy(point)
+          max.copy(point)
+        } else {
+          min.min(point)
+          max.max(point)
+        }
+      })
+      const world = createNodeWorldMatrix(part, document)
+      for (const x of [min.x, max.x]) {
+        for (const y of [min.y, max.y]) {
+          for (const z of [min.z, max.z]) {
+            combined.expandByPoint(
+              new THREE.Vector3(x, y, z).applyMatrix4(world),
+            )
+          }
+        }
+      }
+    }
+    const center = combined.getCenter(new THREE.Vector3())
+    return { x: center.x, y: center.y, z: center.z }
+  }
+
+  function deltaAbout(
+    center: { x: number; y: number; z: number },
+    translation: { x: number; y: number; z: number },
+    rotation: { x: number; y: number; z: number; w: number },
+    scale: { x: number; y: number; z: number },
+  ): THREE.Matrix4 {
+    return new THREE.Matrix4()
+      .makeTranslation(
+        center.x + translation.x,
+        center.y + translation.y,
+        center.z + translation.z,
+      )
+      .multiply(
+        new THREE.Matrix4().makeRotationFromQuaternion(
+          new THREE.Quaternion(rotation.x, rotation.y, rotation.z, rotation.w),
+        ),
+      )
+      .multiply(new THREE.Matrix4().makeScale(scale.x, scale.y, scale.z))
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
+  }
+
+  function expectWorldsFollowDelta(
+    before: ProjectDocument,
+    after: ProjectDocument,
+    partIds: string[],
+    delta: THREE.Matrix4,
+  ): void {
+    for (const partId of partIds) {
+      const expected = delta
+        .clone()
+        .multiply(createNodeWorldMatrix(findNode(before, partId), before))
+      const actual = createNodeWorldMatrix(findNode(after, partId), after)
+      expect(actual.elements).toHaveLength(16)
+      actual.elements.forEach((value, elementIndex) => {
+        expect(value).toBeCloseTo(expected.elements[elementIndex], 9)
+      })
+      expect(findPart(after, partId).pivot).toEqual(
+        findPart(before, partId).pivot,
+      )
+      expect(findPart(after, partId).parentGroupId).toBe(
+        findPart(before, partId).parentGroupId,
+      )
+      expect(findPart(after, partId).mesh).toBe(findPart(before, partId).mesh)
+    }
+  }
+
+  function expectSharedFailure(
+    result: ReturnType<ReturnType<typeof createLiveEditorApi>['execute']>,
+    code: string,
+    path: string,
+    field: string,
+  ): void {
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({ code, path, field }),
+      ],
+    })
+  }
+
+  it('moves root parts by one world translation without touching selection, pivots or mesh', () => {
+    const start = rootPair()
+    const selection: LiveEditorSelection = {
+      partIds: ['part-a'],
+      groupIds: [],
+      faceIds: [],
+    }
+    const { session, api } = sharedApi(start, { selection })
+    const delta = { x: 0.5, y: -1, z: 2 }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'transform-parts', partIds: ['part-a', 'part-b'], translation: delta },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      label: null,
+      affected: { partIds: ['part-a', 'part-b'], faceIds: [] },
+    })
+    for (const partId of ['part-a', 'part-b']) {
+      const before = worldVertexPositions(start, partId)
+      const after = worldVertexPositions(session.document, partId)
+      after.forEach((vertex, vertexIndex) => {
+        expect(vertex[0]).toBeCloseTo(before[vertexIndex][0] + delta.x, 9)
+        expect(vertex[1]).toBeCloseTo(before[vertexIndex][1] + delta.y, 9)
+        expect(vertex[2]).toBeCloseTo(before[vertexIndex][2] + delta.z, 9)
+      })
+      // Translation-only path preserves rotation and signed scale exactly.
+      expect(findPart(session.document, partId).rotation).toEqual(
+        findPart(start, partId).rotation,
+      )
+      expect(findPart(session.document, partId).scale).toEqual(
+        findPart(start, partId).scale,
+      )
+    }
+    expect(api.inspect().selection).toEqual(selection)
+    expect(session.canUndo).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('honors distinct parents for a world translation', () => {
+    const start = independentParents()
+    const { session, api } = sharedApi(start)
+    const delta = { x: 1, y: 0.25, z: -0.5 }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'transform-parts', partIds: ['part-a', 'part-b'], translation: delta },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    for (const partId of ['part-a', 'part-b']) {
+      const before = worldVertexPositions(start, partId)
+      const after = worldVertexPositions(session.document, partId)
+      after.forEach((vertex, vertexIndex) => {
+        expect(vertex[0]).toBeCloseTo(before[vertexIndex][0] + delta.x, 9)
+        expect(vertex[1]).toBeCloseTo(before[vertexIndex][1] + delta.y, 9)
+        expect(vertex[2]).toBeCloseTo(before[vertexIndex][2] + delta.z, 9)
+      })
+      expect(findPart(session.document, partId).parentGroupId).toBe(
+        findPart(start, partId).parentGroupId,
+      )
+    }
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rotates and translates explicit parts about the combined centre', () => {
+    const start = rootPair()
+    const { session, api } = sharedApi(start)
+    const center = gizmoCenter(start, ['part-a', 'part-b'])
+    const rotation = quatY(Math.PI / 2)
+    const translation = { x: 0.25, y: 0, z: -0.5 }
+    const delta = deltaAbout(
+      center,
+      translation,
+      rotation,
+      { x: 1, y: 1, z: 1 },
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          translation,
+          rotation,
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    if (!result.ok) return
+    expect(result.affected.partIds).toEqual(['part-a', 'part-b'])
+    expectWorldsFollowDelta(start, session.document, ['part-a', 'part-b'], delta)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('resizes axis-aligned explicit parts about the combined centre', () => {
+    const start = createProject({
+      parts: [
+        boxPart('part-a', null, transformWith({
+          position: { x: 1, y: 0, z: 0 },
+          scale: { x: 1.5, y: 1, z: 1 },
+          pivot: { x: 0.25, y: 0.15, z: -0.1 },
+        })),
+        boxPart('part-b', null, transformWith({
+          position: { x: -1, y: 0.5, z: 0.25 },
+          scale: { x: 1, y: 2, z: 0.5 },
+          pivot: { x: -0.2, y: 0.4, z: 0.1 },
+        })),
+      ],
+    })
+    const { session, api } = sharedApi(start)
+    const center = gizmoCenter(start, ['part-a', 'part-b'])
+    const scale = { x: 2, y: 1, z: 0.5 }
+    const delta = deltaAbout(
+      center,
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0, w: 1 },
+      scale,
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'transform-parts', partIds: ['part-a', 'part-b'], scale },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    expectWorldsFollowDelta(start, session.document, ['part-a', 'part-b'], delta)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rejects a shear-producing rotation atomically, naming the member', () => {
+    const start = independentParents()
+    const { session, api } = sharedApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          rotation: quatY(Math.PI / 2),
+        },
+      ],
+    })
+
+    expectSharedFailure(
+      result,
+      'transform-not-representable',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects a singular shared scale atomically', () => {
+    const start = rootPair()
+    const { session, api } = sharedApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          scale: { x: 1e308, y: 1e308, z: 1e308 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'transform-not-representable',
+          field: 'partIds',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects unknown, group, locked and hidden members at their index', () => {
+    const start = independentParents()
+
+    const unknown = sharedApi(start)
+    expectSharedFailure(
+      unknown.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-gone'],
+            translation: { x: 1, y: 0, z: 0 },
+          },
+        ],
+      }),
+      'unknown-part',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    expect(unknown.session.document).toBe(start)
+
+    const groupKind = sharedApi(start)
+    const groupResult = groupKind.api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'group-a'],
+          translation: { x: 1, y: 0, z: 0 },
+        },
+      ],
+    })
+    expectSharedFailure(
+      groupResult,
+      'unknown-part',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    if (!groupResult.ok) {
+      expect(groupResult.issues[0].message).toContain('group')
+    }
+
+    const locked = sharedApi(start, {
+      viewState: createPartViewState({ lockedPartIds: ['part-b'] }),
+    })
+    expectSharedFailure(
+      locked.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-b'],
+            scale: { x: 2, y: 2, z: 2 },
+          },
+        ],
+      }),
+      'part-locked',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    expect(locked.session.document).toBe(start)
+
+    const hidden = sharedApi(start, {
+      viewState: createPartViewState({ hiddenPartIds: ['part-a'] }),
+    })
+    expectSharedFailure(
+      hidden.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'transform-parts',
+            partIds: ['part-a', 'part-b'],
+            translation: { x: 1, y: 0, z: 0 },
+          },
+        ],
+      }),
+      'part-hidden',
+      'commands[0].partIds[0]',
+      'partIds',
+    )
+    expect(hidden.session.document).toBe(start)
+  })
+
+  it('treats an identity shared delta as a no-op and keeps keyed clips intact', () => {
+    const clip = makeClip('clip-drive', [['part-a', [0, 12]]])
+    const base = rootPair()
+    const start = { ...base, clips: [clip] }
+    const { session, api } = sharedApi(start)
+
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          translation: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 3 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+    })
+    expect(noop).toEqual({
+      ok: true,
+      revision: 0,
+      label: null,
+      affected: { partIds: [], faceIds: [] },
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    // Rest-transform rules allow keyed parts: the clip and track survive.
+    const moved = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          translation: { x: 2, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(moved).toMatchObject({ ok: true, revision: 1 })
+    expect(session.document.clips).toBe(start.clips)
+    expect(session.document.clips[0].tracks[0].keys).toHaveLength(2)
+    expect(findPart(session.document, 'part-a').pivot).toEqual(
+      findPart(start, 'part-a').pivot,
+    )
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  function paintedSiblings(): ProjectDocument {
+    const parent = createGroup({
+      id: 'group-parent',
+      name: 'Parent',
+      transform: transformWith({
+        position: { x: 2, y: -1, z: 0.5 },
+        rotation: quatY(0.3),
+        pivot: { x: 0.5, y: 0.25, z: 0 },
+      }),
+    })
+    const document = createProject({
+      groups: [parent],
+      parts: [
+        boxPart('part-a', parent.id, transformWith({
+          position: { x: -1, y: 0.5, z: 0 },
+          pivot: { x: 0.1, y: 0, z: 0 },
+        })),
+        boxPart('part-b', parent.id, transformWith({
+          position: { x: 2, y: 1, z: -1 },
+          rotation: quatY(-0.4),
+          scale: { x: 1, y: 2, z: 1 },
+          pivot: { x: 0, y: 0.2, z: 0 },
+        })),
+      ],
+    })
+    const paintA = allocateUv(
+      document,
+      'part-a',
+      findPart(document, 'part-a').mesh.faces.map((face) => face.id),
+    ).document
+    return allocateUv(
+      paintA,
+      'part-b',
+      findPart(paintA, 'part-b').mesh.faces.map((face) => face.id),
+    ).document
+  }
+
+  it('groups painted siblings world-preserved with identity group in one undo', () => {
+    const start = paintedSiblings()
+    const { session, api } = sharedApi(start)
+    const faceIdsBefore = findPart(start, 'part-a').mesh.faces.map((f) => f.id)
+    const textureIdsBefore = start.textures.map((texture) => texture.id)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-pair',
+          name: 'Pair',
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      label: null,
+      affected: {
+        partIds: ['part-a', 'part-b'],
+        faceIds: [],
+        groupIds: ['group-pair', 'group-parent'],
+      },
+    })
+    const pair = session.document.groups.find((group) => group.id === 'group-pair')!
+    expect(pair.parentGroupId).toBe('group-parent')
+    expect(pair.rotation).toEqual({ x: 0, y: 0, z: 0, w: 1 })
+    expect(pair.scale).toEqual({ x: 1, y: 1, z: 1 })
+    expect(pair.pivot).toEqual(pair.position)
+    for (const partId of ['part-a', 'part-b']) {
+      expect(findPart(session.document, partId).parentGroupId).toBe('group-pair')
+      expectWorldVerticesClose(start, session.document, partId)
+      expect(
+        findPart(session.document, partId).mesh.faces.map((face) => face.id),
+      ).toEqual(
+        partId === 'part-a'
+          ? faceIdsBefore
+          : findPart(start, partId).mesh.faces.map((face) => face.id),
+      )
+      expect(findPart(session.document, partId).pivot).toEqual(
+        findPart(start, partId).pivot,
+      )
+      expect(findPart(session.document, partId).position).toEqual(
+        findPart(start, partId).position,
+      )
+    }
+    expect(session.document.textures.map((texture) => texture.id)).toEqual(
+      textureIdsBefore,
+    )
+    expect(session.canUndo).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('groups root siblings without reporting a parent group', () => {
+    const start = rootPair()
+    const { session, api } = sharedApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-root-pair',
+          name: 'Root pair',
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-a', 'part-b'], groupIds: ['group-root-pair'] },
+    })
+    expect(
+      session.document.groups.find((group) => group.id === 'group-root-pair')!
+        .parentGroupId,
+    ).toBeNull()
+    expectWorldVerticesClose(start, session.document, 'part-a')
+    expectWorldVerticesClose(start, session.document, 'part-b')
+  })
+
+  it('rejects non-siblings, duplicate group ids, unknown and locked members atomically', () => {
+    const start = paintedSiblings()
+    const other = boxPart('part-out', null, createIdentityTransform())
+    const withOutsider: ProjectDocument = {
+      ...start,
+      parts: [...start.parts, other],
+    }
+
+    const nonSiblings = sharedApi(withOutsider)
+    expectSharedFailure(
+      nonSiblings.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'group-parts',
+            partIds: ['part-a', 'part-out'],
+            groupId: 'group-pair',
+            name: 'Pair',
+          },
+        ],
+      }),
+      'not-siblings',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    expect(nonSiblings.session.document).toBe(withOutsider)
+
+    const duplicate = sharedApi(start)
+    expectSharedFailure(
+      duplicate.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'group-parts',
+            partIds: ['part-a', 'part-b'],
+            groupId: 'part-a',
+            name: 'Pair',
+          },
+        ],
+      }),
+      'duplicate-id',
+      'commands[0].groupId',
+      'groupId',
+    )
+    expect(duplicate.session.document).toBe(start)
+
+    const unknown = sharedApi(start)
+    expectSharedFailure(
+      unknown.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'group-parts',
+            partIds: ['part-a', 'part-gone'],
+            groupId: 'group-pair',
+            name: 'Pair',
+          },
+        ],
+      }),
+      'unknown-part',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+
+    const locked = sharedApi(start, {
+      viewState: createPartViewState({ lockedPartIds: ['part-b'] }),
+    })
+    expectSharedFailure(
+      locked.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'group-parts',
+            partIds: ['part-a', 'part-b'],
+            groupId: 'group-pair',
+            name: 'Pair',
+          },
+        ],
+      }),
+      'part-locked',
+      'commands[0].partIds[1]',
+      'partIds',
+    )
+    expect(locked.session.document).toBe(start)
+  })
+
+  it('preserves clips and pivots when grouping keyed siblings, then moves the new group in one batch', () => {
+    const clip = makeClip('clip-pair', [['part-a', [0, 24]]])
+    const base = paintedSiblings()
+    const start: ProjectDocument = { ...base, clips: [clip] }
+    const { session, api } = sharedApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-pair',
+          name: 'Pair',
+        },
+        {
+          type: 'transform-group',
+          groupId: 'group-pair',
+          position: { x: 3, y: 0.5, z: 0 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    if (!result.ok) return
+    expect(result.affected.groupIds).toContain('group-pair')
+    expect(session.document.clips).toBe(start.clips)
+    expect(session.document.clips[0].tracks[0].nodeId).toBe('part-a')
+    for (const partId of ['part-a', 'part-b']) {
+      expect(findPart(session.document, partId).parentGroupId).toBe('group-pair')
+      expect(findPart(session.document, partId).pivot).toEqual(
+        findPart(start, partId).pivot,
+      )
+      expect(findPart(session.document, partId).position).toEqual(
+        findPart(start, partId).position,
+      )
+      expect(findPart(session.document, partId).rotation).toEqual(
+        findPart(start, partId).rotation,
+      )
+    }
+    // One undo for the whole mixed batch.
+    expect(session.canUndo).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('moves then groups in one candidate batch as one undo step', () => {
+    const start = paintedSiblings()
+    const { session, api } = sharedApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-parts',
+          partIds: ['part-a', 'part-b'],
+          translation: { x: 0, y: 2, z: 0 },
+        },
+        {
+          type: 'group-parts',
+          partIds: ['part-a', 'part-b'],
+          groupId: 'group-pair',
+          name: 'Pair',
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    for (const partId of ['part-a', 'part-b']) {
+      const before = worldVertexPositions(start, partId)
+      const after = worldVertexPositions(session.document, partId)
+      after.forEach((vertex, vertexIndex) => {
+        expect(vertex[1]).toBeCloseTo(before[vertexIndex][1] + 2, 9)
+      })
+    }
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 describe('live editor api shared-rig inspection and clip eligibility', () => {
   /** Two-control rig document; ids vary so variants keep independent ids. */
   function rigProject(prefix: string): ProjectDocument {

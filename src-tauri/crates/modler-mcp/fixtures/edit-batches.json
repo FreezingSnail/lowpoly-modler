@@ -445,6 +445,29 @@
           }
         ]
       }
+    },
+    {
+      "name": "shared-transform-and-grouping-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Move together and group siblings",
+        "commands": [
+          {
+            "type": "transform-parts",
+            "partIds": ["part-seat-base", "part-seat-back"],
+            "translation": { "x": 0.5, "y": 0, "z": -1 },
+            "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
+            "scale": { "x": 1.5, "y": 1, "z": 1 }
+          },
+          {
+            "type": "group-parts",
+            "partIds": ["part-seat-base", "part-seat-back"],
+            "groupId": "group-seat",
+            "name": "Seat"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1067,6 +1090,97 @@
             "vertexIds": ["vertex-a", "vertex-b"],
             "width": 0.1,
             "segments": 4
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-parts-single-part",
+      "expectedCodes": ["invalid-part-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-parts",
+            "partIds": ["part-seat-base"],
+            "translation": { "x": 1, "y": 0, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-parts-duplicate-part",
+      "expectedCodes": ["invalid-part-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-parts",
+            "partIds": ["part-seat-base", "part-seat-base"],
+            "scale": { "x": 2, "y": 2, "z": 2 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-parts-missing-delta",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-parts",
+            "partIds": ["part-seat-base", "part-seat-back"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-parts-nonpositive-scale",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-parts",
+            "partIds": ["part-seat-base", "part-seat-back"],
+            "scale": { "x": 0, "y": 1, "z": 1 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "group-parts-invalid-group-id",
+      "expectedCodes": ["invalid-id"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "group-parts",
+            "partIds": ["part-seat-base", "part-seat-back"],
+            "groupId": "group seat",
+            "name": "Seat"
+          }
+        ]
+      }
+    },
+    {
+      "name": "group-parts-blank-name",
+      "expectedCodes": ["invalid-name"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "group-parts",
+            "partIds": ["part-seat-base", "part-seat-back"],
+            "groupId": "group-seat",
+            "name": "  "
           }
         ]
       }

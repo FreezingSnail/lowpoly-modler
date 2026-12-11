@@ -330,7 +330,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all twenty-seven commands with canonical kinds and limits', () => {
+  it('documents all twenty-nine commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -359,6 +359,8 @@ describe('MCP scene tool schema', () => {
       'setFaceShading',
       'cutFace',
       'bevelEdge',
+      'transformParts',
+      'groupParts',
     ])
 
     const definitions = schemaDefinitions()
@@ -704,6 +706,43 @@ describe('MCP scene tool schema', () => {
     ])
     expect(object(object(bevelEdge.properties).width).type).toBe('number')
 
+    const transformParts = object(definitions.transformParts)
+    expect(transformParts.required).toEqual(['type', 'partIds'])
+    expect(object(object(transformParts.properties).type).const).toBe(
+      'transform-parts',
+    )
+    expect(
+      (transformParts.anyOf as JsonObject[]).map((entry) => entry.required),
+    ).toEqual([['translation'], ['rotation'], ['scale']])
+    expect(object(object(transformParts.properties).partIds).minItems).toBe(1)
+    expect(object(object(transformParts.properties).translation).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(transformParts.properties).rotation).$ref).toBe(
+      '#/$defs/quaternion',
+    )
+    expect(object(object(transformParts.properties).scale).$ref).toBe(
+      '#/$defs/positiveScale',
+    )
+    expect(transformParts.description).toContain('transform-not-representable')
+
+    const groupParts = object(definitions.groupParts)
+    expect(groupParts.required).toEqual([
+      'type',
+      'partIds',
+      'groupId',
+      'name',
+    ])
+    expect(object(object(groupParts.properties).type).const).toBe('group-parts')
+    expect(object(object(groupParts.properties).groupId).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(groupParts.properties).name).$ref).toBe(
+      '#/$defs/clipName',
+    )
+    expect(object(object(groupParts.properties).partIds).minItems).toBe(1)
+    expect(groupParts.description).toContain('world placement')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -752,6 +791,7 @@ describe('MCP scene tool schema', () => {
       'draw-face-shape',
       'duplicate-part',
       'fill-face',
+      'group-parts',
       'make-face-paintable',
       'move-key',
       'reparent-node',
@@ -764,6 +804,7 @@ describe('MCP scene tool schema', () => {
       'set-pivot',
       'transform-group',
       'transform-part',
+      'transform-parts',
       'update-clip',
     ])
   })
