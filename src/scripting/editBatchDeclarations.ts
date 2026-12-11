@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 36 commands (migrated in
+ * command-field metadata of all 37 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -230,6 +230,24 @@ export const MAX_LATHE_SEGMENTS = 256
 export const MIN_LATHE_PROFILE_POINTS = 2
 export const MAX_LATHE_PROFILE_POINTS = 64
 
+/**
+ * `sweep-profile` budgets (lowpoly-modler-1p3.11). Mirrors
+ * `MIN_SWEEP_PATH_POINTS` / `MAX_SWEEP_PATH_POINTS` /
+ * `MIN_SWEEP_SECTION_POINTS` / `MAX_SWEEP_SECTION_POINTS` /
+ * `MAX_SWEEP_BEND_DEGREES` in `src/editor/primitives.ts` (kept
+ * dependency-free here so the generator can evaluate this module);
+ * `sweepProfile.test.ts` pins the two sets equal. The published path
+ * schema allows 2 points minimum because open paths are legal with 2;
+ * closed paths require 3 at runtime. `MAX_SWEEP_BEND_DEGREES` is the
+ * largest legal direction change at a path point. The shared expansion
+ * budgets still cap the generated face product on top.
+ */
+export const MIN_SWEEP_PATH_POINTS = 2
+export const MAX_SWEEP_PATH_POINTS = 64
+export const MIN_SWEEP_SECTION_POINTS = 3
+export const MAX_SWEEP_SECTION_POINTS = 32
+export const MAX_SWEEP_BEND_DEGREES = 175
+
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
 /** Field schema kinds shared by runtime metadata and JSON Schema output. */
@@ -241,6 +259,8 @@ export type EditFieldSchemaKind =
   | 'vec3Box'
   | 'vec3BoxList'
   | 'latheProfilePointList'
+  | 'sweepPathPointList'
+  | 'sweepSectionPointList'
   | 'scalarRange'
   | 'positiveScale'
   | 'quaternion'
@@ -1274,8 +1294,60 @@ export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable lathed part: a `(radius, height)` profile polyline revolved about local +Y (axis through the part origin; ring vertex j at angle 2*pi*j/segments, 0 = +X toward +Z, is (r*cos, height, r*sin)) as a single part with stable deterministic ids derived from the generated part id (`part-lathe-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, poles `-vertex-pole-start|end`, cap centres `-vertex-cap-start|end`, faces `-face-band-{band}-{j}`, closure fans `-face-cap-start|end-{j}`). Each consecutive profile pair is a band of `segments` faces with a welded seam (no duplicated seam ring); a band at a pole end (radius 0, allowed only as the first/last point) collapses to one pole vertex with a triangle fan. Winding follows the profile direction (upward outer walls face outward, downward inner walls face the cavity); reversing the profile reverses facing. `closed` (default false) fan-caps open ends at radius > 0 to (0, height, 0); pole ends stay pole-closed. Height-equal shoulders and non-monotonic heights (hollow cups) are legal; duplicate consecutive points, interior radius-0 points, negative radii and self-intersecting profiles reject. Position/rotation/scale follow add-part exactly. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole lathe is one undo step.',
 }
 
+/** `sweep-profile`: one editable section swept along a bounded 3D polyline path. */
+export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'sweep-profile',
+  schemaName: 'sweepProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'sweep-profile' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'path',
+      required: true,
+      kind: 'sweepPathPointList',
+      description:
+        'Centreline polyline of {x, y, z} points (2 to 64) in part-local builder space; one ring sits at each path point. Duplicate consecutive points (zero-length segments) reject, as does any direction change of 175 degrees or more (an ambiguous reversal). Closed paths need at least 3 points and must not repeat the first point at the end.',
+    },
+    {
+      name: 'section',
+      required: true,
+      kind: 'sweepSectionPointList',
+      description:
+        'Simple 2D cross-section polygon of {x, y} points (3 to 32) in (frame normal, frame binormal) coordinates. Signed-area sign defines facing: counter-clockwise (positive area) faces outward with positive signed volume; clockwise flips every facing. Duplicate consecutive points (including last == first), zero-area sections and self-intersecting polygons reject at runtime.',
+    },
+    {
+      name: 'closed',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, the band wraps from the last ring back to the first (seam welded, caps ignored) and the parallel-transport closure twist is distributed linearly around the loop. Defaults to false (open path). A non-boolean is invalid-sweep-closure.',
+    },
+    {
+      name: 'caps',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true (the default), each open end of an open path gets one planar ngon cap face using the ring loop (no centre vertex). Ignored for closed paths. A non-boolean is invalid-sweep-caps.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable swept part: a 2D cross-section polygon swept along a bounded 3D polyline path as a single part with stable deterministic ids derived from the generated part id (`part-sweep-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Frames are deterministic parallel-transport frames (no Frenet frames): a ring tangent is its single segment direction at open ends or the normalized bisector of adjacent segment directions inside; the initial normal comes from the least-aligned world axis (X, Y, Z tie order) projected perpendicular to the first tangent; binormal = normal x tangent; each later frame is the shortest-arc rotation between successive tangents applied to the previous normal, re-orthonormalized against the new tangent. Closed paths distribute the end-of-loop transport mismatch (twist about the first tangent) linearly, frame i rotated by (i/n) of the mismatch, so the wrap band connects continuously with a welded seam. One ring per path point is shared between adjacent bands. Band winding faces outward for a counter-clockwise section (positive signed area in (x, y), binormal = normal x tangent) and flips for clockwise sections; open capped ends are single coplanar ngon faces (start normal -tangent, end +tangent for CCW). Face count: one quad per (path segment, section edge) — path points when closed — plus 2 cap ngons for an open capped sweep; vertex count: path points times section points. Position/rotation/scale follow add-part exactly; path and section coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on path and leaves the document unchanged. The whole sweep is one undo step.',
+}
+
 /**
- * All 36 command declarations in published `oneOf` order (the order the
+ * All 37 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1285,7 +1357,8 @@ export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
  * then the lowpoly-modler-1p3.7 mirrored-hierarchy mirror-group command,
  * then the lowpoly-modler-1p3.8 seeded scatter-parts command, then the
  * lowpoly-modler-1p3.9 tubular create-arc command, then the
- * lowpoly-modler-1p3.10 lathe-profile command).
+ * lowpoly-modler-1p3.10 lathe-profile command, then the
+ * lowpoly-modler-1p3.11 sweep-profile command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1325,6 +1398,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SCATTER_PARTS_DECLARATION,
   CREATE_ARC_DECLARATION,
   LATHE_PROFILE_DECLARATION,
+  SWEEP_PROFILE_DECLARATION,
 ]
 
 /**
@@ -1500,6 +1574,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'lathe-profile',
     rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). profile is a required flat list of 2..64 {radius, height} points (exact records of finite numbers): radius < 0 or non-finite rejects with invalid-lathe-radius on profile[i].radius, non-finite height with invalid-lathe-height on profile[i].height, other shape/count problems with invalid-lathe-profile on profile (or profile[i].height/profile[i].bogus for a malformed point); radius 0 is allowed only as the first/last point (invalid-lathe-pole on profile[i].radius); duplicate consecutive points or a both-poles band reject with degenerate-lathe-segment; a self-intersecting polyline (proper crossing, touching/collinear-overlapping non-adjacent segments, or adjacent backtracking) rejects with self-intersecting-lathe-profile on profile. segments must be a safe integer in 3..256 (invalid-segments); closed, when present, must be a boolean defaulting to false (invalid-lathe-closure) and smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: axis is local +Y through the part origin, heights along Y, ring vertex j at angle 2*pi*j/segments (0 = +X toward +Z) is (r*cos, height, r*sin); the seam is welded, pole ends collapse to one vertex with triangle-fan bands, and closed=true fan-caps open ends at radius > 0 to (0, height, 0) while pole ends ignore closure. Winding follows the profile direction (reversing the profile reverses facing; no normalization). The part id is generated exactly as add-part (`part-lathe-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (one `segments`-sized band per profile segment — quads or pole triangles — plus one `segments` cap fan per closed open end) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on segments and publishes nothing.',
+  },
+  {
+    command: 'sweep-profile',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). path is a required flat list of 2..64 {x, y, z} points (3..64 when closed) and section a required flat list of 3..32 {x, y} points (exact records of finite numbers): malformed points and non-finite coordinates reject with invalid-sweep-path on path[i].<axis> / invalid-sweep-section on section[i].<axis> (or on path/section for shape/count problems); duplicate consecutive path points (zero-length segments, including a closed path repeating its first point at the end) reject with degenerate-sweep-path; a direction change of 175 degrees or more at any path point rejects with reversed-sweep-path; duplicate consecutive section points (including last == first) or a zero signed-area section reject with degenerate-sweep-section; a self-intersecting section polygon rejects with self-intersecting-sweep-section. closed, when present, must be a boolean defaulting to false (invalid-sweep-closure); caps, when present, a boolean defaulting to true (invalid-sweep-caps), ignored when closed; smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: deterministic parallel-transport frames (ring tangent = end segment direction or interior bisector; initial normal from the least-aligned world axis X/Y/Z projected perpendicular to the first tangent; binormal = normal x tangent; shortest-arc transport between successive tangents, re-orthonormalized; closed loops distribute the transport mismatch twist linearly as (i/n) of the mismatch about each tangent so the welded wrap band connects continuously); one ring per path point shared between adjacent bands; CCW sections (positive signed area) face outward with positive capped volume, CW flips facing; open capped ends are single coplanar ngon faces. The part id is generated exactly as add-part (`part-sweep-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (one quad per path segment (per path point when closed) times section edges, plus 2 cap ngons for an open capped sweep) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on path and publishes nothing.',
   },
 ]
 
@@ -1691,6 +1769,34 @@ function latheProfilePointListSchema(): Record<string, unknown> {
   }
 }
 
+/** `{x, y, z}` point list schema used by the `sweep-profile` path field. */
+function sweepPathPointListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_SWEEP_PATH_POINTS,
+    maxItems: MAX_SWEEP_PATH_POINTS,
+    items: refSchema('vec3'),
+  }
+}
+
+/** `{x, y}` point list schema used by the `sweep-profile` section field. */
+function sweepSectionPointListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_SWEEP_SECTION_POINTS,
+    maxItems: MAX_SWEEP_SECTION_POINTS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y'],
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+      },
+    },
+  }
+}
+
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
 function scalarRangeSchema(): Record<string, unknown> {
   return {
@@ -1729,6 +1835,12 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'latheProfilePointList':
         schema = latheProfilePointListSchema()
+        break
+      case 'sweepPathPointList':
+        schema = sweepPathPointListSchema()
+        break
+      case 'sweepSectionPointList':
+        schema = sweepSectionPointListSchema()
         break
       case 'vec3Box':
         schema = vec3BoxSchema()
@@ -1863,7 +1975,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 36) and the shared defs
+ * envelope plus one `$defs` entry per command (all 37) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

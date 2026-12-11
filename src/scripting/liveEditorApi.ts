@@ -150,8 +150,10 @@ import type { EditorSession } from '../editor/session'
 import {
   countArcGeometry,
   countLatheGeometry,
+  countSweepGeometry,
   createArcPart,
   createLathePart,
+  createSweepPart,
   createPrimitivePart,
   type PrimitiveKind,
 } from '../editor/primitives'
@@ -397,6 +399,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'scatter-parts',
   'create-arc',
   'lathe-profile',
+  'sweep-profile',
 ])
 
 function issue(
@@ -482,7 +485,7 @@ function primitiveDisplayName(primitive: PrimitiveKind): string {
  */
 function generatePartId(
   document: ProjectDocument,
-  primitive: PrimitiveKind | 'arc' | 'lathe',
+  primitive: PrimitiveKind | 'arc' | 'lathe' | 'sweep',
   baseRevision: number,
   commandIndex: number,
 ): string {
@@ -2337,6 +2340,89 @@ function applyCreateLathe(
     profile: command.profile,
     segments: command.segments,
     closed: command.closed,
+    smoothShading: command.smoothShading,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    transform,
+  })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyCreateSweep(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'sweep-profile' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const counts = countSweepGeometry({
+    path: command.path,
+    section: command.section,
+    closed: command.closed,
+    caps: command.caps,
+  })
+  // Preflight the shared expansion budgets before creating anything:
+  // this command's faces against the per-command cap, and its generated
+  // part/faces/work summed with earlier batch commands against the batch
+  // caps. accountGeneratedExpansion re-posts the same totals afterwards.
+  // (The hard path/section caps bound one sweep to 2050 faces, so the
+  // per-command cap cannot be reached by a single sweep; the batch caps
+  // still apply.)
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `sweep-profile would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.path`,
+        index,
+        'path',
+        exceeded,
+      ),
+    )
+  }
+  const id = generatePartId(working, 'sweep', baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  const transform: Transform = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : cloneQuaternion(IDENTITY_ROTATION),
+    scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+  const part = createSweepPart({
+    id,
+    name: command.name ?? 'Sweep',
+    parentGroupId,
+    path: command.path,
+    section: command.section,
+    closed: command.closed,
+    caps: command.caps,
     smoothShading: command.smoothShading,
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
@@ -6588,6 +6674,8 @@ function applyPlannedCommand(
       return applyCreateArc(working, command, index, baseRevision, affected)
     case 'lathe-profile':
       return applyCreateLathe(working, command, index, baseRevision, affected)
+    case 'sweep-profile':
+      return applyCreateSweep(working, command, index, baseRevision, affected)
   }
 }
 
@@ -6664,6 +6752,8 @@ function accountGeneratedExpansion(
           ? 'arcSegments'
           : command.type === 'lathe-profile'
             ? 'segments'
+            : command.type === 'sweep-profile'
+              ? 'path'
           : command.type === 'mirror-group'
             ? 'groupId'
             : 'type'

@@ -142,6 +142,28 @@ export const MAX_LATHE_SEGMENTS = 256
 export const MIN_LATHE_PROFILE_POINTS = 2
 export const MAX_LATHE_PROFILE_POINTS = 64
 
+/**
+ * `sweep-profile` geometry budgets (lowpoly-modler-1p3.11). Mirrored in
+ * `editBatchDeclarations.ts` (kept dependency-free for the schema
+ * generator); `sweepProfile.test.ts` pins the two sets equal. The path
+ * cap bounds one command's rings; the section cap bounds the quadratic
+ * self-intersection check. The shared expansion budgets still cap the
+ * generated face product on top.
+ */
+export const MIN_SWEEP_PATH_POINTS = 2
+/** Closed paths need at least 3 points (enforced by validation). */
+export const MIN_SWEEP_CLOSED_PATH_POINTS = 3
+export const MAX_SWEEP_PATH_POINTS = 64
+export const MIN_SWEEP_SECTION_POINTS = 3
+export const MAX_SWEEP_SECTION_POINTS = 32
+/**
+ * Largest legal direction change at a path point, in degrees. A bend at
+ * or beyond this (unit tangents with dot < cos(175°)) is an ambiguous
+ * reversal: the bisector tangent degenerates and parallel transport has
+ * no stable shortest arc. Exact 180° reversal always rejects.
+ */
+export const MAX_SWEEP_BEND_DEGREES = 175
+
 /** One `(radius, height)` profile point, revolved about the local +Y axis. */
 export interface LatheProfilePoint {
   /** Distance from the +Y axis. Finite and >= 0; 0 only at an open end. */
@@ -1455,6 +1477,633 @@ export function createLathePart(options: CreateLathePartOptions): PartRecord {
     profile: options.profile,
     segments: options.segments,
     closed: options.closed,
+    smoothShading: options.smoothShading,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
+}
+
+/** One 2D cross-section point, in (normal, binormal) frame coordinates. */
+export interface SweepSectionPoint {
+  /** Offset along the frame normal. Finite; any sign. */
+  x: number
+  /** Offset along the frame binormal. Finite; any sign. */
+  y: number
+}
+
+export interface SweepMeshOptions {
+  /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /**
+   * Centreline polyline in builder (part-local) space; see
+   * {@link validateSweepPathPoints}. Rings sit at the path points.
+   */
+  path: readonly Vec3[]
+  /**
+   * Simple 2D cross-section polygon in (normal, binormal) coordinates;
+   * see {@link validateSweepSectionPoints}. Its signed-area sign defines
+   * facing (CCW = positive area = outward normals, below).
+   */
+  section: readonly SweepSectionPoint[]
+  /**
+   * When true, the band wraps from the last ring back to the first (no
+   * duplicated seam ring, caps ignored) and the closure twist is
+   * distributed linearly around the loop. Closed paths need >= 3 points.
+   * Defaults to false.
+   */
+  closed?: boolean
+  /**
+   * When true (default), each open end of an open path gets ONE planar
+   * ngon cap face using the ring vertex loop — no centre vertex. Ring
+   * vertices are coplanar by construction (the section plane), so a
+   * single ngon is exact even for concave sections; the GLB exporter
+   * triangulates non-convex planar faces via ShapeUtils. Ignored when
+   * `closed` is true.
+   */
+  caps?: boolean
+  /**
+   * When true, band faces are tagged smooth and cap faces stay flat
+   * (caps are single ngon faces). Defaults to flat.
+   */
+  smoothShading?: boolean
+}
+
+export interface CreateSweepPartOptions extends Omit<SweepMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/**
+ * Exact topology counts for a sweep. Vertices: one ring of
+ * `section.length` vertices per path point (shared between adjacent
+ * bands, seam welded when closed). Faces: one band quad per
+ * (segment, section edge) — path segments when open, path points when
+ * closed — plus one cap ngon per end of an open capped sweep.
+ */
+export function countSweepGeometry(options: {
+  path: readonly Vec3[]
+  section: readonly SweepSectionPoint[]
+  closed?: boolean
+  caps?: boolean
+}): { vertices: number; faces: number } {
+  const rings = options.path.length
+  const edges = options.section.length
+  const closed = options.closed ?? false
+  const bands = closed ? rings : Math.max(0, rings - 1)
+  const capped = !closed && (options.caps ?? true)
+  return {
+    vertices: rings * edges,
+    faces: bands * edges + (capped && rings > 0 ? 2 : 0),
+  }
+}
+
+export type SweepPathIssueReason =
+  | 'invalid-path'
+  | 'degenerate-path'
+  | 'reversed-path'
+
+export interface SweepPathIssue {
+  reason: SweepPathIssueReason
+  message: string
+  pointIndex?: number
+  segmentIndex?: number
+  coordinate?: 'x' | 'y' | 'z'
+}
+
+export type SweepSectionIssueReason =
+  | 'invalid-section'
+  | 'degenerate-section'
+  | 'self-intersecting-section'
+
+export interface SweepSectionIssue {
+  reason: SweepSectionIssueReason
+  message: string
+  pointIndex?: number
+  segmentIndex?: number
+  otherSegmentIndex?: number
+  coordinate?: 'x' | 'y'
+}
+
+/** Signed shoelace area of a section polygon (positive = CCW in (x, y)). */
+export function sweepSectionSignedArea(
+  section: readonly SweepSectionPoint[],
+): number {
+  let sum = 0
+  for (let i = 0; i < section.length; i += 1) {
+    const a = section[i]
+    const b = section[(i + 1) % section.length]
+    sum += a.x * b.y - b.x * a.y
+  }
+  return sum / 2
+}
+
+function sweepVecEq(a: Vec3, b: Vec3): boolean {
+  return a.x === b.x && a.y === b.y && a.z === b.z
+}
+
+/**
+ * Validate a sweep path (shared by the builder here and the DSL
+ * validator in `editDsl.ts`). Rules, in check order:
+ *
+ * - an array of 2..64 points (3..64 when `closed`), each an exact
+ *   `{x, y, z}` record of finite numbers (`invalid-path`);
+ * - no zero-length segment: duplicate consecutive points reject, and in
+ *   closed mode so does a repeated first point at the end (the wrap
+ *   segment last -> first would be zero-length; the seam is welded, so
+ *   the first point must not be repeated) (`degenerate-path`);
+ * - no ambiguous reversal: at every interior point (wrapping when
+ *   closed), the incoming and outgoing unit directions must not change
+ *   by 175° or more — `dot < cos(175°)` rejects (`reversed-path`).
+ *   Collinear continuing points and near-parallel tiny bends are legal.
+ *
+ * Returns the first issue found, or null when the path is valid.
+ */
+export function validateSweepPathPoints(
+  path: unknown,
+  closed = false,
+): SweepPathIssue | null {
+  if (!Array.isArray(path)) {
+    return { reason: 'invalid-path', message: 'expected path to be an array of {x, y, z} points' }
+  }
+  const minPoints = closed ? MIN_SWEEP_CLOSED_PATH_POINTS : MIN_SWEEP_PATH_POINTS
+  if (path.length < minPoints) {
+    return {
+      reason: 'invalid-path',
+      message: `expected path to have at least ${minPoints} points${closed ? ' for a closed sweep' : ''}; got ${path.length}`,
+    }
+  }
+  if (path.length > MAX_SWEEP_PATH_POINTS) {
+    return {
+      reason: 'invalid-path',
+      message: `expected path to have at most ${MAX_SWEEP_PATH_POINTS} points; got ${path.length}`,
+    }
+  }
+  const points: Vec3[] = []
+  for (let i = 0; i < path.length; i += 1) {
+    const point: unknown = path[i]
+    if (typeof point !== 'object' || point === null || Array.isArray(point)) {
+      return { reason: 'invalid-path', message: `expected path[${i}] to be a {x, y, z} object`, pointIndex: i }
+    }
+    const record = point as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+      if (key !== 'x' && key !== 'y' && key !== 'z') {
+        return { reason: 'invalid-path', message: `unknown field "${key}" on path[${i}]`, pointIndex: i }
+      }
+    }
+    for (const axis of ['x', 'y', 'z'] as const) {
+      if (!(axis in record)) {
+        return {
+          reason: 'invalid-path',
+          message: `expected path[${i}] to have finite x, y and z; missing ${axis}`,
+          pointIndex: i,
+          coordinate: axis,
+        }
+      }
+      if (typeof record[axis] !== 'number' || !Number.isFinite(record[axis])) {
+        return {
+          reason: 'invalid-path',
+          message: `expected path[${i}].${axis} to be a finite number; got ${JSON.stringify(record[axis])}`,
+          pointIndex: i,
+          coordinate: axis,
+        }
+      }
+    }
+    points.push({ x: record.x as number, y: record.y as number, z: record.z as number })
+  }
+  const n = points.length
+  const segCount = closed ? n : n - 1
+  const dirs: Vec3[] = []
+  for (let i = 0; i < segCount; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % n]
+    if (sweepVecEq(a, b)) {
+      const at = (i + 1) % n
+      return {
+        reason: 'degenerate-path',
+        message: closed && i === segCount - 1
+          ? 'closed path repeats its first point at the end (path[last] equals path[0]); the wrap segment would have zero length — omit the repeated point, the seam is welded'
+          : `path segment ${i} has zero length (duplicate consecutive points path[${i}] and path[${at}])`,
+        pointIndex: at,
+        segmentIndex: i,
+      }
+    }
+    dirs.push({ x: b.x - a.x, y: b.y - a.y, z: b.z - a.z })
+  }
+  const cosLimit = Math.cos((MAX_SWEEP_BEND_DEGREES * Math.PI) / 180)
+  const unitDot = (u: Vec3, v: Vec3): number =>
+    (u.x * v.x + u.y * v.y + u.z * v.z) /
+    (Math.hypot(u.x, u.y, u.z) * Math.hypot(v.x, v.y, v.z))
+  const meetings = closed ? n : n - 2
+  for (let k = 0; k < meetings; k += 1) {
+    const at = closed ? k : k + 1
+    const incoming = dirs[(at - 1 + segCount) % segCount]
+    const outgoing = dirs[at % segCount]
+    if (unitDot(incoming, outgoing) < cosLimit) {
+      return {
+        reason: 'reversed-path',
+        message: `path reverses direction at path[${at}] by ${MAX_SWEEP_BEND_DEGREES} degrees or more; parallel transport is ambiguous there`,
+        pointIndex: at,
+        segmentIndex: at % segCount,
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Validate a sweep section (shared by the builder here and the DSL
+ * validator in `editDsl.ts`). Rules, in check order:
+ *
+ * - an array of 3..32 points, each an exact `{x, y}` record of finite
+ *   numbers (`invalid-section`);
+ * - no duplicate consecutive points, including the wrap pair
+ *   (last != first) (`degenerate-section`);
+ * - signed area != 0 — an all-collinear section rejects
+ *   (`degenerate-section`);
+ * - the polygon is simple: no two edges properly cross, touch at
+ *   endpoints, or collinearly overlap, and no adjacent edge pair spikes
+ *   back over the previous edge (`self-intersecting-section`). Collinear
+ *   points along a straight edge (continuing direction) are legal.
+ *   Orientation is NOT normalized: the signed-area sign defines facing.
+ *
+ * Returns the first issue found, or null when the section is valid.
+ */
+export function validateSweepSectionPoints(
+  section: unknown,
+): SweepSectionIssue | null {
+  if (!Array.isArray(section)) {
+    return { reason: 'invalid-section', message: 'expected section to be an array of {x, y} points' }
+  }
+  if (section.length < MIN_SWEEP_SECTION_POINTS) {
+    return {
+      reason: 'invalid-section',
+      message: `expected section to have at least ${MIN_SWEEP_SECTION_POINTS} points; got ${section.length}`,
+    }
+  }
+  if (section.length > MAX_SWEEP_SECTION_POINTS) {
+    return {
+      reason: 'invalid-section',
+      message: `expected section to have at most ${MAX_SWEEP_SECTION_POINTS} points; got ${section.length}`,
+    }
+  }
+  const points: LathePt[] = []
+  for (let i = 0; i < section.length; i += 1) {
+    const point: unknown = section[i]
+    if (typeof point !== 'object' || point === null || Array.isArray(point)) {
+      return { reason: 'invalid-section', message: `expected section[${i}] to be a {x, y} object`, pointIndex: i }
+    }
+    const record = point as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+      if (key !== 'x' && key !== 'y') {
+        return { reason: 'invalid-section', message: `unknown field "${key}" on section[${i}]`, pointIndex: i }
+      }
+    }
+    for (const axis of ['x', 'y'] as const) {
+      if (!(axis in record)) {
+        return {
+          reason: 'invalid-section',
+          message: `expected section[${i}] to have finite x and y; missing ${axis}`,
+          pointIndex: i,
+          coordinate: axis,
+        }
+      }
+      if (typeof record[axis] !== 'number' || !Number.isFinite(record[axis])) {
+        return {
+          reason: 'invalid-section',
+          message: `expected section[${i}].${axis} to be a finite number; got ${JSON.stringify(record[axis])}`,
+          pointIndex: i,
+          coordinate: axis,
+        }
+      }
+    }
+    points.push({ r: record.x as number, h: record.y as number })
+  }
+  const m = points.length
+  for (let i = 1; i < m; i += 1) {
+    if (points[i].r === points[i - 1].r && points[i].h === points[i - 1].h) {
+      return {
+        reason: 'degenerate-section',
+        message: `section points ${i - 1} and ${i} are duplicates (zero-length edge)`,
+        pointIndex: i,
+        segmentIndex: i - 1,
+      }
+    }
+  }
+  if (points[m - 1].r === points[0].r && points[m - 1].h === points[0].h) {
+    return {
+      reason: 'degenerate-section',
+      message: `section last point equals the first point (section[${m - 1}] == section[0]); omit the repeated closing point`,
+      pointIndex: 0,
+      segmentIndex: m - 1,
+    }
+  }
+  let twiceArea = 0
+  for (let i = 0; i < m; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % m]
+    twiceArea += a.r * b.h - b.r * a.h
+  }
+  if (twiceArea === 0) {
+    return {
+      reason: 'degenerate-section',
+      message: 'section signed area is zero (all points collinear); the cross-section has no area to sweep',
+    }
+  }
+  // Adjacent spike: an edge folding back collinearly over the previous one.
+  for (let i = 0; i < m; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % m]
+    const c = points[(i + 2) % m]
+    const ux = b.r - a.r
+    const uy = b.h - a.h
+    const vx = c.r - b.r
+    const vy = c.h - b.h
+    if (ux * vy - uy * vx === 0 && ux * vx + uy * vy < 0) {
+      return {
+        reason: 'self-intersecting-section',
+        message: `section edges ${i} and ${(i + 1) % m} spike back over each other (collinear reversal)`,
+        segmentIndex: i,
+        otherSegmentIndex: (i + 1) % m,
+      }
+    }
+  }
+  // Non-adjacent edges must not cross, touch, or overlap.
+  for (let i = 0; i < m; i += 1) {
+    for (let j = i + 1; j < m; j += 1) {
+      const adjacent = j === i + 1 || (i === 0 && j === m - 1)
+      if (adjacent) continue
+      if (segmentsTouch2(points[i], points[(i + 1) % m], points[j], points[(j + 1) % m])) {
+        return {
+          reason: 'self-intersecting-section',
+          message: `section edges ${i} and ${j} intersect or touch; the section polygon self-intersects`,
+          segmentIndex: i,
+          otherSegmentIndex: j,
+        }
+      }
+    }
+  }
+  return null
+}
+
+function resolveSweepOptions(options: SweepMeshOptions): {
+  closed: boolean
+  caps: boolean
+  smooth: boolean
+} {
+  if (options.closed !== undefined && typeof options.closed !== 'boolean') {
+    throw new Error(`sweep closed must be a boolean; got ${JSON.stringify(options.closed)}`)
+  }
+  if (options.caps !== undefined && typeof options.caps !== 'boolean') {
+    throw new Error(`sweep caps must be a boolean; got ${JSON.stringify(options.caps)}`)
+  }
+  const closed = options.closed ?? false
+  const pathIssue = validateSweepPathPoints(options.path, closed)
+  if (pathIssue !== null) {
+    throw new Error(`sweep path is invalid: ${pathIssue.message}`)
+  }
+  const sectionIssue = validateSweepSectionPoints(options.section)
+  if (sectionIssue !== null) {
+    throw new Error(`sweep section is invalid: ${sectionIssue.message}`)
+  }
+  const smooth =
+    options.smoothShading !== undefined &&
+    resolveSmoothShading({ idPrefix: options.idPrefix, smoothShading: options.smoothShading })
+  return { closed, caps: options.caps ?? true, smooth }
+}
+
+type SweepVec = Vec3
+function swSub(a: SweepVec, b: SweepVec): SweepVec {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+function swAdd(a: SweepVec, b: SweepVec): SweepVec {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+function swScale(a: SweepVec, s: number): SweepVec {
+  return { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+function swDot(a: SweepVec, b: SweepVec): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+function swCross(a: SweepVec, b: SweepVec): SweepVec {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+function swNorm(a: SweepVec): SweepVec {
+  const l = Math.hypot(a.x, a.y, a.z)
+  return { x: a.x / l, y: a.y / l, z: a.z / l }
+}
+/** Rotate `v` about unit `axis` by `angle` (right-hand rule, Rodrigues). */
+function swRotateAbout(v: SweepVec, axis: SweepVec, angle: number): SweepVec {
+  const c = Math.cos(angle)
+  const s = Math.sin(angle)
+  return swAdd(
+    swAdd(swScale(v, c), swScale(swCross(axis, v), s)),
+    swScale(axis, swDot(axis, v) * (1 - c)),
+  )
+}
+/** Shortest-arc rotation taking unit `from` to unit `to`, applied to `v`. */
+function swArcRotate(v: SweepVec, from: SweepVec, to: SweepVec): SweepVec {
+  const axis = swCross(from, to)
+  const len = Math.hypot(axis.x, axis.y, axis.z)
+  if (len < 1e-15) return v
+  const angle = Math.atan2(len, swDot(from, to))
+  return swRotateAbout(v, swScale(axis, 1 / len), angle)
+}
+
+/**
+ * Deterministic parallel-transport frames for a validated sweep path.
+ *
+ * One frame (normal N, binormal B, tangent T) per path point:
+ *
+ * - Tangents: segment directions between successive path points (wrapping
+ *   when closed). A ring tangent is the normalized sum of its adjacent
+ *   segment directions — the single segment direction at open ends, the
+ *   bisector of the incoming/outgoing directions at interior points.
+ *   Validation guarantees the sum never degenerates (no 175°+ bends).
+ * - Initial frame at ring 0: pick the world axis A in X, Y, Z order with
+ *   the smallest |A·T0| (ties keep the earliest axis); N0 is A projected
+ *   perpendicular to T0 and normalized.
+ * - Handedness: B = N × T, so (N, B, T) is left-handed with N × B = -T.
+ *   With the band winding below, a CCW section (positive signed area in
+ *   (x, y)) faces outward and caps to positive signed volume, while a CW
+ *   section flips every facing (documented; orientation is not
+ *   normalized).
+ * - Transport: frame i+1 is frame i rotated by the shortest arc taking
+ *   T_i to T_{i+1}, then N re-orthonormalized against T_{i+1}
+ *   (project + normalize) and B recomputed as N × T. No Frenet frames —
+ *   identical frames for a straight run, twist-free through bends.
+ * - Closed paths: transporting the last frame back to T_0 generally
+ *   mismatches the initial frame by a twist angle θ about T_0 (signed,
+ *   atan2 in the (N0, B0) basis). The correction is distributed
+ *   linearly: frame i is additionally rotated about T_i by (i/n)·θ
+ *   (right-hand rule), so the transported-back frame coincides with
+ *   frame 0 and the wrap band connects continuously. Planar loops have
+ *   θ = 0.
+ */
+function computeSweepFrames(
+  path: readonly Vec3[],
+  closed: boolean,
+): Array<{ normal: SweepVec; binormal: SweepVec; tangent: SweepVec }> {
+  const n = path.length
+  const segCount = closed ? n : n - 1
+  const dirs: SweepVec[] = []
+  for (let i = 0; i < segCount; i += 1) {
+    dirs.push(swNorm(swSub(path[(i + 1) % n], path[i])))
+  }
+  const tangents: SweepVec[] = path.map((_, i) => {
+    if (closed) return swNorm(swAdd(dirs[(i - 1 + segCount) % segCount], dirs[i]))
+    if (i === 0) return dirs[0]
+    if (i === n - 1) return dirs[n - 2]
+    return swNorm(swAdd(dirs[i - 1], dirs[i]))
+  })
+  const axes: SweepVec[] = [
+    { x: 1, y: 0, z: 0 },
+    { x: 0, y: 1, z: 0 },
+    { x: 0, y: 0, z: 1 },
+  ]
+  const t0 = tangents[0]
+  let axis = axes[0]
+  let best = Number.POSITIVE_INFINITY
+  for (const a of axes) {
+    const d = Math.abs(swDot(a, t0))
+    if (d < best) {
+      best = d
+      axis = a
+    }
+  }
+  let normal = swNorm(swSub(axis, swScale(t0, swDot(axis, t0))))
+  const normals: SweepVec[] = [normal]
+  for (let i = 1; i < n; i += 1) {
+    const transported = swArcRotate(normals[i - 1], tangents[i - 1], tangents[i])
+    normal = swNorm(swSub(transported, swScale(tangents[i], swDot(transported, tangents[i]))))
+    normals.push(normal)
+  }
+  if (closed) {
+    const transportedBack = swArcRotate(normals[n - 1], tangents[n - 1], tangents[0])
+    const backNormal = swNorm(
+      swSub(transportedBack, swScale(t0, swDot(transportedBack, t0))),
+    )
+    const b0 = swCross(normals[0], t0)
+    const theta = Math.atan2(swDot(b0, backNormal), swDot(normals[0], backNormal))
+    if (theta !== 0) {
+      for (let i = 1; i < n; i += 1) {
+        normals[i] = swRotateAbout(normals[i], tangents[i], (i / n) * theta)
+      }
+    }
+  }
+  return tangents.map((tangent, i) => ({
+    normal: normals[i],
+    binormal: swCross(normals[i], tangent),
+    tangent,
+  }))
+}
+
+/**
+ * One cross-section swept along a bounded 3D polyline path: curved trim
+ * and irregular tubing from a reusable profile, as a single editable
+ * part. See {@link computeSweepFrames} for the frame/twist algorithm and
+ * {@link validateSweepPathPoints} / {@link validateSweepSectionPoints}
+ * for validity. Path and section coordinates are builder-space
+ * (part-local); the part transform applies exactly like other primitives.
+ *
+ * Geometry: one ring of `section.length` vertices per path point, shared
+ * between adjacent bands (no duplicated bend ring). Ring vertex j at path
+ * point i is `path[i] + section[j].x·N_i + section[j].y·B_i`. Band quads
+ * use the lathe winding `[ring_i[j], ring_{i+1}[j], ring_{i+1}[next],
+ * ring_i[next]]`, which faces outward for a CCW section under the
+ * B = N × T handedness; the closing band of a closed path wraps last ->
+ * first. Open capped ends are ONE ngon face each (`-face-cap-start` in
+ * ring order, normal -T_start; `-face-cap-end` in reversed ring order,
+ * normal +T_end — for a CCW section; CW flips both). Cap vertices are
+ * coplanar by construction, so the single-ngon cap is exact even for
+ * concave sections (the exporter triangulates non-convex planar faces
+ * with ShapeUtils).
+ *
+ * Counts: see {@link countSweepGeometry}. Vertex ids are
+ * `${idPrefix}-vertex-ring-{i}-{j}`; face ids are
+ * `${idPrefix}-face-band-{segment}-{j}`, plus `-face-cap-start|end`.
+ */
+export function createSweepMesh(options: SweepMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const { path, section } = options
+  const { closed, caps, smooth } = resolveSweepOptions(options)
+  const frames = computeSweepFrames(path, closed)
+  const m = section.length
+
+  const vertices: MeshVertex[] = []
+  const ringIds: string[][] = path.map((center, i) => {
+    const { normal, binormal } = frames[i]
+    const ids: string[] = []
+    for (let j = 0; j < m; j += 1) {
+      const id = `${idPrefix}-vertex-ring-${i}-${j}`
+      ids.push(id)
+      const p = swAdd(
+        center,
+        swAdd(swScale(normal, section[j].x), swScale(binormal, section[j].y)),
+      )
+      vertices.push(makeVertex(id, p.x, p.y, p.z))
+    }
+    return ids
+  })
+
+  const faces: SolidFace[] = []
+  const bandCount = closed ? path.length : path.length - 1
+  for (let seg = 0; seg < bandCount; seg += 1) {
+    const nextRing = (seg + 1) % path.length
+    for (let j = 0; j < m; j += 1) {
+      const nextJ = (j + 1) % m
+      faces.push(
+        makeFace(
+          `${idPrefix}-face-band-${seg}-${j}`,
+          [
+            ringIds[seg][j],
+            ringIds[nextRing][j],
+            ringIds[nextRing][nextJ],
+            ringIds[seg][nextJ],
+          ],
+          baseColor,
+          smooth,
+        ),
+      )
+    }
+  }
+
+  if (!closed && caps) {
+    faces.push(
+      makeFace(`${idPrefix}-face-cap-start`, [...ringIds[0]], baseColor),
+      makeFace(
+        `${idPrefix}-face-cap-end`,
+        [...ringIds[path.length - 1]].reverse(),
+        baseColor,
+      ),
+    )
+  }
+
+  return { vertices, faces }
+}
+
+/** Build a document part whose mesh is one swept section. See {@link createSweepMesh}. */
+export function createSweepPart(options: CreateSweepPartOptions): PartRecord {
+  const mesh = createSweepMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    path: options.path,
+    section: options.section,
+    closed: options.closed,
+    caps: options.caps,
     smoothShading: options.smoothShading,
   })
   return createPart({

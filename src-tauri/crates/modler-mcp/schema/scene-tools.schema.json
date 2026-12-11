@@ -358,6 +358,9 @@
                 },
                 {
                   "$ref": "#/$defs/latheProfile"
+                },
+                {
+                  "$ref": "#/$defs/sweepProfile"
                 }
               ]
             }
@@ -1937,6 +1940,91 @@
               }
             },
             "description": "Creates one editable lathed part: a `(radius, height)` profile polyline revolved about local +Y (axis through the part origin; ring vertex j at angle 2*pi*j/segments, 0 = +X toward +Z, is (r*cos, height, r*sin)) as a single part with stable deterministic ids derived from the generated part id (`part-lathe-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, poles `-vertex-pole-start|end`, cap centres `-vertex-cap-start|end`, faces `-face-band-{band}-{j}`, closure fans `-face-cap-start|end-{j}`). Each consecutive profile pair is a band of `segments` faces with a welded seam (no duplicated seam ring); a band at a pole end (radius 0, allowed only as the first/last point) collapses to one pole vertex with a triangle fan. Winding follows the profile direction (upward outer walls face outward, downward inner walls face the cavity); reversing the profile reverses facing. `closed` (default false) fan-caps open ends at radius > 0 to (0, height, 0); pole ends stay pole-closed. Height-equal shoulders and non-monotonic heights (hollow cups) are legal; duplicate consecutive points, interior radius-0 points, negative radii and self-intersecting profiles reject. Position/rotation/scale follow add-part exactly. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole lathe is one undo step."
+          },
+          "sweepProfile": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "position",
+              "path",
+              "section"
+            ],
+            "properties": {
+              "type": {
+                "const": "sweep-profile"
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              },
+              "scale": {
+                "$ref": "#/$defs/positiveScale"
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "baseColor": {
+                "$ref": "#/$defs/color"
+              },
+              "parentGroupId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional parent group id; null or omitted means the scene root."
+              },
+              "path": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/$defs/vec3"
+                },
+                "description": "Centreline polyline of {x, y, z} points (2 to 64) in part-local builder space; one ring sits at each path point. Duplicate consecutive points (zero-length segments) reject, as does any direction change of 175 degrees or more (an ambiguous reversal). Closed paths need at least 3 points and must not repeat the first point at the end."
+              },
+              "section": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "description": "Simple 2D cross-section polygon of {x, y} points (3 to 32) in (frame normal, frame binormal) coordinates. Signed-area sign defines facing: counter-clockwise (positive area) faces outward with positive signed volume; clockwise flips every facing. Duplicate consecutive points (including last == first), zero-area sections and self-intersecting polygons reject at runtime."
+              },
+              "closed": {
+                "type": "boolean",
+                "description": "When true, the band wraps from the last ring back to the first (seam welded, caps ignored) and the parallel-transport closure twist is distributed linearly around the loop. Defaults to false (open path). A non-boolean is invalid-sweep-closure."
+              },
+              "caps": {
+                "type": "boolean",
+                "description": "When true (the default), each open end of an open path gets one planar ngon cap face using the ring loop (no centre vertex). Ignored for closed paths. A non-boolean is invalid-sweep-caps."
+              },
+              "smoothShading": {
+                "type": "boolean",
+                "description": "When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading."
+              }
+            },
+            "description": "Creates one editable swept part: a 2D cross-section polygon swept along a bounded 3D polyline path as a single part with stable deterministic ids derived from the generated part id (`part-sweep-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Frames are deterministic parallel-transport frames (no Frenet frames): a ring tangent is its single segment direction at open ends or the normalized bisector of adjacent segment directions inside; the initial normal comes from the least-aligned world axis (X, Y, Z tie order) projected perpendicular to the first tangent; binormal = normal x tangent; each later frame is the shortest-arc rotation between successive tangents applied to the previous normal, re-orthonormalized against the new tangent. Closed paths distribute the end-of-loop transport mismatch (twist about the first tangent) linearly, frame i rotated by (i/n) of the mismatch, so the wrap band connects continuously with a welded seam. One ring per path point is shared between adjacent bands. Band winding faces outward for a counter-clockwise section (positive signed area in (x, y), binormal = normal x tangent) and flips for clockwise sections; open capped ends are single coplanar ngon faces (start normal -tangent, end +tangent for CCW). Face count: one quad per (path segment, section edge) — path points when closed — plus 2 cap ngons for an open capped sweep; vertex count: path points times section points. Position/rotation/scale follow add-part exactly; path and section coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on path and leaves the document unchanged. The whole sweep is one undo step."
           }
         }
       }

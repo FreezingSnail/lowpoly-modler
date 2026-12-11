@@ -65,6 +65,11 @@
  *   silhouettes and hollow cups), with axis-pole fans, optional closure
  *   caps and the same budget preflight; degenerate and self-intersecting
  *   profiles reject before anything is created.
+ * - `sweep-profile` sweeps one 2D cross-section polygon along a bounded
+ *   3D polyline path with deterministic parallel-transport frames (no
+ *   Frenet frames), a linearly distributed closure-twist correction and
+ *   explicit end caps; duplicate points, 175°+ reversals and invalid
+ *   sections reject before anything is created.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -82,7 +87,10 @@ import type {
 } from '../editor/primitives'
 import {
   validateLatheProfilePoints,
+  validateSweepPathPoints,
+  validateSweepSectionPoints,
   type LatheProfilePoint,
+  type SweepSectionPoint,
 } from '../editor/primitives'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
@@ -102,6 +110,7 @@ import {
   CREATE_ARC_DECLARATION,
   CREATE_CLIP_DECLARATION,
   LATHE_PROFILE_DECLARATION,
+  SWEEP_PROFILE_DECLARATION,
   MAX_LATHE_PROFILE_POINTS,
   MAX_LATHE_SEGMENTS,
   MIN_LATHE_PROFILE_POINTS,
@@ -1182,6 +1191,55 @@ export interface LatheProfileCommand {
   smoothShading?: boolean
 }
 
+/**
+ * Create one editable swept part: a 2D cross-section polygon swept along
+ * a bounded 3D polyline path, as a single part.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-sweep-r{baseRevision}-{index}`), vertex ids are
+ * `${partId}-vertex-ring-{point}-{j}`, face ids
+ * `${partId}-face-band-{segment}-{j}` plus cap ngons
+ * `-face-cap-start|end`.
+ *
+ * Geometry: one ring per path point, shared between adjacent bands;
+ * ring vertex j is `path[i] + section[j].x * N_i + section[j].y * B_i`
+ * under deterministic parallel-transport frames (ring tangent = end
+ * segment direction or interior bisector; initial normal from the
+ * least-aligned world axis; binormal = normal x tangent; shortest-arc
+ * transport, re-orthonormalized). `closed` (default false) wraps the
+ * band last -> first with the closure twist distributed linearly and
+ * ignores caps; a closed path needs >= 3 points and must not repeat its
+ * first point. `caps` (default true) adds one coplanar ngon per open
+ * end. Section orientation defines facing: CCW (positive signed area)
+ * faces outward. `smoothShading` (default flat) tags band faces smooth.
+ * Generation is preflighted against the shared expansion budgets.
+ */
+export interface SweepProfileCommand {
+  type: 'sweep-profile'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Sweep". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Centreline polyline, 2..64 points (3..64 closed); see class doc. */
+  path: Vec3[]
+  /** Simple cross-section polygon, 3..32 points; see class doc. */
+  section: SweepSectionPoint[]
+  /** Wrap the band into a welded loop; defaults to false. */
+  closed?: boolean
+  /** Ngon-cap open ends; defaults to true. Ignored when closed. */
+  caps?: boolean
+  /** Smooth band faces (cap ngons flat); defaults to flat. */
+  smoothShading?: boolean
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1244,6 +1302,7 @@ export type EditCommand =
   | ScatterPartsCommand
   | CreateArcCommand
   | LatheProfileCommand
+  | SweepProfileCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2242,6 +2301,14 @@ export type EditDslIssueCode =
   | 'invalid-lathe-closure'
   | 'degenerate-lathe-segment'
   | 'self-intersecting-lathe-profile'
+  | 'invalid-sweep-path'
+  | 'degenerate-sweep-path'
+  | 'reversed-sweep-path'
+  | 'invalid-sweep-section'
+  | 'degenerate-sweep-section'
+  | 'self-intersecting-sweep-section'
+  | 'invalid-sweep-closure'
+  | 'invalid-sweep-caps'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2367,6 +2434,9 @@ const CREATE_ARC_FIELDS = CREATE_ARC_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SWEEP_PROFILE_FIELDS = SWEEP_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -5501,6 +5571,168 @@ function validateLatheProfile(
   }
 }
 
+function validateSweepProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SWEEP_PROFILE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  const closed = command.closed === true
+
+  // Map one point-list validator issue to a concrete sub-path/field.
+  const pointPath = (
+    listName: string,
+    list: unknown,
+    pointIndex: number,
+    coordinate: string | undefined,
+    axes: readonly string[],
+  ): [string, string] => {
+    if (coordinate !== undefined) {
+      return [
+        `${path}.${listName}[${pointIndex}].${coordinate}`,
+        `${listName}[${pointIndex}].${coordinate}`,
+      ]
+    }
+    const point = Array.isArray(list)
+      ? (list[pointIndex] as Record<string, unknown> | undefined)
+      : undefined
+    if (point !== undefined && typeof point === 'object' && point !== null) {
+      const keys = Object.keys(point)
+      const subField =
+        keys.find((key) => !axes.includes(key)) ??
+        (axes.every((axis) => keys.includes(axis))
+          ? null
+          : (axes.find((axis) => !keys.includes(axis)) ?? null))
+      if (subField !== null) {
+        return [
+          `${path}.${listName}[${pointIndex}].${subField}`,
+          `${listName}[${pointIndex}].${subField}`,
+        ]
+      }
+    }
+    return [`${path}.${listName}[${pointIndex}]`, `${listName}[${pointIndex}]`]
+  }
+
+  if (!('path' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.path`, commandIndex, 'path', 'missing path'),
+    )
+  } else {
+    const pathIssue = validateSweepPathPoints(command.path, closed)
+    if (pathIssue !== null) {
+      const codeByReason = {
+        'invalid-path': 'invalid-sweep-path',
+        'degenerate-path': 'degenerate-sweep-path',
+        'reversed-path': 'reversed-sweep-path',
+      } as const
+      let issuePath = `${path}.path`
+      let issueField = 'path'
+      if (pathIssue.pointIndex !== undefined) {
+        if (pathIssue.reason === 'invalid-path') {
+          ;[issuePath, issueField] = pointPath(
+            'path', command.path, pathIssue.pointIndex, pathIssue.coordinate, ['x', 'y', 'z'],
+          )
+        } else {
+          issuePath = `${path}.path[${pathIssue.pointIndex}]`
+          issueField = `path[${pathIssue.pointIndex}]`
+        }
+      }
+      issues.push(
+        issue(codeByReason[pathIssue.reason], issuePath, commandIndex, issueField, pathIssue.message),
+      )
+    }
+  }
+
+  if (!('section' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.section`, commandIndex, 'section', 'missing section'),
+    )
+  } else {
+    const sectionIssue = validateSweepSectionPoints(command.section)
+    if (sectionIssue !== null) {
+      const codeByReason = {
+        'invalid-section': 'invalid-sweep-section',
+        'degenerate-section': 'degenerate-sweep-section',
+        'self-intersecting-section': 'self-intersecting-sweep-section',
+      } as const
+      let issuePath = `${path}.section`
+      let issueField = 'section'
+      if (sectionIssue.pointIndex !== undefined) {
+        if (sectionIssue.reason === 'invalid-section') {
+          ;[issuePath, issueField] = pointPath(
+            'section', command.section, sectionIssue.pointIndex, sectionIssue.coordinate, ['x', 'y'],
+          )
+        } else {
+          issuePath = `${path}.section[${sectionIssue.pointIndex}]`
+          issueField = `section[${sectionIssue.pointIndex}]`
+        }
+      }
+      issues.push(
+        issue(codeByReason[sectionIssue.reason], issuePath, commandIndex, issueField, sectionIssue.message),
+      )
+    }
+  }
+
+  if ('closed' in command && typeof command.closed !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-sweep-closure',
+        `${path}.closed`,
+        commandIndex,
+        'closed',
+        'expected a boolean closed value',
+      ),
+    )
+  }
+  if ('caps' in command && typeof command.caps !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-sweep-caps',
+        `${path}.caps`,
+        commandIndex,
+        'caps',
+        'expected a boolean caps value',
+      ),
+    )
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue('invalid-smooth-shading', `${path}.smoothShading`, commandIndex, 'smoothShading', 'expected a boolean smoothShading value'),
+    )
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -5637,6 +5869,9 @@ function validateCommand(
       return
     case 'lathe-profile':
       validateLatheProfile(value, path, index, issues)
+      return
+    case 'sweep-profile':
+      validateSweepProfile(value, path, index, issues)
       return
     default:
       issues.push(

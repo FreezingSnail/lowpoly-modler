@@ -980,6 +980,47 @@ candidate whole. One undo step on success, through both `execute`
 and `executeAsync`; the compact result and changes journal pick the
 lathe up from the committed diff automatically.
 
+### Sweep-profile command
+
+`sweep-profile` builds one swept part in the same planner, reusing
+`createSweepMesh`/`createSweepPart` and the shared validators
+`validateSweepPathPoints` / `validateSweepSectionPoints` from
+`src/editor/primitives.ts` (the DSL validator and the builder call the
+same checkers, so wire and direct-builder rejection agree). Placement
+follows `applyAddPart` exactly — position required, deterministic
+`part-sweep-r{baseRevision}-{index}` id via `generatePartId` (`'sweep'`
+kind), optional name (default `Sweep`), baseColor and parent group;
+path/section coordinates are part-local. Geometry: one welded ring per
+path point (shared between adjacent bands), ring vertex
+`path[i] + section[j].x·N_i + section[j].y·B_i` under deterministic
+parallel-transport frames — ring tangent is the end segment direction
+or the interior bisector, the initial normal comes from the
+least-aligned world axis (X, Y, Z tie order) projected perpendicular to
+the first tangent, `B = N × T`, and each frame is transported by the
+shortest arc between successive tangents and re-orthonormalized (no
+Frenet frames). Closed paths measure the transport mismatch twist θ
+about the first tangent at the wrap and rotate frame `i` about its
+tangent by `(i/n)·θ`, so the seam band connects continuously (planar
+loops: θ = 0). Band winding is the lathe rule; under `B = N × T` a CCW
+section (positive signed area) faces outward with positive capped
+volume and a CW section flips all facing (no normalization). Open
+capped ends are single coplanar ngon faces in ring order (start,
+normal −tangent) and reversed ring order (end, +tangent); `closed`
+wraps last → first and ignores caps. Validity (path 2–64 / closed
+3–64 points, no duplicate consecutive points — including a closed
+path repeating its first point — no 175°+ direction reversals,
+section 3–32 points, simple polygon with non-zero signed area) is
+enforced by the DSL layer with dedicated codes before planning and
+again by the builder. The planner preflights the shared expansion
+budgets from `countSweepGeometry` before building — faces per command
+and parts/faces/work per batch summed with earlier commands —
+rejecting with `expansion-budget-exceeded` on `path` (also the gross
+accounting field in `accountGeneratedExpansion`) and discarding the
+candidate whole; the hard caps bound one sweep to 2,050 faces, so in
+practice the batch caps bind. One undo step on success, through both
+`execute` and `executeAsync`; the compact result and changes journal
+pick the sweep up from the committed diff automatically.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

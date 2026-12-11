@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-six commands with canonical kinds and limits', () => {
+  it('documents all thirty-seven commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -490,6 +490,7 @@ describe('MCP scene tool schema', () => {
       'scatterParts',
       'createArc',
       'latheProfile',
+      'sweepProfile',
     ])
 
     const definitions = schemaDefinitions()
@@ -1088,6 +1089,29 @@ describe('MCP scene tool schema', () => {
     expect(latheProfile.description).toContain('expansion-budget-exceeded')
     expect(latheProfile.description).toContain('seam')
 
+    const sweepProfile = object(definitions.sweepProfile)
+    expect(sweepProfile.required).toEqual([
+      'type',
+      'position',
+      'path',
+      'section',
+    ])
+    expect(object(object(sweepProfile.properties).type).const).toBe('sweep-profile')
+    expect(object(object(sweepProfile.properties).position).$ref).toBe('#/$defs/vec3')
+    expect(object(object(sweepProfile.properties).path)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 64,
+    })
+    expect(object(object(sweepProfile.properties).section)).toMatchObject({
+      type: 'array',
+      minItems: 3,
+      maxItems: 32,
+    })
+    expect(sweepProfile.description).toContain('expansion-budget-exceeded')
+    expect(sweepProfile.description).toContain('parallel-transport')
+    expect(sweepProfile.description).toContain('seam')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1153,6 +1177,7 @@ describe('MCP scene tool schema', () => {
       'set-key',
       'set-part',
       'set-pivot',
+      'sweep-profile',
       'transform-group',
       'transform-part',
       'transform-parts',

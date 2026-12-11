@@ -20,6 +20,11 @@ import {
   MIN_ARC_TUBE_SEGMENTS as EDITOR_MIN_ARC_TUBE_SEGMENTS,
   MIN_LATHE_PROFILE_POINTS as EDITOR_MIN_LATHE_PROFILE_POINTS,
   MIN_LATHE_SEGMENTS as EDITOR_MIN_LATHE_SEGMENTS,
+  MAX_SWEEP_BEND_DEGREES as EDITOR_MAX_SWEEP_BEND_DEGREES,
+  MAX_SWEEP_PATH_POINTS as EDITOR_MAX_SWEEP_PATH_POINTS,
+  MAX_SWEEP_SECTION_POINTS as EDITOR_MAX_SWEEP_SECTION_POINTS,
+  MIN_SWEEP_PATH_POINTS as EDITOR_MIN_SWEEP_PATH_POINTS,
+  MIN_SWEEP_SECTION_POINTS as EDITOR_MIN_SWEEP_SECTION_POINTS,
   PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES as EDITOR_ROUND_SEGMENTS,
@@ -43,6 +48,12 @@ import {
   CREATE_ARC_DECLARATION,
   CUT_FACE_MIN_FRACTION,
   LATHE_PROFILE_DECLARATION,
+  SWEEP_PROFILE_DECLARATION,
+  MAX_SWEEP_BEND_DEGREES,
+  MAX_SWEEP_PATH_POINTS,
+  MAX_SWEEP_SECTION_POINTS,
+  MIN_SWEEP_PATH_POINTS,
+  MIN_SWEEP_SECTION_POINTS,
   MAX_LATHE_PROFILE_POINTS,
   MAX_LATHE_SEGMENTS,
   MIN_LATHE_PROFILE_POINTS,
@@ -201,7 +212,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 36 defs', () => {
+  it('is the full published apply schema, envelope and all 37 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -225,7 +236,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 36 command defs, in declaration order after the shared set.
+    // 11 shared defs + 37 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -280,6 +291,7 @@ describe('generated MCP apply_edits schema', () => {
       'scatter-parts',
       'create-arc',
       'lathe-profile',
+      'sweep-profile',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -303,6 +315,31 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SCATTER_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_ARC_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LATHE_PROFILE_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SWEEP_PROFILE_DECLARATION)
+    expect(MAX_SWEEP_PATH_POINTS).toBe(EDITOR_MAX_SWEEP_PATH_POINTS)
+    expect(MAX_SWEEP_SECTION_POINTS).toBe(EDITOR_MAX_SWEEP_SECTION_POINTS)
+    expect(MIN_SWEEP_PATH_POINTS).toBe(EDITOR_MIN_SWEEP_PATH_POINTS)
+    expect(MIN_SWEEP_SECTION_POINTS).toBe(EDITOR_MIN_SWEEP_SECTION_POINTS)
+    expect(MAX_SWEEP_BEND_DEGREES).toBe(EDITOR_MAX_SWEEP_BEND_DEGREES)
+    const sweepSchema = object(generatedDefs().sweepProfile, 'sweepProfile')
+    expect(sweepSchema.required).toEqual([
+      'type',
+      'position',
+      'path',
+      'section',
+    ])
+    expect(object(object(sweepSchema.properties).path)).toMatchObject({
+      type: 'array',
+      minItems: MIN_SWEEP_PATH_POINTS,
+      maxItems: MAX_SWEEP_PATH_POINTS,
+    })
+    expect(object(object(sweepSchema.properties).section)).toMatchObject({
+      type: 'array',
+      minItems: MIN_SWEEP_SECTION_POINTS,
+      maxItems: MAX_SWEEP_SECTION_POINTS,
+    })
+    expect(sweepSchema.description).toContain('expansion-budget-exceeded')
+    expect(sweepSchema.description).toContain('parallel-transport')
     expect(MAX_LATHE_SEGMENTS).toBe(EDITOR_MAX_LATHE_SEGMENTS)
     expect(MAX_LATHE_PROFILE_POINTS).toBe(EDITOR_MAX_LATHE_PROFILE_POINTS)
     expect(MIN_LATHE_SEGMENTS).toBe(EDITOR_MIN_LATHE_SEGMENTS)
@@ -674,11 +711,28 @@ describe('generated MCP apply_edits schema', () => {
           closed: true,
           smoothShading: true,
         },
+        {
+          type: 'sweep-profile',
+          position: { x: 0, y: 0, z: 0 },
+          path: [
+            { x: 0, y: 0, z: 0 },
+            { x: 2, y: 0, z: 0 },
+            { x: 2, y: 0, z: 2 },
+          ],
+          section: [
+            { x: -0.5, y: -0.5 },
+            { x: 0.5, y: -0.5 },
+            { x: 0.5, y: 0.5 },
+            { x: -0.5, y: 0.5 },
+          ],
+          caps: true,
+          smoothShading: true,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 36
+    // The generated catalog describes the same batch: the demo covers all 37
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

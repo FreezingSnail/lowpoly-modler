@@ -1267,6 +1267,114 @@ with `make-face-paintable` and paint with `fill-face` /
 `draw-face-shape` in later commands (paint a whole band by painting
 its `segments` band faces), exactly like primitive faces.
 
+### `sweep-profile`
+
+Create one editable swept part — a 2D cross-section polygon swept along
+a bounded 3D polyline path — as a single part, for curved trim and
+irregular tubing from a reusable profile. Placement follows `add-part`
+exactly: `position` is required and `rotation` (identity), `scale`
+(unit), `name` (`Sweep`), `baseColor` and `parentGroupId` are optional,
+and the part id is the deterministic add-part id for kind `sweep`
+(`part-sweep-r{baseRevision}-{index}`, collision-suffixed
+deterministically). `path` and `section` coordinates are part-local
+(builder space); the part transform applies like other primitives.
+Vertex ids are `${partId}-vertex-ring-{point}-{j}`; face ids are
+`${partId}-face-band-{segment}-{j}` plus the cap ngons
+`${partId}-face-cap-start` / `${partId}-face-cap-end`.
+
+```json
+{
+  "type": "sweep-profile",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "path": [
+    { "x": 0, "y": 0, "z": 0 },
+    { "x": 2, "y": 0, "z": 0 },
+    { "x": 2, "y": 0, "z": 2 }
+  ],
+  "section": [
+    { "x": -0.5, "y": -0.5 },
+    { "x": 0.5, "y": -0.5 },
+    { "x": 0.5, "y": 0.5 },
+    { "x": -0.5, "y": 0.5 }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Sweep`; a non-null parent must name an existing group). |
+| `path` | Required flat list of 2–64 exact `{ x, y, z }` points (3–64 when `closed`), finite. One ring sits at each path point. Validity rules below. |
+| `section` | Required flat list of 3–32 exact `{ x, y }` points (finite) forming a simple polygon in (frame normal, frame binormal) coordinates. Its signed-area sign defines facing. Validity rules below. |
+| `closed` | Optional: when true, the band wraps from the last ring back to the first (seam welded, no duplicated ring) and caps are ignored. Defaults to `false` (open path). Non-boolean is `invalid-sweep-closure` on `closed`. |
+| `caps` | Optional: when true (the default), each open end of an open path gets one planar ngon cap face using the ring loop (no centre vertex). Ignored when `closed`. Non-boolean is `invalid-sweep-caps` on `caps`. |
+| `smoothShading` | Optional: when true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. Non-boolean is `invalid-smooth-shading` on `smoothShading`. |
+
+**Frames (deterministic parallel transport, no Frenet frames).** One
+ring per path point, shared between adjacent bands. A ring tangent is
+its single segment direction at open ends, or the normalized bisector
+of the adjacent incoming/outgoing segment directions at interior points
+(wrapping when closed). The initial normal comes from the world axis in
+X, Y, Z order with the smallest |dot| against the first tangent
+(ties keep the earliest axis), projected perpendicular to that tangent
+and normalized. Handedness is `binormal = normal × tangent`, so
+`(normal, binormal, tangent)` is left-handed. Each later frame is the
+previous normal rotated by the shortest arc taking the previous tangent
+to the new tangent, re-orthonormalized against the new tangent
+(project + normalize), binormal recomputed as `normal × tangent`. A
+ring vertex is `path[i] + section[j].x · N_i + section[j].y · B_i`.
+**Closed-path closure twist:** transporting the last frame back to the
+first tangent generally mismatches the initial frame by a signed twist
+angle θ about the first tangent (`atan2` in the (N₀, B₀) basis). Frame
+`i` is additionally rotated about its own tangent by `(i/n)·θ`
+(right-hand rule), distributing the correction linearly so the wrap
+band connects continuously; planar loops have θ = 0.
+
+**Orientation and caps.** Band quads use the lathe winding
+`[ring_i[j], ring_{i+1}[j], ring_{i+1}[next], ring_i[next]]`, which
+under the `B = N × T` handedness faces **outward for a CCW section**
+(positive signed area in `(x, y)`) and flips every facing for a CW
+section (signed volume flips sign; orientation is not normalized).
+Open capped ends are ONE ngon face each, no centre vertex: the start
+cap uses its ring order (normal `−T_start` for CCW), the end cap the
+reversed ring order (normal `+T_end`). Cap ring vertices are coplanar
+by construction (the section plane), so the single ngon is exact even
+for concave sections; the GLB exporter triangulates non-convex planar
+faces with ShapeUtils.
+
+**Validity.** Path: duplicate consecutive points reject, and in closed
+mode so does repeating the first point at the end
+(`degenerate-sweep-path`; the wrap segment would be zero-length — the
+seam is welded, so omit the repeated point). Collinear continuing
+points and near-parallel tiny bends are legal, but any direction change
+of 175° or more at a path point (unit tangents with
+`dot < cos(175°)`) rejects with `reversed-sweep-path` on that point:
+transport is ambiguous there and an exact 180° reversal always rejects.
+Malformed/non-finite points reject with `invalid-sweep-path` (on
+`path[i].<axis>` when a coordinate is at fault). Section: duplicate
+consecutive points including the wrap pair (last ≠ first), or a zero
+signed area (all-collinear) section, reject with
+`degenerate-sweep-section`; a self-intersecting polygon — edges that
+properly cross, touch at endpoints, collinearly overlap, or spike back
+over an adjacent edge — rejects with
+`self-intersecting-sweep-section`; malformed/non-finite points reject
+with `invalid-sweep-section`. Collinear points continuing along a
+straight section edge are legal.
+
+**Counts (exact).** Vertices: path points × section points. Faces:
+one band quad per (path segment, section edge) — path segments when
+open, path points when closed (wrap band included) — plus 2 cap ngons
+for an open capped sweep. E.g. the bend demo above has 12 vertices and
+10 faces (2 bands × 4 edges + 2 caps).
+
+**Budgets.** Preflighted before anything is created against the shared
+expansion budgets (per-command faces 4,096; per-batch parts 512, faces
+8,192, work 32,768, summed with earlier commands). Over-budget rejects
+with `expansion-budget-exceeded` on `path` and publishes nothing. (The
+hard caps bound one sweep to 2,050 faces, so only the batch caps bind.)
+The sweep commits as one undo step; its band and cap faces are ordinary
+editable faces for `make-face-paintable` + `fill-face` painting.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

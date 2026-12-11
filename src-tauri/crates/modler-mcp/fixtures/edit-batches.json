@@ -594,6 +594,33 @@
           }
         ]
       }
+    },
+    {
+      "name": "sweep-profile-rect-around-bend",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Sweep rectangular section around a bend",
+        "commands": [
+          {
+            "type": "sweep-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "path": [
+              { "x": 0, "y": 0, "z": 0 },
+              { "x": 2, "y": 0, "z": 0 },
+              { "x": 2, "y": 0, "z": 2 }
+            ],
+            "section": [
+              { "x": -0.5, "y": -0.5 },
+              { "x": 0.5, "y": -0.5 },
+              { "x": 0.5, "y": 0.5 },
+              { "x": -0.5, "y": 0.5 }
+            ],
+            "caps": true,
+            "smoothShading": true
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1555,6 +1582,55 @@
               { "radius": 1, "height": 1 }
             ],
             "segments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "sweep-profile-reversal",
+      "expectedCodes": ["reversed-sweep-path"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "sweep-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "path": [
+              { "x": 0, "y": 0, "z": 0 },
+              { "x": 1, "y": 0, "z": 0 },
+              { "x": 0, "y": 0, "z": 0 }
+            ],
+            "section": [
+              { "x": -0.5, "y": -0.5 },
+              { "x": 0.5, "y": -0.5 },
+              { "x": 0.5, "y": 0.5 },
+              { "x": -0.5, "y": 0.5 }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "sweep-profile-bowtie-section",
+      "expectedCodes": ["self-intersecting-sweep-section"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "sweep-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "path": [
+              { "x": 0, "y": 0, "z": 0 },
+              { "x": 2, "y": 0, "z": 0 }
+            ],
+            "section": [
+              { "x": 0, "y": 0 },
+              { "x": 3, "y": 3 },
+              { "x": 3, "y": 0 },
+              { "x": 0, "y": 1 }
+            ]
           }
         ]
       }

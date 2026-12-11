@@ -674,6 +674,57 @@ export like any primitive.
 }
 ```
 
+### Swept profiles
+
+`sweep-profile` sweeps one 2D cross-section polygon (3–32 `{x, y}`
+points) along a bounded 3D polyline path (2–64 `{x, y, z}` points,
+3–64 closed) into a single editable part — curved trim and irregular
+tubing from a reusable rectangular/profile section. Placement follows
+`add-part` (`position` required; deterministic
+`part-sweep-r{baseRevision}-{index}` part id); path and section
+coordinates are part-local. Frames are deterministic parallel
+transport (no Frenet): ring tangent = end segment direction or the
+interior bisector, initial normal from the least-aligned world axis,
+`binormal = normal × tangent`, shortest-arc transport
+re-orthonormalized per ring, and closed loops distribute the closure
+twist linearly so the welded wrap band connects continuously. One
+ring per path point is shared between adjacent bands. A
+counter-clockwise section (positive signed area) faces outward with
+positive capped volume; clockwise flips facing. Open ends get one
+coplanar ngon cap each when `caps` is true (default; start normal
+−tangent, end +tangent for CCW); `closed: true` wraps the band
+last → first and ignores caps. Duplicate path points, closed paths
+repeating their first point, 175°+ direction reversals and
+self-intersecting/degenerate sections reject with dedicated codes
+(`degenerate-sweep-path`, `reversed-sweep-path`,
+`degenerate-sweep-section`, `self-intersecting-sweep-section`, …).
+Counts are exact: vertices = path points × section points; faces =
+one quad per (path segment, section edge) plus 2 cap ngons when open
+and capped. Generation is preflighted against the shared expansion
+budgets (`expansion-budget-exceeded` on `path`, nothing published),
+ids are stable (`-vertex-ring-{i}-{j}`, `-face-band-{seg}-{j}`,
+`-face-cap-start|end`), and the sweep commits — and undoes — as one
+step, ready to paint (one band face at a time) and export like any
+primitive.
+
+```json
+{
+  "type": "sweep-profile",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "path": [
+    { "x": 0, "y": 0, "z": 0 },
+    { "x": 2, "y": 0, "z": 0 },
+    { "x": 2, "y": 0, "z": 2 }
+  ],
+  "section": [
+    { "x": -0.5, "y": -0.5 },
+    { "x": 0.5, "y": -0.5 },
+    { "x": 0.5, "y": 0.5 },
+    { "x": -0.5, "y": 0.5 }
+  ]
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 36 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 37 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -988,7 +988,8 @@ mod tests {
                 "mirror-group",
                 "scatter-parts",
                 "create-arc",
-                "lathe-profile"
+                "lathe-profile",
+                "sweep-profile"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1004,13 +1005,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 36 command defs.
+        // envelope and all 37 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 47);
+        assert_eq!(generated_defs.len(), 48);
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(
@@ -1298,6 +1299,53 @@ mod tests {
             .unwrap()
             .contains("expansion-budget-exceeded"));
         assert!(lathe_profile["description"]
+            .as_str()
+            .unwrap()
+            .contains("seam"));
+
+        let sweep_profile = &generated_defs["sweepProfile"];
+        assert_eq!(
+            sweep_profile["properties"]["type"]["const"],
+            json!("sweep-profile")
+        );
+        assert_eq!(
+            sweep_profile["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("position"),
+                json!("path"),
+                json!("section")
+            ]
+        );
+        assert_eq!(
+            sweep_profile["properties"]["position"]["$ref"],
+            json!("#/$defs/vec3")
+        );
+        assert_eq!(
+            sweep_profile["properties"]["path"]["minItems"],
+            json!(2)
+        );
+        assert_eq!(
+            sweep_profile["properties"]["path"]["maxItems"],
+            json!(64)
+        );
+        assert_eq!(
+            sweep_profile["properties"]["section"]["minItems"],
+            json!(3)
+        );
+        assert_eq!(
+            sweep_profile["properties"]["section"]["maxItems"],
+            json!(32)
+        );
+        assert!(sweep_profile["description"]
+            .as_str()
+            .unwrap()
+            .contains("expansion-budget-exceeded"));
+        assert!(sweep_profile["description"]
+            .as_str()
+            .unwrap()
+            .contains("parallel-transport"));
+        assert!(sweep_profile["description"]
             .as_str()
             .unwrap()
             .contains("seam"));
