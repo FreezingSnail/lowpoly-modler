@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 35 commands (migrated in
+ * command-field metadata of all 36 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -215,6 +215,21 @@ export const MIN_ARC_TUBE_SEGMENTS = 3
 export const MAX_ARC_TUBE_SEGMENTS = 64
 export const MAX_ARC_SPAN_DEGREES = 360
 
+/**
+ * `lathe-profile` budgets (lowpoly-modler-1p3.10). Mirrors
+ * `MIN_LATHE_SEGMENTS` / `MAX_LATHE_SEGMENTS` /
+ * `MIN_LATHE_PROFILE_POINTS` / `MAX_LATHE_PROFILE_POINTS` in
+ * `src/editor/primitives.ts` (kept dependency-free here so the generator
+ * can evaluate this module); `latheProfile.test.ts` pins the two sets
+ * equal. `segments` is the angular resolution about +Y; the profile cap
+ * bounds the quadratic self-intersection check. The shared expansion
+ * budgets still cap the generated face product on top.
+ */
+export const MIN_LATHE_SEGMENTS = 3
+export const MAX_LATHE_SEGMENTS = 256
+export const MIN_LATHE_PROFILE_POINTS = 2
+export const MAX_LATHE_PROFILE_POINTS = 64
+
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
 /** Field schema kinds shared by runtime metadata and JSON Schema output. */
@@ -225,6 +240,7 @@ export type EditFieldSchemaKind =
   | 'vec3'
   | 'vec3Box'
   | 'vec3BoxList'
+  | 'latheProfilePointList'
   | 'scalarRange'
   | 'positiveScale'
   | 'quaternion'
@@ -1211,8 +1227,55 @@ export const CREATE_ARC_DECLARATION: EditCommandDeclaration = {
     'Creates one editable open tubular arc (a circular tube swept along an arc) as a single part with stable deterministic face ids derived from the generated part id (`part-arc-r{baseRevision}-{index}`: `-vertex-ring-{i}-{j}`, `-face-side-{i}-{j}`, cap centres/fans `-vertex-cap-start|end` / `-face-cap-start|end-{j}`). Geometry lies in the XZ plane about +Y: ring centres sit on `radius` at angle 0=+X increasing toward +Z, cross-sections lie in the radial/+Y plane. Face count is arcSegments*tubeSegments side quads plus, for a capped partial arc, 2*tubeSegments cap triangles; vertex count is (arcSegments+1)*tubeSegments plus 2 cap centres, or arcSegments*tubeSegments for a complete ±360 loop (seam welded, wrap quads, no caps). Position/rotation/scale follow add-part exactly (position required; rotation/scale/name/baseColor/parentGroupId optional). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on arcSegments and leaves the document unchanged. The whole arc is one undo step.',
 }
 
+/** `lathe-profile`: one editable solid of revolution about local +Y from a `(radius, height)` profile. */
+export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'lathe-profile',
+  schemaName: 'latheProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'lathe-profile' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'profile',
+      required: true,
+      kind: 'latheProfilePointList',
+      description:
+        'Open polyline of {radius, height} points (2 to 64) in the (radius, height) half-plane, revolved about local +Y. Radius must be finite and >= 0; radius 0 is allowed only as the first and/or last point (an axis pole). Heights may be non-monotonic (hollow cups). Duplicate consecutive points and self-intersecting polylines reject at runtime.',
+    },
+    {
+      name: 'segments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_LATHE_SEGMENTS,
+      maximum: MAX_LATHE_SEGMENTS,
+      description:
+        'Angular intervals around +Y, an integer from 3 to 256; otherwise invalid-segments. The seam is welded: each ring has exactly `segments` vertices.',
+    },
+    {
+      name: 'closed',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, each open end at radius > 0 is fan-capped to an axis centre vertex at (0, height, 0). Ends at a pole stay pole-closed. Defaults to false (open ends left as annular holes). A non-boolean is invalid-lathe-closure.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, band faces (including pole fans) are tagged smooth and closure caps stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable lathed part: a `(radius, height)` profile polyline revolved about local +Y (axis through the part origin; ring vertex j at angle 2*pi*j/segments, 0 = +X toward +Z, is (r*cos, height, r*sin)) as a single part with stable deterministic ids derived from the generated part id (`part-lathe-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, poles `-vertex-pole-start|end`, cap centres `-vertex-cap-start|end`, faces `-face-band-{band}-{j}`, closure fans `-face-cap-start|end-{j}`). Each consecutive profile pair is a band of `segments` faces with a welded seam (no duplicated seam ring); a band at a pole end (radius 0, allowed only as the first/last point) collapses to one pole vertex with a triangle fan. Winding follows the profile direction (upward outer walls face outward, downward inner walls face the cavity); reversing the profile reverses facing. `closed` (default false) fan-caps open ends at radius > 0 to (0, height, 0); pole ends stay pole-closed. Height-equal shoulders and non-monotonic heights (hollow cups) are legal; duplicate consecutive points, interior radius-0 points, negative radii and self-intersecting profiles reject. Position/rotation/scale follow add-part exactly. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole lathe is one undo step.',
+}
+
 /**
- * All 35 command declarations in published `oneOf` order (the order the
+ * All 36 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1221,7 +1284,8 @@ export const CREATE_ARC_DECLARATION: EditCommandDeclaration = {
  * then the lowpoly-modler-1p3.6 bounded radial-array expansion command,
  * then the lowpoly-modler-1p3.7 mirrored-hierarchy mirror-group command,
  * then the lowpoly-modler-1p3.8 seeded scatter-parts command, then the
- * lowpoly-modler-1p3.9 tubular create-arc command).
+ * lowpoly-modler-1p3.9 tubular create-arc command, then the
+ * lowpoly-modler-1p3.10 lathe-profile command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1260,6 +1324,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   MIRROR_GROUP_DECLARATION,
   SCATTER_PARTS_DECLARATION,
   CREATE_ARC_DECLARATION,
+  LATHE_PROFILE_DECLARATION,
 ]
 
 /**
@@ -1431,6 +1496,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'create-arc',
     rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). radius must be finite and > 0 (invalid-arc-radius); tubeRadius must be finite, > 0 and strictly less than radius (invalid-arc-tube-radius); spanDegrees must be finite, non-zero and within ±360 (invalid-arc-span); arcSegments must be a safe integer in 1..256 and tubeSegments a safe integer in 3..64 (invalid-segments); caps, when present, must be a boolean defaulting to true (invalid-arc-caps) and smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: XZ plane about +Y, angle 0 at +X increasing toward +Z, cross-sections in the radial/+Y plane with index 0 outermost; partial arcs have arcSegments+1 rings, complete ±360 arcs weld the seam (arcSegments rings, wrap quads, no caps). The part id is generated exactly as add-part (`part-arc-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (arcSegments*tubeSegments plus 2*tubeSegments cap triangles for a capped partial arc) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on arcSegments and publishes nothing.',
+  },
+  {
+    command: 'lathe-profile',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). profile is a required flat list of 2..64 {radius, height} points (exact records of finite numbers): radius < 0 or non-finite rejects with invalid-lathe-radius on profile[i].radius, non-finite height with invalid-lathe-height on profile[i].height, other shape/count problems with invalid-lathe-profile on profile (or profile[i].height/profile[i].bogus for a malformed point); radius 0 is allowed only as the first/last point (invalid-lathe-pole on profile[i].radius); duplicate consecutive points or a both-poles band reject with degenerate-lathe-segment; a self-intersecting polyline (proper crossing, touching/collinear-overlapping non-adjacent segments, or adjacent backtracking) rejects with self-intersecting-lathe-profile on profile. segments must be a safe integer in 3..256 (invalid-segments); closed, when present, must be a boolean defaulting to false (invalid-lathe-closure) and smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: axis is local +Y through the part origin, heights along Y, ring vertex j at angle 2*pi*j/segments (0 = +X toward +Z) is (r*cos, height, r*sin); the seam is welded, pole ends collapse to one vertex with triangle-fan bands, and closed=true fan-caps open ends at radius > 0 to (0, height, 0) while pole ends ignore closure. Winding follows the profile direction (reversing the profile reverses facing; no normalization). The part id is generated exactly as add-part (`part-lathe-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (one `segments`-sized band per profile segment — quads or pole triangles — plus one `segments` cap fan per closed open end) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on segments and publishes nothing.',
   },
 ]
 
@@ -1604,6 +1673,24 @@ function vec3BoxSchema(): Record<string, unknown> {
   }
 }
 
+/** `(radius, height)` point list schema used by the `lathe-profile` field. */
+function latheProfilePointListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_LATHE_PROFILE_POINTS,
+    maxItems: MAX_LATHE_PROFILE_POINTS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['radius', 'height'],
+      properties: {
+        radius: { type: 'number', minimum: 0 },
+        height: { type: 'number' },
+      },
+    },
+  }
+}
+
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
 function scalarRangeSchema(): Record<string, unknown> {
   return {
@@ -1639,6 +1726,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'boolean':
         schema = { type: 'boolean' }
+        break
+      case 'latheProfilePointList':
+        schema = latheProfilePointListSchema()
         break
       case 'vec3Box':
         schema = vec3BoxSchema()
@@ -1773,7 +1863,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 35) and the shared defs
+ * envelope plus one `$defs` entry per command (all 36) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

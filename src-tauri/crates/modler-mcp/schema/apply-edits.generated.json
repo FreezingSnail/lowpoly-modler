@@ -35,7 +35,8 @@
     "radial-array",
     "mirror-group",
     "scatter-parts",
-    "create-arc"
+    "create-arc",
+    "lathe-profile"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -179,6 +180,9 @@
             },
             {
               "$ref": "#/$defs/createArc"
+            },
+            {
+              "$ref": "#/$defs/latheProfile"
             }
           ]
         }
@@ -1679,6 +1683,85 @@
           }
         },
         "description": "Creates one editable open tubular arc (a circular tube swept along an arc) as a single part with stable deterministic face ids derived from the generated part id (`part-arc-r{baseRevision}-{index}`: `-vertex-ring-{i}-{j}`, `-face-side-{i}-{j}`, cap centres/fans `-vertex-cap-start|end` / `-face-cap-start|end-{j}`). Geometry lies in the XZ plane about +Y: ring centres sit on `radius` at angle 0=+X increasing toward +Z, cross-sections lie in the radial/+Y plane. Face count is arcSegments*tubeSegments side quads plus, for a capped partial arc, 2*tubeSegments cap triangles; vertex count is (arcSegments+1)*tubeSegments plus 2 cap centres, or arcSegments*tubeSegments for a complete ±360 loop (seam welded, wrap quads, no caps). Position/rotation/scale follow add-part exactly (position required; rotation/scale/name/baseColor/parentGroupId optional). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on arcSegments and leaves the document unchanged. The whole arc is one undo step."
+      },
+      "latheProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "position",
+          "profile",
+          "segments"
+        ],
+        "properties": {
+          "type": {
+            "const": "lathe-profile"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional parent group id; null or omitted means the scene root."
+          },
+          "profile": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "radius",
+                "height"
+              ],
+              "properties": {
+                "radius": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "height": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "Open polyline of {radius, height} points (2 to 64) in the (radius, height) half-plane, revolved about local +Y. Radius must be finite and >= 0; radius 0 is allowed only as the first and/or last point (an axis pole). Heights may be non-monotonic (hollow cups). Duplicate consecutive points and self-intersecting polylines reject at runtime."
+          },
+          "segments": {
+            "type": "integer",
+            "minimum": 3,
+            "maximum": 256,
+            "description": "Angular intervals around +Y, an integer from 3 to 256; otherwise invalid-segments. The seam is welded: each ring has exactly `segments` vertices."
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "When true, each open end at radius > 0 is fan-capped to an axis centre vertex at (0, height, 0). Ends at a pole stay pole-closed. Defaults to false (open ends left as annular holes). A non-boolean is invalid-lathe-closure."
+          },
+          "smoothShading": {
+            "type": "boolean",
+            "description": "When true, band faces (including pole fans) are tagged smooth and closure caps stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading."
+          }
+        },
+        "description": "Creates one editable lathed part: a `(radius, height)` profile polyline revolved about local +Y (axis through the part origin; ring vertex j at angle 2*pi*j/segments, 0 = +X toward +Z, is (r*cos, height, r*sin)) as a single part with stable deterministic ids derived from the generated part id (`part-lathe-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, poles `-vertex-pole-start|end`, cap centres `-vertex-cap-start|end`, faces `-face-band-{band}-{j}`, closure fans `-face-cap-start|end-{j}`). Each consecutive profile pair is a band of `segments` faces with a welded seam (no duplicated seam ring); a band at a pole end (radius 0, allowed only as the first/last point) collapses to one pole vertex with a triangle fan. Winding follows the profile direction (upward outer walls face outward, downward inner walls face the cavity); reversing the profile reverses facing. `closed` (default false) fan-caps open ends at radius > 0 to (0, height, 0); pole ends stay pole-closed. Height-equal shoulders and non-monotonic heights (hollow cups) are legal; duplicate consecutive points, interior radius-0 points, negative radii and self-intersecting profiles reject. Position/rotation/scale follow add-part exactly. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole lathe is one undo step."
       }
     }
   }

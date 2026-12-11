@@ -570,6 +570,30 @@
           }
         ]
       }
+    },
+    {
+      "name": "lathe-profile-stepped-housing",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Lathe stepped housing",
+        "commands": [
+          {
+            "type": "lathe-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "profile": [
+              { "radius": 0, "height": -1 },
+              { "radius": 2, "height": -1 },
+              { "radius": 2, "height": 0 },
+              { "radius": 1, "height": 0 },
+              { "radius": 1, "height": 1 },
+              { "radius": 0, "height": 1 }
+            ],
+            "segments": 8,
+            "smoothShading": true
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1490,6 +1514,47 @@
             "spanDegrees": 0,
             "arcSegments": 6,
             "tubeSegments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "lathe-profile-self-intersecting",
+      "expectedCodes": ["self-intersecting-lathe-profile"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "lathe-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "profile": [
+              { "radius": 1, "height": -1 },
+              { "radius": 2, "height": 1 },
+              { "radius": 1, "height": 1 },
+              { "radius": 2, "height": -1 }
+            ],
+            "segments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "lathe-profile-interior-pole",
+      "expectedCodes": ["invalid-lathe-pole"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "lathe-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "profile": [
+              { "radius": 1, "height": -1 },
+              { "radius": 0, "height": 0 },
+              { "radius": 1, "height": 1 }
+            ],
+            "segments": 8
           }
         ]
       }

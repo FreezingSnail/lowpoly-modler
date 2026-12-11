@@ -1167,6 +1167,106 @@ one undo step. Its faces are ordinary editable faces: allocate paint
 with `make-face-paintable` and paint with `fill-face` /
 `draw-face-shape` in later commands, exactly like primitive faces.
 
+### `lathe-profile`
+
+Create one editable lathed part — a `(radius, height)` profile polyline
+revolved about local +Y — as a single part, for stepped tubular
+silhouettes (housings, cups) that would otherwise take many aligned
+primitives. Placement follows `add-part` exactly: `position` is
+required and `rotation` (identity), `scale` (unit), `name` (`Lathe`),
+`baseColor` and `parentGroupId` are optional, and the part id is the
+deterministic add-part id for kind `lathe`
+(`part-lathe-r{baseRevision}-{index}`, collision-suffixed
+deterministically). Vertex ids are
+`${partId}-vertex-ring-{point}-{j}` for ring points, plus poles
+`${partId}-vertex-pole-start` / `-vertex-pole-end` and closure centres
+`${partId}-vertex-cap-start` / `-vertex-cap-end`; face ids are
+`${partId}-face-band-{band}-{j}` plus closure fans
+`${partId}-face-cap-start-{j}` / `-face-cap-end-{j}`.
+
+```json
+{
+  "type": "lathe-profile",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "profile": [
+    { "radius": 0, "height": -1 },
+    { "radius": 2, "height": -1 },
+    { "radius": 2, "height": 0 },
+    { "radius": 1, "height": 0 },
+    { "radius": 1, "height": 1 },
+    { "radius": 0, "height": 1 }
+  ],
+  "segments": 8
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). The lathe axis is local +Y through this origin. |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Lathe`; a non-null parent must name an existing group). |
+| `profile` | Required flat list of 2–64 exact `{ radius, height }` points (finite numbers) in the (radius, height) half-plane. Validity rules below. |
+| `segments` | Required angular intervals around +Y: a safe integer from 3 to 256, otherwise `invalid-segments` on `segments`. The seam is welded (exactly `segments` vertices per ring, no duplicated seam ring). |
+| `closed` | Optional: when true, each open end at radius > 0 is fan-capped to an axis centre vertex at `(0, height, 0)`. Defaults to `false` (annular holes left open). Ends at a pole ignore closure. Non-boolean is `invalid-lathe-closure` on `closed`. |
+| `smoothShading` | Optional: when true, band faces (including pole fans) are tagged smooth and closure caps stay flat. Defaults to flat. Non-boolean is `invalid-smooth-shading` on `smoothShading`. |
+
+**Geometry.** Ring vertex `j` of a profile point sits at angle
+`θj = 2πj / segments`, 0 = +X increasing toward +Z (the arc
+convention): `(r·cos θj, height, r·sin θj)`. Each consecutive profile
+pair is a band of `segments` faces sharing the ring ids at both ends.
+**Orientation rule:** one consistent winding follows the profile
+direction — band quad `[ring_i[j], ring_{i+1}[j], ring_{i+1}[next],
+ring_i[next]]` — so an upward outer wall (constant r, increasing
+height) faces radially outward, a top rim traversed inward faces +Y,
+and a downward inner wall of a hollow cup faces toward the
+axis/cavity. Reversing the profile order reverses all facing
+(the signed volume flips sign); order is **not** normalized, so author
+profiles bottom-outside-inward in the intended outward direction.
+**Axis poles:** `radius == 0` is allowed only as the first and/or last
+profile point; such a point collapses to ONE pole vertex at
+`(0, height, 0)` and its adjacent band is a `segments`-triangle fan —
+never degenerate quads repeating the pole vertex. **Closure:** open
+ends at radius > 0 with `closed: true` get a fan cap to the axis
+centre at that end's height (start fan wound opposite the first band's
+ring edge, end fan likewise), keeping a consistently oriented closed
+surface; pole ends are already closed and get no centre.
+
+**Profile validity.** Heights may be non-monotonic and decrease
+(hollow cups: up the outer wall, across the rim, down the inner
+wall); height-equal shoulders are legal; collinear adjacent segments
+continuing in the same direction are legal. Rejected, each with its
+own code and path: fewer than 2 / more than 64 points, a non-array, a
+malformed point, or non-finite components (`invalid-lathe-profile` on
+`profile`, `invalid-lathe-height` on `profile[i].height`);
+`radius < 0` or non-finite (`invalid-lathe-radius` on
+`profile[i].radius`); an interior `radius == 0`
+(`invalid-lathe-pole` on `profile[i].radius` — an interior axis point
+would pinch the surface); duplicate consecutive points or a
+both-poles band (`degenerate-lathe-segment`); and a self-intersecting
+polyline in the (r, h) plane (`self-intersecting-lathe-profile` on
+`profile`): proper crossings of non-adjacent segments, non-adjacent
+segments touching at endpoints or collinearly overlapping, and
+adjacent collinear backtracking over the previous segment all reject.
+Adjacent segments sharing only their common endpoint are legal.
+
+**Counts (exact).** Vertices: `segments` per non-pole profile point,
+plus one per pole end, plus one per closure cap centre. Faces: per
+band, `segments` quads — or `segments` triangles for a pole-adjacent
+band — plus `segments` triangles per closure cap fan. E.g. the
+stepped housing above at `segments: 8` has 34 vertices and 40 faces
+(8 + 24·2 + 8 = 64 triangles when triangulated for export).
+
+**Budgets.** Generation is preflighted before anything is created
+against the shared expansion budgets: this command's faces against
+the per-command cap (4,096), and generated parts (512), faces (8,192)
+and work (32,768), summed with every earlier command in the batch,
+against the per-batch caps. Over-budget input rejects with
+`expansion-budget-exceeded` on `segments` and publishes nothing —
+document, revision and undo history untouched. The lathe commits as
+one undo step. Its faces are ordinary editable faces: allocate paint
+with `make-face-paintable` and paint with `fill-face` /
+`draw-face-shape` in later commands (paint a whole band by painting
+its `segments` band faces), exactly like primitive faces.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

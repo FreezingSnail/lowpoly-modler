@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-five commands with canonical kinds and limits', () => {
+  it('documents all thirty-six commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -489,6 +489,7 @@ describe('MCP scene tool schema', () => {
       'mirrorGroup',
       'scatterParts',
       'createArc',
+      'latheProfile',
     ])
 
     const definitions = schemaDefinitions()
@@ -1065,6 +1066,28 @@ describe('MCP scene tool schema', () => {
     expect(createArc.description).toContain('expansion-budget-exceeded')
     expect(createArc.description).toContain('seam')
 
+    const latheProfile = object(definitions.latheProfile)
+    expect(latheProfile.required).toEqual([
+      'type',
+      'position',
+      'profile',
+      'segments',
+    ])
+    expect(object(object(latheProfile.properties).type).const).toBe('lathe-profile')
+    expect(object(object(latheProfile.properties).position).$ref).toBe('#/$defs/vec3')
+    expect(object(object(latheProfile.properties).segments)).toMatchObject({
+      type: 'integer',
+      minimum: 3,
+      maximum: 256,
+    })
+    expect(object(object(latheProfile.properties).profile)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 64,
+    })
+    expect(latheProfile.description).toContain('expansion-budget-exceeded')
+    expect(latheProfile.description).toContain('seam')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1115,6 +1138,7 @@ describe('MCP scene tool schema', () => {
       'duplicate-part',
       'fill-face',
       'group-parts',
+      'lathe-profile',
       'linear-array',
       'make-face-paintable',
       'mirror-group',

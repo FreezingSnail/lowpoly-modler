@@ -947,6 +947,39 @@ batch. One undo step on success, through both `execute` and
 and the compact result and changes journal pick the arc up from the
 committed diff automatically.
 
+### Lathe-profile command
+
+`lathe-profile` builds one editable solid of revolution in the same
+planner, reusing `createLatheMesh`/`createLathePart` and the shared
+profile validator `validateLatheProfilePoints` from
+`src/editor/primitives.ts` (the DSL validator and the builder call the
+same checker, so wire and direct-builder rejection agree). Placement
+follows `applyAddPart` exactly — position required, deterministic
+`part-lathe-r{baseRevision}-{index}` id via `generatePartId` (`'lathe'`
+kind), optional name (default `Lathe`), baseColor and parent group.
+Geometry: axis is local +Y through the part origin, heights along Y,
+ring vertex `j` at `(r·cos θj, height, r·sin θj)` with
+`θj = 2πj/segments` (0 = +X toward +Z, the arc convention), seam
+welded; each consecutive profile pair is a band wound consistently
+along the profile direction (upward outer walls outward, downward
+inner walls toward the cavity; reversing the profile reverses facing,
+with no normalization); `radius == 0` only at an open end collapses
+to one pole vertex with a triangle-fan band, and `closed` fan-caps
+open ends at radius > 0 to `(0, height, 0)` while pole ends ignore
+closure. Profile validity (2–64 points, finite radii ≥ 0 and heights,
+no interior poles, no duplicate consecutive points, no
+self-intersection in the (r, h) plane including collinear overlaps
+and adjacent backtracking; non-monotonic heights legal) is enforced
+by the DSL layer with dedicated codes before planning and again by
+the builder. The planner preflights the shared expansion budgets
+from `countLatheGeometry` before building — faces per command and
+parts/faces/work per batch summed with earlier commands — rejecting
+with `expansion-budget-exceeded` on `segments` (also the gross
+accounting field in `accountGeneratedExpansion`) and discarding the
+candidate whole. One undo step on success, through both `execute`
+and `executeAsync`; the compact result and changes journal pick the
+lathe up from the committed diff automatically.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

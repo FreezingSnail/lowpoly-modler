@@ -60,6 +60,11 @@
  *   swept along an XZ-plane arc about +Y) with explicit segment budgets,
  *   fan caps and add-part placement; its topology is preflighted against
  *   the shared expansion budgets before anything is created.
+ * - `lathe-profile` revolves one `(radius, height)` profile polyline
+ *   about local +Y into a single editable lathed part (stepped tubular
+ *   silhouettes and hollow cups), with axis-pole fans, optional closure
+ *   caps and the same budget preflight; degenerate and self-intersecting
+ *   profiles reject before anything is created.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -74,6 +79,10 @@ import { ANIMATION_FPS } from '../editor/animationTypes'
 import type {
   PrimitiveKind,
   RoundPrimitiveSegments,
+} from '../editor/primitives'
+import {
+  validateLatheProfilePoints,
+  type LatheProfilePoint,
 } from '../editor/primitives'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
@@ -92,6 +101,11 @@ import {
   CUT_FACE_MIN_FRACTION,
   CREATE_ARC_DECLARATION,
   CREATE_CLIP_DECLARATION,
+  LATHE_PROFILE_DECLARATION,
+  MAX_LATHE_PROFILE_POINTS,
+  MAX_LATHE_SEGMENTS,
+  MIN_LATHE_PROFILE_POINTS,
+  MIN_LATHE_SEGMENTS,
   CREATE_GROUP_DECLARATION,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
@@ -170,6 +184,8 @@ export {
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
+  MAX_LATHE_PROFILE_POINTS,
+  MAX_LATHE_SEGMENTS,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -191,6 +207,8 @@ export {
   MIN_ARC_TUBE_SEGMENTS,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
+  MIN_LATHE_PROFILE_POINTS,
+  MIN_LATHE_SEGMENTS,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
 }
@@ -1121,6 +1139,49 @@ export interface CreateArcCommand {
   smoothShading?: boolean
 }
 
+/**
+ * Create one editable lathed part: a `(radius, height)` profile polyline
+ * revolved about local +Y through the part origin, as a single part.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-lathe-r{baseRevision}-{index}`), vertex ids are
+ * `${partId}-vertex-ring-{point}-{j}` plus poles/cap centres, face ids
+ * `${partId}-face-band-{band}-{j}` plus closure fans.
+ *
+ * Geometry: ring vertex j at angle θj = 2πj/segments (0 = +X toward +Z)
+ * is `(r·cos θj, height, r·sin θj)`; the seam is welded. Each consecutive
+ * profile pair is a band of `segments` faces (quads, or pole-fan triangles
+ * when an end is an axis pole). `radius == 0` is allowed only as the first
+ * and/or last point. `closed` (default false) fan-caps open ends at
+ * radius > 0 to axis centres; pole ends stay pole-closed. Winding follows
+ * the profile direction — reversing the profile reverses facing.
+ * `smoothShading` (default flat) tags band faces smooth, caps flat.
+ * Generation is preflighted against the shared expansion budgets.
+ */
+export interface LatheProfileCommand {
+  type: 'lathe-profile'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Lathe". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Open `(radius, height)` polyline, 2..64 points; see class doc. */
+  profile: LatheProfilePoint[]
+  /** Angular intervals around +Y: integer 3..256. */
+  segments: number
+  /** Fan-cap open ends at radius > 0; defaults to false. Ignored at poles. */
+  closed?: boolean
+  /** Smooth band faces (closure caps flat); defaults to flat. */
+  smoothShading?: boolean
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1182,6 +1243,7 @@ export type EditCommand =
   | MirrorGroupCommand
   | ScatterPartsCommand
   | CreateArcCommand
+  | LatheProfileCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2173,6 +2235,13 @@ export type EditDslIssueCode =
   | 'invalid-arc-tube-radius'
   | 'invalid-arc-span'
   | 'invalid-arc-caps'
+  | 'invalid-lathe-profile'
+  | 'invalid-lathe-radius'
+  | 'invalid-lathe-height'
+  | 'invalid-lathe-pole'
+  | 'invalid-lathe-closure'
+  | 'degenerate-lathe-segment'
+  | 'self-intersecting-lathe-profile'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2295,6 +2364,9 @@ const SCATTER_PARTS_FIELDS = SCATTER_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_ARC_FIELDS = CREATE_ARC_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -5298,6 +5370,137 @@ function validateCreateArc(
   }
 }
 
+function validateLatheProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, LATHE_PROFILE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  if (!('profile' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.profile`, commandIndex, 'profile', 'missing profile'),
+    )
+  } else {
+    const profileIssue = validateLatheProfilePoints(command.profile)
+    if (profileIssue !== null) {
+      const codeByReason = {
+        'invalid-profile': 'invalid-lathe-profile',
+        'invalid-radius': 'invalid-lathe-radius',
+        'invalid-height': 'invalid-lathe-height',
+        'interior-pole': 'invalid-lathe-pole',
+        'degenerate-segment': 'degenerate-lathe-segment',
+        'self-intersecting': 'self-intersecting-lathe-profile',
+      } as const
+      let issuePath = `${path}.profile`
+      let issueField = 'profile'
+      if (profileIssue.pointIndex !== undefined) {
+        if (profileIssue.reason === 'invalid-radius' || profileIssue.reason === 'interior-pole') {
+          issuePath = `${path}.profile[${profileIssue.pointIndex}].radius`
+          issueField = `profile[${profileIssue.pointIndex}].radius`
+        } else if (profileIssue.reason === 'invalid-height') {
+          issuePath = `${path}.profile[${profileIssue.pointIndex}].height`
+          issueField = `profile[${profileIssue.pointIndex}].height`
+        } else if (profileIssue.reason === 'degenerate-segment') {
+          issuePath = `${path}.profile[${profileIssue.pointIndex}]`
+          issueField = `profile[${profileIssue.pointIndex}]`
+        } else {
+          // Malformed point: address the first missing/unknown key when the
+          // message names one, else the point itself.
+          const point = Array.isArray(command.profile)
+            ? (command.profile[profileIssue.pointIndex] as Record<string, unknown> | undefined)
+            : undefined
+          let subField: string | null = null
+          if (point !== undefined && typeof point === 'object' && point !== null) {
+            const keys = Object.keys(point)
+            subField =
+              keys.find((key) => key !== 'radius' && key !== 'height') ??
+              (keys.includes('radius') && keys.includes('height') ? null : keys.includes('radius') ? 'height' : 'radius')
+          }
+          if (subField !== null) {
+            issuePath = `${path}.profile[${profileIssue.pointIndex}].${subField}`
+            issueField = `profile[${profileIssue.pointIndex}].${subField}`
+          } else {
+            issuePath = `${path}.profile[${profileIssue.pointIndex}]`
+            issueField = `profile[${profileIssue.pointIndex}]`
+          }
+        }
+      }
+      issues.push(
+        issue(codeByReason[profileIssue.reason], issuePath, commandIndex, issueField, profileIssue.message),
+      )
+    }
+  }
+
+  if (!('segments' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'),
+    )
+  } else if (
+    typeof command.segments !== 'number' ||
+    !Number.isSafeInteger(command.segments) ||
+    command.segments < MIN_LATHE_SEGMENTS ||
+    command.segments > MAX_LATHE_SEGMENTS
+  ) {
+    issues.push(
+      issue(
+        'invalid-segments',
+        `${path}.segments`,
+        commandIndex,
+        'segments',
+        `expected segments to be a safe integer in the ${MIN_LATHE_SEGMENTS}-${MAX_LATHE_SEGMENTS} range`,
+      ),
+    )
+  }
+
+  if ('closed' in command && typeof command.closed !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-lathe-closure',
+        `${path}.closed`,
+        commandIndex,
+        'closed',
+        'expected a boolean closed value',
+      ),
+    )
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue('invalid-smooth-shading', `${path}.smoothShading`, commandIndex, 'smoothShading', 'expected a boolean smoothShading value'),
+    )
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -5431,6 +5634,9 @@ function validateCommand(
       return
     case 'create-arc':
       validateCreateArc(value, path, index, issues)
+      return
+    case 'lathe-profile':
+      validateLatheProfile(value, path, index, issues)
       return
     default:
       issues.push(

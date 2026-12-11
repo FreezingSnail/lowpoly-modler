@@ -149,7 +149,9 @@ import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
   countArcGeometry,
+  countLatheGeometry,
   createArcPart,
+  createLathePart,
   createPrimitivePart,
   type PrimitiveKind,
 } from '../editor/primitives'
@@ -394,6 +396,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'mirror-group',
   'scatter-parts',
   'create-arc',
+  'lathe-profile',
 ])
 
 function issue(
@@ -479,7 +482,7 @@ function primitiveDisplayName(primitive: PrimitiveKind): string {
  */
 function generatePartId(
   document: ProjectDocument,
-  primitive: PrimitiveKind | 'arc',
+  primitive: PrimitiveKind | 'arc' | 'lathe',
   baseRevision: number,
   commandIndex: number,
 ): string {
@@ -2256,6 +2259,84 @@ function applyCreateArc(
     arcSegments: command.arcSegments,
     tubeSegments: command.tubeSegments,
     caps: command.caps,
+    smoothShading: command.smoothShading,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    transform,
+  })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyCreateLathe(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'lathe-profile' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const counts = countLatheGeometry({
+    profile: command.profile,
+    segments: command.segments,
+    closed: command.closed,
+  })
+  // Preflight the shared expansion budgets before creating anything:
+  // this command's faces against the per-command cap, and its generated
+  // part/faces/work summed with earlier batch commands against the batch
+  // caps. accountGeneratedExpansion re-posts the same totals afterwards.
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `lathe-profile would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        exceeded,
+      ),
+    )
+  }
+  const id = generatePartId(working, 'lathe', baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  const transform: Transform = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : cloneQuaternion(IDENTITY_ROTATION),
+    scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+  const part = createLathePart({
+    id,
+    name: command.name ?? 'Lathe',
+    parentGroupId,
+    profile: command.profile,
+    segments: command.segments,
+    closed: command.closed,
     smoothShading: command.smoothShading,
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
@@ -6505,6 +6586,8 @@ function applyPlannedCommand(
       return applyScatterParts(working, command, index, viewState, affected)
     case 'create-arc':
       return applyCreateArc(working, command, index, baseRevision, affected)
+    case 'lathe-profile':
+      return applyCreateLathe(working, command, index, baseRevision, affected)
   }
 }
 
@@ -6579,6 +6662,8 @@ function accountGeneratedExpansion(
         ? 'count'
         : command.type === 'create-arc'
           ? 'arcSegments'
+          : command.type === 'lathe-profile'
+            ? 'segments'
           : command.type === 'mirror-group'
             ? 'groupId'
             : 'type'

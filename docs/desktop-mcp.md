@@ -632,6 +632,48 @@ export like any primitive.
 }
 ```
 
+### Lathed profiles
+
+`lathe-profile` revolves one `(radius, height)` profile polyline
+(2–64 points) about local +Y into a single editable lathed part —
+stepped housings and hollow cups in one command. Placement follows
+`add-part` (`position` required; deterministic
+`part-lathe-r{baseRevision}-{index}` part id). Ring vertex `j` at
+angle 0 = +X toward +Z is
+`(r·cos(2πj/segments), height, r·sin(2πj/segments))` with
+`segments` 3–256 and a welded seam. `radius == 0` is allowed only as
+the first/last point, collapsing to one pole vertex with a triangle
+fan; `closed` (default false) fan-caps open ends at radius > 0 to
+`(0, height, 0)` and is ignored at poles. Winding follows the profile
+direction (upward outer walls face outward, downward inner walls face
+the cavity; reversing the profile reverses facing). Duplicate
+consecutive points, interior radius-0 points, negative radii and
+self-intersecting profiles reject with dedicated codes
+(`degenerate-lathe-segment`, `invalid-lathe-pole`,
+`invalid-lathe-radius`, `self-intersecting-lathe-profile`, …).
+Counts are exact: one `segments`-sized band per profile segment plus
+one cap fan per closed open end. Generation is preflighted against
+the shared expansion budgets (`expansion-budget-exceeded` on
+`segments`, nothing published), ids are stable (`-face-band-{band}-{j}`),
+and the lathe commits — and undoes — as one step, ready to paint and
+export like any primitive.
+
+```json
+{
+  "type": "lathe-profile",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "profile": [
+    { "radius": 0, "height": -1 },
+    { "radius": 2, "height": -1 },
+    { "radius": 2, "height": 0 },
+    { "radius": 1, "height": 0 },
+    { "radius": 1, "height": 1 },
+    { "radius": 0, "height": 1 }
+  ],
+  "segments": 8
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

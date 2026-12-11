@@ -130,6 +130,298 @@ export const MAX_ARC_TUBE_SEGMENTS = 64
 /** Largest accepted absolute arc span, in degrees. */
 export const MAX_ARC_SPAN_DEGREES = 360
 
+/**
+ * `lathe-profile` geometry budgets (lowpoly-modler-1p3.10). Mirrored in
+ * `editBatchDeclarations.ts` (kept dependency-free for the schema
+ * generator); `latheProfile.test.ts` pins the two sets equal. `segments`
+ * is the angular resolution (same ceiling as arc rings); the profile cap
+ * bounds the O(n^2) self-intersection check and one command's bands.
+ */
+export const MIN_LATHE_SEGMENTS = 3
+export const MAX_LATHE_SEGMENTS = 256
+export const MIN_LATHE_PROFILE_POINTS = 2
+export const MAX_LATHE_PROFILE_POINTS = 64
+
+/** One `(radius, height)` profile point, revolved about the local +Y axis. */
+export interface LatheProfilePoint {
+  /** Distance from the +Y axis. Finite and >= 0; 0 only at an open end. */
+  radius: number
+  /** Height along +Y. Finite; any sign, non-monotonic allowed. */
+  height: number
+}
+
+export interface LatheMeshOptions {
+  /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /** Open polyline in the (radius, height) half-plane; see {@link validateLatheProfilePoints}. */
+  profile: readonly LatheProfilePoint[]
+  /** Angular intervals around +Y: integer 3..256. The seam is welded. */
+  segments: number
+  /**
+   * When true, each open end at radius > 0 is fan-capped to an axis centre
+   * vertex at `(0, height, 0)`. Ends already at a pole stay pole-closed
+   * (no extra centre). Defaults to false (annular holes left open).
+   */
+  closed?: boolean
+  /**
+   * When true, band faces (including pole fans) are tagged smooth and
+   * closure caps stay flat. Defaults to flat.
+   */
+  smoothShading?: boolean
+}
+
+export interface CreateLathePartOptions extends Omit<LatheMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/**
+ * Exact topology counts for a lathe. Vertices: one ring of `segments`
+ * vertices per non-pole profile point, plus one pole vertex per pole end,
+ * plus one cap-centre vertex per closure-capped open end. Faces: per band,
+ * `segments` quads, or `segments` triangles when exactly one band end is a
+ * pole; plus `segments` triangles per closure cap fan.
+ */
+export function countLatheGeometry(options: {
+  profile: readonly LatheProfilePoint[]
+  segments: number
+  closed?: boolean
+}): { vertices: number; faces: number } {
+  const { profile, segments } = options
+  const closed = options.closed ?? false
+  const firstPole = profile[0]?.radius === 0
+  const lastPole = profile[profile.length - 1]?.radius === 0
+  const nonPolePoints = profile.filter((p) => p.radius !== 0).length
+  const poles = (firstPole ? 1 : 0) + (lastPole ? 1 : 0)
+  const capStarts = closed && !firstPole
+  const capEnds = closed && !lastPole
+  let faces = (capStarts ? segments : 0) + (capEnds ? segments : 0)
+  for (let i = 0; i < profile.length - 1; i += 1) {
+    faces += segments // quad or pole-fan triangle per angular step, either way `segments`
+  }
+  return {
+    vertices: nonPolePoints * segments + poles + (capStarts ? 1 : 0) + (capEnds ? 1 : 0),
+    faces,
+  }
+}
+
+export type LatheProfileIssueReason =
+  | 'invalid-profile'
+  | 'invalid-radius'
+  | 'invalid-height'
+  | 'interior-pole'
+  | 'degenerate-segment'
+  | 'self-intersecting'
+
+export interface LatheProfileIssue {
+  reason: LatheProfileIssueReason
+  message: string
+  pointIndex?: number
+  segmentIndex?: number
+  otherSegmentIndex?: number
+}
+
+type LathePt = { r: number; h: number }
+
+function cross2(a: LathePt, b: LathePt, c: LathePt): number {
+  // z of (b-a) x (c-a)
+  return (b.r - a.r) * (c.h - a.h) - (b.h - a.h) * (c.r - a.r)
+}
+
+function onSegment2(a: LathePt, b: LathePt, p: LathePt): boolean {
+  return (
+    p.r >= Math.min(a.r, b.r) && p.r <= Math.max(a.r, b.r) &&
+    p.h >= Math.min(a.h, b.h) && p.h <= Math.max(a.h, b.h)
+  )
+}
+
+/** Do closed 2D segments p1p2 and p3p4 share any point (incl. collinear overlap)? */
+function segmentsTouch2(p1: LathePt, p2: LathePt, p3: LathePt, p4: LathePt): boolean {
+  const d1 = cross2(p3, p4, p1)
+  const d2 = cross2(p3, p4, p2)
+  const d3 = cross2(p1, p2, p3)
+  const d4 = cross2(p1, p2, p4)
+  if (
+    ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  ) {
+    return true
+  }
+  if (d1 === 0 && onSegment2(p3, p4, p1)) return true
+  if (d2 === 0 && onSegment2(p3, p4, p2)) return true
+  if (d3 === 0 && onSegment2(p1, p2, p3)) return true
+  if (d4 === 0 && onSegment2(p1, p2, p4)) return true
+  return false
+}
+
+/**
+ * Validate a lathe profile (shared by the builder here and the DSL
+ * validator in `editDsl.ts`). Rules, in check order:
+ *
+ * - an array of 2..64 points; each point an exact `{radius, height}`
+ *   record of finite numbers (`invalid-profile` / `invalid-radius` /
+ *   `invalid-height`);
+ * - `radius >= 0` everywhere (`invalid-radius`); `radius == 0` only as the
+ *   first and/or last point — an interior axis point would pinch the
+ *   surface to a ring of zero width (`interior-pole`);
+ * - no zero-length segment (duplicate consecutive points, or a band whose
+ *   both ends are poles, which revolves to a line) (`degenerate-segment`);
+ * - no backtracking adjacent pair: collinear adjacent segments continuing
+ *   in the same direction are legal, but reversing back over the previous
+ *   segment overlaps surface (`self-intersecting`);
+ * - the polyline does not self-intersect in the (r, h) plane: any two
+ *   non-adjacent segments that properly cross, touch at endpoints, or
+ *   collinearly overlap reject (`self-intersecting`). Adjacent segments
+ *   sharing only their common endpoint are legal; height-equal shoulders
+ *   and direction reversals in h (hollow cups) are legal.
+ *
+ * Returns the first issue found, or null when the profile is valid.
+ */
+export function validateLatheProfilePoints(
+  profile: unknown,
+): LatheProfileIssue | null {
+  if (!Array.isArray(profile)) {
+    return { reason: 'invalid-profile', message: 'expected profile to be an array of {radius, height} points' }
+  }
+  if (profile.length < MIN_LATHE_PROFILE_POINTS) {
+    return {
+      reason: 'invalid-profile',
+      message: `expected profile to have at least ${MIN_LATHE_PROFILE_POINTS} points; got ${profile.length}`,
+    }
+  }
+  if (profile.length > MAX_LATHE_PROFILE_POINTS) {
+    return {
+      reason: 'invalid-profile',
+      message: `expected profile to have at most ${MAX_LATHE_PROFILE_POINTS} points; got ${profile.length}`,
+    }
+  }
+  const points: LathePt[] = []
+  for (let i = 0; i < profile.length; i += 1) {
+    const point: unknown = profile[i]
+    if (typeof point !== 'object' || point === null || Array.isArray(point)) {
+      return { reason: 'invalid-profile', message: `expected profile[${i}] to be a {radius, height} object`, pointIndex: i }
+    }
+    const record = point as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+      if (key !== 'radius' && key !== 'height') {
+        return { reason: 'invalid-profile', message: `unknown field "${key}" on profile[${i}]`, pointIndex: i }
+      }
+    }
+    if (!('radius' in record) || !('height' in record)) {
+      const missing = 'radius' in record ? 'height' : 'radius'
+      return {
+        reason: missing === 'radius' ? 'invalid-radius' : 'invalid-height',
+        message: `expected profile[${i}] to have finite radius and height; missing ${missing}`,
+        pointIndex: i,
+      }
+    }
+    if (typeof record.radius !== 'number' || !Number.isFinite(record.radius) || record.radius < 0) {
+      return {
+        reason: 'invalid-radius',
+        message: `expected profile[${i}].radius to be a finite number >= 0; got ${JSON.stringify(record.radius)}`,
+        pointIndex: i,
+      }
+    }
+    if (typeof record.height !== 'number' || !Number.isFinite(record.height)) {
+      return {
+        reason: 'invalid-height',
+        message: `expected profile[${i}].height to be a finite number; got ${JSON.stringify(record.height)}`,
+        pointIndex: i,
+      }
+    }
+    points.push({ r: record.radius, h: record.height })
+  }
+  const last = points.length - 1
+  for (let i = 1; i < last; i += 1) {
+    if (points[i].r === 0) {
+      return {
+        reason: 'interior-pole',
+        message: `profile[${i}] has radius 0; an axis point is only allowed as the first or last profile point (an interior pole pinches the surface)`,
+        pointIndex: i,
+      }
+    }
+  }
+  for (let i = 0; i < last; i += 1) {
+    const a = points[i]
+    const b = points[i + 1]
+    if (a.r === b.r && a.h === b.h) {
+      return {
+        reason: 'degenerate-segment',
+        message: `profile segment ${i} has zero length (duplicate consecutive points profile[${i}] and profile[${i + 1}])`,
+        pointIndex: i + 1,
+        segmentIndex: i,
+      }
+    }
+    if (a.r === 0 && b.r === 0) {
+      return {
+        reason: 'degenerate-segment',
+        message: `profile segment ${i} joins two axis poles and revolves to a line with no surface`,
+        segmentIndex: i,
+      }
+    }
+  }
+  // Adjacent backtracking: collinear reversal overlaps the previous segment.
+  for (let i = 0; i < last - 1; i += 1) {
+    const a = points[i]
+    const b = points[i + 1]
+    const c = points[i + 2]
+    const ux = b.r - a.r
+    const uy = b.h - a.h
+    const vx = c.r - b.r
+    const vy = c.h - b.h
+    if (ux * vy - uy * vx === 0 && ux * vx + uy * vy < 0) {
+      return {
+        reason: 'self-intersecting',
+        message: `profile segments ${i} and ${i + 1} backtrack over each other (collinear reversal)`,
+        segmentIndex: i,
+        otherSegmentIndex: i + 1,
+      }
+    }
+  }
+  // Non-adjacent segment pairs must not cross, touch, or overlap.
+  for (let i = 0; i < last; i += 1) {
+    for (let j = i + 2; j < last; j += 1) {
+      if (segmentsTouch2(points[i], points[i + 1], points[j], points[j + 1])) {
+        return {
+          reason: 'self-intersecting',
+          message: `profile segments ${i} and ${j} intersect or touch in the (radius, height) plane; the profile self-intersects`,
+          segmentIndex: i,
+          otherSegmentIndex: j,
+        }
+      }
+    }
+  }
+  return null
+}
+
+function resolveLatheOptions(options: LatheMeshOptions): { closed: boolean; smooth: boolean } {
+  const issue = validateLatheProfilePoints(options.profile)
+  if (issue !== null) {
+    throw new Error(`lathe profile is invalid: ${issue.message}`)
+  }
+  if (
+    !Number.isSafeInteger(options.segments) ||
+    options.segments < MIN_LATHE_SEGMENTS ||
+    options.segments > MAX_LATHE_SEGMENTS
+  ) {
+    throw new Error(
+      `lathe segments must be an integer in ${MIN_LATHE_SEGMENTS}-${MAX_LATHE_SEGMENTS}; got ${JSON.stringify(options.segments)}`,
+    )
+  }
+  if (options.closed !== undefined && typeof options.closed !== 'boolean') {
+    throw new Error(`lathe closed must be a boolean; got ${JSON.stringify(options.closed)}`)
+  }
+  const smooth =
+    options.smoothShading !== undefined &&
+    resolveSmoothShading({ idPrefix: options.idPrefix, smoothShading: options.smoothShading })
+  return { closed: options.closed ?? false, smooth }
+}
+
 export interface ArcMeshOptions {
   /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
   idPrefix: string
@@ -1036,6 +1328,133 @@ export function createArcPart(options: CreateArcPartOptions): PartRecord {
     arcSegments: options.arcSegments,
     tubeSegments: options.tubeSegments,
     caps: options.caps,
+    smoothShading: options.smoothShading,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
+}
+
+/**
+ * One lathed solid of revolution: an open `(radius, height)` profile
+ * polyline revolved about the local +Y axis through the part origin.
+ *
+ * Convention: ring vertex j of a profile point sits at angle
+ * θj = 2πj/segments, 0 = +X increasing toward +Z (the arc convention):
+ * `(r·cos θj, h, r·sin θj)`. The seam is welded — each ring has exactly
+ * `segments` vertices and the last angular step wraps to j=0, so no
+ * duplicated seam ring exists.
+ *
+ * Bands: each consecutive profile pair generates `segments` faces sharing
+ * the ring ids at both ends. Winding is a single consistent rule along the
+ * profile direction — band quad `[ring_i[j], ring_{i+1}[j],
+ * ring_{i+1}[next], ring_i[next]]` — which makes an upward outer wall
+ * (constant r, increasing h) face radially outward, a top rim traversed
+ * inward face +Y, and a downward inner wall (hollow cup) face toward the
+ * axis/cavity. Reversing the profile order therefore reverses all facing
+ * (signed volume flips sign); order is NOT normalized.
+ *
+ * Axis poles: `radius == 0` is allowed only as the first and/or last
+ * profile point. Such a point collapses to ONE pole vertex
+ * (`-vertex-pole-start` / `-vertex-pole-end`) and its adjacent band is a
+ * triangle fan of `segments` triangles — never degenerate quads with a
+ * repeated pole vertex per angular step.
+ *
+ * Closure: with `closed` (default false), an open end at radius > 0 is
+ * fan-capped to an axis centre vertex at `(0, h_end, 0)`
+ * (`-vertex-cap-start` / `-vertex-cap-end`, faces `-face-cap-start-{j}` /
+ * `-face-cap-end-{j}`) wound opposite the adjacent band's ring edge so
+ * the closed surface is consistently oriented. Pole ends ignore closure
+ * (already closed). Open ends at radius > 0 with `closed=false` are left
+ * as annular holes.
+ *
+ * Counts: see {@link countLatheGeometry}. Vertex ids are
+ * `${idPrefix}-vertex-ring-{i}-{j}` for ring point i; face ids are
+ * `${idPrefix}-face-band-{band}-{j}`.
+ */
+export function createLatheMesh(options: LatheMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const { profile, segments } = options
+  const { closed, smooth } = resolveLatheOptions(options)
+  const n = profile.length
+  const firstPole = profile[0].radius === 0
+  const lastPole = profile[n - 1].radius === 0
+
+  const vertices: MeshVertex[] = []
+  // ringIds[i] holds the vertex ids for profile point i; a pole point
+  // holds a single-element array with its pole id.
+  const ringIds: string[][] = profile.map((point, i) => {
+    if (point.radius === 0) {
+      const id = `${idPrefix}-vertex-${i === 0 ? 'pole-start' : 'pole-end'}`
+      vertices.push(makeVertex(id, 0, point.height, 0))
+      return [id]
+    }
+    const ids: string[] = []
+    for (let j = 0; j < segments; j += 1) {
+      const theta = (j / segments) * Math.PI * 2
+      const id = `${idPrefix}-vertex-ring-${i}-${j}`
+      ids.push(id)
+      vertices.push(
+        makeVertex(id, point.radius * Math.cos(theta), point.height, point.radius * Math.sin(theta)),
+      )
+    }
+    return ids
+  })
+
+  const faces: SolidFace[] = []
+  for (let band = 0; band < n - 1; band += 1) {
+    const a = ringIds[band]
+    const b = ringIds[band + 1]
+    const aPole = a.length === 1
+    const bPole = b.length === 1
+    for (let j = 0; j < segments; j += 1) {
+      const next = (j + 1) % segments
+      const faceId = `${idPrefix}-face-band-${band}-${j}`
+      if (aPole && !bPole) {
+        faces.push(makeFace(faceId, [a[0], b[j], b[next]], baseColor, smooth))
+      } else if (bPole && !aPole) {
+        faces.push(makeFace(faceId, [a[j], b[0], a[next]], baseColor, smooth))
+      } else {
+        // Both-pole bands are rejected by validation, never reached here.
+        faces.push(makeFace(faceId, [a[j], b[j], b[next], a[next]], baseColor, smooth))
+      }
+    }
+  }
+
+  if (closed && !firstPole) {
+    const centerId = `${idPrefix}-vertex-cap-start`
+    vertices.push(makeVertex(centerId, 0, profile[0].height, 0))
+    const ring = ringIds[0]
+    for (let j = 0; j < segments; j += 1) {
+      const next = (j + 1) % segments
+      faces.push(makeFace(`${idPrefix}-face-cap-start-${j}`, [centerId, ring[j], ring[next]], baseColor))
+    }
+  }
+  if (closed && !lastPole) {
+    const centerId = `${idPrefix}-vertex-cap-end`
+    vertices.push(makeVertex(centerId, 0, profile[n - 1].height, 0))
+    const ring = ringIds[n - 1]
+    for (let j = 0; j < segments; j += 1) {
+      const next = (j + 1) % segments
+      faces.push(makeFace(`${idPrefix}-face-cap-end-${j}`, [centerId, ring[next], ring[j]], baseColor))
+    }
+  }
+
+  return { vertices, faces }
+}
+
+/** Build a document part whose mesh is one lathed profile. See {@link createLatheMesh}. */
+export function createLathePart(options: CreateLathePartOptions): PartRecord {
+  const mesh = createLatheMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    profile: options.profile,
+    segments: options.segments,
+    closed: options.closed,
     smoothShading: options.smoothShading,
   })
   return createPart({
