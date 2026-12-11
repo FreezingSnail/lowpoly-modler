@@ -6,6 +6,7 @@ import {
   type TextureRecord,
 } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
+import { createPartViewState, type PartViewState } from '../editor/editability'
 import { EditorSession } from '../editor/session'
 import { createAsepriteLinkTarget } from './asepriteLink'
 import {
@@ -117,12 +118,14 @@ function setup(document: ProjectDocument = createSampleDocument()) {
   const session = new EditorSession(document)
   let generation = 3
   let protectedParts = new Set<string>()
+  let viewState: PartViewState | null = null
   const target = createAsepriteLinkTarget(document, texture, generation)
   const coordinator: AsepriteCoordinator = createAsepriteCoordinator({
     getDocument: () => session.committedDocument,
     getGeneration: () => generation,
     commit: (next) => session.apply(() => next),
     getProtectedPartIds: () => protectedParts,
+    getPartViewState: () => viewState,
     getIsEditing: () => session.isEditing,
   })
   coordinator.link(target)
@@ -137,6 +140,9 @@ function setup(document: ProjectDocument = createSampleDocument()) {
     },
     setProtectedParts: (parts: string[]) => {
       protectedParts = new Set(parts)
+    },
+    setViewState: (next: PartViewState | null) => {
+      viewState = next
     },
   }
 }
@@ -275,6 +281,51 @@ describe('Aseprite update coordinator', () => {
       coordinator.accept(frame(texture, new Array(16).fill(4), 1)),
     ).toEqual({ status: 'paused', reason: 'protected-part', seq: 1 })
     expect(session.canUndo).toBe(false)
+    expect(session.document.textures[0].pixels).toEqual(texture.pixels)
+  })
+
+  it('demo: a locked mapped part pauses a pinned shared-page update until unlocked', () => {
+    const { session, coordinator, target, setViewState } = setup(
+      sharedPageDocument(),
+    )
+    expect(target.referencingPartIds).toEqual(['part-sign', 'part-wall'])
+    const texture = session.document.textures[0]
+
+    // Locked mapped part: the whole-page replacement is refused and
+    // neither pixels nor history move.
+    setViewState(createPartViewState({ lockedPartIds: ['part-sign'] }))
+    expect(
+      coordinator.accept(frame(texture, new Array(16).fill(4), 1)),
+    ).toEqual({ status: 'paused', reason: 'protected-part', seq: 1 })
+    expect(session.document.textures[0].pixels).toEqual(texture.pixels)
+    expect(session.canUndo).toBe(false)
+
+    // Unlock and re-link (a pause ends the link): the same pinned
+    // target now applies as exactly one undo step.
+    setViewState(createPartViewState())
+    coordinator.link(target)
+    const applied = coordinator.accept(
+      frame(texture, new Array(16).fill(4), 1),
+    )
+    expect(applied).toMatchObject({ status: 'applied', seq: 1 })
+    expect(session.document.textures[0].pixels).toEqual(
+      new Uint8Array(16).fill(4),
+    )
+    expect(session.undo()).toBe(true)
+    expect(session.document.textures[0].pixels).toEqual(texture.pixels)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('does not let hidden mapped parts block through the lock policy', () => {
+    const { session, coordinator, setViewState } = setup(sharedPageDocument())
+    setViewState(createPartViewState({ hiddenPartIds: ['part-wall'] }))
+    const texture = session.document.textures[0]
+
+    const applied = coordinator.accept(
+      frame(texture, new Array(16).fill(6), 1),
+    )
+    expect(applied).toMatchObject({ status: 'applied', seq: 1 })
+    expect(session.undo()).toBe(true)
     expect(session.document.textures[0].pixels).toEqual(texture.pixels)
   })
 

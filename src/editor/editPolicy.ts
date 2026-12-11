@@ -11,13 +11,25 @@
  * this policy: an explicitly addressed hidden part may still be deleted
  * while it is unlocked.
  *
- * Deletion is the first operation routed through this seam. Transform,
- * geometry and paint operations will extend {@link EditPolicyBlock} with
- * their own kinds instead of growing per-caller lock checks.
+ * Deletion was the first operation routed through this seam. Rest
+ * transforms, pivot and geometry changes, and paint writes now resolve
+ * through the same lock-only resolvers below; new operations should add
+ * a resolver (or reuse one) instead of growing per-caller lock checks.
+ * Callers that mutate through a helper (the batch planner) consult a
+ * resolver and map a block to their own indexed issue; callers that
+ * need the mutated document back (deletion) go through a `WithPolicy`
+ * wrapper. Animation authoring and duplication deliberately bypass
+ * this policy: keying a locked part and reading locked geometry into
+ * fresh ids stay allowed, exactly as before.
  */
 
 import type { ProjectDocument } from './document'
-import { isPartLocked, type PartViewState } from './editability'
+import {
+  findPartContainingFace,
+  isPartLocked,
+  type PartViewState,
+} from './editability'
+import { collectGroupPartIds, findNode } from './groupNodes'
 import { deleteNode } from './partEdits'
 
 /** A part (or parts) protected by a session lock from the requested edit. */
@@ -59,6 +71,141 @@ export function partLockedBlock(
 }
 
 /**
+ * Locked ids among `candidatePartIds`, in candidate order, resolved
+ * against `document` so stale lock entries for absent parts never
+ * block an edit.
+ */
+function lockedPartIdsAmong(
+  document: ProjectDocument,
+  candidatePartIds: readonly string[],
+  viewState: PartViewState,
+): string[] {
+  const existing = new Set(document.parts.map((part) => part.id))
+  const locked: string[] = []
+  for (const partId of candidatePartIds) {
+    if (
+      existing.has(partId) &&
+      isPartLocked(partId, viewState) &&
+      !locked.includes(partId)
+    ) {
+      locked.push(partId)
+    }
+  }
+  return locked
+}
+
+function lockBlock(lockedPartIds: readonly string[]): PartLockedBlock {
+  return {
+    kind: 'part-locked',
+    partIds: lockedPartIds,
+    message:
+      lockedPartIds.length === 1
+        ? `part "${lockedPartIds[0]}" is locked`
+        : `${lockedPartIds.length} parts are locked`,
+  }
+}
+
+/**
+ * The lock block for a set of directly addressed parts, or null when
+ * none of them is locked. Hidden parts never block: this policy is
+ * lock-only, so an explicitly addressed hidden part stays editable.
+ */
+export function partsLockedBlock(
+  document: ProjectDocument,
+  partIds: readonly string[],
+  viewState: PartViewState,
+): PartLockedBlock | null {
+  const lockedPartIds = lockedPartIdsAmong(document, partIds, viewState)
+  return lockedPartIds.length > 0 ? lockBlock(lockedPartIds) : null
+}
+
+/**
+ * The lock block for moving one node: the part itself, or every locked
+ * descendant of a group (including nested groups). Hidden descendants
+ * still follow their group and never block. Unknown nodes return null
+ * so callers keep their existing unknown-target reporting.
+ */
+export function nodeLockedBlock(
+  document: ProjectDocument,
+  nodeId: string,
+  viewState: PartViewState,
+): PartLockedBlock | null {
+  const node = findNode(document, nodeId)
+  if (node === undefined) {
+    return null
+  }
+  if ('mesh' in node) {
+    return partLockedBlock(document, node.id, viewState)
+  }
+  const lockedPartIds = lockedPartIdsAmong(
+    document,
+    collectGroupPartIds(document, node.id),
+    viewState,
+  )
+  if (lockedPartIds.length === 0) {
+    return null
+  }
+  return {
+    kind: 'part-locked',
+    partIds: lockedPartIds,
+    message:
+      lockedPartIds.length === 1
+        ? `group "${node.id}" contains locked part "${lockedPartIds[0]}"`
+        : `group "${node.id}" contains ${lockedPartIds.length} locked parts`,
+  }
+}
+
+/**
+ * The lock block for a face write (fill, shape, paintable allocation):
+ * only the part that owns the face matters, because the write is
+ * clipped to that face's writable region on a possibly shared page.
+ * Other parts mapped into the same texture do not block it. Unknown
+ * faces return null for the caller's unknown-face reporting.
+ */
+export function faceLockedBlock(
+  document: ProjectDocument,
+  faceId: string,
+  viewState: PartViewState,
+): PartLockedBlock | null {
+  const owner = findPartContainingFace(document, faceId)
+  if (owner === null) {
+    return null
+  }
+  return partLockedBlock(document, owner.id, viewState)
+}
+
+/**
+ * The lock block for a whole-page replacement (external texture
+ * link): the replacement can touch every mapped region of the page,
+ * so any locked part with a face mapped into the texture blocks it.
+ * Parts mapped only into other textures never block. A texture with
+ * no mapped faces returns null.
+ */
+export function texturePageLockedBlock(
+  document: ProjectDocument,
+  textureId: string,
+  viewState: PartViewState,
+): PartLockedBlock | null {
+  const mappedPartIds = document.parts
+    .filter((part) =>
+      part.mesh.faces.some((face) => face.textureId === textureId),
+    )
+    .map((part) => part.id)
+  const lockedPartIds = lockedPartIdsAmong(document, mappedPartIds, viewState)
+  if (lockedPartIds.length === 0) {
+    return null
+  }
+  return {
+    kind: 'part-locked',
+    partIds: lockedPartIds,
+    message:
+      lockedPartIds.length === 1
+        ? `texture page "${textureId}" is mapped to locked part "${lockedPartIds[0]}"`
+        : `texture page "${textureId}" is mapped to ${lockedPartIds.length} locked parts`,
+  }
+}
+
+/**
  * Delete one part through the shared policy. Unknown ids keep the
  * existing `deleteNode` failure; a locked part returns a block instead
  * of a new document and leaves the input untouched.
@@ -83,28 +230,9 @@ export function deletePartsWithPolicy(
   partIds: readonly string[],
   viewState: PartViewState,
 ): EditPolicyResult<ProjectDocument> {
-  const lockedPartIds: string[] = []
-  for (const partId of partIds) {
-    if (
-      partLockedBlock(document, partId, viewState) !== null &&
-      !lockedPartIds.includes(partId)
-    ) {
-      lockedPartIds.push(partId)
-    }
-  }
-
-  if (lockedPartIds.length > 0) {
-    return {
-      ok: false,
-      block: {
-        kind: 'part-locked',
-        partIds: lockedPartIds,
-        message:
-          lockedPartIds.length === 1
-            ? `part "${lockedPartIds[0]}" is locked`
-            : `${lockedPartIds.length} parts are locked`,
-      },
-    }
+  const block = partsLockedBlock(document, partIds, viewState)
+  if (block !== null) {
+    return { ok: false, block }
   }
 
   return {

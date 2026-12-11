@@ -40,6 +40,7 @@ import {
 } from './editor/partEdits'
 import {
   deletePartsWithPolicy,
+  nodeLockedBlock,
   type EditPolicyBlock,
 } from './editor/editPolicy'
 import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
@@ -1598,6 +1599,15 @@ export default function App() {
     if (!session.isEditing) {
       return
     }
+    // Re-run the shared lock policy against the live document: a part
+    // locked after the gesture started discards the preview instead
+    // of committing a pivot move under the lock.
+    const block = nodeLockedBlock(session.document, nodeId, partViewState)
+    if (block !== null) {
+      session.cancel()
+      setStatus(`${block.message} · unlock it to move the pivot`)
+      return
+    }
     try {
       session.preview(setNodePivotEdit(nodeId, pivot))
     } catch (error) {
@@ -2377,11 +2387,15 @@ export default function App() {
         getDocument: () => session.committedDocument,
         getGeneration: () => projectLifecycle.generation,
         commit: (next) => session.apply(() => next),
+        // Hidden parts keep presentation protection through the
+        // protected set; locks are enforced by the shared policy's
+        // whole-page check against the pinned target.
         getProtectedPartIds: () =>
-          new Set([
-            ...asepriteHiddenPartIdsRef.current,
-            ...asepriteLockedPartIdsRef.current,
-          ]),
+          new Set([...asepriteHiddenPartIdsRef.current]),
+        getPartViewState: () => ({
+          hiddenPartIds: asepriteHiddenPartIdsRef.current,
+          lockedPartIds: asepriteLockedPartIdsRef.current,
+        }),
         getIsEditing: () => session.isEditing,
       })
     }

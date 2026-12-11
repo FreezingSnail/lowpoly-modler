@@ -19,6 +19,7 @@ import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import {
   deletePartsWithPolicy,
+  nodeLockedBlock,
   type EditPolicyBlock,
 } from '../editor/editPolicy'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
@@ -4979,6 +4980,437 @@ describe('live editor api part copy and delete planner', () => {
     ).toBe(false)
     expect(session.revision).toBe(1)
 
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api shared lock policy for transforms, geometry, and paint', () => {
+  function lockedApi(
+    session: EditorSession,
+    viewState: ReturnType<typeof createPartViewState>,
+  ) {
+    return createLiveEditorApi({
+      session,
+      getPartViewState: () => viewState,
+    })
+  }
+
+  /** Sample document with both faces mapped into the one shared page. */
+  function sharedPageSample(): ProjectDocument {
+    const base = createSampleDocument()
+    return {
+      ...base,
+      parts: base.parts.map((part) =>
+        part.id === 'part-sign'
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) => ({
+                  ...(face as unknown as MappedFace),
+                  textureId: 'texture-sign',
+                  slot: 0,
+                  uvs: [
+                    { u: 0, v: 0 },
+                    { u: 1, v: 0 },
+                    { u: 1, v: 1 },
+                    { u: 0, v: 1 },
+                  ],
+                })),
+              },
+            }
+          : part,
+      ),
+    }
+  }
+
+  function expectPartLocked(
+    result: ReturnType<ReturnType<typeof createLiveEditorApi>['execute']>,
+    path: string,
+    field: string,
+  ): void {
+    expect(result.ok).toBe(false)
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path,
+        field,
+        commandIndex: Number(path.match(/\[(\d+)\]/)?.[1] ?? 0),
+      }),
+    )
+  }
+
+  it('rejects a direct transform and resize of a locked part', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-wall'] }),
+    )
+
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'transform-part',
+            partId: 'part-wall',
+            position: { x: 5, y: 6, z: 7 },
+          },
+        ],
+      }),
+      'commands[0].partId',
+      'partId',
+    )
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'resize-part', partId: 'part-wall', axis: 'x', factor: 2 },
+        ],
+      }),
+      'commands[0].partId',
+      'partId',
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects a group transform when a descendant is locked', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-sign'] }),
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-building',
+          position: { x: 1, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expectPartLocked(result, 'commands[0].groupId', 'groupId')
+    expect(result.ok ? '' : result.issues[0].message).toContain('part-sign')
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('allows a group transform when only a descendant is hidden', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ hiddenPartIds: ['part-sign'] }),
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-building',
+          position: { x: 1, y: 0, z: 0 },
+        },
+        {
+          type: 'transform-part',
+          partId: 'part-sign',
+          position: { x: 9, y: 9, z: 9 },
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    expect(session.document.groups[0].position).toEqual({ x: 1, y: 0, z: 0 })
+    expect(findPart(session.document, 'part-sign').position).toEqual({
+      x: 9,
+      y: 9,
+      z: 9,
+    })
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rejects pivot moves and reparents of locked nodes', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-wall'] }),
+    )
+
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'set-pivot', partId: 'part-wall', pivot: { x: 1, y: 0, z: 0 } },
+        ],
+      }),
+      'commands[0].partId',
+      'partId',
+    )
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'reparent-node', nodeId: 'part-wall', parentGroupId: null },
+        ],
+      }),
+      'commands[0].nodeId',
+      'nodeId',
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects paint writes to a locked face owner but allows the shared-page neighbour', () => {
+    const start = sharedPageSample()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-wall'] }),
+    )
+
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'fill-face', faceId: 'face-wall-front', color: FILL },
+        ],
+      }),
+      'commands[0].faceId',
+      'faceId',
+    )
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'draw-face-shape',
+            faceId: 'face-wall-front',
+            kind: 'line',
+            space: 'face',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            color: DRAW,
+          },
+        ],
+      }),
+      'commands[0].faceId',
+      'faceId',
+    )
+    expect(session.document).toBe(start)
+
+    // The sign face writes its own region of the same page while the
+    // wall (its page neighbour) is locked.
+    const filled = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'fill-face', faceId: 'face-sign-front', color: FILL },
+      ],
+    })
+    expect(filled.ok).toBe(true)
+    expect(session.revision).toBe(1)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rejects making a locked solid face paintable', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-sign'] }),
+    )
+
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [{ type: 'make-face-paintable', faceId: 'face-sign-front' }],
+      }),
+      'commands[0].faceId',
+      'faceId',
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects recolours of a locked part but still allows renaming it', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-sign'] }),
+    )
+
+    expectPartLocked(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          { type: 'set-part', partId: 'part-sign', baseColor: FILL },
+        ],
+      }),
+      'commands[0].partId',
+      'partId',
+    )
+    expect(session.document).toBe(start)
+
+    const renamed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-part', partId: 'part-sign', name: 'Renamed' }],
+    })
+    expect(renamed.ok).toBe(true)
+    expect(findPart(session.document, 'part-sign').name).toBe('Renamed')
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('still duplicates locked geometry and authors keys on locked parts', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-wall'] }),
+    )
+
+    const duplicated = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'duplicate-part',
+          partId: 'part-wall',
+          newPartId: 'part-wall-copy',
+        },
+      ],
+    })
+    expect(duplicated.ok).toBe(true)
+    expect(findPart(session.document, 'part-wall-copy')).toBeDefined()
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+
+    const keyed = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [
+        { type: 'create-clip', clipId: 'clip-locked', name: 'Locked' },
+        {
+          type: 'set-key',
+          clipId: 'clip-locked',
+          nodeId: 'part-wall',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY_POSE,
+        },
+      ],
+    })
+    expect(keyed.ok).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('leaves earlier valid batch changes unapplied when a later command is locked', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = lockedApi(
+      session,
+      createPartViewState({ lockedPartIds: ['part-sign'] }),
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-wall',
+          position: { x: 5, y: 6, z: 7 },
+        },
+        {
+          type: 'transform-group',
+          groupId: 'group-building',
+          position: { x: 1, y: 0, z: 0 },
+        },
+      ],
+    })
+
+    expectPartLocked(result, 'commands[1].groupId', 'groupId')
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('demo: lock blocks group movement in UI path and automation, unlock succeeds as one undo step', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    let viewState = createPartViewState({ lockedPartIds: ['part-sign'] })
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => viewState,
+    })
+    const moveCommand = {
+      type: 'transform-group',
+      groupId: 'group-building',
+      position: { x: 2, y: 0, z: 0 },
+    } as const
+
+    // UI entry point: the gesture consults the shared node resolver
+    // against the session document and keeps the snapshot when blocked.
+    const uiOutcome: { block: EditPolicyBlock | null } = { block: null }
+    const uiApplied = session.apply((current) => {
+      const block = nodeLockedBlock(current, 'group-building', viewState)
+      if (block !== null) {
+        uiOutcome.block = block
+        return current
+      }
+      return {
+        ...current,
+        groups: current.groups.map((group) =>
+          group.id === 'group-building'
+            ? { ...group, position: { x: 2, y: 0, z: 0 } }
+            : group,
+        ),
+      }
+    })
+    expect(uiApplied).toBe(false)
+    expect(uiOutcome.block?.partIds).toEqual(['part-sign'])
+    expect(session.document).toBe(start)
+
+    // Automation entry point: the same lock rejects the batch.
+    expectPartLocked(
+      api.execute({ dslVersion: 1, baseRevision: 0, commands: [moveCommand] }),
+      'commands[0].groupId',
+      'groupId',
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    // Unlock: the group move succeeds and is one undo step.
+    viewState = createPartViewState()
+    const moved = api.execute({ dslVersion: 1, baseRevision: 0, commands: [moveCommand] })
+    expect(moved.ok).toBe(true)
+    expect(session.document.groups[0].position).toEqual({ x: 2, y: 0, z: 0 })
+    expect(session.revision).toBe(1)
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)

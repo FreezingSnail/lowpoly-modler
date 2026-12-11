@@ -60,7 +60,13 @@ import {
   EMPTY_PART_VIEW_STATE,
   type PartViewState,
 } from '../editor/editability'
-import { deletePartWithPolicy } from '../editor/editPolicy'
+import {
+  deletePartWithPolicy,
+  faceLockedBlock,
+  nodeLockedBlock,
+  partLockedBlock,
+  type EditPolicyBlock,
+} from '../editor/editPolicy'
 import { duplicatePart, mirrorPart } from '../editor/copyPart'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
@@ -220,6 +226,23 @@ function issue(
 
 function fail(issueValue: EditDslIssue): never {
   throw new EditPlanError(issueValue)
+}
+
+/**
+ * Reject a command whose shared-policy resolver reported locked parts.
+ * The block is resolved against the working document, so earlier
+ * commands in the batch are taken into account, and throwing here
+ * leaves the whole batch unapplied.
+ */
+function requireUnlocked(
+  block: EditPolicyBlock | null,
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  if (block !== null) {
+    fail(issue('part-locked', `${commandPath}.${field}`, index, field, block.message))
+  }
 }
 
 function cloneVec3(value: Vec3): Vec3 {
@@ -749,6 +772,7 @@ function applyTransformPart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'transform-part' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -768,6 +792,12 @@ function applyTransformPart(
   }
 
   const part = working.parts[partIndex]
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
   const position = command.position ? cloneVec3(command.position) : part.position
   const rotation = command.rotation
     ? normalizeQuaternion(command.rotation)
@@ -863,6 +893,7 @@ function applyReparentNode(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'reparent-node' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -882,6 +913,16 @@ function applyReparentNode(
   if (command.parentGroupId === node.parentGroupId) {
     return working
   }
+
+  // Reparenting recomputes the node's parent-local rest transform, so
+  // a locked part (or a locked descendant of a moved group) blocks it
+  // even though the world placement is preserved.
+  requireUnlocked(
+    nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
 
   if (command.parentGroupId !== null) {
     const parent = working.groups.find(
@@ -987,6 +1028,7 @@ function applyTransformGroup(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'transform-group' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1011,6 +1053,12 @@ function applyTransformGroup(
   }
 
   const group = working.groups[groupIndex]
+  requireUnlocked(
+    nodeLockedBlock(working, group.id, viewState),
+    commandPath,
+    index,
+    'groupId',
+  )
   const position = command.position ? cloneVec3(command.position) : group.position
   const rotation = command.rotation
     ? normalizeQuaternion(command.rotation)
@@ -1046,6 +1094,7 @@ function applyResizePart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'resize-part' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1065,6 +1114,12 @@ function applyResizePart(
   }
 
   const part = working.parts[partIndex]
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
   const currentValue = part.scale[command.axis]
   const nextValue = currentValue * command.factor
 
@@ -1110,6 +1165,7 @@ function applySetPart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'set-part' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1145,6 +1201,18 @@ function applySetPart(
     if (changedFaceIds.length > 0) {
       faces = nextFaces
     }
+  }
+
+  // Recolouring unmapped faces is a paint change and respects the
+  // lock; renaming alone is metadata and stays allowed, matching the
+  // human editor's rename path.
+  if (changedFaceIds.length > 0) {
+    requireUnlocked(
+      partLockedBlock(working, part.id, viewState),
+      commandPath,
+      index,
+      'partId',
+    )
   }
 
   const renamed = name !== part.name
@@ -1185,6 +1253,7 @@ function applySetPivot(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'set-pivot' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1200,6 +1269,13 @@ function applySetPivot(
       ),
     )
   }
+
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
 
   let next: ProjectDocument
   try {
@@ -1600,6 +1676,7 @@ function applyFillFace(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'fill-face' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1608,6 +1685,14 @@ function applyFillFace(
     command.faceId,
     commandPath,
     index,
+  )
+  // The fill is clipped to this face's writable region, so only the
+  // owning part's lock blocks it; other parts on the same page do not.
+  requireUnlocked(
+    faceLockedBlock(working, face.id, viewState),
+    commandPath,
+    index,
+    'faceId',
   )
   const texture = working.textures[textureIndex]
   const painted = paintFacePixels(texture, face, command.color)
@@ -1636,6 +1721,7 @@ function applyMakeFacePaintable(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'make-face-paintable' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1655,6 +1741,15 @@ function applyMakeFacePaintable(
   if (located.face.textureId !== null) {
     return working
   }
+
+  // Allocating a paint region rewrites the face's mapping, so the
+  // owning part's lock blocks it like any other paint change.
+  requireUnlocked(
+    faceLockedBlock(working, located.face.id, viewState),
+    commandPath,
+    index,
+    'faceId',
+  )
 
   const part = working.parts[located.partIndex]
   let allocated
@@ -1729,6 +1824,7 @@ function applyDrawFaceShape(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'draw-face-shape' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1737,6 +1833,12 @@ function applyDrawFaceShape(
     command.faceId,
     commandPath,
     index,
+  )
+  requireUnlocked(
+    faceLockedBlock(working, face.id, viewState),
+    commandPath,
+    index,
+    'faceId',
   )
   const texture = working.textures[textureIndex]
 
@@ -2163,25 +2265,25 @@ function planBatch(
         working = applyAddPart(working, command, index, baseRevision, affected)
         return
       case 'transform-part':
-        working = applyTransformPart(working, command, index, affected)
+        working = applyTransformPart(working, command, index, viewState, affected)
         return
       case 'create-group':
         working = applyCreateGroup(working, command, index, affected)
         return
       case 'reparent-node':
-        working = applyReparentNode(working, command, index, affected)
+        working = applyReparentNode(working, command, index, viewState, affected)
         return
       case 'transform-group':
-        working = applyTransformGroup(working, command, index, affected)
+        working = applyTransformGroup(working, command, index, viewState, affected)
         return
       case 'resize-part':
-        working = applyResizePart(working, command, index, affected)
+        working = applyResizePart(working, command, index, viewState, affected)
         return
       case 'set-part':
-        working = applySetPart(working, command, index, affected)
+        working = applySetPart(working, command, index, viewState, affected)
         return
       case 'set-pivot':
-        working = applySetPivot(working, command, index, affected)
+        working = applySetPivot(working, command, index, viewState, affected)
         return
       case 'delete-part':
         working = applyDeletePart(working, command, index, viewState, affected)
@@ -2190,7 +2292,7 @@ function planBatch(
         working = applyDuplicatePart(working, command, index, affected)
         return
       case 'fill-face':
-        working = applyFillFace(working, command, index, affected)
+        working = applyFillFace(working, command, index, viewState, affected)
         return
       case 'create-clip':
         working = applyCreateClip(working, command, index, affected)
@@ -2211,10 +2313,10 @@ function planBatch(
         working = applyDeleteKey(working, command, index, affected)
         return
       case 'make-face-paintable':
-        working = applyMakeFacePaintable(working, command, index, affected)
+        working = applyMakeFacePaintable(working, command, index, viewState, affected)
         return
       case 'draw-face-shape':
-        working = applyDrawFaceShape(working, command, index, affected)
+        working = applyDrawFaceShape(working, command, index, viewState, affected)
         return
     }
   })

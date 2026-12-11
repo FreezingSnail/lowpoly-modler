@@ -18,6 +18,8 @@
  */
 
 import type { ProjectDocument } from '../editor/document'
+import type { PartViewState } from '../editor/editability'
+import { texturePageLockedBlock } from '../editor/editPolicy'
 import {
   applyAsepriteFrame,
   textureUvSignature,
@@ -54,6 +56,14 @@ export interface AsepriteCoordinatorOptions {
   commit: (document: ProjectDocument) => boolean
   /** Hidden or locked parts that must not be bypassed by a full-page link. */
   getProtectedPartIds?: () => ReadonlySet<string>
+  /**
+   * Session-only view state for the shared lock policy. A whole-page
+   * replacement is checked against every part mapped into the pinned
+   * page, so any locked mapped part pauses the link. Hidden parts
+   * alone never block through this seam; presentation protection for
+   * hidden parts stays with `getProtectedPartIds`.
+   */
+  getPartViewState?: () => PartViewState | null
   getIsEditing?: () => boolean
 }
 
@@ -104,6 +114,7 @@ export function createAsepriteCoordinator(
     getGeneration,
     commit,
     getProtectedPartIds = () => new Set<string>(),
+    getPartViewState,
     getIsEditing = () => false,
   } = options
 
@@ -237,6 +248,20 @@ export function createAsepriteCoordinator(
       if (getProtectedPartIds().has(partId)) {
         return pause('protected-part', frame.seq)
       }
+    }
+
+    // Shared lock policy: a whole-page replacement can touch every
+    // mapped region of the pinned page, so any locked mapped part
+    // blocks it. The pinned identity above already proved the page
+    // mapping is unchanged, so this is the same part set the link
+    // pinned at pairing time, rechecked at commit time.
+    const viewState = getPartViewState?.() ?? null
+    if (
+      viewState !== null &&
+      texturePageLockedBlock(getDocument(), target.textureId, viewState) !==
+        null
+    ) {
+      return pause('protected-part', frame.seq)
     }
 
     const result = applyAsepriteFrame(getDocument(), target, frame, {
