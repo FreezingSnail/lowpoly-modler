@@ -9,6 +9,11 @@
 
 import { validateAnimationClips } from './animationClipValidation'
 import type { AnimationClip } from './animationTypes'
+import {
+  cloneSharedRig,
+  validateSharedRigDefinition,
+  type SharedRigDefinition,
+} from './sharedRig'
 
 export const DOCUMENT_VERSION = 1
 
@@ -271,6 +276,14 @@ export interface ProjectDocument {
   textureSize?: TexturePageSize
   /** Committed animation clips; always present, possibly empty. */
   clips: AnimationClip[]
+  /**
+   * Optional Shared Rig declaration: a snapshot of one top-level pivot group
+   * and its nested pivot groups. Present only when the project declares a
+   * rig. The declaration is validated structurally on its own; a live edit
+   * that moves, reparents or deletes a recorded control makes it stale
+   * without making the document invalid.
+   */
+  sharedRig?: SharedRigDefinition
 }
 
 export interface CreateProjectOptions {
@@ -282,6 +295,7 @@ export interface CreateProjectOptions {
   textures?: TextureRecord[]
   textureSize?: TexturePageSize
   clips?: AnimationClip[]
+  sharedRig?: SharedRigDefinition
 }
 
 export interface CreateNodeOptions {
@@ -312,6 +326,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
       ...(options.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
     },
     clips: options.clips ? [...options.clips] : [],
+    ...(options.sharedRig === undefined
+      ? {}
+      : { sharedRig: cloneSharedRig(options.sharedRig) }),
   }
 }
 
@@ -1000,6 +1017,10 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
   }
 
   issues.push(...validateAnimationClips(value.clips, nodeIds))
+
+  if (value.sharedRig !== undefined) {
+    issues.push(...validateSharedRigDefinition(value.sharedRig))
+  }
 
   return issues
 }

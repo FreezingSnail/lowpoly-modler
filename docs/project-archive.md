@@ -27,7 +27,7 @@ textures/<texture-id>.png
 ```
 
 - `format` is always `"lowpoly-project"`.
-- `formatVersion` is `1`, `2`, `3`, or `4`.
+- `formatVersion` is `1`, `2`, `3`, `4`, or `5`.
   - Version 1 is the original slot-texture archive. It has no clip list;
     readers open it with `clips: []`.
   - Version 2 adds explicit imported-texture records and animation clips.
@@ -46,6 +46,14 @@ textures/<texture-id>.png
     byte-compatible. Older readers reject version 4 explicitly rather than
     silently dropping those settings, and versions 1–3 are read without tags
     (authored settings in an older version are rejected).
+  - Version 5 adds the optional Shared Rig declaration (`sharedRig`) and
+    otherwise carries the same clip, texture, and face fields as version 4.
+    Version 5 requires a `clips` array, which may be empty. A project is
+    written as version 5 only when it declares a Shared Rig; otherwise the
+    writer keeps the older applicable version so existing projects stay
+    byte-compatible. Older readers reject version 5 explicitly rather than
+    silently dropping the declaration, and versions 1–4 are read with no
+    declaration (a declaration in an older version is rejected).
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -175,7 +183,7 @@ source file; the in-package payload is always PNG.
 
 ## Animation clips
 
-Versions 2 and 3 store committed animation clips in the manifest:
+Versions 2–5 store committed animation clips in the manifest:
 
 ```json
 {
@@ -220,22 +228,69 @@ Versions 2 and 3 store committed animation clips in the manifest:
   each scale component linearly.
 - Animation adds no ZIP entries. The PNG layout is unchanged.
 
+## Shared Rig declaration
+
+Version 5 manifests may carry one optional `sharedRig` declaration:
+
+```json
+{
+  "sharedRig": {
+    "exportNamespace": "car",
+    "rootGroupId": "group-car",
+    "controls": [
+      {
+        "groupId": "group-car",
+        "bindingName": "car",
+        "parentGroupId": null,
+        "rest": {
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+          "scale": { "x": 1, "y": 1, "z": 1 },
+          "pivot": { "x": 0, "y": 0, "z": 0 }
+        }
+      }
+    ]
+  }
+}
+```
+
+- `exportNamespace` is the unique project-local namespace (lowercase ASCII
+  letters, digits and underscores, starting with a letter). `rootGroupId`
+  is the top-level group the declaration was captured from.
+- `controls` records the root group and its descendant pivot groups in
+  captured tree order. `bindingName` is generated once at capture from the
+  control's display label and never changes afterwards; renaming a group
+  does not rename its binding. `parentGroupId` is the recorded parent
+  control, or `null` for the root control. `rest` is the control's local
+  rest transform and pivot at capture.
+- The declaration is structurally validated on its own (unique group ids
+  and binding names, a connected acyclic tree rooted at `rootGroupId`,
+  finite rest values with unit rotations), independent of the live scene.
+  A structurally valid declaration whose controls were later moved,
+  reparented or deleted still reads and round-trips; the editor reports it
+  as stale and names the affected control. Mesh attachments and display
+  labels do not participate in that comparison.
+
 ## Reconstruction
 
 1. Unzip the archive and parse `project.json`.
 2. Reject a missing manifest, unsupported `format`/`formatVersion`, duplicate
    ids, unknown node or texture references, mismatched UV counts, invalid clip
-   targets or keys, or missing PNGs. A version 1 manifest ignores any clip
-   field and opens with an empty clip list; versions 2 and 3 must carry
-   `clips`.
+   targets or keys, an invalid Shared Rig declaration, or missing PNGs. A
+   version 1 manifest ignores any clip field and opens with an empty clip
+   list; versions 2–5 must carry `clips`. Versions 1–4 open with no Shared
+   Rig declaration.
 3. For every texture record, read `texture.image`, decode the PNG, and verify
    its decoded dimensions equal `width` x `height`. Store RGBA bytes in
    top-left row-major order.
 4. Build the hierarchy from `parentGroupId`, compose transforms with the pivot
    rule above, and triangulate each face loop.
-5. Read version 2 and 3 clips, default keys without `scale` to the target's
+5. Read version 2–5 clips, default keys without `scale` to the target's
    rest scale, resolve each track against the reconstructed group and part ids,
-   and keep the loop preference with the editable project.
+   and keep the loop preference with the editable project. Read the version 5
+   Shared Rig declaration as stored project metadata; it is not resolved
+   against the reconstructed hierarchy, so a stale declaration survives the
+   round trip.
 6. For a solid face, shade with `baseColor`. For a mapped face, sample the
    referenced texture at each corner's `uv`, with clamp-to-edge and nearest
    filtering.

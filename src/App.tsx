@@ -130,6 +130,13 @@ import {
   setNodePivotEdit,
 } from './editor/rigEdits'
 import {
+  captureSharedRig,
+  captureSharedRigEdit,
+  clearSharedRigEdit,
+  isValidSharedRigName,
+  sharedRigBindingNameForLabel,
+} from './editor/sharedRig'
+import {
   closeLoopEdit,
   createClipEdit,
   deleteClipEdit,
@@ -516,6 +523,7 @@ export default function App() {
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
   const [setPivotEnabled, setSetPivotEnabled] = useState(false)
   const [attachPending, setAttachPending] = useState(false)
+  const [sharedRigNamespace, setSharedRigNamespace] = useState('')
   const [selectedFaceIds, setSelectedFaceIds] = useState<string[]>([])
   const [hoveredFace, setHoveredFace] = useState<{
     partId: string
@@ -2073,6 +2081,81 @@ export default function App() {
         applied
           ? `Detached ${selectedNode?.name ?? 'node'} to the scene root · Cmd/Ctrl+Z to undo`
           : 'Already at the scene root',
+      )
+    })
+  }
+
+  const handleCreateSharedRig = (): void => {
+    const root = document.groups.find((group) => group.id === selectedNodeId)
+    if (root === undefined || root.parentGroupId !== null) {
+      setStatus('Select a top-level pivot group to create a shared rig')
+      return
+    }
+    const namespace =
+      sharedRigNamespace.trim() || sharedRigBindingNameForLabel(root.name)
+    if (!isValidSharedRigName(namespace)) {
+      setStatus(
+        `Invalid shared rig namespace "${namespace}" · use lowercase letters, digits and underscores, starting with a letter`,
+      )
+      return
+    }
+    applyAction(() => {
+      const next = captureSharedRig(document, root.id, namespace)
+      const applied = session.apply(captureSharedRigEdit(root.id, namespace))
+      if (applied) {
+        setSharedRigNamespace('')
+      }
+      setStatus(
+        applied
+          ? `Shared rig "${namespace}" created · bindings: ${next.sharedRig?.controls.map((control) => control.bindingName).join(', ') ?? ''} · Cmd/Ctrl+Z to undo`
+          : 'Shared rig unchanged · the selected layout is already declared',
+      )
+    })
+  }
+
+  const handleReviseSharedRig = (): void => {
+    const rig = document.sharedRig
+    if (rig === undefined) {
+      return
+    }
+    const namespace = sharedRigNamespace.trim()
+    if (namespace === '') {
+      setStatus(
+        `Enter a distinct namespace to revise "${rig.exportNamespace}"`,
+      )
+      return
+    }
+    if (!isValidSharedRigName(namespace)) {
+      setStatus(
+        `Invalid shared rig namespace "${namespace}" · use lowercase letters, digits and underscores, starting with a letter`,
+      )
+      return
+    }
+    applyAction(() => {
+      const next = captureSharedRig(document, rig.rootGroupId, namespace, {
+        replace: true,
+      })
+      const applied = session.apply(
+        captureSharedRigEdit(rig.rootGroupId, namespace, { replace: true }),
+      )
+      if (applied) {
+        setSharedRigNamespace('')
+      }
+      setStatus(
+        applied
+          ? `Shared rig revised as "${namespace}" · bindings: ${next.sharedRig?.controls.map((control) => control.bindingName).join(', ') ?? ''} · Cmd/Ctrl+Z to undo`
+          : 'Shared rig unchanged · the live layout already matches the declaration',
+      )
+    })
+  }
+
+  const handleClearSharedRig = (): void => {
+    applyAction(() => {
+      const applied = session.apply(clearSharedRigEdit())
+      setStatus(
+        applied
+          ? 'Shared rig removed · pivot groups and clips are kept · Cmd/Ctrl+Z to undo'
+          : 'No shared rig declared',
       )
     })
   }
@@ -6677,6 +6760,11 @@ export default function App() {
                 onBeginAttach={handleBeginAttach}
                 onCancelAttach={handleCancelAttach}
                 onDetach={handleDetach}
+                sharedRigNamespace={sharedRigNamespace}
+                onSharedRigNamespaceChange={setSharedRigNamespace}
+                onCreateSharedRig={handleCreateSharedRig}
+                onReviseSharedRig={handleReviseSharedRig}
+                onClearSharedRig={handleClearSharedRig}
               />
               <AnimationTimeline
                 document={document}

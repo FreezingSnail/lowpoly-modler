@@ -31,6 +31,11 @@ import {
   validateAnimationClips,
 } from '../editor/animationClipValidation'
 import type { AnimationClip } from '../editor/animationTypes'
+import {
+  cloneSharedRig,
+  validateSharedRigDefinition,
+  type SharedRigDefinition,
+} from '../editor/sharedRig'
 import { isDefaultTextureSize } from '../paint/textureSize'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
@@ -41,16 +46,18 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * animation clips. Version 3 adds optional keyed local scale on animation
  * poses. Version 4 adds optional authored face settings (`smoothShading`,
  * `twoSided`); it carries the same clip and texture fields as version 3.
- * The writer keeps the existing version selection otherwise, so untagged
- * projects stay byte-compatible and older readers reject version 4
- * explicitly instead of silently dropping those settings.
+ * Version 5 adds the optional Shared Rig declaration; it carries the same
+ * clip, texture and face fields as version 4. The writer keeps the existing
+ * version selection otherwise, so untagged projects stay byte-compatible
+ * and older readers reject versions 4 and 5 explicitly instead of silently
+ * dropping those settings.
  */
-export const PROJECT_FORMAT_VERSION = 4
+export const PROJECT_FORMAT_VERSION = 5
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -84,6 +91,11 @@ export interface ProjectManifest {
    * an empty clip list. Version 2 requires this field, even when empty.
    */
   clips?: AnimationClip[]
+  /**
+   * Optional Shared Rig declaration. Only version 5 manifests written by
+   * this codec carry it; older versions reject the field explicitly.
+   */
+  sharedRig?: SharedRigDefinition
 }
 
 export class ProjectManifestValidationError extends Error {
@@ -556,6 +568,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 1 ||
     formatVersion === 2 ||
     formatVersion === 3 ||
+    formatVersion === 4 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -658,6 +671,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
   } else if (
     formatVersion === 2 ||
     formatVersion === 3 ||
+    formatVersion === 4 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -669,6 +683,17 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     } else {
       issues.push(...validateAnimationClips(value.clips, nodeIds))
     }
+  }
+
+  if (value.sharedRig !== undefined) {
+    if (knownFormatVersion && formatVersion < 5) {
+      pushIssue(
+        issues,
+        'sharedRig',
+        `shared rig declaration requires formatVersion 5, received ${formatVersion}`,
+      )
+    }
+    issues.push(...validateSharedRigDefinition(value.sharedRig))
   }
 
   return issues
@@ -757,16 +782,21 @@ export function serializeProjectManifest(
     ),
   )
 
-  const formatVersion: ProjectFormatVersion = hasAuthoredFaceFlags(document)
-    ? 4
-    : hasKeyedScale
-      ? 3
-      : document.clips.length > 0 ||
-          document.textures.some((texture) => texture.kind !== undefined) ||
-          (document.textureSize !== undefined &&
-            !isDefaultTextureSize(document.textureSize))
-        ? 2
-        : 1
+  const formatVersion: ProjectFormatVersion =
+    document.sharedRig !== undefined
+      ? 5
+      : hasAuthoredFaceFlags(document)
+        ? 4
+        : hasKeyedScale
+          ? 3
+          : document.clips.length > 0 ||
+              document.textures.some(
+                (texture) => texture.kind !== undefined,
+              ) ||
+              (document.textureSize !== undefined &&
+                !isDefaultTextureSize(document.textureSize))
+            ? 2
+            : 1
 
   return {
     format: PROJECT_FORMAT,
@@ -824,6 +854,9 @@ export function serializeProjectManifest(
     ...(formatVersion !== 1
       ? { clips: cloneAnimationClips(document.clips) }
       : {}),
+    ...(document.sharedRig === undefined
+      ? {}
+      : { sharedRig: cloneSharedRig(document.sharedRig) }),
   }
 }
 
@@ -910,6 +943,9 @@ export function parseProjectManifest(
       manifest.formatVersion !== 1
         ? cloneAnimationClips(manifest.clips ?? [])
         : [],
+    ...(manifest.sharedRig === undefined
+      ? {}
+      : { sharedRig: cloneSharedRig(manifest.sharedRig) }),
   }
 
   const documentIssues = validateProjectDocument(document)

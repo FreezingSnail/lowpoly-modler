@@ -9,6 +9,10 @@ import {
   type ValidationIssue,
 } from '../editor/document'
 import {
+  captureSharedRig,
+  evaluateSharedRigCompatibility,
+} from '../editor/sharedRig'
+import {
   PROJECT_FORMAT,
   ProjectManifestValidationError,
   parseProjectManifest,
@@ -156,7 +160,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 5 as unknown as ProjectManifest['formatVersion']
+    unknownVersion.formatVersion = 6 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(
@@ -914,5 +918,126 @@ describe('authored face settings (format version 4)', () => {
       path: 'clips',
       message: 'expected a clips array for formatVersion 4',
     })
+  })
+})
+
+describe('shared rig declaration (format version 5)', () => {
+  function riggedDocument(): ProjectDocument {
+    return captureSharedRig(createRoundTripDocument(), 'group-building', 'building')
+  }
+
+  it('writes version 5 only when a shared rig is declared', () => {
+    expect(serializeProjectManifest(createRoundTripDocument()).formatVersion).toBe(1)
+
+    const document = riggedDocument()
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(5)
+    expect(manifest.clips).toEqual([])
+    expect(manifest.sharedRig).toEqual(document.sharedRig)
+    expect(JSON.parse(JSON.stringify(manifest))).toEqual(manifest)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+    expect(evaluateSharedRigCompatibility(parsed)?.status).toBe('compatible')
+  })
+
+  it('round-trips version 5 with clips, keyed scale and authored face settings', () => {
+    const animated = animatedDocument()
+    animated.clips[0].tracks[1].keys[0].scale = { x: 2, y: 3, z: 0.5 }
+    animated.parts[0].mesh.faces[0].smoothShading = true
+    const document = captureSharedRig(animated, 'group-building', 'building')
+
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(5)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+    expect(parsed.clips[0].tracks[1].keys[0].scale).toEqual({ x: 2, y: 3, z: 0.5 })
+    expect(parsed.parts[0].mesh.faces[0].smoothShading).toBe(true)
+  })
+
+  it('reads versions 1-4 with no shared rig declaration', () => {
+    const v1 = parseProjectManifest(validManifest(), () => signPixels())
+    expect(v1.sharedRig).toBeUndefined()
+    expect('sharedRig' in v1).toBe(false)
+
+    const v2 = parseProjectManifest(animatedManifest(), () => signPixels())
+    expect(v2.sharedRig).toBeUndefined()
+    expect(v2.clips).toHaveLength(2)
+  })
+
+  it('rejects a shared rig declaration in versions below 5', () => {
+    const manifest = serializeProjectManifest(riggedDocument())
+    manifest.formatVersion = 4
+
+    expect(validateProjectManifest(manifest)).toContainEqual(
+      expect.objectContaining({ path: 'sharedRig' }),
+    )
+    expect(() => parseProjectManifest(manifest, () => signPixels())).toThrow(
+      ProjectManifestValidationError,
+    )
+  })
+
+  it('requires explicit clips for version 5', () => {
+    const manifest = serializeProjectManifest(riggedDocument()) as unknown as Record<
+      string,
+      unknown
+    >
+    delete manifest.clips
+    expect(validateProjectManifest(manifest)).toContainEqual({
+      path: 'clips',
+      message: 'expected a clips array for formatVersion 5',
+    })
+  })
+
+  it('keeps a stale declaration readable and round-trips it unchanged', () => {
+    const document = riggedDocument()
+    const stale: ProjectDocument = {
+      ...document,
+      groups: document.groups.filter((group) => group.id !== 'group-wing'),
+      parts: [],
+      textures: [],
+    }
+    expect(validateProjectDocument(stale)).toEqual([])
+
+    const manifest = serializeProjectManifest(stale)
+    expect(manifest.formatVersion).toBe(5)
+    expect(manifest.sharedRig).toEqual(document.sharedRig)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.sharedRig).toEqual(document.sharedRig)
+    expect(evaluateSharedRigCompatibility(parsed)?.diagnostics).toContainEqual(
+      expect.objectContaining({
+        kind: 'missing-control',
+        bindingName: 'wing',
+        groupId: 'group-wing',
+      }),
+    )
+
+    // And it serializes back out identically.
+    expect(serializeProjectManifest(parsed).sharedRig).toEqual(document.sharedRig)
+  })
+
+  it('rejects a structurally invalid declaration in a version 5 manifest', () => {
+    const manifest = serializeProjectManifest(riggedDocument()) as unknown as {
+      sharedRig: { controls: { bindingName: string }[] }
+    }
+    manifest.sharedRig.controls[1].bindingName = 'building'
+
+    expect(validateProjectManifest(manifest)).toContainEqual(
+      expect.objectContaining({ path: 'sharedRig.controls[1].bindingName' }),
+    )
+    expect(() => parseProjectManifest(manifest, () => signPixels())).toThrow(
+      ProjectManifestValidationError,
+    )
   })
 })

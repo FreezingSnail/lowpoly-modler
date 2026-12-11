@@ -1975,6 +1975,58 @@
   color: var(--ink-soft);
 }
 
+.rig-shared {
+  display: grid;
+  gap: 4px;
+}
+
+.rig-shared-namespace {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rig-shared-namespace input {
+  min-width: 0;
+  flex: 1;
+  padding: 3px 4px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-size: 10px;
+}
+
+.rig-shared-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.rig-shared-actions button {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: 10px;
+}
+
+.rig-shared-bindings,
+.rig-shared-diagnostics {
+  margin: 0;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.rig-shared-diagnostics {
+  padding-left: 12px;
+  color: var(--ink-soft);
+}
+
 /* -------------------------------------------------------------- timeline */
 
 .timeline-panel {

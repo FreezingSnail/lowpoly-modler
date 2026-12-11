@@ -9,6 +9,7 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
+import { captureSharedRig } from '../editor/sharedRig'
 import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
 import {
   PROJECT_MANIFEST_ENTRY,
@@ -394,11 +395,11 @@ describe('decodeProjectArchive', () => {
     )
 
     const unsupported = createArchive(document, (entries, manifest) => {
-      manifest.formatVersion = 5 as unknown as ProjectManifest['formatVersion']
+      manifest.formatVersion = 6 as unknown as ProjectManifest['formatVersion']
       entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
     })
     const versionError = expectArchiveError(unsupported, 'invalid-manifest')
-    expect(versionError.message).toContain('unsupported formatVersion 5')
+    expect(versionError.message).toContain('unsupported formatVersion 6')
   })
 
   it('rejects a missing referenced PNG', () => {
@@ -672,6 +673,29 @@ describe('animation clip archives', () => {
     expect(decoded.parts[0].mesh.faces[0].smoothShading).toBe(true)
     expect(decoded.parts[0].mesh.faces[0].twoSided).toBe(true)
     expect(decoded.parts[0].mesh.faces[1].twoSided).toBe(true)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+  })
+
+  it('writes version 5 and round-trips a shared rig declaration with pixels', () => {
+    const document = captureSharedRig(
+      createFixtureDocument(),
+      'group-cutout',
+      'storefront',
+    )
+
+    const archive = encodeProjectArchive(document)
+    const entries = unzipSync(archive)
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+    expect(manifest.formatVersion).toBe(5)
+    expect(manifest.sharedRig?.controls.map((control) => control.bindingName)).toEqual([
+      'cutout',
+      'awning',
+    ])
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded).toEqual(document)
     expect(decoded.textures[0].pixels).toEqual(fixturePixels())
   })
 

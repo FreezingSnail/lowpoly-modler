@@ -8,6 +8,10 @@
  */
 
 import type { NodeRecord, ProjectDocument } from '../editor/document'
+import {
+  evaluateSharedRigCompatibility,
+  sharedRigBindingNameForLabel,
+} from '../editor/sharedRig'
 
 export interface AnimationRigPanelProps {
   document: ProjectDocument
@@ -19,6 +23,11 @@ export interface AnimationRigPanelProps {
   onBeginAttach: () => void
   onCancelAttach: () => void
   onDetach: () => void
+  sharedRigNamespace: string
+  onSharedRigNamespaceChange: (value: string) => void
+  onCreateSharedRig: () => void
+  onReviseSharedRig: () => void
+  onClearSharedRig: () => void
 }
 
 function selectedNode(
@@ -49,9 +58,25 @@ export default function AnimationRigPanel({
   onBeginAttach,
   onCancelAttach,
   onDetach,
+  sharedRigNamespace,
+  onSharedRigNamespaceChange,
+  onCreateSharedRig,
+  onReviseSharedRig,
+  onClearSharedRig,
 }: AnimationRigPanelProps) {
   const node = selectedNode(document, selectedNodeId)
   const isPart = node !== null && 'mesh' in node
+  const sharedRig = document.sharedRig
+  const sharedRigCompatibility = evaluateSharedRigCompatibility(document)
+  const selectedIsTopLevelGroup =
+    node !== null && !isPart && node.parentGroupId === null
+  const sharedRigRootExists =
+    sharedRig !== undefined &&
+    document.groups.some((group) => group.id === sharedRig.rootGroupId)
+  const namespaceSuggestion =
+    node !== null && !isPart
+      ? sharedRigBindingNameForLabel(node.name)
+      : 'rig'
   const parentName =
     node?.parentGroupId === null || node === null
       ? null
@@ -132,6 +157,79 @@ export default function AnimationRigPanel({
         >
           Detach
         </button>
+      </div>
+
+      <div
+        className="rig-shared"
+        data-shared-rig=""
+        data-shared-rig-status={sharedRigCompatibility?.status ?? 'none'}
+      >
+        <div className="rig-readout">
+          <span>Shared Rig</span>
+          <code data-shared-rig-readout="">
+            {sharedRig === undefined
+              ? 'none declared'
+              : `${sharedRig.exportNamespace} · ${sharedRigCompatibility?.status ?? ''}`}
+          </code>
+        </div>
+        <label className="rig-shared-namespace">
+          <span>Namespace</span>
+          <input
+            type="text"
+            aria-label="Shared rig namespace"
+            data-shared-rig-namespace=""
+            value={sharedRigNamespace}
+            placeholder={
+              sharedRig === undefined
+                ? namespaceSuggestion
+                : 'distinct name to revise'
+            }
+            onChange={(event) => onSharedRigNamespaceChange(event.target.value)}
+          />
+        </label>
+        {sharedRig === undefined ? (
+          <button
+            type="button"
+            data-create-shared-rig=""
+            disabled={!selectedIsTopLevelGroup}
+            onClick={onCreateSharedRig}
+          >
+            Create Shared Rig
+          </button>
+        ) : (
+          <div className="rig-shared-actions">
+            <button
+              type="button"
+              data-revise-shared-rig=""
+              disabled={!sharedRigRootExists}
+              onClick={onReviseSharedRig}
+            >
+              Revise Shared Rig
+            </button>
+            <button
+              type="button"
+              data-clear-shared-rig=""
+              onClick={onClearSharedRig}
+            >
+              Remove Shared Rig
+            </button>
+          </div>
+        )}
+        {sharedRig !== undefined && (
+          <p className="rig-shared-bindings" data-shared-rig-bindings="">
+            {sharedRig.controls.map((control) => control.bindingName).join(', ')}
+          </p>
+        )}
+        {sharedRigCompatibility !== null &&
+          sharedRigCompatibility.status === 'changed' && (
+            <ul className="rig-shared-diagnostics" data-shared-rig-diagnostics="">
+              {sharedRigCompatibility.diagnostics.map((diagnostic) => (
+                <li key={`${diagnostic.groupId}-${diagnostic.kind}-${diagnostic.field ?? ''}`}>
+                  {diagnostic.message}
+                </li>
+              ))}
+            </ul>
+          )}
       </div>
 
       <p className="rig-hint" data-rig-hint="">
