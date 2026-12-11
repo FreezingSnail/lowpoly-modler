@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-eight commands with canonical kinds and limits', () => {
+  it('documents all forty commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -492,6 +492,8 @@ describe('MCP scene tool schema', () => {
       'latheProfile',
       'sweepProfile',
       'recolorFaces',
+      'paintGradient',
+      'paintStripes',
     ])
 
     const definitions = schemaDefinitions()
@@ -1129,6 +1131,32 @@ describe('MCP scene tool schema', () => {
     expect(recolorFaces.description).toContain('face-selector-too-large')
     expect(recolorFaces.description).toContain('fill-face')
 
+    const paintGradient = object(definitions.paintGradient)
+    expect(paintGradient.required).toEqual(['type', 'selector', 'direction', 'stops'])
+    expect(object(object(paintGradient.properties).type).const).toBe('paint-gradient')
+    expect(object(object(paintGradient.properties).direction).$ref).toBe('#/$defs/vec3')
+    expect(object(object(paintGradient.properties).stops)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 32,
+    })
+    expect(paintGradient.description).toContain('Math.round')
+
+    const paintStripes = object(definitions.paintStripes)
+    expect(paintStripes.required).toEqual(['type', 'selector', 'direction', 'colors', 'period'])
+    expect(object(object(paintStripes.properties).type).const).toBe('paint-stripes')
+    expect(object(object(paintStripes.properties).colors)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 32,
+    })
+    expect(object(object(paintStripes.properties).period)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+      maximum: 1,
+    })
+    expect(paintStripes.description).toContain('floor((u+phase)/period)')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1184,6 +1212,8 @@ describe('MCP scene tool schema', () => {
       'make-face-paintable',
       'mirror-group',
       'move-key',
+      'paint-gradient',
+      'paint-stripes',
       'radial-array',
       'recolor-faces',
       'reparent-node',

@@ -76,6 +76,15 @@
  *   criteria) in one atomic command, applying exact `fill-face`
  *   semantics to mapped faces and `set-part` solid semantics to
  *   unmapped faces.
+ * - `paint-gradient` and `paint-stripes` paint every selector-matched
+ *   face from a per-part part-local parameter `u`: the face centroid
+ *   (mean of corner positions) projected on the normalized `direction`,
+ *   normalized per part (zero extent gives `u = 0.5`). Gradient colour
+ *   is piecewise-linear between strictly increasing stops (`Math.round`
+ *   per channel, clamped outside the end offsets); stripes cycle a
+ *   palette by `floor((u+phase)/period)`. Both apply exact
+ *   `recolor-faces` per-face semantics atomically (one flat colour per
+ *   face; a per-texel in-slot ramp is not produced).
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -117,7 +126,13 @@ import {
   CREATE_CLIP_DECLARATION,
   FACE_ORIENTATION_SIGN_VALUES,
   MAX_FACE_SELECTOR_IDS,
+  MAX_GRADIENT_STOPS,
   MAX_RECOLORED_FACES_PER_COMMAND,
+  MAX_STRIPE_COLORS,
+  MIN_GRADIENT_STOPS,
+  MIN_STRIPE_COLORS,
+  PAINT_GRADIENT_DECLARATION,
+  PAINT_STRIPES_DECLARATION,
   RECOLOR_FACES_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
@@ -212,6 +227,8 @@ export {
   MAX_COLOR_CHANNEL,
   MAX_FACE_SELECTOR_IDS,
   MAX_GENERATED_FACES_PER_BATCH,
+  MAX_GRADIENT_STOPS,
+  MAX_STRIPE_COLORS,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
@@ -229,7 +246,9 @@ export {
   MIN_ARC_TUBE_SEGMENTS,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
+  MIN_GRADIENT_STOPS,
   MIN_LATHE_PROFILE_POINTS,
+  MIN_STRIPE_COLORS,
   MIN_LATHE_SEGMENTS,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
@@ -1270,8 +1289,8 @@ export interface FaceOrientationSelector {
 }
 
 /**
- * Reusable bounded face selection, shared by `recolor-faces` (and later
- * bulk paint/material commands). Exactly one form is used:
+ * Reusable bounded face selection, shared by `recolor-faces`,
+ * `paint-gradient` and `paint-stripes`. Exactly one form is used:
  *
  * - Explicit: `faceIds` alone (1..MAX_FACE_SELECTOR_IDS stored ids, no
  *   duplicates). Any scope/filter field beside it rejects.
@@ -1319,6 +1338,85 @@ export interface RecolorFacesCommand {
   selector: FaceSelector
   /** Integer sRGB paint colour with alpha, each channel 0-255. */
   color: Rgba
+}
+
+/**
+ * One `paint-gradient` stop: a parameter offset in [0,1] and its exact
+ * RGBA colour. Stops are strictly increasing in offset.
+ */
+export interface GradientStop {
+  /** Finite offset in [0,1]; strictly greater than the previous stop. */
+  offset: number
+  /** Integer sRGB paint colour with alpha, each channel 0-255. */
+  color: Rgba
+}
+
+/**
+ * Paint a per-face faceted gradient over the selected faces.
+ *
+ * Parameter space (part-local, per part): each matched face's centroid
+ * (arithmetic mean of its corner vertex positions in part-local mesh
+ * space) is projected onto the normalized `direction`;
+ * `u = (proj - min) / (max - min)` uses only that part's matched faces
+ * (zero extent — including a single face — gives `u = 0.5` for every
+ * matched face of the part). Normalization is per part, so neighbouring
+ * parts can seam at their boundary; reversing `direction` maps
+ * `u` to `1 - u` exactly. Colour at `u` is piecewise-linear between
+ * stops in straight RGBA channels, `Math.round` per channel, clamped
+ * to the first/last stop colour outside their offsets.
+ *
+ * Application is exactly `recolor-faces` per face: solid faces take the
+ * computed colour as `baseColor` (no allocation) and mapped faces are
+ * filled flat with that one colour through the shared `fill-face` core
+ * (slot-clipped UV polygon, `baseColor` untouched). The gradient is
+ * therefore faceted per face, never ramped per texel inside a slot.
+ * Preflighted and atomic like `recolor-faces` (same matched-face cap,
+ * locks and mapped-face validity); any failure paints nothing.
+ */
+export interface PaintGradientCommand {
+  type: 'paint-gradient'
+  /** Bounded selector naming the faces to paint. */
+  selector: FaceSelector
+  /**
+   * Part-local gradient axis, normalized in code. Must be a strict
+   * finite vec3 with a finite, non-zero norm.
+   */
+  direction: Vec3
+  /**
+   * 2..MAX_GRADIENT_STOPS stops with finite offsets in [0,1], strictly
+   * increasing.
+   */
+  stops: GradientStop[]
+}
+
+/**
+ * Paint repeating flat stripes over the selected faces, in the same
+ * per-part part-local parameter space as `paint-gradient`:
+ * `stripeIndex = floor((u + phase) / period) mod colors.length`.
+ * A `u + phase` landing exactly on a multiple of `period` takes the
+ * higher stripe (floor semantics). `period` is in (0,1] in u units;
+ * the degenerate period 1 with phase 0 is a single band spanning the
+ * whole closed u range, so every face including `u = 1` selects
+ * `colors[0]` (the documented exception to the floor advance at the
+ * range endpoint). `phase` is in [0,1) and defaults to 0.
+ * Application, preflight and no-op
+ * semantics are exactly `paint-gradient`/`recolor-faces`.
+ */
+export interface PaintStripesCommand {
+  type: 'paint-stripes'
+  /** Bounded selector naming the faces to paint. */
+  selector: FaceSelector
+  /**
+   * Part-local stripe axis, normalized in code. Must be a strict
+   * finite vec3 with a finite, non-zero norm.
+   */
+  direction: Vec3
+  /** 2..MAX_STRIPE_COLORS RGBA palette colours, cycled by stripe. */
+  colors: Rgba[]
+  /** Stripe width in u units: finite, in (0,1]. */
+  period: number
+  /** Optional finite phase in [0,1); defaults to 0. */
+  phase?: number
 }
 
 export interface LinearArrayCommand {
@@ -1385,6 +1483,8 @@ export type EditCommand =
   | LatheProfileCommand
   | SweepProfileCommand
   | RecolorFacesCommand
+  | PaintGradientCommand
+  | PaintStripesCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2393,6 +2493,11 @@ export type EditDslIssueCode =
   | 'invalid-sweep-caps'
   | 'invalid-face-selector'
   | 'face-selector-too-large'
+  | 'invalid-gradient-direction'
+  | 'invalid-gradient-stop'
+  | 'invalid-stripe-palette'
+  | 'invalid-stripe-period'
+  | 'invalid-stripe-phase'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2526,6 +2631,13 @@ const SWEEP_PROFILE_FIELDS = SWEEP_PROFILE_DECLARATION.fields.map(
 const RECOLOR_FACES_FIELDS = RECOLOR_FACES_DECLARATION.fields.map(
   (field) => field.name,
 )
+const PAINT_GRADIENT_FIELDS = PAINT_GRADIENT_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PAINT_STRIPES_FIELDS = PAINT_STRIPES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const GRADIENT_STOP_FIELDS = ['offset', 'color'] as const
 const FACE_SELECTOR_FIELDS = [
   'faceIds',
   'groupId',
@@ -6070,6 +6182,234 @@ function validateRecolorFaces(
   }
 }
 
+/**
+ * Shared `direction` validation for `paint-gradient`/`paint-stripes`:
+ * a required strict finite vec3 (invalid-transform), plus a finite,
+ * non-zero norm (invalid-gradient-direction).
+ */
+function validateBulkPaintDirection(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('direction' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.direction`, commandIndex, 'direction', 'missing direction'),
+    )
+    return
+  }
+  validateStrictVec3(command.direction, `${path}.direction`, commandIndex, 'direction', issues)
+  const direction = command.direction
+  if (
+    isRecord(direction) &&
+    isFiniteNumber(direction.x) &&
+    isFiniteNumber(direction.y) &&
+    isFiniteNumber(direction.z)
+  ) {
+    const length = Math.hypot(direction.x, direction.y, direction.z)
+    if (!Number.isFinite(length) || length === 0) {
+      issues.push(
+        issue(
+          'invalid-gradient-direction',
+          `${path}.direction`,
+          commandIndex,
+          'direction',
+          'expected a direction with finite, non-zero norm',
+        ),
+      )
+    }
+  }
+}
+
+function validateGradientStops(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!Array.isArray(value)) {
+    issues.push(
+      issue('invalid-gradient-stop', path, commandIndex, 'stops', 'expected an array of { offset, color } stops'),
+    )
+    return
+  }
+  if (value.length < MIN_GRADIENT_STOPS || value.length > MAX_GRADIENT_STOPS) {
+    issues.push(
+      issue(
+        'invalid-gradient-stop',
+        path,
+        commandIndex,
+        'stops',
+        `expected ${MIN_GRADIENT_STOPS}..${MAX_GRADIENT_STOPS} stops, received ${value.length}`,
+      ),
+    )
+  }
+
+  let previousOffset: number | null = null
+  value.forEach((entry, entryIndex) => {
+    const entryPath = `${path}[${entryIndex}]`
+    if (!isRecord(entry)) {
+      issues.push(
+        issue('invalid-gradient-stop', entryPath, commandIndex, 'stops', 'expected a { offset, color } stop object'),
+      )
+      return
+    }
+    validateKnownFields(entry, GRADIENT_STOP_FIELDS, entryPath, commandIndex, issues)
+
+    if (!('offset' in entry)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.offset`, commandIndex, 'offset', 'missing stop offset'),
+      )
+    } else if (
+      !isFiniteNumber(entry.offset) ||
+      (entry.offset as number) < 0 ||
+      (entry.offset as number) > 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-gradient-stop',
+          `${entryPath}.offset`,
+          commandIndex,
+          'offset',
+          'expected stop offset to be a finite number in the inclusive 0..1 range',
+        ),
+      )
+    } else {
+      const offset = entry.offset as number
+      if (previousOffset !== null && offset <= previousOffset) {
+        issues.push(
+          issue(
+            'invalid-gradient-stop',
+            `${entryPath}.offset`,
+            commandIndex,
+            'offset',
+            'expected stop offsets to be strictly increasing',
+          ),
+        )
+      }
+      previousOffset = offset
+    }
+
+    if (!('color' in entry)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.color`, commandIndex, 'color', 'missing stop color'),
+      )
+    } else {
+      validateColor(entry.color, `${entryPath}.color`, commandIndex, issues)
+    }
+  })
+}
+
+function validatePaintGradient(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PAINT_GRADIENT_FIELDS, path, commandIndex, issues)
+
+  if (!('selector' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.selector`, commandIndex, 'selector', 'missing selector'),
+    )
+  } else {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  }
+
+  validateBulkPaintDirection(command, path, commandIndex, issues)
+
+  if (!('stops' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.stops`, commandIndex, 'stops', 'missing stops'),
+    )
+  } else {
+    validateGradientStops(command.stops, `${path}.stops`, commandIndex, issues)
+  }
+}
+
+function validatePaintStripes(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PAINT_STRIPES_FIELDS, path, commandIndex, issues)
+
+  if (!('selector' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.selector`, commandIndex, 'selector', 'missing selector'),
+    )
+  } else {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  }
+
+  validateBulkPaintDirection(command, path, commandIndex, issues)
+
+  if (!('colors' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.colors`, commandIndex, 'colors', 'missing colors'),
+    )
+  } else if (!Array.isArray(command.colors)) {
+    issues.push(
+      issue('invalid-stripe-palette', `${path}.colors`, commandIndex, 'colors', 'expected an array of RGBA palette colours'),
+    )
+  } else {
+    if (command.colors.length < MIN_STRIPE_COLORS || command.colors.length > MAX_STRIPE_COLORS) {
+      issues.push(
+        issue(
+          'invalid-stripe-palette',
+          `${path}.colors`,
+          commandIndex,
+          'colors',
+          `expected ${MIN_STRIPE_COLORS}..${MAX_STRIPE_COLORS} palette colours, received ${command.colors.length}`,
+        ),
+      )
+    }
+    command.colors.forEach((color, entryIndex) => {
+      validateColor(color, `${path}.colors[${entryIndex}]`, commandIndex, issues, 'colors')
+    })
+  }
+
+  if (!('period' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.period`, commandIndex, 'period', 'missing period'),
+    )
+  } else if (
+    !isFiniteNumber(command.period) ||
+    (command.period as number) <= 0 ||
+    (command.period as number) > 1
+  ) {
+    issues.push(
+      issue(
+        'invalid-stripe-period',
+        `${path}.period`,
+        commandIndex,
+        'period',
+        'expected period to be a finite number in the (0,1] range',
+      ),
+    )
+  }
+
+  if ('phase' in command) {
+    if (
+      !isFiniteNumber(command.phase) ||
+      (command.phase as number) < 0 ||
+      (command.phase as number) >= 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-stripe-phase',
+          `${path}.phase`,
+          commandIndex,
+          'phase',
+          'expected phase to be a finite number in the [0,1) range',
+        ),
+      )
+    }
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -6212,6 +6552,12 @@ function validateCommand(
       return
     case 'recolor-faces':
       validateRecolorFaces(value, path, index, issues)
+      return
+    case 'paint-gradient':
+      validatePaintGradient(value, path, index, issues)
+      return
+    case 'paint-stripes':
+      validatePaintStripes(value, path, index, issues)
       return
     default:
       issues.push(

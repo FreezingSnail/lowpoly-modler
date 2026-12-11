@@ -364,6 +364,12 @@
                 },
                 {
                   "$ref": "#/$defs/recolorFaces"
+                },
+                {
+                  "$ref": "#/$defs/paintGradient"
+                },
+                {
+                  "$ref": "#/$defs/paintStripes"
                 }
               ]
             }
@@ -2112,6 +2118,224 @@
               }
             },
             "description": "Recolours every selected face in one atomic command with fill-face/set-part per-face semantics: solid faces take the colour as baseColor; mapped faces are filled exactly like fill-face (texels inside the face UV polygon clipped to its slot, baseColor untouched; no slot is ever allocated). Resolution is bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown explicit faces (unknown-face), unknown scopes (unknown-group/unknown-part) and any locked matched part (part-locked) reject the whole batch untouched. An empty scope match is a successful no-op. The whole recolor is one undo step."
+          },
+          "paintGradient": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "direction",
+              "stops"
+            ],
+            "properties": {
+              "type": {
+                "const": "paint-gradient"
+              },
+              "selector": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "faceIndexRange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "orientation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "axis",
+                      "sign"
+                    ],
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "sign": {
+                        "enum": [
+                          "positive",
+                          "negative"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation)."
+              },
+              "direction": {
+                "$ref": "#/$defs/vec3",
+                "description": "Part-local gradient axis; normalized in code. A zero or non-finite direction rejects (invalid-gradient-direction / invalid-transform). Reversing it maps u to 1-u exactly."
+              },
+              "stops": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "offset",
+                    "color"
+                  ],
+                  "properties": {
+                    "offset": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "color": {
+                      "$ref": "#/$defs/color"
+                    }
+                  }
+                },
+                "description": "2..32 exact {offset, color} stops: finite offsets in [0,1], strictly increasing. Colour at u is piecewise-linear per straight RGBA channel with Math.round per channel, clamped to the end stops outside [first,last] offsets."
+              }
+            },
+            "description": "Paints a per-face faceted gradient over the selected faces in one atomic command. Each face centroid (part-local) projects onto the normalized direction and is normalized per part to u in [0,1] (zero extent gives u=0.5; per-part normalization means parts can seam at their boundary). Colours interpolate piecewise-linearly between stops (Math.round per channel, clamped outside the end offsets). Applied with exact recolor-faces per-face semantics: solid faces take baseColor (no allocation), mapped faces fill flat clipped to their slot with baseColor untouched. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted (unknown faces/scopes, locks, missing textures, missing centroid vertices reject the whole batch untouched; no partial paint). Empty matches and already-that-colour faces are no-ops. One undo step."
+          },
+          "paintStripes": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "selector",
+              "direction",
+              "colors",
+              "period"
+            ],
+            "properties": {
+              "type": {
+                "const": "paint-stripes"
+              },
+              "selector": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "faceIndexRange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "orientation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "axis",
+                      "sign"
+                    ],
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "sign": {
+                        "enum": [
+                          "positive",
+                          "negative"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation)."
+              },
+              "direction": {
+                "$ref": "#/$defs/vec3",
+                "description": "Part-local stripe axis, normalized in code and shared with the per-part u parameter (zero extent gives u=0.5). A zero or non-finite direction rejects."
+              },
+              "colors": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "$ref": "#/$defs/color"
+                },
+                "description": "2..32 RGBA palette colours cycled by stripeIndex = floor((u+phase)/period) mod colors.length."
+              },
+              "period": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Stripe width in u units, finite and in (0,1]; period 1 with phase 0 is the degenerate single band spanning the whole closed u range, so every face (including u=1) selects colors[0]. Runtime rejects period 0, negative or over-1 values with invalid-stripe-period."
+              },
+              "phase": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Finite phase in [0,1), default 0, added to u before dividing by period. Out-of-range values reject with invalid-stripe-phase."
+              }
+            },
+            "description": "Paints repeating stripes over the selected faces in one atomic command, in the same per-part part-local parameter space as paint-gradient (centroid projected on the normalized direction, normalized per part to u in [0,1], zero extent u=0.5). stripeIndex=floor((u+phase)/period) mod colors.length; exact period multiples take the higher stripe; the degenerate period=1/phase=0 single band keeps the closed u=1 endpoint in colors[0]. Applied with exact recolor-faces per-face semantics (solid baseColor, mapped flat slot fill clipped to the UV polygon, no allocation). Bounded (4096 matched faces) and preflighted: any failure rejects the whole batch with no partial paint. Empty/already-that-colour matches are no-ops. One undo step."
           }
         }
       }

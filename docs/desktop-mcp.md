@@ -759,6 +759,41 @@ recolored solid faces by base colour and mapped faces by texture).
 }
 ```
 
+### Bulk gradients and stripes
+
+`paint-gradient` and `paint-stripes` paint every face matched by the
+same bounded `FaceSelector` with a per-face colour computed from a
+part-local parameter `u`: each face's centroid (mean of its corner
+positions in part-local mesh space) is projected onto the normalized
+`direction` and normalized **per part** (`u = (proj − min)/(max − min)`
+over that part's matched faces; zero extent, including a single face,
+gives `u = 0.5`) — so parts seam at their boundaries, by definition.
+Gradient colour is piecewise-linear between 2–32 strictly increasing
+`{offset, color}` stops in straight RGBA channels (`Math.round` per
+channel), clamped outside the end offsets; reversing `direction` maps
+`u → 1 − u`. Stripes cycle a 2–32 colour palette by
+`floor((u + phase) / period) mod colors.length` (`period` in `(0, 1]`,
+`phase` in `[0, 1)` default 0; exact period multiples take the higher
+stripe; period 1/phase 0 is one band, `colors[0]` everywhere). Both
+apply exact `recolor-faces` per-face semantics (solid `baseColor` with
+no allocation; mapped faces filled flat — one colour per face, never a
+per-texel in-slot ramp — clipped to the slot, base colour untouched),
+preflight everything (cap, locks, mapped textures, centroids) before
+painting so any failure rejects with no partial paint, and commit as
+one undo step with the usual compact/journal reconciliation.
+
+```json
+{
+  "type": "paint-gradient",
+  "selector": { "partId": "part-planet" },
+  "direction": { "x": 0, "y": 1, "z": 0 },
+  "stops": [
+    { "offset": 0, "color": [10, 10, 40, 255] },
+    { "offset": 1, "color": [255, 200, 80, 255] }
+  ]
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

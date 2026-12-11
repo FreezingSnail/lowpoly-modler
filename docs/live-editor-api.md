@@ -1048,6 +1048,29 @@ each mutated texture id; the compact result and changes journal pick
 the recolor up from the committed diff. Both `execute` and
 `executeAsync` plan it through the shared `applyPlannedCommand` path.
 
+`paint-gradient` and `paint-stripes` reuse that exact path through the
+shared bulk-paint core `applyBulkPaint` (recolor-faces is the same core
+with one constant colour per target): targets are
+`{match, color}` pairs preflighted for locks and mapped-texture
+validity before any paint, mapped faces go through the same
+`paintMappedFaceInDocument` fill core, solid faces rebuild once per
+part, and affected ids record in match order. Before painting, the
+appliers compute every face's colour from a per-part part-local
+parameter: the face centroid (arithmetic mean of its part-local corner
+positions; a corner-less face or missing vertex fails with
+`unknown-vertex` on `selector`) projected onto the normalized
+`direction`, normalized per part to `u ∈ [0, 1]` (zero extent gives
+`u = 0.5`; per-part normalization seams at part boundaries by design).
+`gradientColorAt(stops, u)` (exported pure helper) interpolates
+piecewise-linearly in straight RGBA channels with `Math.round` per
+channel, clamped outside the end offsets and exact at stop offsets;
+stripes take `colors[floor((u + phase) / period) mod colors.length]`
+(exact period multiples take the higher stripe; the degenerate
+period 1/phase 0 band keeps `u = 1` in `colors[0]`). The result is one
+flat colour per face — faceted, never a per-texel in-slot ramp — and
+any failure before or during planning discards the whole candidate,
+so there is no partial paint.
+
 `draw-face-shape` rasterizes a line, one-texel rectangle outline, filled
 rectangle or filled ellipse with the same mapped-face and texture checks as
 fill. Image-space endpoints must be nonnegative safe-integer texels inside the

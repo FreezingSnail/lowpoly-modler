@@ -1386,8 +1386,8 @@ filled exactly as `fill-face` fills it — texel centres inside the
 face's UV polygon, clipped to its atlas slot, `baseColor` untouched,
 and never a new paint allocation (`make-face-paintable` first if a
 solid face needs a slot). One command is one undo step through both
-`execute` and `executeAsync`; later bulk commands reuse the same
-selector type.
+`execute` and `executeAsync`; `paint-gradient` and `paint-stripes`
+below reuse the same selector type and per-face semantics.
 
 ```json
 {
@@ -1435,6 +1435,107 @@ match order) plus each mutated texture id. Recoloring never changes a
 neighbouring face beyond `fill-face`'s own slot clipping: texels
 outside a matched face's UV polygon/slot keep their exact bytes, and
 unmatched faces keep their records.
+
+### `paint-gradient`
+
+Paint a per-face faceted gradient over the faces matched by a
+`FaceSelector` (same selector forms, resolution order, 4,096-face cap
+and atomic preflight as `recolor-faces`), in one command and one undo
+step. Each matched face receives exactly one flat colour — the gradient
+is faceted per face, never ramped per texel inside an atlas slot —
+applied with exact `recolor-faces` per-face semantics: solid faces take
+the computed colour as `baseColor` (staying unmapped, no allocation) and
+mapped faces are filled through the shared `fill-face` core (texel
+centres inside the face UV polygon, clipped to its slot, `baseColor`
+untouched, never an allocation).
+
+```json
+{
+  "type": "paint-gradient",
+  "selector": { "partId": "part-planet" },
+  "direction": { "x": 0, "y": 1, "z": 0 },
+  "stops": [
+    { "offset": 0, "color": [10, 10, 40, 255] },
+    { "offset": 1, "color": [255, 200, 80, 255] }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `selector` | Required `FaceSelector`, exactly as for `recolor-faces`. |
+| `direction` | Required strict finite `{x, y, z}` part-local axis, normalized in code. Non-finite components are `invalid-transform`; a zero direction (or a non-finite norm) is `invalid-gradient-direction` on `direction`. |
+| `stops` | Required list of 2–32 exact `{offset, color}` records. `offset` is a finite number in `[0, 1]`, strictly increasing across the list; `color` is `[r, g, b, a]` with each channel an integer in `0`–`255`. |
+
+#### Parameter space (part-local, per part)
+
+For every matched face, in stable match order:
+
+1. **Centroid** — the arithmetic mean of the face's corner vertex
+   positions in **part-local mesh space** (the authored corner list,
+   duplicates counted as listed). A face with no corners, or one
+   referencing a missing vertex, has no centroid and rejects the whole
+   batch with `unknown-vertex` on `selector` before anything is painted.
+2. **Projection** — `proj = centroid · normalize(direction)`.
+3. **Normalization (per part)** — within each part separately,
+   `u = (proj − min) / (max − min)` over that part's matched faces only,
+   so `u ∈ [0, 1]` per part. **Zero extent** (`max == min`, including a
+   single matched face) gives **`u = 0.5`** for every matched face of
+   that part (reversing `direction` does not change it). Because
+   normalization is per part, adjacent parts seam at their boundary:
+   each part's own extremes hit the exact end stops regardless of the
+   other parts' extents. This seam is the defined behaviour.
+4. **Colour** — piecewise-linear between stops in straight (non-
+   premultiplied) RGBA channels, each channel rounded with
+   `Math.round`; `u` below the first offset or above the last offset
+   **clamps** to the first/last stop colour; `u` exactly at a stop
+   offset returns that stop's colour exactly. Reversing `direction`
+   maps `u → 1 − u` exactly, mirroring every face's colour.
+
+All colours, locks and mapped-face validity are preflighted before any
+paint is planned: any failure (unknown faces/scopes, `part-locked`,
+`missing-texture`, `unknown-vertex`, the 4,096 cap) rejects the whole
+batch and leaves the committed document untouched — no partial paint.
+An empty match, and faces already carrying their computed colour, are
+successful no-ops (no affected ids, no revision bump when nothing else
+changed). Affected ids record changed faces in match order plus each
+mutated texture id.
+
+### `paint-stripes`
+
+Paint repeating flat stripes over the selected faces, in the same
+per-part part-local parameter space as `paint-gradient` (part-local
+centroid projected onto the normalized `direction`, normalized per
+part to `u ∈ [0, 1]`, zero extent `u = 0.5`), with the same selector,
+cap, preflight/no-partial-paint, per-face application and no-op rules.
+One flat colour per face, one undo step.
+
+```json
+{
+  "type": "paint-stripes",
+  "selector": { "partId": "part-ring" },
+  "direction": { "x": 1, "y": 0, "z": 0 },
+  "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+  "period": 0.25,
+  "phase": 0.125
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `selector` | Required `FaceSelector`, exactly as for `recolor-faces`. |
+| `direction` | Required strict finite part-local axis, normalized in code; zero/non-finite-norm is `invalid-gradient-direction`. |
+| `colors` | Required palette of 2–32 RGBA colours (`invalid-stripe-palette` on `colors` for shape/count problems; `invalid-color` per bad entry). |
+| `period` | Required finite stripe width in `u` units, in `(0, 1]`; `0`, negative, over-1 and non-finite values are `invalid-stripe-period`. |
+| `phase` | Optional finite offset in `[0, 1)`, default `0`; out-of-range values are `invalid-stripe-phase`. |
+
+The stripe for a face is
+`stripeIndex = floor((u + phase) / period) mod colors.length`:
+`u + phase` landing exactly on a multiple of `period` takes the
+**higher** stripe (floor semantics). The degenerate `period = 1` with
+`phase = 0` is a single band spanning the whole closed range, so every
+face — including the `u = 1` endpoint — takes `colors[0]` (the one
+documented exception to the floor advance at the range endpoint).
 
 ### `make-face-paintable`
 
@@ -1781,7 +1882,24 @@ and legacy command codes above.
 - `unknown-face` / `unknown-group` / `unknown-part` on `selector...` when a
   `recolor-faces` selector names ids that do not exist in the working
   document, and `part-locked` on `selector` when any matched face's owning
-  part is locked.
+  part is locked. The same selector codes apply to `paint-gradient` and
+  `paint-stripes`.
+- `invalid-gradient-direction` on `direction` when a bulk-paint direction
+  is zero or has a non-finite norm.
+- `invalid-gradient-stop` on `stops` / `stops[i]` / `stops[i].offset` for
+  malformed `paint-gradient` stops: wrong shape or count (not 2–32),
+  a malformed entry, a non-finite or out-of-`[0,1]` offset, or offsets
+  that are not strictly increasing. Missing `offset`/`color` members are
+  `missing-field`; unknown entry fields are `unknown-field`; bad stop
+  colours are `invalid-color` on `stops[i].color`.
+- `invalid-stripe-palette` on `colors` for a `paint-stripes` palette that
+  is not an array of 2–32 colours (`invalid-color` per bad entry);
+  `invalid-stripe-period` on `period` when it is not finite or outside
+  `(0, 1]`; `invalid-stripe-phase` on `phase` when present and not finite
+  or outside `[0, 1)`.
+- `unknown-vertex` on `selector` when a `paint-gradient`/`paint-stripes`
+  matched face has no corners or references a missing vertex (no
+  centroid).
 
 ### Modeling planning codes
 

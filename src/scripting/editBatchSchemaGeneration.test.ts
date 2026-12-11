@@ -50,7 +50,11 @@ import {
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
   RECOLOR_FACES_DECLARATION,
+  PAINT_GRADIENT_DECLARATION,
+  PAINT_STRIPES_DECLARATION,
   MAX_FACE_SELECTOR_IDS,
+  MAX_GRADIENT_STOPS,
+  MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
   MAX_SWEEP_SECTION_POINTS,
@@ -214,7 +218,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 38 defs', () => {
+  it('is the full published apply schema, envelope and all 40 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -238,7 +242,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 38 command defs, in declaration order after the shared set.
+    // 11 shared defs + 40 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -295,6 +299,8 @@ describe('generated MCP apply_edits schema', () => {
       'lathe-profile',
       'sweep-profile',
       'recolor-faces',
+      'paint-gradient',
+      'paint-stripes',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -320,6 +326,8 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LATHE_PROFILE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SWEEP_PROFILE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RECOLOR_FACES_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(PAINT_GRADIENT_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(PAINT_STRIPES_DECLARATION)
     const recolorSchema = object(generatedDefs().recolorFaces, 'recolorFaces')
     expect(recolorSchema.required).toEqual(['type', 'selector', 'color'])
     expect(object(object(recolorSchema.properties).type).const).toBe('recolor-faces')
@@ -351,6 +359,26 @@ describe('generated MCP apply_edits schema', () => {
     ])
     expect(recolorSchema.description).toContain('face-selector-too-large')
     expect(recolorSchema.description).toContain('fill-face')
+    const gradientSchema = object(generatedDefs().paintGradient, 'paintGradient')
+    expect(gradientSchema.required).toEqual(['type', 'selector', 'direction', 'stops'])
+    expect(object(object(gradientSchema.properties).type).const).toBe('paint-gradient')
+    expect(object(object(gradientSchema.properties).direction).$ref).toBe('#/$defs/vec3')
+    const stopsSchema = object(object(gradientSchema.properties).stops)
+    expect(stopsSchema).toMatchObject({ type: 'array', minItems: 2, maxItems: MAX_GRADIENT_STOPS })
+    const stopItem = object(stopsSchema.items)
+    expect(stopItem.required).toEqual(['offset', 'color'])
+    expect(stopItem.additionalProperties).toBe(false)
+    expect(object(object(stopItem.properties).offset)).toMatchObject({ type: 'number', minimum: 0, maximum: 1 })
+    expect(object(object(stopItem.properties).color).$ref).toBe('#/$defs/color')
+    expect(String(gradientSchema.description)).toContain('per part')
+    const stripesSchema = object(generatedDefs().paintStripes, 'paintStripes')
+    expect(stripesSchema.required).toEqual(['type', 'selector', 'direction', 'colors', 'period'])
+    expect(object(object(stripesSchema.properties).type).const).toBe('paint-stripes')
+    const paletteSchema = object(object(stripesSchema.properties).colors)
+    expect(paletteSchema).toMatchObject({ type: 'array', minItems: 2, maxItems: MAX_STRIPE_COLORS })
+    expect(object(paletteSchema.items).$ref).toBe('#/$defs/color')
+    expect(object(object(stripesSchema.properties).period)).toMatchObject({ type: 'number', minimum: 0, maximum: 1 })
+    expect(String(stripesSchema.description)).toContain('floor((u+phase)/period)')
     expect(MAX_SWEEP_PATH_POINTS).toBe(EDITOR_MAX_SWEEP_PATH_POINTS)
     expect(MAX_SWEEP_SECTION_POINTS).toBe(EDITOR_MAX_SWEEP_SECTION_POINTS)
     expect(MIN_SWEEP_PATH_POINTS).toBe(EDITOR_MIN_SWEEP_PATH_POINTS)
@@ -773,11 +801,28 @@ describe('generated MCP apply_edits schema', () => {
           },
           color: [200, 100, 50, 255],
         },
+        {
+          type: 'paint-gradient',
+          selector: { partId: 'part-planet' },
+          direction: { x: 0, y: 1, z: 0 },
+          stops: [
+            { offset: 0, color: [10, 10, 40, 255] },
+            { offset: 1, color: [255, 200, 80, 255] },
+          ],
+        },
+        {
+          type: 'paint-stripes',
+          selector: { partId: 'part-ring' },
+          direction: { x: 1, y: 0, z: 0 },
+          colors: [[255, 0, 0, 255], [0, 0, 255, 255]],
+          period: 0.25,
+          phase: 0.125,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 38
+    // The generated catalog describes the same batch: the demo covers all 40
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

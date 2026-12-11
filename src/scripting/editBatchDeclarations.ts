@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 38 commands (migrated in
+ * command-field metadata of all 40 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -258,6 +258,18 @@ export const MAX_SWEEP_BEND_DEGREES = 175
 export const MAX_FACE_SELECTOR_IDS = 4096
 export const MAX_RECOLORED_FACES_PER_COMMAND = 4096
 
+/**
+ * `paint-gradient` / `paint-stripes` palette caps (lowpoly-modler-1p3.13).
+ * A gradient needs at least two stops; a stripe palette at least two
+ * colours. Both lists cap at 32 entries so one command's wire size stays
+ * small while still covering stepped ramps and multi-colour cycles. The
+ * matched-face cap is the shared `MAX_RECOLORED_FACES_PER_COMMAND`.
+ */
+export const MIN_GRADIENT_STOPS = 2
+export const MAX_GRADIENT_STOPS = 32
+export const MIN_STRIPE_COLORS = 2
+export const MAX_STRIPE_COLORS = 32
+
 /** Orientation signs accepted by a face selector's `orientation` criterion. */
 export const FACE_ORIENTATION_SIGN_VALUES = ['positive', 'negative'] as const
 
@@ -275,6 +287,8 @@ export type EditFieldSchemaKind =
   | 'sweepPathPointList'
   | 'sweepSectionPointList'
   | 'faceSelector'
+  | 'gradientStopList'
+  | 'colorList'
   | 'scalarRange'
   | 'positiveScale'
   | 'quaternion'
@@ -1380,7 +1394,110 @@ export const RECOLOR_FACES_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 38 command declarations in published `oneOf` order (the order the
+ * `paint-gradient`: per-face faceted gradient over a bounded face selector.
+ * Parameter space (part-local, per part): each matched face's centroid
+ * (arithmetic mean of its corner positions in part-local mesh space) is
+ * projected onto the normalized `direction`; within each part
+ * `u = (proj - min) / (max - min)` over that part's matched faces only
+ * (zero extent, including a single face, gives `u = 0.5`). Normalization
+ * is per part, so adjacent parts can seam at the boundary. Colour at `u`
+ * is piecewise-linear between stops (straight RGBA channels, `Math.round`
+ * per channel), clamped to the first/last stop outside their offsets.
+ * Per-face semantics are exactly recolor-faces: solid faces take the
+ * colour as baseColor with no allocation; mapped faces are filled flat
+ * (one colour per face, clipped to the slot) exactly like fill-face.
+ */
+export const PAINT_GRADIENT_DECLARATION: EditCommandDeclaration = {
+  type: 'paint-gradient',
+  schemaName: 'paintGradient',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'paint-gradient' },
+    {
+      name: 'selector',
+      required: true,
+      kind: 'faceSelector',
+      description:
+        'Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation).',
+    },
+    {
+      name: 'direction',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Part-local gradient axis; normalized in code. A zero or non-finite direction rejects (invalid-gradient-direction / invalid-transform). Reversing it maps u to 1-u exactly.',
+    },
+    {
+      name: 'stops',
+      required: true,
+      kind: 'gradientStopList',
+      description:
+        '2..32 exact {offset, color} stops: finite offsets in [0,1], strictly increasing. Colour at u is piecewise-linear per straight RGBA channel with Math.round per channel, clamped to the end stops outside [first,last] offsets.',
+    },
+  ],
+  description:
+    'Paints a per-face faceted gradient over the selected faces in one atomic command. Each face centroid (part-local) projects onto the normalized direction and is normalized per part to u in [0,1] (zero extent gives u=0.5; per-part normalization means parts can seam at their boundary). Colours interpolate piecewise-linearly between stops (Math.round per channel, clamped outside the end offsets). Applied with exact recolor-faces per-face semantics: solid faces take baseColor (no allocation), mapped faces fill flat clipped to their slot with baseColor untouched. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted (unknown faces/scopes, locks, missing textures, missing centroid vertices reject the whole batch untouched; no partial paint). Empty matches and already-that-colour faces are no-ops. One undo step.',
+}
+
+/**
+ * `paint-stripes`: repeating flat bands over a bounded face selector, in
+ * the same per-part part-local parameter space as `paint-gradient`.
+ * `stripeIndex = floor((u + phase) / period) mod colors.length` with
+ * `period` in (0,1] (u units) and `phase` in [0,1) defaulting to 0; a
+ * value landing exactly on a multiple of `period` takes the higher
+ * stripe (floor semantics). Period 1 with phase 0 paints colors[0]
+ * everywhere. Per-face application is exactly recolor-faces.
+ */
+export const PAINT_STRIPES_DECLARATION: EditCommandDeclaration = {
+  type: 'paint-stripes',
+  schemaName: 'paintStripes',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'paint-stripes' },
+    {
+      name: 'selector',
+      required: true,
+      kind: 'faceSelector',
+      description:
+        'Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation).',
+    },
+    {
+      name: 'direction',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Part-local stripe axis, normalized in code and shared with the per-part u parameter (zero extent gives u=0.5). A zero or non-finite direction rejects.',
+    },
+    {
+      name: 'colors',
+      required: true,
+      kind: 'colorList',
+      description:
+        '2..32 RGBA palette colours cycled by stripeIndex = floor((u+phase)/period) mod colors.length.',
+    },
+    {
+      name: 'period',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Stripe width in u units, finite and in (0,1]; period 1 with phase 0 is the degenerate single band spanning the whole closed u range, so every face (including u=1) selects colors[0]. Runtime rejects period 0, negative or over-1 values with invalid-stripe-period.',
+    },
+    {
+      name: 'phase',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Finite phase in [0,1), default 0, added to u before dividing by period. Out-of-range values reject with invalid-stripe-phase.',
+    },
+  ],
+  description:
+    'Paints repeating stripes over the selected faces in one atomic command, in the same per-part part-local parameter space as paint-gradient (centroid projected on the normalized direction, normalized per part to u in [0,1], zero extent u=0.5). stripeIndex=floor((u+phase)/period) mod colors.length; exact period multiples take the higher stripe; the degenerate period=1/phase=0 single band keeps the closed u=1 endpoint in colors[0]. Applied with exact recolor-faces per-face semantics (solid baseColor, mapped flat slot fill clipped to the UV polygon, no allocation). Bounded (4096 matched faces) and preflighted: any failure rejects the whole batch with no partial paint. Empty/already-that-colour matches are no-ops. One undo step.',
+}
+
+/**
+ * All 40 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1392,7 +1509,8 @@ export const RECOLOR_FACES_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.9 tubular create-arc command, then the
  * lowpoly-modler-1p3.10 lathe-profile command, then the
  * lowpoly-modler-1p3.11 sweep-profile command, then the
- * lowpoly-modler-1p3.12 bounded-selector recolor-faces command).
+ * lowpoly-modler-1p3.12 bounded-selector recolor-faces command, then the
+ * lowpoly-modler-1p3.13 bulk paint-gradient and paint-stripes commands).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1434,6 +1552,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
   RECOLOR_FACES_DECLARATION,
+  PAINT_GRADIENT_DECLARATION,
+  PAINT_STRIPES_DECLARATION,
 ]
 
 /**
@@ -1617,6 +1737,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'recolor-faces',
     rule: 'selector is an exact record: explicit faceIds (nonempty, duplicate-free, at most MAX_FACE_SELECTOR_IDS stored ids; invalid-face-selector, invalid-id per entry) XOR scope/filter fields — groupId and partId are mutually exclusive (invalid-face-selector on selector.partId), includeDescendants requires a groupId and a boolean value (invalid-face-selector), faceIndexRange is an exact {start, end?} record of safe-integer indices with start <= end (invalid-face-selector; missing start is missing-field), orientation is an exact {axis: x|y|z, sign: positive|negative} record (invalid-face-selector; missing axis/sign is missing-field); unknown fields at any selector level reject with unknown-field. Resolution against the working document, in stable order (explicit list order verbatim; scopes in document part/mesh order): unknown explicit face ids reject with unknown-face on selector.faceIds[i], unknown group/part scopes with unknown-group/unknown-part (a part id as groupId is unknown-group and vice versa), ranges clamp to existing faces, and orientation matches the dominant axis (largest absolute component, ties keep the earliest x/y/z axis) of the LOCAL Newell face normal with the requested sign — degenerate faces with no normal never match an orientation criterion. More than MAX_RECOLORED_FACES_PER_COMMAND matched faces rejects with face-selector-too-large on selector before anything is painted. Per-face semantics are exactly fill-face (mapped: fill the UV polygon clipped to its slot, baseColor untouched, never allocate) and set-part (solid: set baseColor, stay unmapped); any matched face on a locked part rejects with part-locked on selector. An empty match is a successful no-op; already-colored faces record no affected ids.',
+  },
+  {
+    command: 'paint-gradient',
+    rule: 'selector behaves exactly as recolor-faces (invalid-face-selector/missing-field/invalid-id shapes; unknown-face/unknown-group/unknown-part at resolution; face-selector-too-large above MAX_RECOLORED_FACES_PER_COMMAND matched faces; part-locked on selector). direction is a strict finite vec3 (invalid-transform on direction/direction.<axis>); a zero direction, or one whose Math.hypot norm is not finite or not > 0, rejects with invalid-gradient-direction on direction. stops is a list of 2..32 exact {offset, color} records: shape/count problems reject with invalid-gradient-stop on stops (or stops[i] for a malformed entry); missing offset/color is missing-field on stops[i].<field>; unknown entry fields reject with unknown-field; a non-finite offset, an offset outside [0,1], or an offset not strictly greater than its predecessor rejects with invalid-gradient-stop on stops[i].offset; a bad colour rejects with invalid-color on stops[i].color. Parameter space: per matched face, centroid = arithmetic mean of its corner vertex positions in PART-LOCAL mesh space (a face with no corners or a missing vertex rejects with unknown-vertex on selector before anything is painted); proj = centroid dot normalized(direction); per part, u = (proj-min)/(max-min) over that part\'s matched faces (max==min, including a single face, gives u=0.5 for all of that part\'s faces; normalization is per part, so parts seam at their boundaries). Colour: t<u clamped to [first.offset,last.offset] takes the end stop colour; between stops each straight RGBA channel interpolates linearly and is Math.round-ed; u exactly at a stop offset returns that stop colour exactly. Reversing direction maps u to 1-u exactly. Application is exact recolor-faces per-face semantics via the shared bulk paint core (solid: baseColor, no allocation; mapped: flat fill of the slot-clipped UV polygon via the fill-face core, baseColor untouched); locks and mapped-face validity for every match preflight before any paint, and any failure discards the whole batch (no partial paint). Empty matches and already-that-colour faces are no-ops recording no affected ids; affected ids record changed faces in match order plus mutated texture ids.',
+  },
+  {
+    command: 'paint-stripes',
+    rule: 'selector and direction behave exactly as paint-gradient (invalid-face-selector/missing-field/invalid-id shapes; unknown-face/unknown-group/unknown-part/unknown-vertex resolution failures; face-selector-too-large; part-locked on selector; invalid-gradient-direction on a zero/non-finite-norm direction). colors is a list of 2..32 RGBA colours: shape/count problems reject with invalid-stripe-palette on colors; a bad entry rejects with invalid-color on colors[i]. period is required, finite and in (0,1] (invalid-stripe-period on period for 0, negative, over-1, non-finite or non-number values; missing is missing-field). phase, when present, must be finite and in [0,1) defaulting to 0 (invalid-stripe-phase on phase). stripeIndex = floor((u+phase)/period) mod colors.length, where u is the paint-gradient per-part part-local parameter; a u+phase landing exactly on a multiple of period takes the higher stripe (floor semantics); period 1 with phase 0 is the degenerate single band spanning the whole closed u range, so every face including u=1 selects colors[0] (the one documented exception to the floor advance at the range endpoint). Application, preflight/no-partial-paint, no-op (empty/already-that-colour) and affected-id rules are exactly paint-gradient/recolor-faces via the shared bulk paint core; one undo step.',
   },
 ]
 
@@ -1873,6 +2001,34 @@ function faceSelectorSchema(): Record<string, unknown> {
   }
 }
 
+/** `{offset, color}` stop list schema used by the `paint-gradient` field. */
+function gradientStopListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_GRADIENT_STOPS,
+    maxItems: MAX_GRADIENT_STOPS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['offset', 'color'],
+      properties: {
+        offset: { type: 'number', minimum: 0, maximum: 1 },
+        color: refSchema('color'),
+      },
+    },
+  }
+}
+
+/** RGBA palette list schema used by the `paint-stripes` colors field. */
+function colorListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_STRIPE_COLORS,
+    maxItems: MAX_STRIPE_COLORS,
+    items: refSchema('color'),
+  }
+}
+
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
 function scalarRangeSchema(): Record<string, unknown> {
   return {
@@ -1933,6 +2089,12 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'faceSelector':
         schema = faceSelectorSchema()
+        break
+      case 'gradientStopList':
+        schema = gradientStopListSchema()
+        break
+      case 'colorList':
+        schema = colorListSchema()
         break
       case 'nullableReferenceId':
         schema = {
@@ -2054,7 +2216,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 38) and the shared defs
+ * envelope plus one `$defs` entry per command (all 40) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

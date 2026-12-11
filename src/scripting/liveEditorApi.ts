@@ -29,6 +29,7 @@ import type {
   EditDslIssueCode,
   FacePaintInspectionResult,
   FaceSelector,
+  GradientStop,
   FacesInspectionResult,
   InspectionErrorCode,
   KeysInspectionResult,
@@ -404,6 +405,8 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'lathe-profile',
   'sweep-profile',
   'recolor-faces',
+  'paint-gradient',
+  'paint-stripes',
 ])
 
 function issue(
@@ -4755,7 +4758,8 @@ function applyFillFace(
 }
 
 /**
- * The one mapped-face fill shared by `fill-face` and `recolor-faces`:
+ * The one mapped-face fill shared by `fill-face`, `recolor-faces` and the
+ * bulk paint commands (`paint-gradient`/`paint-stripes`):
  * paint the texels inside the face's UV polygon clipped to its slot
  * (see `paintFacePixels`), replacing only that texture's record. The
  * face record itself (baseColor, slot, UVs) is never touched, and an
@@ -4947,8 +4951,33 @@ function applyRecolorFaces(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const resolved = resolveFaceSelector(working, command.selector, commandPath, index)
+  const resolved = resolveSelectorCapped(working, command.selector, commandPath, index)
+  return applyBulkPaint(
+    working,
+    resolved.map((match) => ({ match, color: command.color })),
+    index,
+    viewState,
+    affected,
+  )
+}
 
+/** One selector match paired with its computed flat colour. */
+interface BulkPaintTarget {
+  match: ResolvedFaceSelectorFace
+  color: Rgba
+}
+
+/**
+ * Resolve a selector and enforce the shared matched-face cap before any
+ * per-face work (centroids, locks, paint) is planned.
+ */
+function resolveSelectorCapped(
+  working: ProjectDocument,
+  selector: FaceSelector,
+  commandPath: string,
+  index: number,
+): ResolvedFaceSelectorFace[] {
+  const resolved = resolveFaceSelector(working, selector, commandPath, index)
   if (resolved.length > MAX_RECOLORED_FACES_PER_COMMAND) {
     fail(
       issue(
@@ -4960,19 +4989,43 @@ function applyRecolorFaces(
       ),
     )
   }
+  return resolved
+}
+
+/**
+ * The shared bulk-paint core behind `recolor-faces`, `paint-gradient`
+ * and `paint-stripes`: every target is preflighted (locks, mapped-face
+ * texture validity via {@link requireMappedFaceTexture}) before any
+ * paint is planned, so a late failure can never leave a partial paint —
+ * the planner discards the whole candidate. Mapped faces are painted
+ * first, in match order, through the shared fill-face core (face
+ * records untouched, so resolved indices stay valid); solid faces are
+ * grouped by part into one rebuild per part. Already-that-colour faces
+ * are skipped without recording affected ids, so an empty match (or a
+ * fully matching palette) is a no-op. Affected ids record changed faces
+ * in match order plus each mutated texture id (first-seen order).
+ */
+function applyBulkPaint(
+  working: ProjectDocument,
+  targets: BulkPaintTarget[],
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
 
   // Preflight locks and mapped-face validity for every match before any
-  // paint is planned, so a late failure can never leave a partial recolor.
-  for (const match of resolved) {
+  // paint is planned, so a late failure can never leave a partial paint.
+  for (const target of targets) {
     requireUnlocked(
-      faceLockedBlock(working, match.faceId, viewState),
+      faceLockedBlock(working, target.match.faceId, viewState),
       commandPath,
       index,
       'selector',
     )
-    const face = working.parts[match.partIndex].mesh.faces[match.faceIndex]
+    const face = working.parts[target.match.partIndex].mesh.faces[target.match.faceIndex]
     if (face.textureId !== null) {
-      requireMappedFaceTexture(working, match.faceId, commandPath, index, {
+      requireMappedFaceTexture(working, target.match.faceId, commandPath, index, {
         path: `${commandPath}.selector`,
         field: 'selector',
       })
@@ -4984,8 +5037,8 @@ function applyRecolorFaces(
   let current = working
 
   // Mapped faces first, in match order, through the shared fill core.
-  // Face records are not touched, so resolved indices stay valid.
-  for (const match of resolved) {
+  for (const target of targets) {
+    const { match } = target
     const face = current.parts[match.partIndex].mesh.faces[match.faceIndex]
     if (face.textureId === null) continue
     const textureIndex = current.textures.findIndex(
@@ -4995,7 +5048,7 @@ function applyRecolorFaces(
       current,
       face as MappedFace,
       textureIndex,
-      command.color,
+      target.color,
     )
     if (painted.changed) {
       current = painted.document
@@ -5006,28 +5059,30 @@ function applyRecolorFaces(
   }
 
   // Solid faces grouped by part so each part's face list is rebuilt once.
-  const solidByPart = new Map<number, Set<number>>()
-  for (const match of resolved) {
+  const solidByPart = new Map<number, Map<number, Rgba>>()
+  for (const target of targets) {
+    const { match } = target
     const face = current.parts[match.partIndex].mesh.faces[match.faceIndex]
-    if (face.textureId !== null || rgbaEqual(face.baseColor, command.color)) continue
-    const targets = solidByPart.get(match.partIndex) ?? new Set<number>()
-    targets.add(match.faceIndex)
-    solidByPart.set(match.partIndex, targets)
+    if (face.textureId !== null || rgbaEqual(face.baseColor, target.color)) continue
+    const byFace = solidByPart.get(match.partIndex) ?? new Map<number, Rgba>()
+    byFace.set(match.faceIndex, target.color)
+    solidByPart.set(match.partIndex, byFace)
   }
   if (solidByPart.size > 0) {
     current = {
       ...current,
       parts: current.parts.map((part, partIndex) => {
-        const targets = solidByPart.get(partIndex)
-        if (targets === undefined) return part
+        const byFace = solidByPart.get(partIndex)
+        if (byFace === undefined) return part
         return {
           ...part,
           mesh: {
             ...part.mesh,
             faces: part.mesh.faces.map((face, faceIndex) => {
-              if (!targets.has(faceIndex)) return face
+              const color = byFace.get(faceIndex)
+              if (color === undefined) return face
               changedFaceIds.add(face.id)
-              return { ...face, baseColor: cloneRgba(command.color) }
+              return { ...face, baseColor: cloneRgba(color) }
             }),
           },
         }
@@ -5036,15 +5091,226 @@ function applyRecolorFaces(
   }
 
   // Affected ids are recorded in stable match order.
-  for (const match of resolved) {
-    if (changedFaceIds.has(match.faceId)) {
-      recordAffected(affected, 'face', match.faceId)
+  for (const target of targets) {
+    if (changedFaceIds.has(target.match.faceId)) {
+      recordAffected(affected, 'face', target.match.faceId)
     }
   }
   for (const textureId of changedTextureIds) {
     recordAffected(affected, 'texture', textureId)
   }
   return current
+}
+
+/**
+ * Normalize a bulk-paint `direction` (part-local axis). The validator
+ * already rejects zero/non-finite directions; this planner-side guard
+ * keeps the pure path safe on its own terms.
+ */
+function normalizedBulkPaintDirection(
+  direction: Vec3,
+  commandPath: string,
+  index: number,
+): Vec3 {
+  const length = Math.hypot(direction.x, direction.y, direction.z)
+  if (!Number.isFinite(length) || length === 0) {
+    fail(
+      issue(
+        'invalid-gradient-direction',
+        `${commandPath}.direction`,
+        index,
+        'direction',
+        'expected a direction with finite, non-zero norm',
+      ),
+    )
+  }
+  return { x: direction.x / length, y: direction.y / length, z: direction.z / length }
+}
+
+/**
+ * Per-part normalized bulk-paint parameter for every resolved face, in
+ * match order. A face's centroid is the arithmetic mean of its corner
+ * positions in PART-LOCAL mesh space (corner list as authored,
+ * duplicates counted); its projection onto the unit direction is
+ * normalized within its own part alone:
+ * `u = (proj - min) / (max - min)` over that part's matched faces.
+ * Zero extent (`max === min`, including a single matched face) yields
+ * `u = 0.5` for all of that part's faces. Per-part normalization is the
+ * defined behaviour, so neighbouring parts seam at their boundary.
+ * A face with no corners or a missing vertex has no centroid and
+ * rejects the whole batch with `unknown-vertex` on `selector` before
+ * anything is painted.
+ */
+function computeBulkPaintUs(
+  working: ProjectDocument,
+  resolved: ResolvedFaceSelectorFace[],
+  unitDirection: Vec3,
+  commandPath: string,
+  index: number,
+): number[] {
+  const us = new Array<number>(resolved.length)
+  const indicesByPart = new Map<number, number[]>()
+  resolved.forEach((match, targetIndex) => {
+    const group = indicesByPart.get(match.partIndex) ?? []
+    group.push(targetIndex)
+    indicesByPart.set(match.partIndex, group)
+  })
+
+  for (const [partIndex, targetIndices] of indicesByPart) {
+    const part = working.parts[partIndex]
+    const vertexById = new Map(
+      part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+    )
+    const projections = targetIndices.map((targetIndex) => {
+      const match = resolved[targetIndex]
+      const face = part.mesh.faces[match.faceIndex]
+      if (face.vertexIds.length === 0) {
+        fail(
+          issue(
+            'unknown-vertex',
+            `${commandPath}.selector`,
+            index,
+            'selector',
+            `face "${face.id}" has no corners, so it has no centroid`,
+          ),
+        )
+      }
+      let x = 0
+      let y = 0
+      let z = 0
+      for (const vertexId of face.vertexIds) {
+        const position = vertexById.get(vertexId)
+        if (position === undefined) {
+          fail(
+            issue(
+              'unknown-vertex',
+              `${commandPath}.selector`,
+              index,
+              'selector',
+              `face "${face.id}" references unknown vertex "${vertexId}"`,
+            ),
+          )
+        }
+        x += position.x
+        y += position.y
+        z += position.z
+      }
+      const count = face.vertexIds.length
+      return (
+        (x / count) * unitDirection.x +
+        (y / count) * unitDirection.y +
+        (z / count) * unitDirection.z
+      )
+    })
+
+    let min = Infinity
+    let max = -Infinity
+    for (const projection of projections) {
+      min = Math.min(min, projection)
+      max = Math.max(max, projection)
+    }
+    const extent = max - min
+    targetIndices.forEach((targetIndex, groupIndex) => {
+      us[targetIndex] =
+        extent === 0 ? 0.5 : (projections[groupIndex] - min) / extent
+    })
+  }
+  return us
+}
+
+/**
+ * Colour of a validated gradient at parameter `u`: clamped to the end
+ * stops outside `[first.offset, last.offset]`, piecewise-linear in
+ * straight RGBA channels between stops with `Math.round` per channel.
+ * `u` exactly at a stop offset returns that stop's colour exactly.
+ */
+export function gradientColorAt(stops: readonly GradientStop[], u: number): Rgba {
+  const first = stops[0]
+  const last = stops[stops.length - 1]
+  if (u <= first.offset) return cloneRgba(first.color)
+  if (u >= last.offset) return cloneRgba(last.color)
+  for (let stopIndex = 0; stopIndex < stops.length - 1; stopIndex += 1) {
+    const a = stops[stopIndex]
+    const b = stops[stopIndex + 1]
+    if (u < a.offset || u > b.offset) continue
+    if (u === a.offset) return cloneRgba(a.color)
+    if (u === b.offset) return cloneRgba(b.color)
+    const fraction = (u - a.offset) / (b.offset - a.offset)
+    return [
+      Math.round(a.color[0] + (b.color[0] - a.color[0]) * fraction),
+      Math.round(a.color[1] + (b.color[1] - a.color[1]) * fraction),
+      Math.round(a.color[2] + (b.color[2] - a.color[2]) * fraction),
+      Math.round(a.color[3] + (b.color[3] - a.color[3]) * fraction),
+    ]
+  }
+  return cloneRgba(last.color)
+}
+
+/**
+ * `paint-gradient`: compute every matched face's colour from its
+ * per-part part-local `u` BEFORE painting, then apply all colours
+ * through the shared bulk core. Resolution, cap, centroid/direction
+ * failures, locks and mapped-face validity all preflight before any
+ * paint, so a failure leaves the committed document untouched.
+ */
+function applyPaintGradient(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'paint-gradient' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const resolved = resolveSelectorCapped(working, command.selector, commandPath, index)
+  const unitDirection = normalizedBulkPaintDirection(command.direction, commandPath, index)
+  const us = computeBulkPaintUs(working, resolved, unitDirection, commandPath, index)
+  return applyBulkPaint(
+    working,
+    resolved.map((match, targetIndex) => ({
+      match,
+      color: gradientColorAt(command.stops, us[targetIndex]),
+    })),
+    index,
+    viewState,
+    affected,
+  )
+}
+
+/**
+ * `paint-stripes`: `stripeIndex = floor((u + phase) / period) mod
+ * colors.length` per matched face (exact period multiples take the
+ * higher stripe), computed for every face before painting through the
+ * shared bulk core. `u` is the same per-part part-local parameter as
+ * `paint-gradient`; `phase` defaults to 0.
+ */
+function applyPaintStripes(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'paint-stripes' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const resolved = resolveSelectorCapped(working, command.selector, commandPath, index)
+  const unitDirection = normalizedBulkPaintDirection(command.direction, commandPath, index)
+  const us = computeBulkPaintUs(working, resolved, unitDirection, commandPath, index)
+  const phase = command.phase ?? 0
+  // Degenerate single band: period 1 with phase 0 spans the whole closed
+  // u range, so every face — including the u=1 endpoint, where the floor
+  // formula would advance one stripe — takes colors[0].
+  const singleBand = command.period === 1 && phase === 0
+  return applyBulkPaint(
+    working,
+    resolved.map((match, targetIndex) => {
+      const stripeIndex = singleBand
+        ? 0
+        : Math.floor((us[targetIndex] + phase) / command.period) % command.colors.length
+      return { match, color: cloneRgba(command.colors[stripeIndex]) }
+    }),
+    index,
+    viewState,
+    affected,
+  )
 }
 
 /**
@@ -6974,6 +7240,10 @@ function applyPlannedCommand(
       return applyCreateSweep(working, command, index, baseRevision, affected)
     case 'recolor-faces':
       return applyRecolorFaces(working, command, index, viewState, affected)
+    case 'paint-gradient':
+      return applyPaintGradient(working, command, index, viewState, affected)
+    case 'paint-stripes':
+      return applyPaintStripes(working, command, index, viewState, affected)
   }
 }
 
