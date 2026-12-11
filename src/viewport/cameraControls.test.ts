@@ -176,6 +176,39 @@ describe('ViewportCamera', () => {
     expect(height).toBeLessThan(Math.sqrt(12) * 2)
   })
 
+  it('keeps depth precision when a large box is framed far away', () => {
+    // lowpoly-modler-035: framing a 40x40x0.1 ground puts the camera ~92
+    // units out. With the old fixed 0.01..1000 range, a plane 0.06 below
+    // the y=0 grid separates by ~0.5 of a 24-bit depth LSB and z-fights.
+    const rig = createRig()
+    rig.frame(
+      new THREE.Box3(
+        new THREE.Vector3(-20, -0.16, -20),
+        new THREE.Vector3(20, -0.06, 20),
+      ),
+    )
+
+    const distance = rig.perspective.position.distanceTo(rig.target)
+    expect(distance).toBeGreaterThan(90)
+    expect(rig.perspective.far / rig.perspective.near).toBeLessThan(3000)
+    // The near plane stays well inside the focus point and inside the
+    // nearest framed corner, and far still covers the farthest corner.
+    expect(rig.perspective.near).toBeLessThan(distance / 10)
+    const gridPoint = new THREE.Vector3(19, 0, -19).project(rig.perspective)
+    const planePoint = new THREE.Vector3(19, -0.06, -19).project(rig.perspective)
+    const separationLsb = Math.abs(gridPoint.z - planePoint.z) * 0.5 * 2 ** 24
+    expect(separationLsb).toBeGreaterThan(10)
+  })
+
+  it('keeps the old near/far floors at close zoom', () => {
+    const rig = createRig()
+    rig.zoom(-100000)
+
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(0.2)
+    expect(rig.perspective.near).toBeCloseTo(0.01)
+    expect(rig.perspective.far).toBeGreaterThanOrEqual(1000)
+  })
+
   it('zooms the orthographic frustum on wheel input', () => {
     const rig = createRig()
     rig.setNamedView('front')

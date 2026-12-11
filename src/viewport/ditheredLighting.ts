@@ -12,8 +12,12 @@
  * Solid faces have no image grid, so they use a stable local-space fallback
  * projected onto the face's dominant geometric-normal axis (the separate
  * `geometricNormal` attribute, never the lighting corner normal, so smooth
- * shading cannot wobble the dither plane). It is independent of the
- * camera and display density.
+ * shading cannot wobble the dither plane). The local position is multiplied
+ * per-axis by the model matrix column lengths, so the cell size is constant
+ * in world units (64 cells per world unit) regardless of node scale: a
+ * 40x-scaled ground box gets the same grain as a baked 40-unit mesh, while
+ * the pattern stays attached to the surface through moves and rotations.
+ * It is independent of the camera and display density.
  *
  * The brightest band is exactly the authored colour. When the toggle is off
  * the shader returns that authored colour directly. Rendered colours stay in
@@ -112,37 +116,64 @@ export interface SolidDitherPosition {
   readonly z: number
 }
 
+function finiteAxisScale(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? value : 1
+}
+
 /**
- * Threshold cell for a solid face in local space. The face's dominant
- * geometric-normal axis chooses two stable coordinates, so the pattern
- * stays on the surface as the camera orbits and moves with part transforms.
- * Callers pass the geometric face normal, not a smooth lighting normal.
+ * Per-axis scale lengths of a model matrix (column lengths, mirroring the
+ * vertex shader). Rotation and translation do not affect them, so a part
+ * keeps a constant world-space dither cell size at any node scale.
+ */
+export function ditherAxisScales(matrix: THREE.Matrix4): SolidDitherPosition {
+  const e = matrix.elements
+  return {
+    x: finiteAxisScale(Math.hypot(e[0], e[1], e[2])),
+    y: finiteAxisScale(Math.hypot(e[4], e[5], e[6])),
+    z: finiteAxisScale(Math.hypot(e[8], e[9], e[10])),
+  }
+}
+
+/**
+ * Threshold cell for a solid face. `position` is geometry-local and
+ * `axisScale` the model-matrix column lengths (see `ditherAxisScales`), so
+ * the scaled coordinates are in world units while remaining attached to the
+ * surface. The face's dominant geometric-normal axis chooses two stable
+ * coordinates, so the pattern stays on the surface as the camera orbits and
+ * moves with part transforms. Callers pass the geometric face normal, not a
+ * smooth lighting normal.
  */
 export function solidDitherCell(
   position: SolidDitherPosition,
   normal: SolidDitherPosition,
   cellsPerUnit = SOLID_DITHER_CELLS_PER_UNIT,
+  axisScale: SolidDitherPosition = { x: 1, y: 1, z: 1 },
 ): DitherCell {
   const absX = Math.abs(normal.x)
   const absY = Math.abs(normal.y)
   const absZ = Math.abs(normal.z)
   const scale = Number.isFinite(cellsPerUnit) ? cellsPerUnit : 0
+  const scaled = {
+    x: position.x * finiteAxisScale(axisScale.x),
+    y: position.y * finiteAxisScale(axisScale.y),
+    z: position.z * finiteAxisScale(axisScale.z),
+  }
 
   if (absX >= absY && absX >= absZ) {
     return {
-      x: Math.floor(position.z * scale),
-      y: Math.floor(position.y * scale),
+      x: Math.floor(scaled.z * scale),
+      y: Math.floor(scaled.y * scale),
     }
   }
   if (absY >= absZ) {
     return {
-      x: Math.floor(position.x * scale),
-      y: Math.floor(position.z * scale),
+      x: Math.floor(scaled.x * scale),
+      y: Math.floor(scaled.z * scale),
     }
   }
   return {
-    x: Math.floor(position.x * scale),
-    y: Math.floor(position.y * scale),
+    x: Math.floor(scaled.x * scale),
+    y: Math.floor(scaled.y * scale),
   }
 }
 
@@ -198,14 +229,19 @@ attribute vec3 geometricNormal;
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
-varying vec3 vObjectPosition;
+varying vec3 vDitherPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
 
 void main() {
   vUv = uv;
   vViewNormal = normalize(normalMatrix * normal);
-  vObjectPosition = position;
+  vec3 modelAxisScale = vec3(
+    length(modelMatrix[0].xyz),
+    length(modelMatrix[1].xyz),
+    length(modelMatrix[2].xyz)
+  );
+  vDitherPosition = position * modelAxisScale;
   vObjectNormal = normal;
   vObjectGeometricNormal = geometricNormal;
 
@@ -234,7 +270,7 @@ uniform sampler2D uMap;
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
-varying vec3 vObjectPosition;
+varying vec3 vDitherPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
 
@@ -283,11 +319,11 @@ void main() {
     vec3 objectNormal = abs(normalize(geometricObjectNormal));
     vec2 faceCoord;
     if (objectNormal.x >= objectNormal.y && objectNormal.x >= objectNormal.z) {
-      faceCoord = vObjectPosition.zy;
+      faceCoord = vDitherPosition.zy;
     } else if (objectNormal.y >= objectNormal.z) {
-      faceCoord = vObjectPosition.xz;
+      faceCoord = vDitherPosition.xz;
     } else {
-      faceCoord = vObjectPosition.xy;
+      faceCoord = vDitherPosition.xy;
     }
     ditherCell = floor(faceCoord * uSolidCellScale);
   #endif

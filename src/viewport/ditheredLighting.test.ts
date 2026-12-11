@@ -9,6 +9,7 @@ import {
   bayer4x4Threshold,
   createDitheredLightingMaterial,
   createDitheredLightingState,
+  ditherAxisScales,
   quantizeShadeBand,
   shadeFactorForBand,
   solidDitherCell,
@@ -86,6 +87,65 @@ describe('solid-face dither fallback', () => {
       x: scale,
       y: 2 * scale,
     })
+  })
+
+  it('keeps a world-constant cell size on a 40x node-scaled ground', () => {
+    // lowpoly-modler-035: the reported ground is a unit box scaled
+    // (40, 0.1, 40). In geometry-local units it spanned only 64 dither
+    // cells (0.625 world units each); with model-axis scaling it spans
+    // 40 * 64 world cells like any baked 40-unit mesh.
+    const topNormal = { x: 0, y: 1, z: 0 }
+    const groundScale = { x: 40, y: 0.1, z: 40 }
+    const cellAtWorldX = (worldX: number) =>
+      solidDitherCell(
+        { x: worldX / groundScale.x, y: 0.5, z: 0 },
+        topNormal,
+        SOLID_DITHER_CELLS_PER_UNIT,
+        groundScale,
+      ).x
+
+    expect(cellAtWorldX(-20)).toBe(-20 * SOLID_DITHER_CELLS_PER_UNIT)
+    // Last cell before the +20 edge: floor(19.999 * 64) = 1279, so the
+    // plane spans 2560 world cells instead of the old 64 local cells.
+    expect(cellAtWorldX(19.999)).toBe(1279)
+    // Two points 0.02 world units apart fall in adjacent cells ...
+    expect(cellAtWorldX(0.021) - cellAtWorldX(0.001)).toBe(1)
+    // ... while the old unscaled local-space cell put them in the same one.
+    const unscaled = (worldX: number) =>
+      solidDitherCell(
+        { x: worldX / groundScale.x, y: 0.5, z: 0 },
+        topNormal,
+      ).x
+    expect(unscaled(0.021)).toBe(unscaled(0.001))
+  })
+
+  it('reads axis scales from a rotated model matrix', () => {
+    const matrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(3, -0.11, 0),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 3),
+      new THREE.Vector3(40, 0.1, 40),
+    )
+    const scales = ditherAxisScales(matrix)
+    expect(scales.x).toBeCloseTo(40)
+    expect(scales.y).toBeCloseTo(0.1)
+    expect(scales.z).toBeCloseTo(40)
+  })
+
+  it('scales the dither position by model-matrix column lengths in the shader', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'solid',
+      color: new THREE.Color(1, 1, 1),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    expect(material.vertexShader).toContain('length(modelMatrix[0].xyz)')
+    expect(material.vertexShader).toContain('length(modelMatrix[1].xyz)')
+    expect(material.vertexShader).toContain('length(modelMatrix[2].xyz)')
+    expect(material.vertexShader).toContain('vDitherPosition = position * modelAxisScale')
+    expect(material.fragmentShader).toContain('vDitherPosition.xz')
+    expect(material.fragmentShader).not.toContain('gl_FragCoord')
   })
 })
 

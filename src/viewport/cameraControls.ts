@@ -36,6 +36,20 @@ const MAX_DISTANCE = 200
 const MIN_ORTHO_SIZE = 0.05
 const MAX_ORTHO_SIZE = 200
 const FRAME_PADDING = 1.25
+/**
+ * Perspective depth range tracks the orbit distance (lowpoly-modler-035).
+ * A fixed 0.01..1000 range wastes almost all 24-bit depth precision when a
+ * large scene (e.g. a framed 40-unit ground) puts the camera ~92 units out:
+ * the y=0 grid and a plane top 0.06 below it then separate by ~0.5 depth LSB
+ * and z-fight as the camera moves. Near stays at 2% of the target distance
+ * (50x inside the focus point, and never below the old 0.01 floor); far
+ * never drops below the old 1000.
+ */
+const PERSPECTIVE_NEAR_FRACTION = 0.02
+const MIN_PERSPECTIVE_NEAR = 0.01
+const MAX_PERSPECTIVE_NEAR = 5
+const MIN_PERSPECTIVE_FAR = 1000
+const MAX_PERSPECTIVE_FAR = 8000
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -261,7 +275,26 @@ export class ViewportCamera {
     this.orthographic.updateProjectionMatrix()
   }
 
+  private updatePerspectiveDepth(): void {
+    const near = clamp(
+      this.distance * PERSPECTIVE_NEAR_FRACTION,
+      MIN_PERSPECTIVE_NEAR,
+      MAX_PERSPECTIVE_NEAR,
+    )
+    const far = clamp(
+      this.distance * 40,
+      MIN_PERSPECTIVE_FAR,
+      MAX_PERSPECTIVE_FAR,
+    )
+    if (this.perspective.near !== near || this.perspective.far !== far) {
+      this.perspective.near = near
+      this.perspective.far = far
+      this.perspective.updateProjectionMatrix()
+    }
+  }
+
   private update(): void {
+    this.updatePerspectiveDepth()
     if (this.active === 'orthographic') {
       this.updateOrthoProjection()
     }
