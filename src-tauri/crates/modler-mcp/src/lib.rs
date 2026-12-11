@@ -36,11 +36,12 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated `apply_edits` schema slice (batch envelope plus the
-/// representative commands migrated in lowpoly-modler-7iz.7), emitted from the
-/// shared TypeScript declarations in `src/scripting/editBatchDeclarations.ts`
-/// by `scripts/generate-edit-batch-schema.mjs`. Tool discovery advertises the
-/// same slice through [`SCENE_TOOLS_SCHEMA`]; tests pin the two together.
+/// Generated full `apply_edits` schema (batch envelope plus all 19 commands,
+/// completed in lowpoly-modler-7iz.8), emitted from the shared TypeScript
+/// declarations in `src/scripting/editBatchDeclarations.ts` by
+/// `scripts/generate-edit-batch-schema.mjs`. The generator also splices this
+/// schema into [`SCENE_TOOLS_SCHEMA`]'s `apply_edits.inputSchema`, so tool
+/// discovery advertises the generated output; tests pin the two together.
 pub const APPLY_EDITS_GENERATED_SCHEMA: &str =
     include_str!("../schema/apply-edits.generated.json");
 
@@ -758,17 +759,37 @@ mod tests {
     }
 
     #[test]
-    fn generated_apply_slice_matches_advertised_schema() {
+    fn generated_apply_schema_matches_advertised_schema() {
         let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
         assert_eq!(
             generated["generatedFrom"],
             json!("src/scripting/editBatchDeclarations.ts")
         );
         assert_eq!(
-            generated["sliceCommands"],
-            json!(["resize-part", "transform-part", "draw-face-shape"])
+            generated["commands"],
+            json!([
+                "add-part",
+                "transform-part",
+                "create-group",
+                "reparent-node",
+                "transform-group",
+                "resize-part",
+                "set-part",
+                "set-pivot",
+                "delete-part",
+                "duplicate-part",
+                "fill-face",
+                "create-clip",
+                "update-clip",
+                "delete-clip",
+                "set-key",
+                "move-key",
+                "delete-key",
+                "make-face-paintable",
+                "draw-face-shape"
+            ])
         );
-        let slice = &generated["inputSchema"];
+        let generated_schema = &generated["inputSchema"];
 
         let published: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         let apply = published["tools"]
@@ -779,61 +800,17 @@ mod tests {
             .expect("published catalog must advertise apply_edits");
         let advertised = &apply["inputSchema"];
 
-        // The generated envelope mirrors the advertised envelope exactly,
-        // except that the slice's command `oneOf` lists only migrated commands.
-        assert_eq!(slice["type"], advertised["type"]);
-        assert_eq!(slice["required"], advertised["required"]);
+        // The published catalog's apply_edits.inputSchema is the generated
+        // schema verbatim (spliced in by the generator), covering the batch
+        // envelope and all 19 command defs.
         assert_eq!(
-            slice["additionalProperties"],
-            advertised["additionalProperties"]
+            *generated_schema, *advertised,
+            "published apply_edits.inputSchema must be the generated schema"
         );
-        for property in ["dslVersion", "baseRevision", "label"] {
-            assert_eq!(
-                slice["properties"][property], advertised["properties"][property],
-                "envelope property {property} must match the advertised schema"
-            );
-        }
-        assert_eq!(
-            slice["properties"]["commands"]["type"],
-            advertised["properties"]["commands"]["type"]
-        );
-        assert_eq!(
-            slice["properties"]["commands"]["minItems"],
-            advertised["properties"]["commands"]["minItems"]
-        );
-        assert_eq!(
-            slice["properties"]["commands"]["maxItems"],
-            advertised["properties"]["commands"]["maxItems"]
-        );
-        let advertised_refs: Vec<Value> = advertised["properties"]["commands"]["items"]["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["$ref"].clone())
-            .collect();
-        for entry in slice["properties"]["commands"]["items"]["oneOf"]
-            .as_array()
-            .unwrap()
-        {
-            assert!(
-                advertised_refs.contains(&entry["$ref"]),
-                "generated command ref {} must be advertised",
-                entry["$ref"]
-            );
-        }
+        let generated_defs = generated_schema["$defs"].as_object().unwrap();
+        assert_eq!(generated_defs.len(), 29);
 
-        // Every generated $def (shared vocabulary + slice commands) is
-        // identical to the advertised one.
-        let generated_defs = slice["$defs"].as_object().unwrap();
-        assert!(!generated_defs.is_empty());
-        for (name, fragment) in generated_defs {
-            assert_eq!(
-                advertised["$defs"][name], *fragment,
-                "generated $defs entry {name} must match the advertised schema"
-            );
-        }
-
-        // Tool discovery serves the same defs through the embedded catalog.
+        // Tool discovery advertises the same schema through the embedded catalog.
         let (_, tools) = tool_catalog();
         let discovered_apply = tools
             .iter()
@@ -841,12 +818,10 @@ mod tests {
             .expect("tool discovery must advertise apply_edits");
         let discovered_schema =
             Value::Object((*discovered_apply.input_schema).clone());
-        for (name, fragment) in generated_defs {
-            assert_eq!(
-                discovered_schema["$defs"][name], *fragment,
-                "discovered $defs entry {name} must match the generated slice"
-            );
-        }
+        assert_eq!(
+            discovered_schema, *generated_schema,
+            "discovered apply_edits schema must match the generated schema"
+        );
     }
 
     #[test]

@@ -37,14 +37,23 @@
 
 import type { Quaternion, Rgba, Vec3 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
-import { PRIMITIVE_KINDS, type PrimitiveKind } from '../editor/primitives'
+import type { PrimitiveKind } from '../editor/primitives'
 import {
+  ADD_PART_DECLARATION,
+  CREATE_CLIP_DECLARATION,
+  CREATE_GROUP_DECLARATION,
+  DELETE_CLIP_DECLARATION,
+  DELETE_KEY_DECLARATION,
+  DELETE_PART_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
   DRAW_FACE_SHAPE_KIND_VALUES,
+  DUPLICATE_PART_DECLARATION,
   EDIT_AXIS_VALUES,
   EDIT_BATCH_ENVELOPE_DECLARATION,
   EDIT_COORDINATE_SPACE_VALUES,
   EDIT_DSL_VERSION,
+  FILL_FACE_DECLARATION,
+  MAKE_FACE_PAINTABLE_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -54,15 +63,23 @@ import {
   MIN_COLOR_CHANNEL,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
+  MOVE_KEY_DECLARATION,
+  PRIMITIVE_KIND_VALUES,
+  REPARENT_NODE_DECLARATION,
   RESIZE_PART_DECLARATION,
+  SET_KEY_DECLARATION,
+  SET_PART_DECLARATION,
+  SET_PIVOT_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
+  TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
+  UPDATE_CLIP_DECLARATION,
 } from './editBatchDeclarations'
 
 /**
  * Shared envelope limits and field metadata live in
  * `editBatchDeclarations.ts`, the single source consumed by both this
- * validator and the generated MCP schema slice. Re-exported here so existing
+ * validator and the generated MCP schema. Re-exported here so existing
  * importers keep one entry point.
  */
 export {
@@ -836,87 +853,54 @@ export class EditBatchValidationError extends Error {
 }
 
 const BATCH_FIELDS = EDIT_BATCH_ENVELOPE_DECLARATION.fields
-const ADD_PART_FIELDS = [
-  'type',
-  'primitive',
-  'position',
-  'rotation',
-  'scale',
-  'name',
-  'baseColor',
-  'parentGroupId',
-] as const
+const ADD_PART_FIELDS = ADD_PART_DECLARATION.fields.map((field) => field.name)
 const TRANSFORM_PART_FIELDS = TRANSFORM_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
-const CREATE_GROUP_FIELDS = [
-  'type',
-  'groupId',
-  'name',
-  'parentGroupId',
-  'position',
-  'rotation',
-  'scale',
-] as const
-const REPARENT_NODE_FIELDS = [
-  'type',
-  'nodeId',
-  'parentGroupId',
-] as const
-const TRANSFORM_GROUP_FIELDS = [
-  'type',
-  'groupId',
-  'position',
-  'rotation',
-  'scale',
-] as const
+const CREATE_GROUP_FIELDS = CREATE_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const TRANSFORM_GROUP_FIELDS = TRANSFORM_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
-const SET_PART_FIELDS = ['type', 'partId', 'name', 'baseColor'] as const
-const SET_PIVOT_FIELDS = ['type', 'partId', 'pivot'] as const
-const DELETE_PART_FIELDS = ['type', 'partId'] as const
-const DUPLICATE_PART_FIELDS = [
-  'type',
-  'partId',
-  'newPartId',
-  'name',
-  'mirrorAxis',
-] as const
-const FILL_FACE_FIELDS = ['type', 'faceId', 'color'] as const
-const CREATE_CLIP_FIELDS = [
-  'type',
-  'clipId',
-  'name',
-  'endFrame',
-  'loop',
-] as const
-const UPDATE_CLIP_FIELDS = [
-  'type',
-  'clipId',
-  'name',
-  'endFrame',
-  'loop',
-] as const
-const DELETE_CLIP_FIELDS = ['type', 'clipId'] as const
-const SET_KEY_FIELDS = [
-  'type',
-  'clipId',
-  'nodeId',
-  'frame',
-  'position',
-  'rotation',
-  'scale',
-] as const
-const MOVE_KEY_FIELDS = [
-  'type',
-  'clipId',
-  'nodeId',
-  'fromFrame',
-  'toFrame',
-] as const
-const DELETE_KEY_FIELDS = ['type', 'clipId', 'nodeId', 'frame'] as const
-const MAKE_FACE_PAINTABLE_FIELDS = ['type', 'faceId'] as const
+const SET_PART_FIELDS = SET_PART_DECLARATION.fields.map((field) => field.name)
+const SET_PIVOT_FIELDS = SET_PIVOT_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_PART_FIELDS = DELETE_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DUPLICATE_PART_FIELDS = DUPLICATE_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const FILL_FACE_FIELDS = FILL_FACE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_CLIP_FIELDS = CREATE_CLIP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const UPDATE_CLIP_FIELDS = UPDATE_CLIP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_CLIP_FIELDS = DELETE_CLIP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_KEY_FIELDS = SET_KEY_DECLARATION.fields.map((field) => field.name)
+const MOVE_KEY_FIELDS = MOVE_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_KEY_FIELDS = DELETE_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const DRAW_FACE_SHAPE_FIELDS = DRAW_FACE_SHAPE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -1528,7 +1512,7 @@ function validateAddPart(
     )
   } else if (
     typeof command.primitive !== 'string' ||
-    !PRIMITIVE_KINDS.includes(command.primitive as PrimitiveKind)
+    !(PRIMITIVE_KIND_VALUES as readonly string[]).includes(command.primitive)
   ) {
     issues.push(
       issue(
@@ -1536,7 +1520,7 @@ function validateAddPart(
         `${path}.primitive`,
         commandIndex,
         'primitive',
-        `unknown primitive ${JSON.stringify(command.primitive)}; expected one of ${PRIMITIVE_KINDS.join(', ')}`,
+        `unknown primitive ${JSON.stringify(command.primitive)}; expected one of ${PRIMITIVE_KIND_VALUES.join(', ')}`,
       ),
     )
   }

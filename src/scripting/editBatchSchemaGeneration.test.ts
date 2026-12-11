@@ -11,14 +11,21 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import publishedCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
+import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
+  ADD_PART_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
   EDIT_BATCH_ENVELOPE_DECLARATION,
+  EDIT_BATCH_RUNTIME_ONLY_RULES,
+  EDIT_COMMAND_DECLARATIONS,
   MAX_RESIZE_FACTOR,
   MIN_RESIZE_FACTOR,
+  PRIMITIVE_KIND_VALUES,
   RESIZE_PART_DECLARATION,
+  SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
   TRANSFORM_PART_DECLARATION,
+  buildGeneratedApplyEditsSchema,
   buildGeneratedApplyEditsSlice,
 } from './editBatchDeclarations'
 import { validateEditBatch } from './editDsl'
@@ -31,6 +38,10 @@ const artifactPath = join(
   repoRoot,
   'src-tauri/crates/modler-mcp/schema/apply-edits.generated.json',
 )
+const catalogPath = join(
+  repoRoot,
+  'src-tauri/crates/modler-mcp/schema/scene-tools.schema.json',
+)
 const tempDirs: string[] = []
 
 function object(value: unknown, label = 'value'): JsonObject {
@@ -40,12 +51,12 @@ function object(value: unknown, label = 'value'): JsonObject {
   return value as JsonObject
 }
 
-function generatedSlice(): JsonObject {
-  return object(buildGeneratedApplyEditsSlice().inputSchema, 'inputSchema')
+function generatedSchema(): JsonObject {
+  return object(buildGeneratedApplyEditsSchema().inputSchema, 'inputSchema')
 }
 
 function generatedDefs(): JsonObject {
-  return object(generatedSlice().$defs, '$defs')
+  return object(generatedSchema().$defs, '$defs')
 }
 
 function publishedApplySchema(): JsonObject {
@@ -69,10 +80,14 @@ afterAll(() => {
   }
 })
 
-describe('generated MCP apply_edits schema slice', () => {
+describe('generated MCP apply_edits schema', () => {
   it('matches the checked-in artifact byte for byte', () => {
-    const expected = `${JSON.stringify(buildGeneratedApplyEditsSlice(), null, 2)}\n`
+    const expected = `${JSON.stringify(buildGeneratedApplyEditsSchema(), null, 2)}\n`
     expect(readFileSync(artifactPath, 'utf8')).toBe(expected)
+    // The lowpoly-modler-7iz.7 slice builder name remains as an alias.
+    expect(buildGeneratedApplyEditsSlice()).toEqual(
+      buildGeneratedApplyEditsSchema(),
+    )
   })
 
   it('generates identical output twice and passes the drift check', () => {
@@ -109,61 +124,105 @@ describe('generated MCP apply_edits schema slice', () => {
     expect(runGenerator(['--check', '--file', freshPath]).status).toBe(0)
   })
 
-  it('mirrors the advertised envelope and slice defs in the published catalog', () => {
-    const slice = generatedSlice()
-    const advertised = publishedApplySchema()
-    const sliceProperties = object(slice.properties, 'properties')
-    const advertisedProperties = object(advertised.properties, 'properties')
+  it('splices the generated schema into the published catalog deterministically', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lowpoly-modler-catalog-'))
+    tempDirs.push(dir)
+    const tempCatalog = join(dir, 'scene-tools.schema.json')
+    writeFileSync(tempCatalog, readFileSync(catalogPath, 'utf8'))
 
-    expect(slice.required).toEqual(advertised.required)
-    expect(slice.additionalProperties).toBe(false)
-    for (const property of ['dslVersion', 'baseRevision', 'label']) {
-      expect(sliceProperties[property], property).toEqual(
-        advertisedProperties[property],
-      )
-    }
-    const sliceCommands = object(sliceProperties.commands, 'commands')
-    const advertisedCommands = object(
-      advertisedProperties.commands,
-      'advertised commands',
-    )
-    expect(sliceCommands.type).toBe(advertisedCommands.type)
-    expect(sliceCommands.minItems).toBe(
+    // Splicing an already-current catalog is a byte-stable no-op, twice.
+    expect(runGenerator(['--catalog', tempCatalog]).status).toBe(0)
+    const once = readFileSync(tempCatalog, 'utf8')
+    expect(runGenerator(['--catalog', tempCatalog]).status).toBe(0)
+    expect(readFileSync(tempCatalog, 'utf8')).toBe(once)
+    expect(once).toBe(readFileSync(catalogPath, 'utf8'))
+    expect(
+      runGenerator(['--check', '--catalog', tempCatalog]).status,
+    ).toBe(0)
+
+    // A catalog whose apply schema region was edited fails the drift check.
+    writeFileSync(tempCatalog, once.replace('"maxItems": 64', '"maxItems": 63'))
+    const checked = runGenerator(['--check', '--catalog', tempCatalog])
+    expect(checked.status).toBe(1)
+    expect(checked.stderr).toContain('catalog')
+    expect(checked.stderr).toContain('npm run mcp:schema:generate')
+  })
+
+  it('is the full published apply schema, envelope and all 19 defs', () => {
+    const schema = generatedSchema()
+    const advertised = publishedApplySchema()
+
+    // The published catalog's apply_edits.inputSchema is exactly the
+    // generated schema (deep equality; object key order is not semantic).
+    expect(advertised).toEqual(schema)
+    expect(schema.required).toEqual(EDIT_BATCH_ENVELOPE_DECLARATION.required)
+    expect(schema.additionalProperties).toBe(false)
+
+    const schemaProperties = object(schema.properties, 'properties')
+    const schemaCommands = object(schemaProperties.commands, 'commands')
+    expect(schemaCommands.minItems).toBe(
       EDIT_BATCH_ENVELOPE_DECLARATION.minCommands,
     )
-    expect(sliceCommands.maxItems).toBe(
+    expect(schemaCommands.maxItems).toBe(
       EDIT_BATCH_ENVELOPE_DECLARATION.maxCommands,
     )
-    expect(sliceCommands.maxItems).toBe(advertisedCommands.maxItems)
-
-    const advertisedRefs = (
-      object(advertisedCommands.items, 'items').oneOf as JsonObject[]
+    const schemaRefs = (
+      object(schemaCommands.items, 'items').oneOf as JsonObject[]
     ).map((entry) => entry.$ref)
-    const sliceRefs = (
-      object(sliceCommands.items, 'items').oneOf as JsonObject[]
-    ).map((entry) => entry.$ref)
-    expect(sliceRefs).toEqual(
-      SLICE_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
+    expect(schemaRefs).toEqual(
+      EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    for (const ref of sliceRefs) {
-      expect(advertisedRefs).toContain(ref)
-    }
-
-    const advertisedDefs = object(advertised.$defs, '$defs')
-    for (const [name, fragment] of Object.entries(generatedDefs())) {
-      expect(advertisedDefs[name], name).toEqual(fragment)
-    }
+    // 10 shared defs + 19 command defs, in declaration order after the shared set.
+    expect(Object.keys(generatedDefs())).toEqual([
+      'stableId',
+      'referenceId',
+      'clipName',
+      'vec3',
+      'positiveScale',
+      'quaternion',
+      'poseRotation',
+      'color',
+      'imagePoint',
+      'facePoint',
+      ...EDIT_COMMAND_DECLARATIONS.map((decl) => decl.schemaName),
+    ])
   })
 
   it('is driven by the same declarations the runtime validator consumes', () => {
-    expect(SLICE_COMMAND_DECLARATIONS.map((decl) => decl.type)).toEqual([
-      'resize-part',
+    expect(EDIT_COMMAND_DECLARATIONS.map((decl) => decl.type)).toEqual([
+      'add-part',
       'transform-part',
+      'create-group',
+      'reparent-node',
+      'transform-group',
+      'resize-part',
+      'set-part',
+      'set-pivot',
+      'delete-part',
+      'duplicate-part',
+      'fill-face',
+      'create-clip',
+      'update-clip',
+      'delete-clip',
+      'set-key',
+      'move-key',
+      'delete-key',
+      'make-face-paintable',
       'draw-face-shape',
     ])
-    expect(SLICE_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
-    expect(SLICE_COMMAND_DECLARATIONS).toContain(TRANSFORM_PART_DECLARATION)
-    expect(SLICE_COMMAND_DECLARATIONS).toContain(DRAW_FACE_SHAPE_DECLARATION)
+    expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(TRANSFORM_PART_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(DRAW_FACE_SHAPE_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(ADD_PART_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_KEY_DECLARATION)
+    // The dependency-free declaration copy of the primitive kinds stays
+    // pinned to the editor's canonical list.
+    expect([...PRIMITIVE_KIND_VALUES]).toEqual([...PRIMITIVE_KINDS])
+    expect(
+      ADD_PART_DECLARATION.fields.find((field) => field.name === 'primitive')
+        ?.values,
+    ).toEqual(PRIMITIVE_KIND_VALUES)
 
     const factor = RESIZE_PART_DECLARATION.fields.find(
       (field) => field.name === 'factor',
@@ -184,18 +243,88 @@ describe('generated MCP apply_edits schema slice', () => {
     ])
   })
 
-  it('describes a representative batch that the editor validator accepts', () => {
+  it('describes one representative of every command family the editor validator accepts', () => {
     const batch = {
       dslVersion: 1,
       baseRevision: 7,
-      label: 'generated slice demo',
+      label: 'generated full-batch demo',
       commands: [
-        { type: 'resize-part', partId: 'part-sign', axis: 'y', factor: 1.5 },
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 1, z: 0 },
+          name: 'Sign',
+          baseColor: [200, 200, 200, 255],
+          parentGroupId: null,
+        },
         {
           type: 'transform-part',
           partId: 'part-sign',
           position: { x: 1, y: 2, z: 3 },
         },
+        {
+          type: 'create-group',
+          groupId: 'group-sign',
+          name: 'Signs',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        { type: 'reparent-node', nodeId: 'part-sign', parentGroupId: null },
+        {
+          type: 'transform-group',
+          groupId: 'group-sign',
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        { type: 'resize-part', partId: 'part-sign', axis: 'y', factor: 1.5 },
+        { type: 'set-part', partId: 'part-sign', name: 'Sign 2' },
+        {
+          type: 'set-pivot',
+          partId: 'part-sign',
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+        { type: 'delete-part', partId: 'part-wall' },
+        {
+          type: 'duplicate-part',
+          partId: 'part-sign',
+          newPartId: 'part-sign-copy',
+          mirrorAxis: 'x',
+        },
+        {
+          type: 'fill-face',
+          faceId: 'part-sign-face-front',
+          color: [255, 255, 255, 255],
+        },
+        {
+          type: 'create-clip',
+          clipId: 'clip-wave',
+          name: 'Wave',
+          endFrame: 48,
+          loop: true,
+        },
+        { type: 'update-clip', clipId: 'clip-wave', name: 'Wave 2' },
+        { type: 'delete-clip', clipId: 'clip-wave' },
+        {
+          type: 'set-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          frame: 0,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        {
+          type: 'move-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          fromFrame: 0,
+          toFrame: 12,
+        },
+        {
+          type: 'delete-key',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          frame: 12,
+        },
+        { type: 'make-face-paintable', faceId: 'part-sign-face-front' },
         {
           type: 'draw-face-shape',
           faceId: 'part-sign-face-front',
@@ -217,21 +346,32 @@ describe('generated MCP apply_edits schema slice', () => {
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same commands: every demo field is
-    // declared, required fields match, and draw variants pin space/endpoints.
+    // The generated catalog describes the same batch: the demo covers all 19
+    // command types, every demo field is declared in its def, and every
+    // required def field is present (draw-face-shape variants checked below).
+    const coveredTypes = new Set(batch.commands.map((command) => command.type))
+    expect([...coveredTypes].sort()).toEqual(
+      EDIT_COMMAND_DECLARATIONS.map((decl) => decl.type).sort(),
+    )
     const defs = generatedDefs()
     const commands = batch.commands as unknown as JsonObject[]
-    const schemaNames = ['resizePart', 'transformPart']
-    commands.slice(0, 2).forEach((command, index) => {
-      const schema = object(defs[schemaNames[index]], schemaNames[index])
+    for (const command of commands) {
+      const declaration = EDIT_COMMAND_DECLARATIONS.find(
+        (decl) => decl.type === command.type,
+      )
+      if (!declaration || declaration.variants) continue
+      const schema = object(defs[declaration.schemaName], declaration.schemaName)
       const properties = object(schema.properties, 'properties')
       for (const field of Object.keys(command)) {
-        expect(properties[field], `${schemaNames[index]}.${field}`).toBeDefined()
+        expect(
+          properties[field],
+          `${declaration.schemaName}.${field}`,
+        ).toBeDefined()
       }
       for (const required of schema.required as string[]) {
-        expect(command[required]).toBeDefined()
+        expect(command[required], `${declaration.schemaName}.${required}`).toBeDefined()
       }
-    })
+    }
 
     const draw = object(defs.drawFaceShape, 'drawFaceShape')
     const variants = draw.oneOf as JsonObject[]
@@ -248,7 +388,7 @@ describe('generated MCP apply_edits schema slice', () => {
     expect(object(object(variants[1].properties).space).const).toBe('face')
   })
 
-  it('preserves issue codes, paths and ordering for invalid slice commands', () => {
+  it('preserves issue codes, paths and ordering for invalid migrated commands', () => {
     const cases: Array<{
       name: string
       batch: unknown
@@ -403,6 +543,85 @@ describe('generated MCP apply_edits schema slice', () => {
         ],
       },
       {
+        name: 'add-part rejects an unknown primitive',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [
+            {
+              type: 'add-part',
+              primitive: 'pyramid-of-doom',
+              position: { x: 0, y: 0, z: 0 },
+            },
+          ],
+        },
+        expected: [
+          {
+            code: 'unknown-primitive',
+            path: 'commands[0].primitive',
+            commandIndex: 0,
+            field: 'primitive',
+          },
+        ],
+      },
+      {
+        name: 'create-clip reports a missing name',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [{ type: 'create-clip', clipId: 'clip-a' }],
+        },
+        expected: [
+          {
+            code: 'missing-field',
+            path: 'commands[0].name',
+            commandIndex: 0,
+            field: 'name',
+          },
+        ],
+      },
+      {
+        name: 'update-clip requires at least one mutable field',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [{ type: 'update-clip', clipId: 'clip-a' }],
+        },
+        expected: [
+          {
+            code: 'invalid-clip-update',
+            path: 'commands[0].type',
+            commandIndex: 0,
+            field: 'type',
+          },
+        ],
+      },
+      {
+        name: 'set-key rejects a negative frame',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [
+            {
+              type: 'set-key',
+              clipId: 'clip-a',
+              nodeId: 'part-a',
+              frame: -1,
+              position: { x: 0, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+          ],
+        },
+        expected: [
+          {
+            code: 'invalid-frame',
+            path: 'commands[0].frame',
+            commandIndex: 0,
+            field: 'frame',
+          },
+        ],
+      },
+      {
         name: 'envelope revision bounds stay aligned with the schema',
         batch: {
           dslVersion: 1,
@@ -433,5 +652,21 @@ describe('generated MCP apply_edits schema slice', () => {
       )
       expect(issues, fixture.name).toEqual(fixture.expected)
     }
+  })
+
+  it('keeps runtime-only rules explicit for every command', () => {
+    const covered = new Set(
+      EDIT_BATCH_RUNTIME_ONLY_RULES.map((entry) => entry.command),
+    )
+    for (const declaration of EDIT_COMMAND_DECLARATIONS) {
+      expect(covered.has(declaration.type), declaration.type).toBe(true)
+    }
+    expect(covered.has('batch')).toBe(true)
+    const rules = EDIT_BATCH_RUNTIME_ONLY_RULES.map((entry) => entry.rule).join('\n')
+    // Document/session-dependent rejections with their published issue codes.
+    expect(rules).toContain('part-locked')
+    expect(rules).toContain('keyed-target')
+    expect(rules).toContain('stale-revision')
+    expect(rules).toContain('finite')
   })
 })

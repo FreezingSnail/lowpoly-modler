@@ -1,8 +1,24 @@
 {
   "generatedFrom": "src/scripting/editBatchDeclarations.ts",
-  "sliceCommands": [
-    "resize-part",
+  "commands": [
+    "add-part",
     "transform-part",
+    "create-group",
+    "reparent-node",
+    "transform-group",
+    "resize-part",
+    "set-part",
+    "set-pivot",
+    "delete-part",
+    "duplicate-part",
+    "fill-face",
+    "create-clip",
+    "update-clip",
+    "delete-clip",
+    "set-key",
+    "move-key",
+    "delete-key",
+    "make-face-paintable",
     "draw-face-shape"
   ],
   "inputSchema": {
@@ -40,10 +56,58 @@
         "items": {
           "oneOf": [
             {
-              "$ref": "#/$defs/resizePart"
+              "$ref": "#/$defs/addPart"
             },
             {
               "$ref": "#/$defs/transformPart"
+            },
+            {
+              "$ref": "#/$defs/createGroup"
+            },
+            {
+              "$ref": "#/$defs/reparentNode"
+            },
+            {
+              "$ref": "#/$defs/transformGroup"
+            },
+            {
+              "$ref": "#/$defs/resizePart"
+            },
+            {
+              "$ref": "#/$defs/setPart"
+            },
+            {
+              "$ref": "#/$defs/setPivot"
+            },
+            {
+              "$ref": "#/$defs/deletePart"
+            },
+            {
+              "$ref": "#/$defs/duplicatePart"
+            },
+            {
+              "$ref": "#/$defs/fillFace"
+            },
+            {
+              "$ref": "#/$defs/createClip"
+            },
+            {
+              "$ref": "#/$defs/updateClip"
+            },
+            {
+              "$ref": "#/$defs/deleteClip"
+            },
+            {
+              "$ref": "#/$defs/setKey"
+            },
+            {
+              "$ref": "#/$defs/moveKey"
+            },
+            {
+              "$ref": "#/$defs/deleteKey"
+            },
+            {
+              "$ref": "#/$defs/makeFacePaintable"
             },
             {
               "$ref": "#/$defs/drawFaceShape"
@@ -62,6 +126,12 @@
       "referenceId": {
         "type": "string",
         "minLength": 1,
+        "pattern": "\\S"
+      },
+      "clipName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
         "pattern": "\\S"
       },
       "vec3": {
@@ -157,6 +227,31 @@
           }
         ]
       },
+      "poseRotation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y",
+          "z",
+          "w"
+        ],
+        "description": "Exact XYZW record of finite numbers. The quaternion norm must be finite and greater than 1e-8; norm finiteness is semantic validation performed by the TypeScript editor.",
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          }
+        }
+      },
       "color": {
         "type": "array",
         "minItems": 4,
@@ -207,33 +302,56 @@
           }
         }
       },
-      "resizePart": {
+      "addPart": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "type",
-          "partId",
-          "axis",
-          "factor"
+          "primitive",
+          "position"
         ],
         "properties": {
           "type": {
-            "const": "resize-part"
+            "const": "add-part"
           },
-          "partId": {
-            "$ref": "#/$defs/stableId"
-          },
-          "axis": {
+          "primitive": {
             "enum": [
-              "x",
-              "y",
-              "z"
+              "box",
+              "chamfered-box",
+              "plane",
+              "cylinder",
+              "tube",
+              "sphere",
+              "wedge",
+              "pyramid",
+              "car-body"
             ]
           },
-          "factor": {
-            "type": "number",
-            "minimum": 0.001,
-            "maximum": 1000
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional parent group id; null or omitted means the scene root."
           }
         }
       },
@@ -278,6 +396,471 @@
             ]
           }
         ]
+      },
+      "createGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId",
+          "name"
+        ],
+        "properties": {
+          "type": {
+            "const": "create-group"
+          },
+          "groupId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional parent group id; null or omitted means the scene root."
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          }
+        }
+      },
+      "reparentNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeId",
+          "parentGroupId"
+        ],
+        "properties": {
+          "type": {
+            "const": "reparent-node"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Target parent group id; null detaches to the scene root."
+          }
+        }
+      },
+      "transformGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId"
+        ],
+        "properties": {
+          "type": {
+            "const": "transform-group"
+          },
+          "groupId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "position"
+            ]
+          },
+          {
+            "required": [
+              "rotation"
+            ]
+          },
+          {
+            "required": [
+              "scale"
+            ]
+          }
+        ]
+      },
+      "resizePart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "axis",
+          "factor"
+        ],
+        "properties": {
+          "type": {
+            "const": "resize-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ]
+          },
+          "factor": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 1000
+          }
+        }
+      },
+      "setPart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "name"
+            ]
+          },
+          {
+            "required": [
+              "baseColor"
+            ]
+          }
+        ]
+      },
+      "setPivot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "pivot"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-pivot"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "pivot": {
+            "$ref": "#/$defs/vec3"
+          }
+        },
+        "description": "Moves a part's node-local pivot while preserving its resting world pose. Send set-pivot before set-key; a keyed part rejects the change with keyed-target."
+      },
+      "deletePart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Removes one part and its keyed tracks. Textures still referenced by surviving parts keep a valid owner; unreferenced owned textures are removed."
+      },
+      "duplicatePart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "newPartId"
+        ],
+        "properties": {
+          "type": {
+            "const": "duplicate-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "newPartId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "mirrorAxis": {
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ]
+          }
+        },
+        "description": "Copies one part with fresh ids, independent textures and a fresh atlas region, or mirrors it across a parent-origin axis plane. The copy starts without animation tracks and newPartId is usable by later commands."
+      },
+      "fillFace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "faceId",
+          "color"
+        ],
+        "properties": {
+          "type": {
+            "const": "fill-face"
+          },
+          "faceId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        }
+      },
+      "createClip": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId",
+          "name"
+        ],
+        "properties": {
+          "type": {
+            "const": "create-clip"
+          },
+          "clipId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Positive final frame; defaults to 24."
+          },
+          "loop": {
+            "type": "boolean",
+            "description": "Playback loop flag; defaults to false."
+          }
+        }
+      },
+      "updateClip": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId"
+        ],
+        "properties": {
+          "type": {
+            "const": "update-clip"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "loop": {
+            "type": "boolean"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "name"
+            ]
+          },
+          {
+            "required": [
+              "endFrame"
+            ]
+          },
+          {
+            "required": [
+              "loop"
+            ]
+          }
+        ]
+      },
+      "deleteClip": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-clip"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        }
+      },
+      "setKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId",
+          "nodeId",
+          "frame",
+          "position",
+          "rotation"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-key"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/poseRotation"
+          },
+          "scale": {
+            "$ref": "#/$defs/vec3"
+          }
+        },
+        "description": "Upserts one absolute pose key. position is the absolute parent-space pivot location, rotation is the parent-local XYZW quaternion, and optional scale is the absolute local scale. Omitted scale keeps the target node's rest scale under the absolute-pose rule."
+      },
+      "moveKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId",
+          "nodeId",
+          "fromFrame",
+          "toFrame"
+        ],
+        "properties": {
+          "type": {
+            "const": "move-key"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "fromFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "toFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "deleteKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId",
+          "nodeId",
+          "frame"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-key"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "makeFacePaintable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "faceId"
+        ],
+        "properties": {
+          "type": {
+            "const": "make-face-paintable"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        }
       },
       "drawFaceShape": {
         "oneOf": [

@@ -2,21 +2,24 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of the representative slice migrated for
- * lowpoly-modler-7iz.7 (`resize-part`, `transform-part` and the variant
- * command `draw-face-shape`). `src/scripting/editDsl.ts` consumes these
+ * command-field metadata of all 19 commands (migrated in
+ * lowpoly-modler-7iz.7 for the representative slice and completed in
+ * lowpoly-modler-7iz.8). `src/scripting/editDsl.ts` consumes these
  * declarations for runtime shape validation, and
  * `scripts/generate-edit-batch-schema.mjs` consumes
- * {@link buildGeneratedApplyEditsSlice} to emit the deterministic checked-in
- * MCP schema slice embedded by the Rust sidecar. Purpose-specific parsing
- * (vectors, colours, frames, document checks) stays in `editDsl.ts` and its
- * callers so published issue codes and ordering are preserved.
+ * {@link buildGeneratedApplyEditsSchema} to emit the deterministic checked-in
+ * MCP `apply_edits` schema: the standalone artifact
+ * `src-tauri/crates/modler-mcp/schema/apply-edits.generated.json` and the
+ * `apply_edits.inputSchema` spliced into the published tool catalog
+ * `src-tauri/crates/modler-mcp/schema/scene-tools.schema.json` that the Rust
+ * sidecar embeds at compile time. Purpose-specific parsing (vectors,
+ * colours, frames, document checks) stays in `editDsl.ts` and its callers so
+ * published issue codes and ordering are preserved; see
+ * {@link EDIT_BATCH_RUNTIME_ONLY_RULES} for the rules JSON Schema cannot
+ * express.
  *
  * The module is intentionally dependency-free so the generator can transpile
- * and evaluate it without a build step. To migrate another command (the
- * lowpoly-modler-7iz.8 follow-up), add its declaration to
- * {@link SLICE_COMMAND_DECLARATIONS} or {@link SLICE_VARIANT_COMMAND_DECLARATIONS}
- * and wire the matching validator in `editDsl.ts` to the same field metadata.
+ * and evaluate it without a build step.
  */
 
 /** The only DSL version accepted by the batch validator. */
@@ -61,6 +64,29 @@ export const DRAW_FACE_SHAPE_KIND_VALUES = [
 
 /** Coordinate spaces for `draw-face-shape` endpoints. */
 export const EDIT_COORDINATE_SPACE_VALUES = ['image', 'face'] as const
+
+/**
+ * Primitive kinds accepted by `add-part`. Mirrors `PRIMITIVE_KINDS` in
+ * `src/editor/primitives.ts` (kept dependency-free here so the generator can
+ * evaluate this module); `editBatchSchemaGeneration.test.ts` and
+ * `sceneToolsSchema.test.ts` pin the two lists equal.
+ */
+export const PRIMITIVE_KIND_VALUES = [
+  'box',
+  'chamfered-box',
+  'plane',
+  'cylinder',
+  'tube',
+  'sphere',
+  'wedge',
+  'pyramid',
+  'car-body',
+] as const
+
+/** Inclusive frame bounds: key frames are nonnegative, clip ends positive. */
+export const MIN_KEY_FRAME = 0
+export const MIN_END_FRAME = 1
+export const MAX_FRAME = Number.MAX_SAFE_INTEGER
 
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
@@ -110,7 +136,7 @@ export interface EditCommandVariantDeclaration {
   readonly pointKind: 'imagePoint' | 'facePoint'
 }
 
-/** Structural metadata for one command in the generated slice. */
+/** Structural metadata for one command in the generated schema. */
 export interface EditCommandDeclaration {
   readonly type: string
   /** Key of this command's schema under `$defs`, e.g. `resizePart`. */
@@ -212,11 +238,409 @@ export const DRAW_FACE_SHAPE_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
-/** Commands migrated to shared declarations in this slice, in schema order. */
-export const SLICE_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
-  RESIZE_PART_DECLARATION,
+/** Optional `parentGroupId` means the scene root; null means the same. */
+const OPTIONAL_PARENT_GROUP_ID: EditFieldDeclaration = {
+  name: 'parentGroupId',
+  required: false,
+  kind: 'nullableReferenceId',
+  description: 'Optional parent group id; null or omitted means the scene root.',
+}
+
+/** `add-part`: primitive kind and parent-local position are required. */
+export const ADD_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'add-part',
+  schemaName: 'addPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'add-part' },
+    {
+      name: 'primitive',
+      required: true,
+      kind: 'enum',
+      values: PRIMITIVE_KIND_VALUES,
+    },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+  ],
+}
+
+/** `create-group`: caller-supplied stable group id and a display name. */
+export const CREATE_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'create-group',
+  schemaName: 'createGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-group' },
+    { name: 'groupId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+    OPTIONAL_PARENT_GROUP_ID,
+    { name: 'position', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+  ],
+}
+
+/** `reparent-node`: both ids required; null parent detaches to the root. */
+export const REPARENT_NODE_DECLARATION: EditCommandDeclaration = {
+  type: 'reparent-node',
+  schemaName: 'reparentNode',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'reparent-node' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'parentGroupId',
+      required: true,
+      kind: 'nullableReferenceId',
+      description: 'Target parent group id; null detaches to the scene root.',
+    },
+  ],
+}
+
+/** `transform-group`: stable group id plus at least one transform field. */
+export const TRANSFORM_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'transform-group',
+  schemaName: 'transformGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'transform-group' },
+    { name: 'groupId', required: true, kind: 'stableId' },
+    { name: 'position', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+  ],
+  atLeastOneOf: [['position'], ['rotation'], ['scale']],
+}
+
+/** `set-part`: existing part plus at least one of name or baseColor. */
+export const SET_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'set-part',
+  schemaName: 'setPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+  ],
+  atLeastOneOf: [['name'], ['baseColor']],
+}
+
+/** `set-pivot`: finite node-local pivot; keyed parts reject it at runtime. */
+export const SET_PIVOT_DECLARATION: EditCommandDeclaration = {
+  type: 'set-pivot',
+  schemaName: 'setPivot',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-pivot' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'pivot', required: true, kind: 'vec3' },
+  ],
+  description:
+    "Moves a part's node-local pivot while preserving its resting world pose. Send set-pivot before set-key; a keyed part rejects the change with keyed-target.",
+}
+
+/** `delete-part`: removes only that mesh part and its keyed tracks. */
+export const DELETE_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-part',
+  schemaName: 'deletePart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one part and its keyed tracks. Textures still referenced by surviving parts keep a valid owner; unreferenced owned textures are removed.',
+}
+
+/** `duplicate-part`: existing part plus a fresh stable id. */
+export const DUPLICATE_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'duplicate-part',
+  schemaName: 'duplicatePart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'duplicate-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'newPartId', required: true, kind: 'stableId' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'mirrorAxis', required: false, kind: 'enum', values: EDIT_AXIS_VALUES },
+  ],
+  description:
+    'Copies one part with fresh ids, independent textures and a fresh atlas region, or mirrors it across a parent-origin axis plane. The copy starts without animation tracks and newPartId is usable by later commands.',
+}
+
+/** `fill-face`: stable face id and a solid RGBA colour. */
+export const FILL_FACE_DECLARATION: EditCommandDeclaration = {
+  type: 'fill-face',
+  schemaName: 'fillFace',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'fill-face' },
+    { name: 'faceId', required: true, kind: 'stableId' },
+    { name: 'color', required: true, kind: 'color' },
+  ],
+}
+
+/** `create-clip`: stable clip id and name; endFrame and loop are optional. */
+export const CREATE_CLIP_DECLARATION: EditCommandDeclaration = {
+  type: 'create-clip',
+  schemaName: 'createClip',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-clip' },
+    { name: 'clipId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+    {
+      name: 'endFrame',
+      required: false,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+      description: 'Positive final frame; defaults to 24.',
+    },
+    {
+      name: 'loop',
+      required: false,
+      kind: 'boolean',
+      description: 'Playback loop flag; defaults to false.',
+    },
+  ],
+}
+
+/** `update-clip`: existing clip plus at least one mutable field. */
+export const UPDATE_CLIP_DECLARATION: EditCommandDeclaration = {
+  type: 'update-clip',
+  schemaName: 'updateClip',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'update-clip' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'name', required: false, kind: 'clipName' },
+    {
+      name: 'endFrame',
+      required: false,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'loop', required: false, kind: 'boolean' },
+  ],
+  atLeastOneOf: [['name'], ['endFrame'], ['loop']],
+}
+
+/** `delete-clip`: existing clip id. */
+export const DELETE_CLIP_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-clip',
+  schemaName: 'deleteClip',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-clip' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+  ],
+}
+
+/** `set-key`: absolute pose; optional scale defaults to the rest scale. */
+export const SET_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'set-key',
+  schemaName: 'setKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-key' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: true, kind: 'poseRotation' },
+    { name: 'scale', required: false, kind: 'vec3' },
+  ],
+  description:
+    "Upserts one absolute pose key. position is the absolute parent-space pivot location, rotation is the parent-local XYZW quaternion, and optional scale is the absolute local scale. Omitted scale keeps the target node's rest scale under the absolute-pose rule.",
+}
+
+/** `move-key`: existing key from one frame to another. */
+export const MOVE_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'move-key',
+  schemaName: 'moveKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'move-key' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'fromFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'toFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+  ],
+}
+
+/** `delete-key`: existing key at one frame. */
+export const DELETE_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-key',
+  schemaName: 'deleteKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-key' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+  ],
+}
+
+/** `make-face-paintable`: allocates the shared atlas slot for a face. */
+export const MAKE_FACE_PAINTABLE_DECLARATION: EditCommandDeclaration = {
+  type: 'make-face-paintable',
+  schemaName: 'makeFacePaintable',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'make-face-paintable',
+    },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+  ],
+}
+
+/**
+ * All 19 command declarations in published `oneOf` order (the order the
+ * advertised catalog has always used). The generator emits `$defs` and the
+ * command `oneOf` in exactly this order.
+ */
+export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
+  ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
+  CREATE_GROUP_DECLARATION,
+  REPARENT_NODE_DECLARATION,
+  TRANSFORM_GROUP_DECLARATION,
+  RESIZE_PART_DECLARATION,
+  SET_PART_DECLARATION,
+  SET_PIVOT_DECLARATION,
+  DELETE_PART_DECLARATION,
+  DUPLICATE_PART_DECLARATION,
+  FILL_FACE_DECLARATION,
+  CREATE_CLIP_DECLARATION,
+  UPDATE_CLIP_DECLARATION,
+  DELETE_CLIP_DECLARATION,
+  SET_KEY_DECLARATION,
+  MOVE_KEY_DECLARATION,
+  DELETE_KEY_DECLARATION,
+  MAKE_FACE_PAINTABLE_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
+]
+
+/**
+ * Backwards-compatible alias from the lowpoly-modler-7iz.7 slice. The slice
+ * now spans the full batch, so this is the same array as
+ * {@link EDIT_COMMAND_DECLARATIONS}.
+ */
+export const SLICE_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] =
+  EDIT_COMMAND_DECLARATIONS
+
+/**
+ * Rules the published JSON Schema cannot express. These stay explicit in
+ * `editDsl.ts` (shape parsing) and its document-aware callers (existence,
+ * locks, keyed parts, frames within a clip) so issue codes and paths are
+ * preserved. One or more entries per command type, plus the envelope rule.
+ */
+export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
+  readonly command: string
+  readonly rule: string
+}[] = [
+  {
+    command: 'batch',
+    rule: 'baseRevision must equal the current committed revision (stale-revision); the schema only bounds it to a safe nonnegative integer.',
+  },
+  {
+    command: 'batch',
+    rule: 'Exact-record checks: vec3/quaternion/point fields reject extra keys, and every numeric component must be finite (JSON Schema `number` cannot express finiteness).',
+  },
+  {
+    command: 'add-part',
+    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value.',
+  },
+  {
+    command: 'transform-part',
+    rule: 'partId must name an existing part (or one created earlier in the batch); locked parts reject with part-locked, including via ancestors.',
+  },
+  {
+    command: 'create-group',
+    rule: 'groupId must be unused across parts and groups; non-null parentGroupId must name an existing group.',
+  },
+  {
+    command: 'reparent-node',
+    rule: 'nodeId and non-null parentGroupId must exist, the parent must be a group, and the move must not create a cycle; world placement is preserved.',
+  },
+  {
+    command: 'transform-group',
+    rule: 'groupId must name an existing group; locked descendants reject with part-locked.',
+  },
+  {
+    command: 'resize-part',
+    rule: 'partId must exist; locked parts reject with part-locked.',
+  },
+  {
+    command: 'set-part',
+    rule: 'partId must exist; locked parts reject with part-locked.',
+  },
+  {
+    command: 'set-pivot',
+    rule: 'partId must exist; keyed parts reject with keyed-target and locked parts with part-locked.',
+  },
+  {
+    command: 'delete-part',
+    rule: 'partId must exist; locked parts reject with part-locked; deleting cleans up keyed tracks and texture ownership.',
+  },
+  {
+    command: 'duplicate-part',
+    rule: 'partId must exist and newPartId must be unused across parts and groups; reading a locked source is allowed because the copy gets fresh ids.',
+  },
+  {
+    command: 'fill-face',
+    rule: 'faceId must name an existing face; locked owning parts reject with part-locked.',
+  },
+  {
+    command: 'create-clip',
+    rule: 'clipId must be unused; omitted endFrame defaults to 24 and omitted loop to false.',
+  },
+  {
+    command: 'update-clip',
+    rule: 'clipId must name an existing clip (or one created earlier in the batch).',
+  },
+  {
+    command: 'delete-clip',
+    rule: 'clipId must name an existing clip; deleting removes its tracks.',
+  },
+  {
+    command: 'set-key',
+    rule: 'poseRotation quaternion norm must be finite and greater than 1e-8; clipId/nodeId must exist and frame must lie within the clip endFrame; omitted scale keeps the rest scale.',
+  },
+  {
+    command: 'move-key',
+    rule: 'clipId/nodeId must exist, a key must exist at fromFrame, and toFrame must lie within the clip endFrame.',
+  },
+  {
+    command: 'delete-key',
+    rule: 'clipId/nodeId must exist and a key must exist at frame.',
+  },
+  {
+    command: 'make-face-paintable',
+    rule: 'faceId must name an existing face; locked owning parts reject with part-locked.',
+  },
+  {
+    command: 'draw-face-shape',
+    rule: 'faceId must name an existing paintable face; filled shapes clip to the face UV coverage and paint window at apply time; locked owning parts reject with part-locked.',
+  },
 ]
 
 /** Canonical order of the shared `$defs` vocabulary in the published schema. */
@@ -494,16 +918,17 @@ function collectReferencedDefs(
 }
 
 /**
- * Build the deterministic generated MCP `apply_edits` schema slice: the
- * batch envelope plus one `$defs` entry per migrated command and the shared
- * defs those commands reference. The output mirrors the corresponding slice
- * of the published catalog in
+ * Build the deterministic generated MCP `apply_edits` schema: the batch
+ * envelope plus one `$defs` entry per command (all 19) and the shared defs
+ * they reference. This is the full published `apply_edits.inputSchema`; the
+ * generator writes it as the standalone artifact and splices it into the
+ * published catalog in
  * `src-tauri/crates/modler-mcp/schema/scene-tools.schema.json`, which the
  * sidecar embeds for tool discovery.
  */
-export function buildGeneratedApplyEditsSlice(): Record<string, unknown> {
+export function buildGeneratedApplyEditsSchema(): Record<string, unknown> {
   const commandDefs: Record<string, Record<string, unknown>> = {}
-  for (const declaration of SLICE_COMMAND_DECLARATIONS) {
+  for (const declaration of EDIT_COMMAND_DECLARATIONS) {
     commandDefs[declaration.schemaName] = buildCommandEntrySchema(declaration)
   }
 
@@ -517,14 +942,14 @@ export function buildGeneratedApplyEditsSlice(): Record<string, unknown> {
       defs[name] = sharedDefSchema(name)
     }
   }
-  for (const declaration of SLICE_COMMAND_DECLARATIONS) {
+  for (const declaration of EDIT_COMMAND_DECLARATIONS) {
     defs[declaration.schemaName] = commandDefs[declaration.schemaName]
   }
 
   const envelope = EDIT_BATCH_ENVELOPE_DECLARATION
   return {
     generatedFrom: 'src/scripting/editBatchDeclarations.ts',
-    sliceCommands: SLICE_COMMAND_DECLARATIONS.map((decl) => decl.type),
+    commands: EDIT_COMMAND_DECLARATIONS.map((decl) => decl.type),
     inputSchema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       $id: 'https://lowpoly-modler.local/schema/apply-edits.json',
@@ -552,7 +977,7 @@ export function buildGeneratedApplyEditsSlice(): Record<string, unknown> {
           minItems: envelope.minCommands,
           maxItems: envelope.maxCommands,
           items: {
-            oneOf: SLICE_COMMAND_DECLARATIONS.map((decl) =>
+            oneOf: EDIT_COMMAND_DECLARATIONS.map((decl) =>
               refSchema(decl.schemaName),
             ),
           },
@@ -562,3 +987,9 @@ export function buildGeneratedApplyEditsSlice(): Record<string, unknown> {
     },
   }
 }
+
+/**
+ * Backwards-compatible alias from the lowpoly-modler-7iz.7 slice builder.
+ * The generated output now spans the full batch.
+ */
+export const buildGeneratedApplyEditsSlice = buildGeneratedApplyEditsSchema
