@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 31 commands (migrated in
+ * command-field metadata of all 32 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -166,6 +166,15 @@ export const MAX_EXPANSION_WORK_PER_BATCH = 32768
 
 /** Smallest accepted `count` for an expansion command. */
 export const MIN_EXPANSION_STEPS = 1
+
+/**
+ * Largest accepted absolute `radial-array` sweep, in degrees. Sweeps beyond
+ * one full turn are rejected (`invalid-sweep`): the endpoint rule only
+ * distinguishes a complete circle (±360, seam-free) from a partial arc
+ * (|sweep| < 360, endpoints inclusive), and multi-turn sweeps would revisit
+ * the same positions.
+ */
+export const MAX_RADIAL_SWEEP_DEGREES = 360
 
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
@@ -930,13 +939,80 @@ export const LINEAR_ARRAY_DECLARATION: EditCommandDeclaration = {
     'Creates a bounded row of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) at parent-local positions source + k*offset for steps k>=1, parented exactly like the source and named `${source name} ${k}`. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step.',
 }
 
+/** `radial-array`: bounded declarative repetition of one part around an axis through a pivot. */
+export const RADIAL_ARRAY_DECLARATION: EditCommandDeclaration = {
+  type: 'radial-array',
+  schemaName: 'radialArray',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'radial-array' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'axis', required: true, kind: 'enum', values: EDIT_AXIS_VALUES },
+    {
+      name: 'pivot',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Parent-local { x, y, z } centre of rotation. Each copy position is the pivot plus the source position relative to the pivot, rotated about the axis by its step angle. A source at the pivot (radius zero) stacks copies at the pivot.',
+    },
+    {
+      name: 'sweepDegrees',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_RADIAL_SWEEP_DEGREES,
+      maximum: MAX_RADIAL_SWEEP_DEGREES,
+      description:
+        'Signed total sweep in degrees, from -360 to 360; negative sweeps mirror the angles. A complete circle (|sweep| = 360) divides the sweep by the total step count so the last copy stops one step short of the seam and never duplicates the first position; a partial arc divides by total steps minus one so both endpoints are inclusive. Beyond ±360 is invalid-sweep.',
+    },
+    {
+      name: 'count',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_EXPANSION_STEPS,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+      description:
+        'Total steps in the array, at most 256. With includeSource true (the default) step 0 is the existing source and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source is not counted (the divisor uses count+1 total slots including the uncounted source slot).',
+    },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Step k is created with id `${idPrefix}-${k}`. The prefix itself is not created; any generated-id collision rejects the batch.',
+    },
+    {
+      name: 'phaseDegrees',
+      required: false,
+      kind: 'number',
+      description:
+        'Initial angle offset in degrees, added to every copy step angle: step k sits at phaseDegrees + k * stepAngle. Defaults to 0. The included source (step 0) is never moved, so phase shifts only the copies. A zero sweep stacks every copy at the phase angle.',
+    },
+    {
+      name: 'alignRotation',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Whether each copy rotation is the step axis rotation composed with the source rotation (axisRotation(stepAngle) * sourceRotation, so copies face along the circle). Defaults to true. False keeps the source rotation verbatim on every copy.',
+    },
+    {
+      name: 'includeSource',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Whether step 0 is the existing source part. Defaults to true: the source keeps its id and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted.',
+    },
+  ],
+  description:
+    'Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step.',
+}
+
 /**
- * All 31 command declarations in published `oneOf` order (the order the
+ * All 32 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
  * commands, then the lowpoly-modler-mgu.4 worker-backed Weld command,
- * then the lowpoly-modler-1p3.5 bounded linear-array expansion command).
+ * then the lowpoly-modler-1p3.5 bounded linear-array expansion command,
+ * then the lowpoly-modler-1p3.6 bounded radial-array expansion command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -971,6 +1047,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   GROUP_PARTS_DECLARATION,
   WELD_PARTS_DECLARATION,
   LINEAR_ARRAY_DECLARATION,
+  RADIAL_ARRAY_DECLARATION,
 ]
 
 /**
@@ -1126,6 +1203,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'linear-array',
     rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics: a source created earlier in the batch counts, a source deleted earlier does not). A locked source or a locked ancestor group rejects with part-locked on partId. count must be a safe integer in 1..256 (invalid-count) and includeSource, when present, a boolean (invalid-source-inclusion); offset is a strict finite vec3 (invalid-transform) and a stepped position that overflows to non-finite rejects with invalid-transform on offset. Generated ids `${idPrefix}-${step}` must be unused across parts and groups in the working document (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh part/vertex/face/texture ids, independent atlas regions and paint, no animation tracks), keep the source parent, rotation, scale and pivot, sit at source position + step*offset (parent-local), and are named `${source name} ${step}`. Before any copy is created the command preflights the shared expansion budgets: faces copied by this command against MAX_EXPANSION_FACES_PER_COMMAND, and generated parts/faces/work (parts+faces+vertices) summed with every earlier command in the batch (ordinary add/duplicate commands included) against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on count and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
+  },
+  {
+    command: 'radial-array',
+    rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics as for linear-array). A locked source or locked ancestor group rejects with part-locked on partId. axis must be x, y or z (invalid-axis); pivot is a strict finite vec3 (invalid-transform) and a computed position or rotation that overflows to non-finite rejects with invalid-transform on pivot. sweepDegrees must be finite with |sweepDegrees| <= 360 (invalid-sweep); phaseDegrees, when present, must be finite (invalid-phase) and alignRotation, when present, a boolean (invalid-rotation-alignment) defaulting to true; count must be a safe integer in 1..256 (invalid-count) and includeSource, when present, a boolean (invalid-source-inclusion). Endpoint rule: total steps is count (includeSource, the default) or count+1 (source uncounted); a complete circle (|sweepDegrees| = 360) divides the sweep by total steps so the last copy stops one step short of the seam and never duplicates the first position, while a partial arc divides by total steps - 1 so both endpoints are inclusive; step k sits at pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot) in the source parent space, the included source itself is never moved, and a source at the pivot (radius zero) stacks copies at the pivot with alignment still rotating them. Generated ids `${idPrefix}-${step}` must be unused across parts and groups (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh ids, independent paint, no animation tracks), keep the source parent, scale and pivot, are named `${source name} ${step}`, and take rotation axisRotation(stepAngle) * sourceRotation when alignRotation is true or the source rotation verbatim when false. Before any copy is created the command preflights the shared expansion budgets exactly as linear-array does; over-budget rejects with expansion-budget-exceeded on count and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
   },
 ]
 
@@ -1429,7 +1510,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 31) and the shared defs
+ * envelope plus one `$defs` entry per command (all 32) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

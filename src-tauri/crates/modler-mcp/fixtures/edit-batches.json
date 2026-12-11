@@ -485,6 +485,25 @@
           }
         ]
       }
+    },
+    {
+      "name": "radial-array-ring",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Ring of panels",
+        "commands": [
+          {
+            "type": "radial-array",
+            "partId": "part-tile",
+            "axis": "y",
+            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "sweepDegrees": 360,
+            "count": 16,
+            "idPrefix": "panel-ring"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1215,6 +1234,44 @@
             "offset": { "x": 1.5, "y": 0, "z": 0 },
             "count": 257,
             "idPrefix": "tile-row"
+          }
+        ]
+      }
+    },
+    {
+      "name": "radial-array-sweep-over-cap",
+      "expectedCodes": ["invalid-sweep"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "radial-array",
+            "partId": "part-tile",
+            "axis": "y",
+            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "sweepDegrees": 450,
+            "count": 4,
+            "idPrefix": "panel-ring"
+          }
+        ]
+      }
+    },
+    {
+      "name": "radial-array-bad-axis",
+      "expectedCodes": ["invalid-axis"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "radial-array",
+            "partId": "part-tile",
+            "axis": "w",
+            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "sweepDegrees": 90,
+            "count": 4,
+            "idPrefix": "panel-ring"
           }
         ]
       }

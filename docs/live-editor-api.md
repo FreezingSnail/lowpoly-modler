@@ -816,6 +816,36 @@ result reports the created parts and faces in step order plus changed
 textures; the compact result and the changes journal pick the row up
 automatically from the committed diff.
 
+### Radial array command
+
+`radial-array` expands one part into a bounded circular arrangement
+inside the same planner and shared expansion ledger as `linear-array`:
+step `k` lands at `pivot + axisRotation(phaseDegrees + k * stepAngle) *
+(source position - pivot)` in the source parent's space, named
+`${source name} ${k}` with the deterministic id `${idPrefix}-${k}`.
+`count` (1–256) and `includeSource` (default true) follow `linear-array`
+exactly — the included source is never moved, not even by
+`phaseDegrees`, and `count: 1` is then a no-op — with the endpoint
+divisor using the total step count (`count`, or `count + 1` when the
+source is uncounted): a complete circle (`|sweepDegrees| = 360`, the
+maximum; beyond ±360 is `invalid-sweep`) divides by total steps so the
+last copy stops one step short of the seam, while a partial arc divides
+by total steps − 1 so both endpoints are inclusive. `alignRotation`
+(default true) composes each copy rotation as
+`axisRotation(stepAngle) * sourceRotation` using the planner's THREE
+quaternion convention; false keeps the source rotation verbatim. Copies
+reuse `duplicatePart` unchanged — fresh ids, independent atlas regions,
+no animation tracks — and keep the source parent, scale and pivot. The
+applier mirrors `applyLinearArray`: sequential source resolution
+(unknown/locked source or ancestor, generated-id collisions, finite
+computed positions and rotations — overflow is `invalid-transform` on
+`pivot`), then the shared budget preflight before creating a single
+copy, so a rejection discards the candidate whole and a successful ring
+commits as one undo step through both `execute` and `executeAsync`. The
+result reports created parts and faces in step order plus changed
+textures; the compact result and changes journal pick the ring up
+automatically from the committed diff.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

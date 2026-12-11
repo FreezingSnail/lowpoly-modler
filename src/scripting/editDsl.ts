@@ -43,6 +43,10 @@
  *   offset with deterministic `${idPrefix}-${step}` ids, duplicate-part
  *   copy semantics, and shared generation budgets preflighted across the
  *   whole batch before anything is created.
+ * - `radial-array` repeats one part around a parent-local axis through an
+ *   explicit pivot with the same ids, copy semantics and budgets; its
+ *   endpoint rule is seam-free for a complete circle and inclusive for a
+ *   partial arc.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -98,6 +102,7 @@ import {
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
+  MAX_RADIAL_SWEEP_DEGREES,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
@@ -106,6 +111,7 @@ import {
   MIN_RESIZE_FACTOR,
   MOVE_KEY_DECLARATION,
   PRIMITIVE_KIND_VALUES,
+  RADIAL_ARRAY_DECLARATION,
   REPARENT_NODE_DECLARATION,
   RESIZE_PART_DECLARATION,
   ROUND_PRIMITIVE_KIND_VALUES,
@@ -144,6 +150,7 @@ export {
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
+  MAX_RADIAL_SWEEP_DEGREES,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
@@ -791,6 +798,88 @@ export interface WeldPartsCommand {
  * `expansion-budget-exceeded` on `count` and publishes nothing. The whole
  * array commits as one undo step.
  */
+/**
+ * Repeat one part around a parent-local axis through an explicit pivot as
+ * independent editable copies.
+ *
+ * Steps are numbered from the source exactly as in `linear-array`: with
+ * `includeSource` true (the default) step 0 is the existing source — it
+ * keeps its id, is not recreated and is never moved (not even by
+ * `phaseDegrees`) — and steps `1..count-1` are new copies, so `count: 1`
+ * creates nothing. With `includeSource: false` the source is not counted
+ * and steps `1..count` are new copies. The endpoint divisor uses the
+ * total step count: `count` when the source is included, `count + 1`
+ * when it is not (its slot still occupies the circle).
+ *
+ * Step `k` sits at `pivot + R(phase + k * stepAngle) * (source - pivot)`
+ * (parent-local, since copies keep the source parent), where `R` is the
+ * right-handed rotation about `axis` and `stepAngle` is:
+ *
+ * - `sweepDegrees / totalSteps` for a complete circle
+ *   (`|sweepDegrees| == 360`): the last copy stops one step short of the
+ *   seam, so no two items share a position (16 panels at 22.5deg steps).
+ * - `sweepDegrees / (totalSteps - 1)` for a partial arc
+ *   (`|sweepDegrees| < 360`): both endpoints are inclusive, the last
+ *   copy landing exactly on the sweep angle.
+ *
+ * Sweeps beyond ±360 are rejected (`invalid-sweep`): a multi-turn sweep
+ * would only revisit positions. A zero sweep is legal and stacks every
+ * copy at the phase angle; a source sitting on the pivot (radius zero)
+ * stacks every copy at the pivot while rotation alignment still applies.
+ *
+ * Each step `k >= 1` gets the deterministic stable id `${idPrefix}-${k}`;
+ * collisions reject with `duplicate-id` on `idPrefix`. Copies are named
+ * `${source name} ${k}`, keep the source parent, scale and pivot, and
+ * otherwise follow `duplicate-part` exactly (fresh ids and atlas
+ * regions, no animation tracks). With `alignRotation` true (the
+ * default) a copy rotation is `axisRotation(stepAngle_k) *
+ * sourceRotation` (the same composition the position uses); with it
+ * false the source rotation is kept verbatim. Generation is preflighted
+ * against the shared expansion budgets before any copy is created;
+ * over-budget input rejects with `expansion-budget-exceeded` on `count`
+ * and publishes nothing. The whole array commits as one undo step.
+ */
+export interface RadialArrayCommand {
+  type: 'radial-array'
+  /** Exact stored id of an existing part (or one created earlier in the batch). */
+  partId: string
+  /** Parent-local rotation axis. */
+  axis: EditAxis
+  /** Parent-local centre of rotation. */
+  pivot: Vec3
+  /**
+   * Signed total sweep in degrees, finite with |sweep| <= 360. Negative
+   * mirrors the angles; ±360 is a seam-free complete circle.
+   */
+  sweepDegrees: number
+  /**
+   * Total steps including the source step when `includeSource` is true:
+   * a safe integer in the inclusive range
+   * MIN_EXPANSION_STEPS..MAX_EXPANSION_STEPS_PER_COMMAND (1..256).
+   */
+  count: number
+  /**
+   * Stable id base for generated copies: step `k` is `${idPrefix}-${k}`.
+   * The generated id must fit the 128-character stable-id limit.
+   */
+  idPrefix: string
+  /**
+   * Initial angle offset in degrees added to every copy step angle;
+   * finite when present, defaults to 0. Never moves the included source.
+   */
+  phaseDegrees?: number
+  /**
+   * Whether copy rotations compose the axis rotation with the source
+   * rotation. Defaults to true; false keeps the source rotation verbatim.
+   */
+  alignRotation?: boolean
+  /**
+   * Whether step 0 is the existing source. Defaults to true; false copies
+   * start at step 1 and `count` counts only the new copies.
+   */
+  includeSource?: boolean
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -848,6 +937,7 @@ export type EditCommand =
   | GroupPartsCommand
   | WeldPartsCommand
   | LinearArrayCommand
+  | RadialArrayCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1825,6 +1915,9 @@ export type EditDslIssueCode =
   | 'weld-async-required'
   | 'invalid-count'
   | 'invalid-source-inclusion'
+  | 'invalid-sweep'
+  | 'invalid-phase'
+  | 'invalid-rotation-alignment'
   | 'expansion-budget-exceeded'
 
 /** One validation problem, addressed by path and command index. */
@@ -1936,6 +2029,9 @@ const WELD_PARTS_FIELDS = WELD_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LINEAR_ARRAY_FIELDS = LINEAR_ARRAY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -4166,6 +4262,197 @@ function validateLinearArray(
   }
 }
 
+function validateRadialArray(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, RADIAL_ARRAY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+
+  if (!('pivot' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.pivot`,
+        commandIndex,
+        'pivot',
+        'missing pivot',
+      ),
+    )
+  } else {
+    validateStrictVec3(
+      command.pivot,
+      `${path}.pivot`,
+      commandIndex,
+      'pivot',
+      issues,
+    )
+  }
+
+  if (!('sweepDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        'missing sweepDegrees',
+      ),
+    )
+  } else if (
+    !isFiniteNumber(command.sweepDegrees) ||
+    Math.abs(command.sweepDegrees) > MAX_RADIAL_SWEEP_DEGREES
+  ) {
+    issues.push(
+      issue(
+        'invalid-sweep',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        `expected a finite sweepDegrees in the -${MAX_RADIAL_SWEEP_DEGREES}-${MAX_RADIAL_SWEEP_DEGREES} range`,
+      ),
+    )
+  }
+
+  let validCount: number | null = null
+  if (!('count' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.count`, commandIndex, 'count', 'missing count'),
+    )
+  } else if (
+    typeof command.count !== 'number' ||
+    !Number.isSafeInteger(command.count) ||
+    command.count < MIN_EXPANSION_STEPS ||
+    command.count > MAX_EXPANSION_STEPS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        `expected a safe integer count in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+      ),
+    )
+  } else {
+    validCount = command.count
+  }
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  if (
+    'phaseDegrees' in command &&
+    !isFiniteNumber(command.phaseDegrees)
+  ) {
+    issues.push(
+      issue(
+        'invalid-phase',
+        `${path}.phaseDegrees`,
+        commandIndex,
+        'phaseDegrees',
+        'expected a finite phaseDegrees',
+      ),
+    )
+  }
+
+  if (
+    'alignRotation' in command &&
+    typeof command.alignRotation !== 'boolean'
+  ) {
+    issues.push(
+      issue(
+        'invalid-rotation-alignment',
+        `${path}.alignRotation`,
+        commandIndex,
+        'alignRotation',
+        'expected a boolean alignRotation',
+      ),
+    )
+  }
+
+  let includeSource: boolean | null = null
+  if ('includeSource' in command) {
+    if (typeof command.includeSource !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-source-inclusion',
+          `${path}.includeSource`,
+          commandIndex,
+          'includeSource',
+          'expected a boolean includeSource',
+        ),
+      )
+    } else {
+      includeSource = command.includeSource
+    }
+  }
+
+  // Generated ids are `${idPrefix}-${step}` capped at the stable-id length,
+  // exactly as for linear-array.
+  const prefix = command.idPrefix
+  if (
+    validCount !== null &&
+    typeof prefix === 'string' &&
+    prefix.length <= MAX_STABLE_ID_LENGTH &&
+    (!('includeSource' in command) || typeof command.includeSource === 'boolean')
+  ) {
+    const maxStep = includeSource === false ? validCount : validCount - 1
+    if (
+      maxStep >= 1 &&
+      prefix.length + 1 + String(maxStep).length > MAX_STABLE_ID_LENGTH
+    ) {
+      issues.push(
+        issue(
+          'invalid-id',
+          `${path}.idPrefix`,
+          commandIndex,
+          'idPrefix',
+          `generated ids such as "${prefix}-${maxStep}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -4287,6 +4574,9 @@ function validateCommand(
       return
     case 'linear-array':
       validateLinearArray(value, path, index, issues)
+      return
+    case 'radial-array':
+      validateRadialArray(value, path, index, issues)
       return
     default:
       issues.push(

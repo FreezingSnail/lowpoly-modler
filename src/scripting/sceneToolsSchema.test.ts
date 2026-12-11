@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-one commands with canonical kinds and limits', () => {
+  it('documents all thirty-two commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -485,6 +485,7 @@ describe('MCP scene tool schema', () => {
       'groupParts',
       'weldParts',
       'linearArray',
+      'radialArray',
     ])
 
     const definitions = schemaDefinitions()
@@ -910,6 +911,52 @@ describe('MCP scene tool schema', () => {
     )
     expect(linearArray.description).toContain('expansion-budget-exceeded')
 
+    const radialArray = object(definitions.radialArray)
+    expect(radialArray.required).toEqual([
+      'type',
+      'partId',
+      'axis',
+      'pivot',
+      'sweepDegrees',
+      'count',
+      'idPrefix',
+    ])
+    expect(object(object(radialArray.properties).type).const).toBe(
+      'radial-array',
+    )
+    expect(object(object(radialArray.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(radialArray.properties).pivot).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(radialArray.properties).idPrefix).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(radialArray.properties).axis).enum).toEqual([
+      'x',
+      'y',
+      'z',
+    ])
+    expect(object(object(radialArray.properties).sweepDegrees)).toMatchObject({
+      type: 'number',
+      minimum: -360,
+      maximum: 360,
+    })
+    expect(object(object(radialArray.properties).count)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+    })
+    expect(object(object(radialArray.properties).alignRotation).type).toBe(
+      'boolean',
+    )
+    expect(object(object(radialArray.properties).phaseDegrees).type).toBe(
+      'number',
+    )
+    expect(radialArray.description).toContain('expansion-budget-exceeded')
+    expect(radialArray.description).toContain('seam')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -962,6 +1009,7 @@ describe('MCP scene tool schema', () => {
       'linear-array',
       'make-face-paintable',
       'move-key',
+      'radial-array',
       'reparent-node',
       'resize-part',
       'set-edge-length',

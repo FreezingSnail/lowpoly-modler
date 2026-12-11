@@ -343,6 +343,9 @@
                 },
                 {
                   "$ref": "#/$defs/linearArray"
+                },
+                {
+                  "$ref": "#/$defs/radialArray"
                 }
               ]
             }
@@ -1560,6 +1563,67 @@
               }
             },
             "description": "Creates a bounded row of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) at parent-local positions source + k*offset for steps k>=1, parented exactly like the source and named `${source name} ${k}`. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step."
+          },
+          "radialArray": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "axis",
+              "pivot",
+              "sweepDegrees",
+              "count",
+              "idPrefix"
+            ],
+            "properties": {
+              "type": {
+                "const": "radial-array"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              "pivot": {
+                "$ref": "#/$defs/vec3",
+                "description": "Parent-local { x, y, z } centre of rotation. Each copy position is the pivot plus the source position relative to the pivot, rotated about the axis by its step angle. A source at the pivot (radius zero) stacks copies at the pivot."
+              },
+              "sweepDegrees": {
+                "type": "number",
+                "minimum": -360,
+                "maximum": 360,
+                "description": "Signed total sweep in degrees, from -360 to 360; negative sweeps mirror the angles. A complete circle (|sweep| = 360) divides the sweep by the total step count so the last copy stops one step short of the seam and never duplicates the first position; a partial arc divides by total steps minus one so both endpoints are inclusive. Beyond ±360 is invalid-sweep."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "description": "Total steps in the array, at most 256. With includeSource true (the default) step 0 is the existing source and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source is not counted (the divisor uses count+1 total slots including the uncounted source slot)."
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId",
+                "description": "Caller-supplied stable id base. Step k is created with id `${idPrefix}-${k}`. The prefix itself is not created; any generated-id collision rejects the batch."
+              },
+              "phaseDegrees": {
+                "type": "number",
+                "description": "Initial angle offset in degrees, added to every copy step angle: step k sits at phaseDegrees + k * stepAngle. Defaults to 0. The included source (step 0) is never moved, so phase shifts only the copies. A zero sweep stacks every copy at the phase angle."
+              },
+              "alignRotation": {
+                "type": "boolean",
+                "description": "Whether each copy rotation is the step axis rotation composed with the source rotation (axisRotation(stepAngle) * sourceRotation, so copies face along the circle). Defaults to true. False keeps the source rotation verbatim on every copy."
+              },
+              "includeSource": {
+                "type": "boolean",
+                "description": "Whether step 0 is the existing source part. Defaults to true: the source keeps its id and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted."
+              }
+            },
+            "description": "Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step."
           }
         }
       }

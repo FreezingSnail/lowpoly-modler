@@ -490,6 +490,37 @@ counts with bounded id lists instead of every generated face id.
 }
 ```
 
+### Radial arrays
+
+`radial-array` arranges one part around a parent-local axis through an
+explicit pivot in a single command: step `k` sits at
+`pivot + axisRotation(phaseDegrees + k * stepAngle) * (source - pivot)`.
+`count`/`includeSource` follow `linear-array` (default: step 0 is the
+existing source, never moved; `count: 16` with `sweepDegrees: 360` builds
+a seamless 16-panel ring — the sweep divides by the total step count, so
+the last copy stops one step short of the seam and nothing overlaps).
+Partial arcs (`|sweepDegrees| < 360`) divide by total steps minus one, so
+both endpoints are inclusive. `phaseDegrees` offsets every copy angle;
+`alignRotation` (default `true`) rotates each copy with its step
+(`axisRotation * sourceRotation`) so panels face along the circle, while
+`false` keeps the source rotation verbatim. Copies are independent
+editable parts with fresh ids, fresh paint regions and no animation
+tracks, and the ring commits — and undoes — as one step under the same
+shared generation budgets as `linear-array` (over-budget input fails with
+`expansion-budget-exceeded` before anything changes).
+
+```json
+{
+  "type": "radial-array",
+  "partId": "part-panel",
+  "axis": "y",
+  "pivot": { "x": 0, "y": 0, "z": 0 },
+  "sweepDegrees": 360,
+  "count": 16,
+  "idPrefix": "panel-ring"
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

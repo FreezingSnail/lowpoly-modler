@@ -36,9 +36,10 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 31 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 32 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
-/// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3 and lowpoly-modler-1p3.5),
+/// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5 and
+/// lowpoly-modler-1p3.6),
 /// emitted from the shared TypeScript
 /// declarations in `src/scripting/editBatchDeclarations.ts` by
 /// `scripts/generate-edit-batch-schema.mjs`. The generator also splices this
@@ -981,7 +982,8 @@ mod tests {
                 "transform-parts",
                 "group-parts",
                 "weld-parts",
-                "linear-array"
+                "linear-array",
+                "radial-array"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -997,13 +999,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 31 command defs.
+        // envelope and all 32 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 42);
+        assert_eq!(generated_defs.len(), 43);
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(
@@ -1060,6 +1062,58 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("expansion-budget-exceeded"));
+
+        let radial_array = &generated_defs["radialArray"];
+        assert_eq!(
+            radial_array["properties"]["type"]["const"],
+            json!("radial-array")
+        );
+        assert_eq!(
+            radial_array["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("partId"),
+                json!("axis"),
+                json!("pivot"),
+                json!("sweepDegrees"),
+                json!("count"),
+                json!("idPrefix")
+            ]
+        );
+        assert_eq!(
+            radial_array["properties"]["partId"]["$ref"],
+            json!("#/$defs/referenceId")
+        );
+        assert_eq!(
+            radial_array["properties"]["pivot"]["$ref"],
+            json!("#/$defs/vec3")
+        );
+        assert_eq!(
+            radial_array["properties"]["idPrefix"]["$ref"],
+            json!("#/$defs/stableId")
+        );
+        assert_eq!(
+            radial_array["properties"]["sweepDegrees"]["minimum"],
+            json!(-360)
+        );
+        assert_eq!(
+            radial_array["properties"]["sweepDegrees"]["maximum"],
+            json!(360)
+        );
+        assert_eq!(radial_array["properties"]["count"]["minimum"], json!(1));
+        assert_eq!(radial_array["properties"]["count"]["maximum"], json!(256));
+        assert_eq!(
+            radial_array["properties"]["alignRotation"]["type"],
+            json!("boolean")
+        );
+        assert!(radial_array["description"]
+            .as_str()
+            .unwrap()
+            .contains("expansion-budget-exceeded"));
+        assert!(radial_array["description"]
+            .as_str()
+            .unwrap()
+            .contains("seam"));
 
         // Tool discovery advertises the same schema through the embedded catalog.
         let (_, tools) = tool_catalog();

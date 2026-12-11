@@ -378,6 +378,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'group-parts',
   'weld-parts',
   'linear-array',
+  'radial-array',
 ])
 
 function issue(
@@ -3322,6 +3323,298 @@ function applyLinearArray(
   return working
 }
 
+/**
+ * Expand one part into a bounded circular arrangement of independent
+ * copies around a parent-local axis through an explicit pivot. Copies
+ * follow `duplicate-part` semantics exactly (fresh ids, independent
+ * atlas regions, no animation tracks, source parent/scale/pivot), are
+ * named `${source name} ${step}` with deterministic ids
+ * `${idPrefix}-${step}`, and sit at
+ * `pivot + axisRotation(phase + step*stepAngle) * (source - pivot)`.
+ *
+ * Endpoint rule: the divisor is the total step count (`count` with the
+ * source included, `count + 1` without it, since the uncounted source
+ * slot still occupies the circle). A complete circle
+ * (|sweep| = 360) divides by total steps, so the last copy stops one
+ * step short of the seam and never duplicates the first position; a
+ * partial arc divides by total steps - 1, so both endpoints are
+ * inclusive. The included source is never moved, not even by phase.
+ * A source at the pivot stacks copies at the pivot; alignment still
+ * rotates them.
+ *
+ * Everything is preflighted against the working document before the
+ * first copy is created — source existence (sequential semantics),
+ * locks, generated-id collisions, finite computed positions/rotations,
+ * and the shared expansion budgets — exactly as `applyLinearArray`;
+ * any failure discards the candidate whole.
+ */
+function applyRadialArray(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'radial-array' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some(
+      (group) => group.id === command.partId,
+    )
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const ancestorSeen = new Set<string>()
+  let ancestorId = part.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `ancestor group "${ancestorId}" is locked`,
+        ),
+      )
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)
+        ?.parentGroupId ?? null
+  }
+
+  const includeSource = command.includeSource !== false
+  const alignRotation = command.alignRotation !== false
+  const phaseDegrees = command.phaseDegrees ?? 0
+  const steps: number[] = []
+  for (
+    let step = 1;
+    step <= (includeSource ? command.count - 1 : command.count);
+    step += 1
+  ) {
+    steps.push(step)
+  }
+
+  const generatedIds = steps.map((step) => `${command.idPrefix}-${step}`)
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (const generatedId of generatedIds) {
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+  }
+
+  const totalSteps = includeSource ? command.count : command.count + 1
+  const completeCircle = Math.abs(command.sweepDegrees) === 360
+  const divisor = completeCircle ? totalSteps : totalSteps - 1
+  const stepAngleDegrees = divisor > 0 ? command.sweepDegrees / divisor : 0
+  const axisVector =
+    command.axis === 'x'
+      ? new THREE.Vector3(1, 0, 0)
+      : command.axis === 'y'
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, 1)
+  const relative = new THREE.Vector3(
+    part.position.x - command.pivot.x,
+    part.position.y - command.pivot.y,
+    part.position.z - command.pivot.z,
+  )
+  const sourceQuaternion = new THREE.Quaternion(
+    part.rotation.x,
+    part.rotation.y,
+    part.rotation.z,
+    part.rotation.w,
+  )
+
+  const placements = new Map<
+    number,
+    { position: Vec3; rotation: Quaternion }
+  >()
+  for (const step of steps) {
+    const angleDegrees = phaseDegrees + step * stepAngleDegrees
+    const angleRadians = (angleDegrees * Math.PI) / 180
+    const axisRotation = new THREE.Quaternion().setFromAxisAngle(
+      axisVector,
+      angleRadians,
+    )
+    const rotated = relative.clone().applyQuaternion(axisRotation)
+    const position = {
+      x: command.pivot.x + rotated.x,
+      y: command.pivot.y + rotated.y,
+      z: command.pivot.z + rotated.z,
+    }
+    const composed = axisRotation.multiply(sourceQuaternion)
+    const rotation = alignRotation
+      ? normalizeQuaternion({
+          x: composed.x,
+          y: composed.y,
+          z: composed.z,
+          w: composed.w,
+        })
+      : cloneQuaternion(part.rotation)
+    if (
+      !Number.isFinite(angleRadians) ||
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y) ||
+      !Number.isFinite(position.z) ||
+      !Number.isFinite(rotation.x) ||
+      !Number.isFinite(rotation.y) ||
+      !Number.isFinite(rotation.z) ||
+      !Number.isFinite(rotation.w)
+    ) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.pivot`,
+          index,
+          'pivot',
+          `computed transform for step ${step} is not finite`,
+        ),
+      )
+    }
+    placements.set(step, { position, rotation })
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.count`,
+        index,
+        'count',
+        message,
+      ),
+    )
+  const copies = steps.length
+  if (copies > 0) {
+    const generatedFaces = copies * part.mesh.faces.length
+    const generatedVertices = copies * part.mesh.vertices.length
+    const generatedWork = copies + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `radial-array would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + copies
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const initialWorking = working
+  for (const step of steps) {
+    const generatedId = `${command.idPrefix}-${step}`
+    let result: ReturnType<typeof duplicatePart>
+    try {
+      result = duplicatePart(working, part.id, {
+        id: generatedId,
+        name: `${part.name} ${step}`,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            `could not allocate a paint region for the copy "${generatedId}"`,
+          ),
+        )
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('already exists')) {
+        fail(
+          issue(
+            'duplicate-id',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'copy-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message || 'failed to copy the part for the radial array',
+        ),
+      )
+    }
+
+    const placement = placements.get(step)!
+    working = {
+      ...result.document,
+      parts: result.document.parts.map((candidate) =>
+        candidate.id === generatedId
+          ? { ...candidate, position: placement.position, rotation: placement.rotation }
+          : candidate,
+      ),
+    }
+
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === generatedId,
+    )!
+    recordAffected(affected, 'part', generatedId)
+    for (const face of copy.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+
+  recordTextureChanges(initialWorking, working, affected)
+  recordClipChanges(initialWorking, working, affected)
+  return working
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -5369,6 +5662,8 @@ function applyPlannedCommand(
       )
     case 'linear-array':
       return applyLinearArray(working, command, index, viewState, affected)
+    case 'radial-array':
+      return applyRadialArray(working, command, index, viewState, affected)
   }
 }
 
@@ -5436,7 +5731,10 @@ function accountGeneratedExpansion(
           ? `batch generated ${work} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
           : null
   if (exceeded !== null) {
-    const field = command.type === 'linear-array' ? 'count' : 'type'
+    const field =
+      command.type === 'linear-array' || command.type === 'radial-array'
+        ? 'count'
+        : 'type'
     fail(
       issue(
         'expansion-budget-exceeded',

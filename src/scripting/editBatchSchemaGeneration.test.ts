@@ -39,6 +39,7 @@ import {
   EDIT_BATCH_RUNTIME_ONLY_RULES,
   EDIT_COMMAND_DECLARATIONS,
   LINEAR_ARRAY_DECLARATION,
+  RADIAL_ARRAY_DECLARATION,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_RESIZE_FACTOR,
   MIN_RESIZE_FACTOR,
@@ -178,7 +179,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 31 defs', () => {
+  it('is the full published apply schema, envelope and all 32 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -202,7 +203,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 31 command defs, in declaration order after the shared set.
+    // 11 shared defs + 32 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -252,6 +253,7 @@ describe('generated MCP apply_edits schema', () => {
       'group-parts',
       'weld-parts',
       'linear-array',
+      'radial-array',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -270,6 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(GROUP_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(WELD_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LINEAR_ARRAY_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(RADIAL_ARRAY_DECLARATION)
     const countField = LINEAR_ARRAY_DECLARATION.fields.find(
       (field) => field.name === 'count',
     )
@@ -504,11 +507,20 @@ describe('generated MCP apply_edits schema', () => {
           count: 80,
           idPrefix: 'tile-row',
         },
+        {
+          type: 'radial-array',
+          partId: 'part-sign',
+          axis: 'y',
+          pivot: { x: 0, y: 0, z: 0 },
+          sweepDegrees: 360,
+          count: 16,
+          idPrefix: 'panel-ring',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 31
+    // The generated catalog describes the same batch: the demo covers all 32
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
