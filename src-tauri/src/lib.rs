@@ -84,6 +84,8 @@ pub fn run() {
             texture::texture_send_seed,
             texture::texture_take_update,
             texture::texture_set_paused,
+            texture::texture_ack_update,
+            texture::texture_end_session,
             texture::texture_subscribe
         ]);
 

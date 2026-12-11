@@ -8,6 +8,25 @@ cleanup, multi-page/shared-page pinning, and the update apply coordinator with
 pause/coalesce protections are implemented. Remaining acceptance gaps are
 listed under Open verification.
 
+## Public protocol v1 (61z)
+
+The d1c wire (`/texture`, `hello`, `hello-ack`, `link`, `linked`) has been
+replaced by the published transport in
+[external-texture-protocol](external-texture-protocol.md): endpoint
+`ws://127.0.0.1:<port>/lowpoly-texture/v1`, code `LPM1:<port>:<token>`,
+`hello → welcome + seed → ready → frame/frame-ack → status/error`, with
+session binding, ack-after-apply routing, terminal pause, and the same
+4 MiB / 120 s / 100 ms / 15 s limits. The host and extension were updated
+together (coordinated release; extension 0.2.0), and every proven harness
+case above was re-run against v1 (`npm run test:aseprite` 44/44). An
+independent reference client lives in `integrations/reference-client/` so
+plugin authors can validate without Aseprite. Coordinator decisions are
+reported back as the frame's final `frame-ack` (`applied`/`unchanged`);
+pause reasons map to the published faults (`protected-part` →
+`protected-texture`, UV changes → `layout-changed`, project replacement →
+`project-changed`). The sections below keep the d1c evidence narrative;
+message names there refer to the pre-v1 development wire.
+
 ## Verified round trip (revalidated 2026-12-11 at 13fb65d)
 
 2026-12-11 revalidation after the 7iz lifecycle/locks/dirty-guard, b0w, kbu
@@ -44,19 +63,21 @@ node test/aseprite/roundtrip.e2e.mjs
 Evidence: `evidence/lowpoly-modler-d1c/roundtrip.json`,
 `aseprite-*.log` and the older `roundtrip.json`-adjacent fixture files.
 
-The harness now speaks the native protocol. It launches Aseprite with a test
-code that is parsed by the same `lpm1` parser used by the Connect dialog and
-speaks `hello`/`hello-ack`, `link` + one binary seed, `linked`, `frame` +
-`frame-ack`, `paused` and `command`. Manual typing into the dialog is not
-automated because this host blocks Apple Events/UI scripting
+The harness now speaks the native v1 protocol. It launches Aseprite with a
+test code parsed by the same `LPM1` parser used by the Connect dialog and
+acts as the host side of `hello`, `welcome` + one binary seed, `ready`,
+`frame` + `frame-ack` (`applied`), plus the extension's harness-only
+`command` backdoor (gated by `LOWPOLY_MODLER_HARNESS=1`, not part of the
+public protocol). Manual typing into the dialog is not automated because
+this host blocks Apple Events/UI scripting
 (`AXIsProcessTrusted() == false`). See Open verification.
 
 Observed results:
 
-- The extension connected through the native `lpm1:<port>:<token>` code path
+- The extension connected through the native `LPM1:<port>:<token>` code path
   and sent the token only in its first `hello` frame.
 - Modler stages the seed while the pairing is still `pairing` and sends the
-  `link` metadata plus binary seed immediately after a valid `hello-ack`. This
+  `welcome` metadata plus binary seed immediately after a valid `hello`. This
   closes the manual-pilot gap where an already-connected session had no seed
   queued. Rust coverage:
   `authenticated_peer_receives_the_atlas_staged_before_pairing`; the packaged
@@ -116,37 +137,44 @@ Observed results:
 
 ## Desktop endpoint
 
-The Tauri core owns a texture-only loopback WebSocket endpoint in
-`src-tauri/src/texture/`:
+The Tauri core owns the protocol-v1 loopback WebSocket endpoint in
+`src-tauri/src/texture/` (`protocol.rs` is the pure codec and fault
+vocabulary; `wire.rs` is RFC 6455 framing, including fragmented-message
+reassembly with interleaved control frames):
 
 - `texture_start_pairing` binds `127.0.0.1:0`, creates a 48-hex-character
-  single-use token, and returns `ws://127.0.0.1:<port>/texture` plus a compact
-  `lpm1:<port>:<token>` connection code. The token expires after 120 seconds
-  and is never broadcast in status events.
-- The WebSocket upgrade is hand-written against RFC 6455 with no extension,
-  compression or fragmentation negotiation. Client frames must be masked;
-  fragmented large binary messages are reassembled.
-- The first text frame must be
-  `{"type":"hello","protocol":1,"token":"..."}`. A wrong token does not consume
-  the pairing session; a second authenticated connection is impossible because
-  the listener serves one connection and then stops.
-- `texture_send_seed` may stage the seed while the pairing is waiting for
-  Aseprite or already connected. The worker sends `{"type":"link",...}` plus
-  one binary RGBA seed only after a valid `hello-ack`, so a seed staged before
-  the app connects is not lost. The extension replies with `linked`. Only then
-  are `frame` metadata and binary snapshots accepted.
-- Frames must match the linked dimensions and byte length, carry a strictly
-  increasing sequence, and fit the 4 MiB first-release bound. Any new text
-  message clears an unconsumed frame header, so a rejected header can never
-  pair with a later binary payload. Accepted frames replace one pending
-  snapshot; `texture_take_update` drains only the newest. Every accepted frame
-  is acknowledged after storage.
-- Commands: `texture_stop_pairing`, `texture_status`, `texture_set_paused`,
-  `texture_take_update`, `texture_subscribe`. App exit stops the listener.
-- Rust tests cover token misuse/expiry, one-connection lifecycle, exact seed
-  dimensions and duplicate-seed refusal, wrong size/dimensions, oversized seed
-  metadata, stale sequence, coalescing, pause rejection, 404 upgrades, frames
-  before `linked`, rejected-frame-header reuse and close cleanup (17 tests).
+  single-use token, and returns `ws://127.0.0.1:<port>/lowpoly-texture/v1`
+  plus an `LPM1:<port>:<token>` connection code. The token expires after
+  120 seconds and is never broadcast in status events.
+- The first text frame must be a v1 `hello` with a `versions` array and a
+  `client` identity. A wrong token, unsupported versions, or malformed
+  JSON does not consume the pairing; a second authenticated connection is
+  impossible because the listener serves one connection and then stops.
+- `texture_send_seed` may stage the seed while pairing is waiting or
+  already connected. The worker sends `welcome` plus one binary RGBA seed
+  only after a valid `hello`, so a seed staged before the app connects is
+  not lost. The client replies `ready` with the session id. Only then are
+  `frame` metadata and binary snapshots accepted.
+- Frames must match the seeded dimensions and byte length, carry the
+  session id and a strictly increasing sequence, and fit the 4 MiB bound.
+  One frame may await its acknowledgment: the worker emits the frame to
+  the webview and sends `frame-ack` only when the webview reports the
+  final disposition via `texture_ack_update` (`applied`/`unchanged`),
+  within the announced 15 s bound. A second frame first is `editor-busy`.
+- Pause is terminal in v1: `texture_set_paused` (or a coordinator
+  layout/project invalidation via `texture_end_session`) sends `status`
+  with the published fault and closes the socket; a fresh pairing resumes.
+- Commands: `texture_stop_pairing`, `texture_status`, `texture_send_seed`,
+  `texture_take_update`, `texture_set_paused`, `texture_ack_update`,
+  `texture_end_session`, `texture_subscribe`. App exit stops the listener.
+- Rust tests cover token misuse/expiry, unsupported versions, malformed
+  hellos, the asymmetric seed/update fixture over a raw-socket client,
+  wrong size/dimensions, stale sequences, second-frame editor-busy,
+  ack-before-apply silence and ack timeout, missing-ready timeout,
+  terminal pause faults, wrong-session frames, 404 upgrades, oversized
+  close 1009, second-peer and token-reuse rejection, and close cleanup
+  (41 tests, including one that spawns the shipped reference-client script
+  against this real host).
 
 ## Desktop pairing smoke (verified)
 
@@ -154,7 +182,7 @@ The Tauri core owns a texture-only loopback WebSocket endpoint in
 real packaged app and the real Aseprite 1.3.6 build. The spec adds eleven boxes
 so the shared project atlas has two 256 x 265 pages (66 allocated faces), opens
 Paint on the last box, starts pairing (which stages the seed while still
-`pairing`), reads the `lpm1` code, launches Aseprite with the test-only native
+`pairing`), reads the `LPM1` code, launches Aseprite with the test-only native
 code auto-submit (same parser/dialog path), observed `linked`, let the extension
 draw a completed pencil stroke, and verified:
 

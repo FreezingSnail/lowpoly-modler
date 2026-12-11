@@ -1,5 +1,10 @@
 -- Lowpoly Modler live texture link (development preview).
 --
+-- This extension implements the public Lowpoly external-texture protocol v1
+-- (docs/external-texture-protocol.md): hello/welcome/seed/ready, frame +
+-- frame-ack, status and disconnect. Aseprite-specific document, layer and
+-- frame handling stays in this file; the wire messages are the shared ones.
+--
 -- The Modler desktop backend owns the loopback WebSocket listener and pairing
 -- token. This extension is a client: it opens one sprite from the seeded page,
 -- watches completed changes, composites frame 1, and returns compact RGBA
@@ -10,22 +15,24 @@
 -- Aseprite 1.3.x json.decode returns a JsonObj userdata, so protocol fields are
 -- read through guarded accessors.
 
-local PROTOCOL = 1
-local EXTENSION_VERSION = "0.1.0"
+local SUPPORTED_VERSIONS = { 1 }
+local EXTENSION_VERSION = "0.2.0"
 local MAX_SEED_BYTES = 64 * 1024 * 1024
 local MAX_DIMENSION = 8192
 local COMPOSITE_DEBOUNCE_SECONDS = 0.05
 
 local state = nil
 local stop_link
+local schedule_retry
+local maybe_test_stroke
 
 local function parse_connection_code(code)
   local value = tostring(code or ""):gsub("%s+", "")
-  local port, token = value:match("^lpm1:(%d+):([0-9a-fA-F]+)$")
+  local port, token = value:match("^[Ll][Pp][Mm]1:(%d+):([0-9a-fA-F]+)$")
   if port ~= nil and token ~= nil then
-    return "ws://127.0.0.1:" .. port .. "/texture", token
+    return "ws://127.0.0.1:" .. port .. "/lowpoly-texture/v1", token
   end
-  local url = value:match("^(ws://127%.0%.0%.1:%d+/texture)$")
+  local url = value:match("^(ws://127%.0%.0%.1:%d+/lowpoly%-texture/v1)$")
   if url ~= nil then
     return url, nil
   end
@@ -381,10 +388,18 @@ local function composite_now(reason)
     return
   end
   if sprite.width ~= state.width or sprite.height ~= state.height then
+    if state.sessionId ~= nil then
+      send_text({
+        type = "pause",
+        sessionId = state.sessionId,
+        reason = "canvas-size-changed",
+      })
+    end
     stop_link(
       "wrong-dimensions",
       "The Aseprite sprite is no longer " .. tostring(state.width) .. " x " ..
-        tostring(state.height) .. "; the link stopped."
+        tostring(state.height) .. "; the link stopped.",
+      { silent = true }
     )
     return
   end
@@ -392,6 +407,16 @@ local function composite_now(reason)
     state.unsent = true
     state.unsentReason = reason or "change"
     return
+  end
+  local minIntervalMs = state.minFrameIntervalMs or 100
+  if state.lastSentAt ~= nil then
+    local elapsedMs = (os.clock() - state.lastSentAt) * 1000
+    if elapsedMs < minIntervalMs then
+      state.unsent = true
+      state.unsentReason = reason or "change"
+      schedule_retry(math.max(0.01, (minIntervalMs - elapsedMs) / 1000))
+      return
+    end
   end
 
   log("composite start (" .. tostring(reason) .. ")")
@@ -427,6 +452,7 @@ local function composite_now(reason)
   local undoCount, redoCount = undo_steps(sprite)
   send_text({
     type = "frame",
+    sessionId = state.sessionId,
     seq = seq,
     width = sprite.width,
     height = sprite.height,
@@ -448,7 +474,37 @@ local function composite_now(reason)
     stop_link("send-failed", "Could not send the Aseprite composite to Lowpoly Modler.")
     return
   end
+  state.lastSentAt = os.clock()
   log("composite sent seq=" .. tostring(seq) .. " bytes=" .. tostring(#bytes) .. " checksum=" .. tostring(checksum32(bytes)))
+end
+
+schedule_retry = function(delaySeconds)
+  if state == nil or state.paused or state.compositeTimer ~= nil then
+    return
+  end
+  local ok, timer = pcall(Timer, {
+    interval = delaySeconds,
+    ontick = function()
+      if state == nil then
+        return
+      end
+      if state.compositeTimer ~= nil then
+        pcall(function()
+          state.compositeTimer:stop()
+        end)
+        state.compositeTimer = nil
+      end
+      local reasonNow = state.unsentReason or "change"
+      state.pendingReason = reasonNow
+      composite_now(reasonNow)
+    end,
+  })
+  if ok then
+    state.compositeTimer = timer
+    pcall(function()
+      timer:start()
+    end)
+  end
 end
 
 local function schedule_composite(reason)
@@ -576,11 +632,10 @@ stop_link = function(reason, message, options)
     docId = state.closedDocumentId
   end
   state.closedDocumentId = nil
-  if state.ws ~= nil and not options.silent then
+  if state.ws ~= nil and not options.silent and state.sessionId ~= nil then
     send_text({
-      type = "disconnected",
-      reason = reason or "stopped",
-      documentId = docId,
+      type = "disconnect",
+      sessionId = state.sessionId,
     })
   end
   detach_listeners()
@@ -606,6 +661,8 @@ stop_link = function(reason, message, options)
   state.seeding = false
   state.token = nil
   state.url = nil
+  state.sessionId = nil
+  state.lastSentAt = nil
   state.pendingReason = nil
   state.changedAt = nil
   log("link stopped: " .. tostring(reason))
@@ -615,8 +672,11 @@ stop_link = function(reason, message, options)
 end
 
 local function fail_link(code, message)
-  send_error(code, message)
-  stop_link(code, message)
+  if state ~= nil and state.harness then
+    send_error(code, message)
+  end
+  log("link failure " .. tostring(code) .. ": " .. tostring(message))
+  stop_link(code, message, { silent = true })
 end
 
 local function attach_listeners(sprite)
@@ -647,12 +707,35 @@ local function attach_listeners(sprite)
   state.layerOpacityAttached = attach("layeropacity")
 end
 
-local function link_seed(message)
-  log("link_seed enter")
-  local token = json_field(message, "token")
-  local width = json_field(message, "width")
-  local height = json_field(message, "height")
-  local byteLength = json_field(message, "byteLength")
+local function welcome_seed(message)
+  log("welcome_seed enter")
+  local sessionId = json_field(message, "sessionId")
+  local texture = json_field(message, "texture")
+  local width = texture ~= nil and json_field(texture, "width") or nil
+  local height = texture ~= nil and json_field(texture, "height") or nil
+  local byteLength = texture ~= nil and json_field(texture, "byteLength") or nil
+  local format = texture ~= nil and json_field(texture, "format") or nil
+  if type(sessionId) ~= "string" or sessionId == "" then
+    fail_link("bad-message", "Aseprite received welcome without a session id.")
+    return
+  end
+  if format ~= nil and format ~= "rgba8-srgb-straight" then
+    fail_link("bad-message", "Aseprite received an unsupported pixel format.")
+    return
+  end
+  local limits = json_field(message, "limits")
+  if limits ~= nil then
+    local minInterval = json_field(limits, "minFrameIntervalMs")
+    if type(minInterval) == "number" and minInterval >= 0 then
+      state.minFrameIntervalMs = minInterval
+    end
+    local applyTimeout = json_field(limits, "applyTimeoutMs")
+    if type(applyTimeout) == "number" and applyTimeout > 0 then
+      state.applyTimeoutMs = applyTimeout
+    end
+  end
+  state.sessionId = sessionId
+  state.token = nil
   if type(width) ~= "number" or type(height) ~= "number" then
     fail_link("invalid-link", "Aseprite received link metadata without a size.")
     return
@@ -676,9 +759,6 @@ local function link_seed(message)
     return
   end
 
-  if type(token) == "string" then
-    state.token = token
-  end
   state.width = width
   state.height = height
   state.expectedSeed = expected
@@ -753,19 +833,12 @@ local function apply_seed(data)
     return
   end
   state.seq = 0
+  state.lastSentAt = nil
   send_text({
-    type = "linked",
-    documentId = document_id(sprite),
-    width = sprite.width,
-    height = sprite.height,
-    colorMode = tostring(sprite.colorMode),
-    layers = #sprite.layers,
-    changeEvents = state.changeAttached,
-    layerVisibilityEvents = state.layerVisibilityAttached,
-    layerOpacityEvents = state.layerOpacityAttached,
-    asepriteVersion = tostring(app.version),
-    apiVersion = tostring(app.apiVersion),
+    type = "ready",
+    sessionId = state.sessionId,
   })
+  maybe_test_stroke()
   local okComposite, compositeError = pcall(schedule_composite, "seed")
   if not okComposite then
     fail_link("composite-crash", "Aseprite could not start compositing the linked sprite.")
@@ -845,6 +918,7 @@ local function describe_state()
     undoSteps = undoCount,
     redoSteps = redoCount,
     seq = state.seq,
+    sessionId = state.sessionId,
     inFlightSeq = state.inFlightSeq,
     unsent = state.unsent and true or false,
     seeding = state.seeding,
@@ -1024,7 +1098,7 @@ local function run_command(message)
   end
 end
 
-local function maybe_test_stroke()
+maybe_test_stroke = function()
   if state == nil or not state.harness then
     return
   end
@@ -1118,50 +1192,45 @@ local function handle_text(data)
   if type(messageType) ~= "string" then
     return
   end
-  if messageType == "link" then
-    link_seed(message)
+  if messageType == "welcome" then
+    welcome_seed(message)
   elseif messageType == "command" then
     run_command(message)
-  elseif messageType == "hello-ack" or messageType == "hello_ack" then
-    log("paired with Modler")
-    if state ~= nil then
-      state.helloAcked = true
-    end
-  elseif messageType == "linked-ack" then
-    log("modler accepted linked sprite")
-    maybe_test_stroke()
-  elseif messageType == "paused" then
-    local paused = json_field(message, "paused") == true
-    state.paused = paused
-    log("modler paused=" .. tostring(paused))
-    if paused then
+  elseif messageType == "status" then
+    local statusState = json_field(message, "state")
+    local statusReason = json_field(message, "reason")
+    log("modler status " .. tostring(statusState) .. ": " .. tostring(statusReason or ""))
+    if statusState == "paused" then
+      state.paused = true
       cancel_composite_timer()
       state.inFlightSeq = nil
       state.unsent = false
       state.unsentReason = nil
-    else
-      schedule_composite("resume")
+    elseif statusState == "disconnected" then
+      stop_link("modler-disconnected", nil, { silent = true })
     end
-  elseif messageType == "disconnected" then
-    log(
-      "modler disconnected: "
-        .. tostring(json_field(message, "reason") or "")
-    )
-    stop_link("modler-disconnected")
   elseif messageType == "error" then
     local code = tostring(json_field(message, "code") or "unknown")
     local description = tostring(json_field(message, "message") or "")
     state.lastError = code .. ": " .. description
     log("modler error " .. code .. ": " .. description)
     local recoverable =
-      code == "unknown-command" or
-      code == "invalid-stroke" or
-      code == "invalid-opacity" or
-      code == "invalid-filename"
+      state.harness and (
+        code == "unknown-command" or
+        code == "invalid-stroke" or
+        code == "invalid-opacity" or
+        code == "invalid-filename"
+      )
     if not recoverable then
-      stop_link("modler-error:" .. code, "Aseprite link ended: " .. description)
+      stop_link("modler-error:" .. code, "Aseprite link ended: " .. description, { silent = true })
     end
   elseif messageType == "frame-ack" then
+    local ackSession = json_field(message, "sessionId")
+    if ackSession ~= nil and ackSession ~= (state and state.sessionId or nil) then
+      log("ignored frame-ack for a stale session")
+      return
+    end
+    log("frame-ack outcome " .. tostring(json_field(message, "outcome") or ""))
     local ackSeq = json_field(message, "seq")
     if state ~= nil and type(ackSeq) == "number" and ackSeq == state.inFlightSeq then
       state.inFlightSeq = nil
@@ -1185,11 +1254,12 @@ local function dispatch_message(messageType, data, errorMessage)
     state.connected = true
     local hello = {
       type = "hello",
-      protocol = PROTOCOL,
-      extensionVersion = EXTENSION_VERSION,
-      asepriteVersion = tostring(app.version),
-      apiVersion = tostring(app.apiVersion),
-      uiAvailable = app.isUIAvailable and true or false,
+      versions = SUPPORTED_VERSIONS,
+      client = {
+        id = "aseprite-lowpoly-extension",
+        name = "Aseprite",
+        version = EXTENSION_VERSION,
+      },
     }
     if state.token ~= nil then
       hello.token = state.token
@@ -1218,11 +1288,15 @@ local function on_receive(messageType, data, errorMessage)
   local ok, failure = pcall(dispatch_message, messageType, data, errorMessage)
   if not ok then
     log("handler error: " .. tostring(failure))
-    send_text({
-      type = "error",
-      code = "handler-error",
-      message = tostring(failure),
-    })
+    if state ~= nil and state.harness then
+      send_text({
+        type = "error",
+        code = "handler-error",
+        message = tostring(failure),
+      })
+    elseif state ~= nil then
+      stop_link("handler-error", "Aseprite link ended after a handler error.", { silent = true })
+    end
   end
 end
 
@@ -1270,6 +1344,10 @@ local function start_socket(url, token)
   state.expectedSeed = nil
   state.seeding = false
   state.lastError = nil
+  state.sessionId = nil
+  state.minFrameIntervalMs = 100
+  state.applyTimeoutMs = 15000
+  state.lastSentAt = nil
   state.closedDocumentId = nil
   state.testStrokeScheduled = false
   state.helloAcked = false
@@ -1385,6 +1463,10 @@ function init(plugin)
     lastError = nil,
     testStrokeScheduled = false,
     helloAcked = false,
+    sessionId = nil,
+    minFrameIntervalMs = 100,
+    applyTimeoutMs = 15000,
+    lastSentAt = nil,
   }
   _G.lowpoly_modler_link = state
 
@@ -1404,8 +1486,8 @@ function init(plugin)
       if state == nil then
         return
       end
-      if state.ws ~= nil and state.sprite ~= nil then
-        send_text({ type = "disconnect" })
+      if state.ws ~= nil and state.sessionId ~= nil then
+        send_text({ type = "disconnect", sessionId = state.sessionId })
       end
       stop_link("user-disconnect", nil, { silent = true })
       log("disconnected from Modler")

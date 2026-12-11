@@ -165,50 +165,92 @@ pub fn reject_handshake(stream: &mut TcpStream, status: &str) {
 /// reassembled (Aseprite fragments large RGBA payloads); control frames must
 /// still be single-frame.
 pub fn read_frame(stream: &mut TcpStream, max_payload: usize) -> Result<ClientFrame, FrameError> {
-    let (first, fin) = read_one_frame(stream, max_payload)?;
-    let was_text_message = matches!(&first, RawFrame::Text(_));
-    match first {
-        RawFrame::Text(payload) if fin => Ok(ClientFrame::Text(
-            String::from_utf8(payload)
-                .map_err(|_| FrameError::Protocol("text frame is not utf-8"))?,
-        )),
-        RawFrame::Binary(payload) if fin => Ok(ClientFrame::Binary(payload)),
-        RawFrame::Text(payload) | RawFrame::Binary(payload) => {
-            let mut data = payload;
-            loop {
-                let remaining = max_payload.saturating_sub(data.len());
-                let (next, last) = read_one_frame(stream, remaining)?;
-                match next {
-                    RawFrame::Continuation(payload) => {
-                        data.extend_from_slice(&payload);
-                        if data.len() > max_payload {
-                            return Err(FrameError::TooLarge);
-                        }
-                        if last {
-                            if was_text_message {
-                                let text = String::from_utf8(data).map_err(|_| {
-                                    FrameError::Protocol("text frame is not utf-8")
-                                })?;
-                                return Ok(ClientFrame::Text(text));
-                            }
-                            return Ok(ClientFrame::Binary(data));
-                        }
-                    }
-                    RawFrame::Close => return Ok(ClientFrame::Close),
-                    _ => {
+    MessageReader::new().read_message(stream, max_payload)
+}
+
+/// Stateful message reader for the connection loop.
+///
+/// RFC 6455 allows ping/pong/close frames to interleave between the fragments
+/// of a message. Keeping the partial fragment here lets the caller answer a
+/// ping that arrives mid-message without losing the payload; control frames
+/// are returned as their own items and the fragment resumes on the next call.
+#[derive(Debug, Default)]
+pub struct MessageReader {
+    fragment: Option<(bool, Vec<u8>)>,
+}
+
+impl MessageReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read_message(
+        &mut self,
+        stream: &mut TcpStream,
+        max_payload: usize,
+    ) -> Result<ClientFrame, FrameError> {
+        loop {
+            let remaining = match &self.fragment {
+                Some((_, data)) => max_payload.saturating_sub(data.len()),
+                None => max_payload,
+            };
+            let (frame, fin) = read_one_frame(stream, remaining)?;
+            match frame {
+                RawFrame::Ping(payload) => return Ok(ClientFrame::Ping(payload)),
+                RawFrame::Pong(payload) => return Ok(ClientFrame::Pong(payload)),
+                RawFrame::Close => {
+                    self.fragment = None;
+                    return Ok(ClientFrame::Close);
+                }
+                RawFrame::Continuation(payload) => {
+                    let Some((was_text, mut data)) = self.fragment.take() else {
                         return Err(FrameError::Protocol(
-                            "control or new data frame inside a fragmented message",
-                        ))
+                            "continuation frame without a first fragment",
+                        ));
+                    };
+                    data.extend_from_slice(&payload);
+                    if data.len() > max_payload {
+                        return Err(FrameError::TooLarge);
                     }
+                    if fin {
+                        return finish_message(was_text, data);
+                    }
+                    self.fragment = Some((was_text, data));
+                }
+                RawFrame::Text(payload) => {
+                    if self.fragment.is_some() {
+                        return Err(FrameError::Protocol(
+                            "new data frame inside a fragmented message",
+                        ));
+                    }
+                    if fin {
+                        return finish_message(true, payload);
+                    }
+                    self.fragment = Some((true, payload));
+                }
+                RawFrame::Binary(payload) => {
+                    if self.fragment.is_some() {
+                        return Err(FrameError::Protocol(
+                            "new data frame inside a fragmented message",
+                        ));
+                    }
+                    if fin {
+                        return finish_message(false, payload);
+                    }
+                    self.fragment = Some((false, payload));
                 }
             }
         }
-        RawFrame::Ping(payload) => Ok(ClientFrame::Ping(payload)),
-        RawFrame::Pong(payload) => Ok(ClientFrame::Pong(payload)),
-        RawFrame::Close => Ok(ClientFrame::Close),
-        RawFrame::Continuation(_) => Err(FrameError::Protocol(
-            "continuation frame without a first fragment",
-        )),
+    }
+}
+
+fn finish_message(was_text: bool, data: Vec<u8>) -> Result<ClientFrame, FrameError> {
+    if was_text {
+        Ok(ClientFrame::Text(String::from_utf8(data).map_err(|_| {
+            FrameError::Protocol("text frame is not utf-8")
+        })?))
+    } else {
+        Ok(ClientFrame::Binary(data))
     }
 }
 
@@ -317,6 +359,11 @@ pub fn write_binary(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
 
 pub fn write_close(stream: &mut TcpStream) {
     let _ = write_frame(stream, 0x8, &[]);
+}
+
+/// Close with a status code. Oversized messages use 1009 per the v1 contract.
+pub fn write_close_code(stream: &mut TcpStream, code: u16) {
+    let _ = write_frame(stream, 0x8, &code.to_be_bytes());
 }
 
 fn read_exact_or_closed(stream: &mut TcpStream, buffer: &mut [u8]) -> Result<(), FrameError> {
@@ -480,13 +527,37 @@ mod tests {
     }
 
     #[test]
+    fn ping_interleaved_inside_a_fragmented_message_is_returned_first() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let payload: Vec<u8> = (0..300).map(|index| (index % 251) as u8).collect();
+        let writer_payload = payload.clone();
+        let writer = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            write_masked(&mut stream, 0x2, false, &writer_payload[..100]);
+            write_masked(&mut stream, 0x9, true, b"hi");
+            write_masked(&mut stream, 0x0, true, &writer_payload[100..]);
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = MessageReader::new();
+        match reader.read_message(&mut stream, 1_000_000).unwrap() {
+            ClientFrame::Ping(payload) => assert_eq!(payload, b"hi"),
+            other => panic!("expected interleaved ping, received {other:?}"),
+        }
+        match reader.read_message(&mut stream, 1_000_000).unwrap() {
+            ClientFrame::Binary(bytes) => assert_eq!(bytes, payload),
+            other => panic!("expected reassembled binary, received {other:?}"),
+        }
+        writer.join().unwrap();
+    }
+
+    #[test]
     fn fragmented_binary_messages_are_reassembled() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let payload: Vec<u8> = (0..300_000).map(|index| (index % 251) as u8).collect();
         let writer_payload = payload.clone();
         let writer = std::thread::spawn(move || {
-            use std::io::Write;
             let mut stream = std::net::TcpStream::connect(address).unwrap();
             write_masked(&mut stream, 0x2, false, &writer_payload[..100_000]);
             write_masked(&mut stream, 0x0, false, &writer_payload[100_000..200_000]);

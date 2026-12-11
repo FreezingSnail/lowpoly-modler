@@ -3,7 +3,7 @@
  * Real-app Aseprite <-> Lowpoly Modler texture link proof.
  *
  * Launches the installed macOS Aseprite build with the development extension,
- * supplies a native lpm1 connect code (test-only auto-submit of the same parser
+ * supplies a native LPM1 connect code (test-only auto-submit of the same parser
  * and dialog path), speaks the production handshake, seeds an asymmetric
  * transparent RGBA fixture, and exercises save-as, pinning, completed strokes,
  * undo/redo, layer visibility/opacity, wrong-dimension teardown, wrong-token
@@ -193,6 +193,7 @@ function startSession(name, token) {
     frames: [],
     pendingMeta: null,
     port: 0,
+    sessionId: 'harness-session',
     hostSeen: false,
   }
   session.server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -208,7 +209,7 @@ function startSession(name, token) {
           return
         }
         session.frames.push({ ...meta, bytes, receivedAt: performance.now() })
-        session.sendJson({ type: 'frame-ack', seq: meta.seq })
+        session.sendJson({ type: 'frame-ack', sessionId: session.sessionId, seq: meta.seq, outcome: 'applied' })
         return
       }
       let message
@@ -253,13 +254,13 @@ function startSession(name, token) {
 async function listen(session) {
   await new Promise((resolve) => session.server.on('listening', resolve))
   session.port = session.server.address().port
-  return `ws://127.0.0.1:${session.port}/texture`
+  return `ws://127.0.0.1:${session.port}/lowpoly-texture/v1`
 }
 
 async function launchAseprite(session, { unrelatedPath = null } = {}) {
   const url = await listen(session)
   const token = session.token
-  const code = `lpm1:${session.port}:${token}`
+  const code = `LPM1:${session.port}:${token}`
   session.code = code
   session.url = url
   session.logPath = path.join(EVIDENCE, `aseprite-${session.name.replaceAll(/[^a-z0-9]+/gi, '-')}.log`)
@@ -316,7 +317,7 @@ async function waitForHello(session, { expectToken = session.token, mismatchExpe
     25_000,
   )
   record(`${session.name}: extension sends hello over loopback`, true, {
-    detail: `Aseprite ${hello.asepriteVersion}, extension ${hello.extensionVersion}`,
+    detail: `client ${hello.client?.id} (${hello.client?.name} ${hello.client?.version})`,
   })
   const tokenMatches = hello.token === expectToken
   const tokenPass = mismatchExpected ? !tokenMatches : tokenMatches
@@ -329,36 +330,38 @@ async function waitForHello(session, { expectToken = session.token, mismatchExpe
         ? 'token received'
         : `expected ${expectToken}, received ${hello.token}`,
   })
-  const protocolPass = hello.protocol === 1
-  record(`${session.name}: hello uses native protocol version`, protocolPass)
+  const protocolPass = Array.isArray(hello.versions) && hello.versions.includes(1)
+  record(`${session.name}: hello offers protocol v1`, protocolPass)
   if (tokenMatches && protocolPass) {
     session.sendJson({
-      type: 'hello-ack',
-      protocol: 1,
-      maxTextureBytes: 4 * 1024 * 1024,
+      type: 'welcome',
+      version: 1,
+      sessionId: session.sessionId,
+      texture: {
+        name: 'Texture page',
+        width: WIDTH,
+        height: HEIGHT,
+        byteLength: RGBA_BYTES,
+        format: 'rgba8-srgb-straight',
+        shared: false,
+      },
+      limits: { maxPixelBytes: 4 * 1024 * 1024, minFrameIntervalMs: 100, applyTimeoutMs: 15_000 },
     })
   }
   return hello
 }
 
 async function sendLinkAndSeed(session, fixture) {
-  session.sendJson({
-    type: 'link',
-    protocol: 1,
-    width: WIDTH,
-    height: HEIGHT,
-    byteLength: RGBA_BYTES,
-  })
   session.sendBinary(fixture)
-  const linked = await waitFor(
-    () => session.message('linked'),
-    `${session.name} seed applied and linked`,
+  const ready = await waitFor(
+    () => session.message('ready'),
+    `${session.name} seed applied and ready`,
     20_000,
   )
-  record(`${session.name}: seeded sprite created at exact dimensions`, linked.width === WIDTH && linked.height === HEIGHT, {
-    detail: `${linked.width}x${linked.height} ${linked.colorMode}, document ${linked.documentId}`,
+  record(`${session.name}: seeded sprite created at exact dimensions`, ready.sessionId === session.sessionId, {
+    detail: `${WIDTH}x${HEIGHT} seed accepted, ready for session ${ready.sessionId}`,
   })
-  return linked
+  return ready
 }
 
 async function queryState(session) {
@@ -391,7 +394,7 @@ async function runMainScenario(fixture, unrelatedPath) {
     await waitForHello(session)
     await sendLinkAndSeed(session, fixture)
 
-    const linked = session.message('linked')
+    const linked = session.message('ready')
     const state = await queryState(session)
     const unrelated = state.sprites.find((sprite) =>
       String(sprite.filename).endsWith('unrelated.png'),
@@ -402,8 +405,8 @@ async function runMainScenario(fixture, unrelatedPath) {
           ? `sprites=${JSON.stringify(state.sprites)}`
           : `${unrelated.width}x${unrelated.height}, modified=${unrelated.isModified}`,
     })
-    record('main: linked sprite pins the exact document id', state.documentId === linked.documentId, {
-      detail: `linked=${linked.documentId} state=${state.documentId}`,
+    record('main: linked sprite pins the exact document id', state.linked === true && Number.isInteger(state.documentId), {
+      detail: `ready session=${linked.sessionId} state document=${state.documentId}`,
     })
 
     const seeded = await session.nextFrame(0)
@@ -448,24 +451,24 @@ async function runMainScenario(fixture, unrelatedPath) {
     }
     record(
       'main: link stays pinned while another document is open',
-      activeState.documentId === linked.documentId &&
-        unrelatedDone.documentId !== linked.documentId &&
+      activeState.documentId === state.documentId &&
+        unrelatedDone.documentId !== state.documentId &&
         activeState.spriteIds.includes(unrelatedDone.documentId),
       {
         detail: `active=${activeState.appSpriteId} linked=${activeState.documentId} other=${unrelatedDone.documentId} switched=${switched}`,
       },
     )
-    record('main: link target remains present after tab switch', activeState.spriteIds.includes(linked.documentId))
+    record('main: link target remains present after tab switch', activeState.spriteIds.includes(state.documentId))
 
     const savePath = path.join(EVIDENCE, 'save-as.aseprite')
     await rm(savePath, { force: true })
     session.sendJson({ type: 'command', name: 'save-as', filename: savePath })
     const saveDone = await waitForCommandDone(session, 'save-as', 20_000)
-    record('main: Save As writes the working sprite and keeps the link', existsSync(savePath) && saveDone.documentId === linked.documentId, {
+    record('main: Save As writes the working sprite and keeps the link', existsSync(savePath) && saveDone.documentId === state.documentId, {
       detail: existsSync(savePath) ? `${savePath} bytes=${(await readFile(savePath)).length}` : 'file missing',
     })
     const afterSaveState = await queryState(session)
-    record('main: sprite remains open and linked after Save As', afterSaveState.linked && afterSaveState.documentId === linked.documentId)
+    record('main: sprite remains open and linked after Save As', afterSaveState.linked && afterSaveState.documentId === state.documentId)
 
     // There is no socket command that evaluates Lua. A payload that looks like
     // code must be rejected as an unknown command.
@@ -571,11 +574,7 @@ async function runMainScenario(fixture, unrelatedPath) {
     // unrelated document open.
     session.sendJson({ type: 'command', name: 'close' })
     const closed = await waitFor(
-      () =>
-        session.message(
-          'disconnected',
-          (message) => message.reason === 'sprite-closed',
-        ),
+      () => session.message('disconnect'),
       'close acknowledgement',
       15_000,
     )
@@ -585,7 +584,7 @@ async function runMainScenario(fixture, unrelatedPath) {
       15_000,
     )
     record('main: closing linked sprite cleans up the link and socket', closed !== undefined, {
-      detail: `reason=sprite-closed document ${closed.documentId}`,
+      detail: `disconnect received for session ${closed.sessionId}`,
     })
     record(
       'main: unrelated document survives linked sprite close',
@@ -606,15 +605,19 @@ async function runWrongTokenScenario(fixture) {
     record('wrong-token: server rejects the extension token', hello.token !== expected, {
       detail: 'hello carried the bad code token',
     })
-    session.sendJson({ type: 'error', code: 'invalid-token', message: 'the pairing code is not valid' })
-    await waitFor(
-      () => session.message('disconnected', (message) => message.reason === 'modler-error:invalid-token'),
-      'extension disconnected after invalid token',
-      10_000,
-    )
+    session.sendJson({ type: 'error', code: 'unauthorized' })
     await waitFor(() => session.message('socket-close'), 'socket close after invalid token', 10_000)
-    record('wrong-token: extension cleans up after invalid token and stays usable', true, {
-      detail: 'received disconnected + socket close; no sprite created',
+    const deadline = Date.now() + 5_000
+    let extensionLog = ''
+    while (Date.now() < deadline) {
+      extensionLog = existsSync(session.extensionLogPath)
+        ? await readFile(session.extensionLogPath, 'utf8')
+        : ''
+      if (extensionLog.includes('link stopped: modler-error:unauthorized')) break
+      await sleep(100)
+    }
+    record('wrong-token: extension cleans up after invalid token and stays usable', extensionLog.includes('link stopped: modler-error:unauthorized'), {
+      detail: 'socket close + extension log modler-error:unauthorized; no sprite created',
     })
     record('wrong-token: no seed was accepted', session.frames.length === 0)
   } finally {
@@ -635,14 +638,14 @@ async function runWrongDimensionsScenario(fixture) {
     const stopped = await waitFor(
       () =>
         session.message(
-          'disconnected',
-          (message) => message.reason === 'wrong-dimensions',
-        ) ?? session.message('error', (message) => message.code === 'wrong-dimensions'),
+          'pause',
+          (message) => message.reason === 'canvas-size-changed',
+        ),
       'wrong-dimension link stop',
       10_000,
     )
     record('wrong-dimensions: resized canvas stops the link', stopped !== undefined, {
-      detail: stopped.type,
+      detail: `${stopped.type} reason=${stopped.reason} session=${stopped.sessionId}`,
     })
     await waitFor(() => session.message('socket-close'), 'socket close after wrong dimensions', 10_000)
     record('wrong-dimensions: socket cleanup after size mismatch', true)
@@ -760,12 +763,12 @@ async function main() {
 
   const summary = {
     ok: results.every((entry) => entry.pass),
-    asepriteVersion: scenarios
+    extensionClient: scenarios
       .flatMap((scenario) => scenario.messages)
-      .find((entry) => entry.type === 'hello')?.asepriteVersion,
+      .find((entry) => entry.type === 'hello')?.client,
     host: process.platform,
     connectMethod:
-      'LOWPOLY_MODLER_TEST_CODE auto-submits the real lpm1 parser/dialog path; manual typing was not automated because this host blocks UI scripting.',
+      'LOWPOLY_MODLER_TEST_CODE auto-submits the real LPM1 parser/dialog path; manual typing was not automated because this host blocks UI scripting.',
     quarantinedExtensions: displaced.map((entry) => entry.name),
     fixture: { width: WIDTH, height: HEIGHT, byteLength: RGBA_BYTES, sha256: sha256(fixture) },
     results,

@@ -38,14 +38,20 @@ export type AsepriteCoordinatorOutcome =
       status: 'applied'
       document: ProjectDocument
       seq: number
+      sessionId?: string
       changedBytes: number
       coalesced: boolean
     }
-  | { status: 'unchanged'; seq: number; coalesced: boolean }
-  | { status: 'deferred'; seq: number }
-  | { status: 'stale'; seq: number }
-  | { status: 'paused'; seq?: number; reason: AsepriteCoordinatorPauseReason }
-  | { status: 'disconnected'; seq?: number; reason: string }
+  | { status: 'unchanged'; seq: number; sessionId?: string; coalesced: boolean }
+  | { status: 'deferred'; seq: number; sessionId?: string }
+  | { status: 'stale'; seq: number; sessionId?: string }
+  | {
+      status: 'paused'
+      seq?: number
+      sessionId?: string
+      reason: AsepriteCoordinatorPauseReason
+    }
+  | { status: 'disconnected'; seq?: number; sessionId?: string; reason: string }
 
 export interface AsepriteCoordinatorOptions {
   /** Committed snapshot at the current revision. */
@@ -144,22 +150,27 @@ export function createAsepriteCoordinator(
     applying = false
   }
 
-  function invalidate(reason: string, seq?: number): AsepriteCoordinatorOutcome {
+  function invalidate(
+    reason: string,
+    seq?: number,
+    sessionId?: string,
+  ): AsepriteCoordinatorOutcome {
     reset()
     return seq === undefined
-      ? { status: 'disconnected', reason }
-      : { status: 'disconnected', reason, seq }
+      ? { status: 'disconnected', reason, sessionId }
+      : { status: 'disconnected', reason, seq, sessionId }
   }
 
   function pause(
     reason: AsepriteCoordinatorPauseReason,
     seq?: number,
+    sessionId?: string,
   ): AsepriteCoordinatorOutcome {
     pausedReason = reason
     pending = null
     return seq === undefined
-      ? { status: 'paused', reason }
-      : { status: 'paused', reason, seq }
+      ? { status: 'paused', reason, sessionId }
+      : { status: 'paused', reason, seq, sessionId }
   }
 
   function identityFailure(): string | null {
@@ -222,31 +233,31 @@ export function createAsepriteCoordinator(
     coalesced: boolean,
   ): AsepriteCoordinatorOutcome {
     if (target === null) {
-      return { status: 'disconnected', reason: 'unlinked', seq: frame.seq }
+      return { status: 'disconnected', reason: 'unlinked', seq: frame.seq, sessionId: frame.sessionId }
     }
 
     const failure = identityFailure()
     if (failure !== null) {
-      return invalidate(failure, frame.seq)
+      return invalidate(failure, frame.seq, frame.sessionId)
     }
 
     if (frame.seq <= lastAcceptedSeq) {
-      return { status: 'stale', seq: frame.seq }
+      return { status: 'stale', seq: frame.seq, sessionId: frame.sessionId }
     }
 
     if (frameSizeFailure(frame)) {
-      return pause('wrong-size', frame.seq)
+      return pause('wrong-size', frame.seq, frame.sessionId)
     }
 
     if (baselineDrifted()) {
       // A local paint, shape, resize or undo changed the linked pixels. Keep
       // the project bytes and undo history untouched and require a new link.
-      return pause('local-edit', frame.seq)
+      return pause('local-edit', frame.seq, frame.sessionId)
     }
 
     for (const partId of target.referencingPartIds) {
       if (getProtectedPartIds().has(partId)) {
-        return pause('protected-part', frame.seq)
+        return pause('protected-part', frame.seq, frame.sessionId)
       }
     }
 
@@ -261,7 +272,7 @@ export function createAsepriteCoordinator(
       texturePageLockedBlock(getDocument(), target.textureId, viewState) !==
         null
     ) {
-      return pause('protected-part', frame.seq)
+      return pause('protected-part', frame.seq, frame.sessionId)
     }
 
     const result = applyAsepriteFrame(getDocument(), target, frame, {
@@ -273,30 +284,30 @@ export function createAsepriteCoordinator(
     if (result.status === 'reject') {
       switch (result.code) {
         case 'stale-sequence':
-          return { status: 'stale', seq: frame.seq }
+          return { status: 'stale', seq: frame.seq, sessionId: frame.sessionId }
         case 'wrong-dimensions':
         case 'wrong-byte-length':
-          return pause('wrong-size', frame.seq)
+          return pause('wrong-size', frame.seq, frame.sessionId)
         case 'protected-part':
-          return pause('protected-part', frame.seq)
+          return pause('protected-part', frame.seq, frame.sessionId)
         case 'project-replaced':
         case 'texture-missing':
         case 'uv-changed':
-          return invalidate(result.code, frame.seq)
+          return invalidate(result.code, frame.seq, frame.sessionId)
       }
     }
 
     if (result.status === 'unchanged') {
       lastAcceptedSeq = frame.seq
       pending = null
-      return { status: 'unchanged', seq: frame.seq, coalesced }
+      return { status: 'unchanged', seq: frame.seq, sessionId: frame.sessionId, coalesced }
     }
 
     const nextPixels = result.document.textures.find(
       (texture) => texture.id === target?.textureId,
     )?.pixels
     if (nextPixels === undefined) {
-      return invalidate('texture-missing', frame.seq)
+      return invalidate('texture-missing', frame.seq, frame.sessionId)
     }
 
     // Update the baseline before the commit callback publishes the document, so
@@ -313,12 +324,13 @@ export function createAsepriteCoordinator(
     }
 
     if (!committed) {
-      return { status: 'unchanged', seq: frame.seq, coalesced }
+      return { status: 'unchanged', seq: frame.seq, sessionId: frame.sessionId, coalesced }
     }
     return {
       status: 'applied',
       document: result.document,
       seq: frame.seq,
+      sessionId: frame.sessionId,
       changedBytes: result.changedBytes,
       coalesced,
     }
@@ -341,21 +353,21 @@ export function createAsepriteCoordinator(
     },
     accept(frame) {
       if (target === null) {
-        return { status: 'disconnected', reason: 'unlinked', seq: frame.seq }
+        return { status: 'disconnected', reason: 'unlinked', seq: frame.seq, sessionId: frame.sessionId }
       }
       if (pausedReason !== null) {
-        return { status: 'paused', reason: pausedReason, seq: frame.seq }
+        return { status: 'paused', reason: pausedReason, seq: frame.seq, sessionId: frame.sessionId }
       }
 
       const failure = identityFailure()
       if (failure !== null) {
-        return invalidate(failure, frame.seq)
+        return invalidate(failure, frame.seq, frame.sessionId)
       }
       if (frame.seq <= lastAcceptedSeq) {
-        return { status: 'stale', seq: frame.seq }
+        return { status: 'stale', seq: frame.seq, sessionId: frame.sessionId }
       }
       if (frameSizeFailure(frame)) {
-        return pause('wrong-size', frame.seq)
+        return pause('wrong-size', frame.seq, frame.sessionId)
       }
 
       if (getIsEditing()) {
@@ -363,7 +375,7 @@ export function createAsepriteCoordinator(
         if (pending === null || frame.seq > pending.seq) {
           pending = frame
         }
-        return { status: 'deferred', seq: frame.seq }
+        return { status: 'deferred', seq: frame.seq, sessionId: frame.sessionId }
       }
 
       return evaluate(frame, false)
@@ -407,3 +419,13 @@ export function createAsepriteCoordinator(
     },
   }
 }
+
+/** Generic aliases for the shared external-texture boundary (protocol v1). */
+export type ExternalTextureFrame = AsepriteFrame
+export type ExternalTextureTarget = AsepriteLinkTarget
+export type ExternalTextureCoordinatorOutcome = AsepriteCoordinatorOutcome
+export type ExternalTextureCoordinatorPauseReason =
+  AsepriteCoordinatorPauseReason
+export type ExternalTextureCoordinator = AsepriteCoordinator
+export const createExternalTextureCoordinator: typeof createAsepriteCoordinator =
+  createAsepriteCoordinator

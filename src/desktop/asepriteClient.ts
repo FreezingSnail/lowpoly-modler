@@ -29,12 +29,17 @@ export interface AsepriteStatus {
   expiresAtMs?: number
   width?: number
   height?: number
+  /** Host-generated opaque session id of the attached peer, when paired. */
+  sessionId?: string
+  /** Display name the connected app announced in its hello. */
+  clientName?: string
   documentId?: number
   reason?: string
   lastSeq?: number
 }
 
 export interface AsepriteUpdate {
+  sessionId: string
   seq: number
   width: number
   height: number
@@ -48,6 +53,7 @@ export type AsepriteEvent =
   | { type: 'status'; status: AsepriteStatus }
   | {
       type: 'frame'
+      sessionId: string
       seq: number
       width: number
       height: number
@@ -71,8 +77,27 @@ export interface AsepriteClient {
   startPairing(): Promise<AsepritePairingInfo>
   stopPairing(): Promise<void>
   status(): Promise<AsepriteStatus>
-  sendSeed(width: number, height: number, pixels: Uint8Array): Promise<void>
-  setPaused(paused: boolean): Promise<void>
+  sendSeed(
+    width: number,
+    height: number,
+    pixels: Uint8Array,
+    meta?: { name?: string; shared?: boolean },
+  ): Promise<void>
+  setPaused(paused: boolean, reason?: string): Promise<void>
+  /**
+   * Report the final disposition of one accepted frame. The host sends the
+   * peer its `frame-ack` only from this call, never on transport receipt.
+   */
+  ackUpdate(
+    sessionId: string,
+    seq: number,
+    outcome: 'applied' | 'unchanged',
+  ): Promise<void>
+  /**
+   * End the session with a published terminal status/fault (for example a
+   * layout or project change detected by the coordinator).
+   */
+  endSession(state: 'paused' | 'disconnected', reason: string): Promise<void>
   takeUpdate(): Promise<AsepriteUpdate | null>
   subscribe(listener: (event: AsepriteEvent) => void): () => void
   dispose(): Promise<void>
@@ -105,6 +130,7 @@ function normalizeUpdate(value: unknown): AsepriteUpdate | null {
     return null
   }
   return {
+    sessionId: (record.sessionId as string) ?? '',
     seq: record.seq,
     width: record.width,
     height: record.height,
@@ -186,13 +212,25 @@ export function createAsepriteClient(
     async status() {
       return (await invoke('texture_status')) as AsepriteStatus
     },
-    async sendSeed(width, height, pixels) {
+    async sendSeed(width, height, pixels, meta) {
       await invoke('texture_send_seed', {
-        link: { width, height, pixels: [...pixels] },
+        link: {
+          width,
+          height,
+          pixels: [...pixels],
+          name: meta?.name ?? null,
+          shared: meta?.shared ?? null,
+        },
       })
     },
-    async setPaused(paused) {
-      await invoke('texture_set_paused', { paused })
+    async setPaused(paused, reason) {
+      await invoke('texture_set_paused', { paused, reason: reason ?? null })
+    },
+    async ackUpdate(sessionId, seq, outcome) {
+      await invoke('texture_ack_update', { sessionId, seq, outcome })
+    },
+    async endSession(state, reason) {
+      await invoke('texture_end_session', { state, reason })
     },
     async takeUpdate() {
       return drainUpdate()
@@ -211,3 +249,15 @@ export function createAsepriteClient(
     },
   }
 }
+
+/** Generic names for the shared external-texture boundary. Aseprite is one
+ * client of protocol v1; these aliases keep the UI and App free of any
+ * single editor's name. */
+export type ExternalTextureLinkState = AsepriteLinkState
+export type ExternalTexturePairingInfo = AsepritePairingInfo
+export type ExternalTextureStatus = AsepriteStatus
+export type ExternalTextureUpdate = AsepriteUpdate
+export type ExternalTextureEvent = AsepriteEvent
+export type ExternalTextureClient = AsepriteClient
+export const createExternalTextureClient: typeof createAsepriteClient =
+  createAsepriteClient

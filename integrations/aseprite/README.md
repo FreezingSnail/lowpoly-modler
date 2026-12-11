@@ -28,8 +28,8 @@ The sprite remains a normal Aseprite document, so *File > Save As* works while
 the link is open. *File > Disconnect from Lowpoly Modler* ends the link but
 keeps the sprite open for saving.
 
-Connection codes use `lpm1:<port>:<token>`. The token is sent only in the first
-`hello` text frame; later `link`/`linked` metadata never echoes it. A wrong
+Connection codes use `LPM1:<port>:<token>` (protocol v1). The token is sent only in the first
+`hello` text frame; later metadata never echoes it. A wrong
 token, a modified canvas size, a closed linked sprite, a dropped connection or
 an Aseprite quit tears down listeners, timers, credentials and the socket while
 preserving the working sprite where it still exists.
@@ -40,27 +40,34 @@ run Connect again and allow access to retry. `LOWPOLY_MODLER_WS_URL` and
 `LOWPOLY_MODLER_TOKEN` remain only for local fixture harnesses and are never
 used by the installed user flow.
 
-## Protocol (development preview)
+## Protocol
 
-Text metadata frames are JSON. Pixel payloads are single binary frames carrying
-compact, top-to-bottom, row-major RGBA bytes.
+This extension implements the public Lowpoly external-texture protocol v1
+(`docs/external-texture-protocol.md` in the Modler repo) — the same wire
+messages any other editor plugin speaks:
 
-- Extension -> Modler: `hello` (token and protocol), `linked`, `frame`
-  (metadata immediately before the binary payload), `state`, `error`,
-  `disconnect`.
-- Modler -> extension: `hello-ack`, `link` (metadata immediately followed by
-  one binary seed frame), `frame-ack`, `paused`, `command`, `error`.
+- Extension -> Modler: `hello` (token, supported versions, client
+  identity), `ready` (with the session id), `frame` (metadata with
+  session id and sequence, immediately before the binary payload),
+  `pause` (canvas-size-changed), `disconnect`.
+- Modler -> extension: `welcome` (session id, texture metadata, limits)
+  immediately followed by one binary seed frame, `frame-ack`
+  (`applied`/`unchanged`), `status` (`paused`/`disconnected` + fault),
+  `error` (fault code).
 
-Each update carries a strictly increasing sequence number. The extension keeps
-at most one frame in flight; a newer change replaces the unsent composite and
-is sent after the outstanding sequence is acknowledged.
+Each update carries a strictly increasing sequence number. The extension
+keeps at most one frame in flight, paces sends by the announced
+`minFrameIntervalMs`, and sends the newest unsent composite after the
+outstanding sequence is acknowledged. A `command` message is never sent
+by Modler; the harness-only commands below exist only when
+`LOWPOLY_MODLER_HARNESS=1` and are not part of the protocol.
 
 ## Test-only harness hooks
 
 These environment variables exist only for the two-app proof harness and are
 not part of the installed flow:
 
-- `LOWPOLY_MODLER_TEST_CODE`: auto-submits an `lpm1` code through the same
+- `LOWPOLY_MODLER_TEST_CODE`: auto-submits an `LPM1` code through the same
   parser used by the Connect dialog. This is how automation exercises the
   connect-code flow on hosts that block UI scripting.
 - `LOWPOLY_MODLER_HARNESS=1`: enables fixed test commands (`stroke`, `undo`,
@@ -74,7 +81,7 @@ not part of the installed flow:
 ## Proof harness
 
 `node test/aseprite/roundtrip.e2e.mjs` installs this extension, launches the
-real app with a native `lpm1` code, and runs the asymmetric RGBA fixture,
+real app with a native `LPM1` code, and runs the asymmetric RGBA fixture,
 unrelated-document, pinning, Save As, stroke, undo/redo, layer
 visibility/opacity, wrong-token, wrong-dimension, dropped-connection, close and
 quit checks. The packaged desktop smoke (`npm run desktop:test:aseprite`) links

@@ -40,6 +40,8 @@ export interface AsepriteLinkTarget {
 
 export interface AsepriteFrame {
   seq: number
+  /** Protocol v1 session binding, when the frame arrived over a live link. */
+  sessionId?: string
   width: number
   height: number
   pixels: Uint8Array

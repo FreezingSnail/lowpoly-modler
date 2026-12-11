@@ -172,7 +172,7 @@ import {
   type AsepriteStatus,
   type AsepriteUpdate,
 } from './desktop/asepriteClient'
-import AsepritePanel from './ui/AsepritePanel'
+import AsepritePanel from './ui/ExternalTexturePanel'
 import {
   createAsepriteLinkTarget,
   type AsepriteLinkTarget,
@@ -3040,13 +3040,15 @@ export default function App() {
       return
     }
     getAsepriteCoordinator().pause(reason)
-    void client.setPaused(true).catch(() => undefined)
+    const fault =
+      reason === 'protected-part' ? 'protected-texture' : reason
+    void client.setPaused(true, fault).catch(() => undefined)
     setAsepriteStatus((current) => ({
       ...current,
       state: 'paused',
       reason: message ?? reason,
     }))
-    setStatus(message ?? `Aseprite link paused · ${reason}`)
+    setStatus(message ?? `External link paused · ${reason}`)
   }
 
   asepritePauseRef.current = pauseAsepriteLink
@@ -3059,14 +3061,48 @@ export default function App() {
     setAsepriteLastApply(null)
     setAsepritePairing(null)
     setAsepriteStatus({ state: 'disconnected', reason })
-    setStatus(`Aseprite link ended · ${reason}`)
-    void client?.stopPairing().catch(() => undefined)
+    setStatus(`External link ended · ${reason}`)
+    // Tell the peer why, with the published fault, before the socket closes.
+    const terminal =
+      reason === 'uv-changed'
+        ? { state: 'paused' as const, reason: 'layout-changed' }
+        : reason === 'project-replaced'
+          ? { state: 'disconnected' as const, reason: 'project-changed' }
+          : reason === 'texture-missing' || reason === 'texture-resized'
+            ? { state: 'disconnected' as const, reason: 'layout-changed' }
+            : null
+    if (terminal !== null) {
+      void client
+        ?.endSession(terminal.state, terminal.reason)
+        .catch(() => undefined)
+    } else {
+      void client?.stopPairing().catch(() => undefined)
+    }
   }
 
   const reportAsepriteOutcome = (
     outcome: AsepriteCoordinatorOutcome,
     update?: AsepriteUpdate,
   ): void => {
+    // Final ack routing: the host tells the peer only now, after the
+    // webview applied the frame or proved it unchanged. Deferred frames
+    // ack later through this same path when the settle effect reports.
+    const ackClient = asepriteClientRef.current
+    if (
+      ackClient !== null &&
+      outcome.sessionId !== undefined &&
+      (outcome.status === 'applied' ||
+        outcome.status === 'unchanged' ||
+        outcome.status === 'stale')
+    ) {
+      void ackClient
+        .ackUpdate(
+          outcome.sessionId,
+          outcome.seq,
+          outcome.status === 'applied' ? 'applied' : 'unchanged',
+        )
+        .catch(() => undefined)
+    }
     const latencyMs =
       update !== undefined && update.receivedAtMs > 0
         ? Math.max(0, Date.now() - update.receivedAtMs)
@@ -3079,25 +3115,25 @@ export default function App() {
           latencyMs,
         })
         setStatus(
-          `Aseprite update ${outcome.seq} · ${outcome.changedBytes} bytes${
+          `External app update ${outcome.seq} · ${outcome.changedBytes} bytes${
             outcome.coalesced ? ' coalesced' : ''
           } · ${latencyMs}ms · Cmd/Ctrl+Z to undo`,
         )
         return
       case 'unchanged':
         setStatus(
-          `Aseprite update ${outcome.seq} already visible${
+          `External app update ${outcome.seq} already visible${
             update === undefined ? '' : ` · checksum ${update.checksum}`
           } · ${latencyMs}ms`,
         )
         return
       case 'deferred':
         setStatus(
-          `Aseprite update ${outcome.seq} queued · finish the current edit`,
+          `External app update ${outcome.seq} queued · finish the current edit`,
         )
         return
       case 'stale':
-        setStatus(`Ignored stale Aseprite update ${outcome.seq}`)
+        setStatus(`Ignored stale external update ${outcome.seq}`)
         return
       case 'paused':
         pauseAsepriteLink(outcome.reason)
@@ -3112,6 +3148,7 @@ export default function App() {
       return
     }
     const outcome = getAsepriteCoordinator().accept({
+      sessionId: update.sessionId === '' ? undefined : update.sessionId,
       seq: update.seq,
       width: update.width,
       height: update.height,
@@ -3128,7 +3165,7 @@ export default function App() {
   const handleStartAseprite = async (): Promise<void> => {
     const client = asepriteClientRef.current
     if (client === null) {
-      setStatus('Aseprite linking requires the desktop app')
+      setStatus('External texture linking requires the desktop app')
       return
     }
     const document = session.committedDocument
@@ -3171,21 +3208,28 @@ export default function App() {
         await client.stopPairing()
         return
       }
-      // Stage the pixels before Aseprite can connect, while Modler has focus.
-      await client.sendSeed(texture.width, texture.height, texture.pixels)
+      // Stage the pixels before the external app can connect, while Modler
+      // has focus. Only a display name and the shared flag leave the host.
+      await client.sendSeed(texture.width, texture.height, texture.pixels, {
+        name:
+          target.referencingPartIds.length > 1
+            ? 'Shared texture page'
+            : 'Texture page',
+        shared: target.referencingPartIds.length > 1,
+      })
       if (asepriteTargetRef.current !== target) {
         return
       }
       setAsepritePairing(info)
       setAsepriteStatus({ state: 'pairing' })
-      setStatus('Aseprite pairing · copy the connection code')
+      setStatus('External app pairing · copy the connection code')
     } catch (error) {
       if (asepriteTargetRef.current === target) {
         const detail = error instanceof Error ? error.message : error
         invalidateAsepriteLink(
           typeof detail === 'string' && detail.length > 0
             ? detail
-            : 'Could not prepare the texture for Aseprite',
+            : 'Could not prepare the texture for the external app',
         )
       }
     } finally {
@@ -3201,7 +3245,7 @@ export default function App() {
     if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
       void navigator.clipboard
         .writeText(code)
-        .then(() => setStatus('Aseprite connection code copied'))
+        .then(() => setStatus('Connection code copied'))
         .catch(() => setStatus(`Connection code · ${code}`))
       return
     }
@@ -3216,7 +3260,7 @@ export default function App() {
     setAsepriteLastApply(null)
     setAsepritePairing(null)
     setAsepriteStatus({ state: 'idle' })
-    setStatus('Aseprite disconnected')
+    setStatus('External app disconnected')
     void client?.stopPairing().catch(() => undefined)
   }
 
@@ -3231,7 +3275,7 @@ export default function App() {
           if (code === 'wrong-size' || code === 'wrong-dimensions') {
             asepritePauseRef.current('wrong-size', message)
           }
-          setStatus(`Aseprite · ${message}`)
+          setStatus(`External app · ${message}`)
         }
       },
     })

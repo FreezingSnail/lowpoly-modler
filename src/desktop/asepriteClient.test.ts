@@ -14,8 +14,8 @@ function fakeTransport() {
     calls.push({ command, args })
     if (command === 'texture_start_pairing') {
       return {
-        url: 'ws://127.0.0.1:5555/texture',
-        code: 'lpm1:5555:token',
+        url: 'ws://127.0.0.1:5555/lowpoly-texture/v1',
+        code: 'LPM1:5555:token',
         protocolVersion: 1,
         maxTextureBytes: 1024,
         expiresInMs: 120000,
@@ -50,7 +50,7 @@ describe('Aseprite desktop client', () => {
       createChannel: <T,>() => transport.channel as AsepriteChannel<T>,
     })
     const info = await client.startPairing()
-    expect(info.code).toBe('lpm1:5555:token')
+    expect(info.code).toBe('LPM1:5555:token')
     expect(transport.calls.map((call) => call.command)).toEqual([
       'texture_subscribe',
       'texture_start_pairing',
@@ -72,6 +72,7 @@ describe('Aseprite desktop client', () => {
     })
     await client.startPairing()
     const update: AsepriteUpdate = {
+      sessionId: 'session-1',
       seq: 4,
       width: 2,
       height: 2,
@@ -83,6 +84,7 @@ describe('Aseprite desktop client', () => {
     transport.setUpdate(update)
     transport.send({
       type: 'frame',
+      sessionId: 'session-1',
       seq: 4,
       width: 2,
       height: 2,
@@ -106,14 +108,19 @@ describe('Aseprite desktop client', () => {
     const pixels = Uint8Array.from([1, 2, 3, 4])
     await client.sendSeed(1, 1, pixels)
     await client.setPaused(true)
+    await client.ackUpdate('session-1', 4, 'applied')
     await client.stopPairing()
     expect(transport.calls).toContainEqual({
+      command: 'texture_ack_update',
+      args: { sessionId: 'session-1', seq: 4, outcome: 'applied' },
+    })
+    expect(transport.calls).toContainEqual({
       command: 'texture_send_seed',
-      args: { link: { width: 1, height: 1, pixels: [1, 2, 3, 4] } },
+      args: { link: { width: 1, height: 1, pixels: [1, 2, 3, 4], name: null, shared: null } },
     })
     expect(transport.calls).toContainEqual({
       command: 'texture_set_paused',
-      args: { paused: true },
+      args: { paused: true, reason: null },
     })
     expect(transport.calls).toContainEqual({
       command: 'texture_stop_pairing',

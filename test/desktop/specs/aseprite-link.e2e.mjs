@@ -348,10 +348,10 @@ describe('Aseprite live texture link', function () {
       async () => (await appState()).code,
       { label: 'connection code' },
     )
-    const match = /^lpm1:(\d+):([0-9a-f]+)$/.exec(code)
+    const match = /^LPM1:(\d+):([0-9a-f]+)$/.exec(code)
     expect(match).not.toBeNull()
     const [, port, token] = match
-    const url = `ws://127.0.0.1:${port}/texture`
+    const url = `ws://127.0.0.1:${port}/lowpoly-texture/v1`
     await writeFile(
       path.join(EVIDENCE, 'pairing.json'),
       `${JSON.stringify({ code, url, token }, null, 2)}\n`,
