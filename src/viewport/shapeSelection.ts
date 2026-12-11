@@ -263,6 +263,58 @@ export function cutFaceControlState(options: {
   return { visible, disabled, hint }
 }
 
+/** Parse a Shape dock Bevel Edge width draft; null is empty, non-finite, or <= 0. */
+export function parseBevelWidthValue(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return null
+  }
+  const value = Number(trimmed)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+/** Format a part-local bevel width for the dock field. */
+export function formatBevelWidthValue(width: number): string {
+  return String(Number(width.toFixed(6)))
+}
+
+/** Availability of the Shape dock Bevel Edge button. */
+export interface BevelEdgeControlState {
+  /** Bevel Edge lives in Edit Points beside Edge Length. */
+  visible: boolean
+  disabled: boolean
+  hint: string
+}
+
+/**
+ * Bevel Edge sits in the Edit Points dock. It appears while point editing
+ * and stays disabled on a locked part, during a gesture, or when the point
+ * selection does not form one edge, so the dock can explain why nothing
+ * changes; opening it starts the inline preview, whose Apply follows the
+ * same gates plus the geometry probe.
+ */
+export function bevelEdgeControlState(options: {
+  pointEditing: boolean
+  partLocked: boolean
+  isEditing?: boolean
+  edgeFormed: boolean
+}): BevelEdgeControlState {
+  const visible = options.pointEditing
+  const disabled =
+    options.partLocked || (options.isEditing ?? false) || !options.edgeFormed
+  let hint: string
+  if (options.partLocked) {
+    hint = 'Locked part · unlock it to bevel an edge'
+  } else if (options.isEditing ?? false) {
+    hint = 'Finish the current edit before beveling an edge'
+  } else if (!options.edgeFormed) {
+    hint = 'Select two points on one convex edge'
+  } else {
+    hint = 'Round the selected edge with a paintable strip · choose width and segments'
+  }
+  return { visible, disabled, hint }
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  bevelEdgeControlState,
   canHoverShapeFace,
   cutFaceControlState,
   edgeLengthControlState,
   faceShadingControlState,
+  formatBevelWidthValue,
   formatCutFacePercent,
   formatEdgeLengthValue,
   insetFaceControlState,
+  parseBevelWidthValue,
   parseCutFacePercent,
   parseEdgeLengthValue,
   selectedCornersMovable,
@@ -260,6 +263,51 @@ describe('Cut Face control', () => {
     expect(parseCutFacePercent('abc')).toBeNull()
     expect(formatCutFacePercent(0.5)).toBe('50')
     expect(formatCutFacePercent(0.05)).toBe('5')
+  })
+})
+
+describe('Bevel Edge control', () => {
+  const base = {
+    pointEditing: true,
+    partLocked: false,
+    edgeFormed: true,
+  }
+
+  it('shows in Edit Points for a formed edge', () => {
+    const control = bevelEdgeControlState(base)
+    expect(control.visible).toBe(true)
+    expect(control.disabled).toBe(false)
+    expect(control.hint).toContain('paintable strip')
+  })
+
+  it('hides in Faces mode', () => {
+    expect(bevelEdgeControlState({ ...base, pointEditing: false }).visible).toBe(false)
+  })
+
+  it('disables with locked, gesture, and non-edge reasons', () => {
+    const locked = bevelEdgeControlState({ ...base, partLocked: true })
+    expect(locked.visible).toBe(true)
+    expect(locked.disabled).toBe(true)
+    expect(locked.hint).toBe('Locked part · unlock it to bevel an edge')
+
+    const editing = bevelEdgeControlState({ ...base, isEditing: true })
+    expect(editing.disabled).toBe(true)
+    expect(editing.hint).toContain('Finish the current edit')
+
+    const noEdge = bevelEdgeControlState({ ...base, edgeFormed: false })
+    expect(noEdge.disabled).toBe(true)
+    expect(noEdge.hint).toBe('Select two points on one convex edge')
+  })
+
+  it('parses and formats width drafts', () => {
+    expect(parseBevelWidthValue('0.25')).toBe(0.25)
+    expect(parseBevelWidthValue(' 2 ')).toBe(2)
+    expect(parseBevelWidthValue('0')).toBeNull()
+    expect(parseBevelWidthValue('-1')).toBeNull()
+    expect(parseBevelWidthValue('')).toBeNull()
+    expect(parseBevelWidthValue('abc')).toBeNull()
+    expect(formatBevelWidthValue(0.25)).toBe('0.25')
+    expect(formatBevelWidthValue(0.123456789)).toBe('0.123457')
   })
 })
 

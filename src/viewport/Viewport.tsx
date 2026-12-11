@@ -135,6 +135,17 @@ export interface ViewportProps {
    * preview line over the committed mesh; null clears it.
    */
   cutFacePreview?: { partId: string; positions: readonly [Vec3, Vec3] } | null
+  /**
+   * Candidate Bevel Edge rails and end arcs in part-local coordinates,
+   * drawn only as preview lines over the committed mesh; null clears them.
+   * Each rail is a two-point polyline along the edge and each arc the
+   * ordered profile points at one end.
+   */
+  bevelPreview?: {
+    partId: string
+    rails: readonly (readonly Vec3[])[]
+    arcs: readonly (readonly Vec3[])[]
+  } | null
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
   /** Move, rotate or resize while previewing a timeline clip; null hides handles. */
@@ -338,6 +349,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const selectedFaceIdsRef = useRef(props.selectedFaceIds)
   const selectedCornerIdsRef = useRef(props.selectedCornerIds)
   const cutFacePreviewRef = useRef(props.cutFacePreview ?? null)
+  const bevelPreviewRef = useRef(props.bevelPreview ?? null)
   const highlightFaceRef = useRef(props.highlightFace ?? null)
   const onHoverFaceRef = useRef(props.onHoverFace)
   const pointEditingRef = useRef(props.pointEditing)
@@ -473,6 +485,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     cutFacePreviewRef.current = props.cutFacePreview ?? null
     runtimeRef.current?.syncShapeScene()
   }, [props.cutFacePreview])
+
+  useEffect(() => {
+    bevelPreviewRef.current = props.bevelPreview ?? null
+    runtimeRef.current?.syncShapeScene()
+  }, [props.bevelPreview])
 
   useEffect(() => {
     highlightFaceRef.current = props.highlightFace ?? null
@@ -1883,7 +1900,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const cutPreviewKey = cutPreview === null
         ? ''
         : `${cutPreview.partId}|${cutPreview.positions[0].x},${cutPreview.positions[0].y},${cutPreview.positions[0].z}|${cutPreview.positions[1].x},${cutPreview.positions[1].y},${cutPreview.positions[1].z}`
-      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}|${cutPreviewKey}`
+      const bevelPreview = bevelPreviewRef.current
+      const bevelPreviewKey = bevelPreview === null
+        ? ''
+        : `${bevelPreview.partId}|${bevelPreview.rails.flat().map((position) => `${position.x},${position.y},${position.z}`).join('|')}|${bevelPreview.arcs.flat().map((position) => `${position.x},${position.y},${position.z}`).join('|')}`
+      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}|${cutPreviewKey}|${bevelPreviewKey}`
       if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
         return
       }
@@ -1934,6 +1955,46 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           line.name = 'cut-face-preview'
           line.renderOrder = 23
           shapeGroup.add(line)
+        }
+      }
+
+      // Candidate bevel rails and end arcs: overlay lines over the committed
+      // mesh, never a replacement mesh, so cancelling costs nothing.
+      if (bevelPreview !== null) {
+        const previewPart = documentRef.current.parts.find(
+          (candidate) => candidate.id === bevelPreview.partId,
+        )
+        const previewObject =
+          previewPart === undefined
+            ? undefined
+            : documentScene.getPartObject(previewPart.id)
+        if (previewPart !== undefined && previewObject !== undefined) {
+          previewObject.object.updateMatrixWorld(true)
+          const toWorld = (position: Vec3): THREE.Vector3 =>
+            new THREE.Vector3(position.x, position.y, position.z).applyMatrix4(
+              previewObject.object.matrixWorld,
+            )
+          const polylines = [...bevelPreview.rails, ...bevelPreview.arcs]
+          for (const polyline of polylines) {
+            if (polyline.length < 2) {
+              continue
+            }
+            const lineGeometry = new THREE.BufferGeometry().setFromPoints(
+              polyline.map(toWorld),
+            )
+            const line = new THREE.Line(
+              lineGeometry,
+              new THREE.LineBasicMaterial({
+                color: 0xff3860,
+                depthTest: false,
+                transparent: true,
+                opacity: 1,
+              }),
+            )
+            line.name = 'bevel-edge-preview'
+            line.renderOrder = 23
+            shapeGroup.add(line)
+          }
         }
       }
 
@@ -2619,6 +2680,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedFaceIds,
     props.selectedCornerIds,
     props.cutFacePreview,
+    props.bevelPreview,
     props.pointEditing,
   ])
 
@@ -2783,6 +2845,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-selected-corner-count={props.selectedCornerIds.length}
       data-highlight-face-id={props.highlightFace?.faceId ?? ''}
       data-cut-face-preview-part-id={props.cutFacePreview?.partId ?? ''}
+      data-bevel-preview-part-id={props.bevelPreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
     >

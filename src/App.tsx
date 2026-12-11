@@ -67,6 +67,12 @@ import {
 } from './editor/cutFace'
 import { runCutFaceAction } from './editor/cutFaceAction'
 import {
+  bevelWidthLimits,
+  probeBevelEdge,
+  type BevelSegments,
+} from './editor/bevelEdge'
+import { runBevelEdgeAction } from './editor/bevelEdgeAction'
+import {
   pullFaceWithUvsAndAutoJoin,
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
@@ -97,10 +103,13 @@ import { simplifyModelControlState } from './ui/simplifyModelControl'
 import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
+  bevelEdgeControlState,
   cutFaceControlState,
   edgeLengthControlState,
   faceShadingControlState,
   insetFaceControlState,
+  formatBevelWidthValue,
+  parseBevelWidthValue,
   parseCutFacePercent,
   parseEdgeLengthValue,
 } from './viewport/shapeSelection'
@@ -518,6 +527,13 @@ export default function App() {
   const [cutFaceDirection, setCutFaceDirection] =
     useState<CutFaceDirection>(0)
   const [cutFaceDraft, setCutFaceDraft] = useState('50')
+  const [bevelPreview, setBevelPreview] = useState<{
+    partId: string
+    vertexIds: readonly [string, string]
+    revision: number
+  } | null>(null)
+  const [bevelWidthDraft, setBevelWidthDraft] = useState('')
+  const [bevelSegments, setBevelSegments] = useState<BevelSegments>(1)
   const [autoJoinOnPull, setAutoJoinOnPull] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
@@ -1189,6 +1205,80 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cutFacePreviewLineKey],
   )
+  const bevelEdgeControl = bevelEdgeControlState({
+    pointEditing: shapePointEditing,
+    partLocked: selectedPartLocked,
+    isEditing: session.isEditing,
+    edgeFormed: edgeLengthProbe?.ok ?? false,
+  })
+  const bevelWidth = parseBevelWidthValue(bevelWidthDraft)
+  const bevelProbe = useMemo(
+    () =>
+      bevelPreview !== null && bevelWidth !== null
+        ? probeBevelEdge(
+            document,
+            bevelPreview.partId,
+            bevelPreview.vertexIds,
+            bevelWidth,
+            bevelSegments,
+          )
+        : null,
+    [document, bevelPreview, bevelWidth, bevelSegments],
+  )
+  const bevelPreviewKey =
+    bevelProbe?.ok === true
+      ? `${bevelProbe.preview.partId}|${bevelProbe.preview.newVertexPositionsAtA
+          .map((position) => `${position.x},${position.y},${position.z}`)
+          .join('|')}|${bevelProbe.preview.newVertexPositionsAtB
+          .map((position) => `${position.x},${position.y},${position.z}`)
+          .join('|')}`
+      : ''
+  const bevelPreviewOverlay = useMemo(
+    () =>
+      bevelProbe?.ok === true
+        ? {
+            partId: bevelProbe.preview.partId,
+            rails: bevelProbe.preview.newVertexPositionsAtA.map((position, index) => [
+              position,
+              bevelProbe.preview.newVertexPositionsAtB[index],
+            ]),
+            arcs: [
+              bevelProbe.preview.newVertexPositionsAtA,
+              bevelProbe.preview.newVertexPositionsAtB,
+            ],
+          }
+        : null,
+    // Memoized by the serialized rails/arcs so the viewport only resyncs when
+    // the candidate bevel itself moves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bevelPreviewKey],
+  )
+  const cornerSelectionKey = [...effectiveCornerIds].sort().join('\u0000')
+  // A bevel preview is captured against one committed revision and target:
+  // mode, point-editing, selection, lock, undo or any competing edit cancels it.
+  useEffect(() => {
+    if (bevelPreview === null) {
+      return
+    }
+    if (
+      editorMode !== 'shape' ||
+      !shapePointEditing ||
+      primaryPartId !== bevelPreview.partId ||
+      cornerSelectionKey !== bevelPreview.vertexIds.join('\u0000') ||
+      session.revision !== bevelPreview.revision ||
+      selectedPartLocked
+    ) {
+      setBevelPreview(null)
+    }
+  }, [
+    bevelPreview,
+    editorMode,
+    shapePointEditing,
+    primaryPartId,
+    cornerSelectionKey,
+    session.revision,
+    selectedPartLocked,
+  ])
   // A cut preview is captured against one committed revision and target:
   // mode, point-editing, selection, lock, undo or any competing edit cancels it.
   useEffect(() => {
@@ -2312,6 +2402,62 @@ export default function App() {
       setCutFacePreview(null)
     } else if (result.status.startsWith('Cut preview cancelled')) {
       setCutFacePreview(null)
+    }
+    setStatus(result.status)
+  }
+
+  const handleOpenBevelPreview = (): void => {
+    if (primaryPartId === null || edgeLengthProbe?.ok !== true) {
+      setStatus('Select two points on one edge')
+      return
+    }
+    if (!primaryPartEditable) {
+      setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to bevel an edge')
+      return
+    }
+    const limits = bevelWidthLimits(
+      document,
+      primaryPartId,
+      edgeLengthProbe.vertexIds,
+    )
+    setBevelPreview({
+      partId: primaryPartId,
+      vertexIds: edgeLengthProbe.vertexIds,
+      revision: session.revision,
+    })
+    setBevelSegments(1)
+    setBevelWidthDraft(
+      limits === null ? '' : formatBevelWidthValue(limits.suggestedWidth),
+    )
+    setStatus('Bevel preview · choose a width and segments, then Apply')
+  }
+
+  const handleCancelBevel = (): void => {
+    setBevelPreview(null)
+    setStatus('Bevel cancelled')
+  }
+
+  const handleBevelApply = (): void => {
+    if (bevelPreview === null || bevelWidth === null) {
+      return
+    }
+    const result = runBevelEdgeAction({
+      session,
+      partId: bevelPreview.partId,
+      vertexIds: bevelPreview.vertexIds,
+      width: bevelWidth,
+      segments: bevelSegments,
+      viewState: partViewState,
+      expectedRevision: bevelPreview.revision,
+    })
+    if (result.applied && result.stripFaceIds.length > 0) {
+      setSelectedPartIds([bevelPreview.partId])
+      setSelectedFaceIds(result.stripFaceIds)
+      setSelectedCornerIds([])
+      setShapePointEditing(false)
+      setBevelPreview(null)
+    } else if (result.status.startsWith('Bevel preview cancelled')) {
+      setBevelPreview(null)
     }
     setStatus(result.status)
   }
@@ -5585,6 +5731,7 @@ export default function App() {
             selectedFaceIds={effectiveFaceIds}
             selectedCornerIds={effectiveCornerIds}
             cutFacePreview={cutFacePreviewLine}
+            bevelPreview={bevelPreviewOverlay}
             highlightFace={hoveredFace}
             intersectionPair={focusedIntersectionPair?.partIds ?? null}
             onHoverFace={handleHoverFace}
@@ -5975,6 +6122,19 @@ export default function App() {
                 >
                   Edit Points
                 </button>
+                {bevelEdgeControl.visible && (
+                  <button
+                    type="button"
+                    data-bevel-edge=""
+                    aria-label="Bevel Edge"
+                    aria-pressed={bevelPreview !== null}
+                    title={bevelEdgeControl.hint}
+                    disabled={bevelEdgeControl.disabled || bevelPreview !== null}
+                    onClick={handleOpenBevelPreview}
+                  >
+                    Bevel Edge
+                  </button>
+                )}
                 <button
                   type="button"
                   data-join-faces=""
@@ -6207,6 +6367,96 @@ export default function App() {
                       : cutFaceProbe?.ok === true
                         ? `Cut from (${cutFaceProbe.preview.newVertexPositions[0].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].z.toFixed(2)}) to (${cutFaceProbe.preview.newVertexPositions[1].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].z.toFixed(2)})`
                         : (cutFaceProbe?.reason ?? 'Cut Face unavailable')}
+                  </span>
+                </div>
+              )}
+              {bevelPreview !== null && (
+                <div
+                  className="edge-length-control"
+                  data-bevel-edge-control=""
+                  role="group"
+                  aria-label="Bevel Edge preview"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      handleCancelBevel()
+                    }
+                  }}
+                >
+                  <label>
+                    Width
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="transform-input"
+                      data-bevel-width-input=""
+                      aria-label="Bevel width"
+                      aria-invalid={
+                        bevelWidth === null || bevelProbe?.ok === false
+                      }
+                      value={bevelWidthDraft}
+                      onChange={(event) =>
+                        setBevelWidthDraft(event.target.value)
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          handleBevelApply()
+                        }
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Segments
+                    <select
+                      aria-label="Bevel segments"
+                      data-bevel-segments=""
+                      value={bevelSegments}
+                      onChange={(event) =>
+                        setBevelSegments(
+                          Number(event.target.value) as BevelSegments,
+                        )
+                      }
+                    >
+                      <option value={1}>1</option>
+                      <option value={2}>2</option>
+                      <option value={3}>3</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    data-bevel-apply=""
+                    aria-label="Apply Bevel Edge"
+                    disabled={
+                      bevelWidth === null ||
+                      bevelProbe?.ok !== true ||
+                      selectedPartLocked ||
+                      session.isEditing
+                    }
+                    onClick={handleBevelApply}
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    data-bevel-cancel=""
+                    aria-label="Cancel Bevel Edge"
+                    onClick={handleCancelBevel}
+                  >
+                    Cancel
+                  </button>
+                  <span
+                    className="shape-dock-hint"
+                    data-bevel-preview-hint=""
+                    role="status"
+                  >
+                    {bevelWidth === null
+                      ? 'Enter a positive width'
+                      : bevelProbe?.ok === true
+                        ? `Bevel ${bevelProbe.preview.segments} segment${bevelProbe.preview.segments === 1 ? '' : 's'} · largest fit ${bevelProbe.preview.maxWidth.toFixed(3)} · strip stays paintable`
+                        : (bevelProbe?.reason ?? 'Bevel Edge unavailable')}
                   </span>
                 </div>
               )}
