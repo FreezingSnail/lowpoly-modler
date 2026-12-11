@@ -38,11 +38,12 @@ import {
   frameSelectionPartIds,
 } from './frameSelection'
 import { selectionOutlinePartIds } from './partSelection'
+import { readPartHit } from './meshGeometry'
 import {
   createNodeWorldMatrix,
-  readPartHit,
+  worldMatrixToLocalTransform,
   type PoseOverrideMap,
-} from './meshGeometry'
+} from '../scene/sceneMath'
 import {
   pivotFromWorldPosition,
   pivotHandleMatrix,
@@ -55,10 +56,9 @@ import {
   multiPartTransformDelta,
   planMultiPartMove,
   planMultiPartTransform,
-  worldMatrixToLocalTransform,
   type MultiPartMoveBaseline,
-  type NodeLocalTransform,
 } from './partTransform'
+import type { NodeLocalTransform } from '../scene/sceneMath'
 import { DocumentScene } from './sceneObjects'
 import {
   gestureSnapSteps,

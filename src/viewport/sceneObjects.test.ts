@@ -1,19 +1,26 @@
-import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import {
   createGroup,
   createIdentityTransform,
   createPart,
   createProject,
+  type MappedFace,
   type PartRecord,
   type TextureRecord,
 } from '../editor/document'
 import { createBoxMesh, createPlaneMesh } from '../editor/primitives'
-import { createPartWorldMatrix } from './meshGeometry'
+import { EditorSession } from '../editor/session'
+import { appendImportedModel, importModelFiles } from '../import/modelImport'
+import type { GltfImportFile } from '../import/gltfImport'
+import { createPartWorldMatrix, pickPart } from './meshGeometry'
+import { setNodeLocalTransform } from './partTransform'
 import {
   DocumentScene,
   TextureCache,
   createPartObject,
+  partRenderKey,
 } from './sceneObjects'
 
 function boxPart(id = 'part-box'): PartRecord {
@@ -30,6 +37,26 @@ function planePart(id = 'part-plane'): PartRecord {
     name: 'Plane',
     mesh: createPlaneMesh({ idPrefix: id }),
   })
+}
+
+function mappedPlanePart(id = 'part-plane'): PartRecord {
+  const plane = planePart(id)
+  const face = plane.mesh.faces[0]
+  const mappedFace: MappedFace = {
+    id: face.id,
+    vertexIds: [...face.vertexIds],
+    baseColor: face.baseColor,
+    textureId: 'texture-test',
+    slot: 0,
+    uvs: face.vertexIds.map((_, index) => ({
+      u: index / Math.max(1, face.vertexIds.length - 1),
+      v: 0,
+    })),
+  }
+  return {
+    ...plane,
+    mesh: { vertices: plane.mesh.vertices, faces: [mappedFace] },
+  }
 }
 
 function textureRecord(): TextureRecord {
@@ -182,22 +209,324 @@ describe('DocumentScene', () => {
     scene.dispose()
   })
 
-  it('replaces a part when its transform changes', () => {
+  it('reuses geometry and materials when only the part transform changes', () => {
     const scene = new DocumentScene()
     const box = boxPart()
-    scene.sync(createProject({ parts: [box] }))
+    const document = createProject({ parts: [box] })
+    scene.sync(document)
     const first = scene.getPartObject(box.id)!
-    const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+    const geometry = first.derived.geometry
+    const materials = first.materials
+    const geometryDispose = vi.spyOn(geometry, 'dispose')
+    const materialDispose = vi.spyOn(materials[0], 'dispose')
 
     const moved: PartRecord = {
       ...box,
       position: { x: 3, y: 0, z: 0 },
     }
-    scene.sync(createProject({ parts: [moved] }))
+    const movedDocument = createProject({ parts: [moved] })
+    scene.sync(movedDocument)
 
-    expect(scene.getPartObject(box.id)).not.toBe(first)
-    expect(scene.getPartObject(box.id)!.object.matrix.elements[12]).toBe(3)
+    expect(scene.getPartObject(box.id)).toBe(first)
+    expect(first.derived.geometry).toBe(geometry)
+    expect(first.materials).toBe(materials)
+    expect(first.part).toBe(moved)
+    expect(first.object.matrix.elements).toEqual(
+      createPartWorldMatrix(moved, movedDocument).elements,
+    )
+    expect(first.transformKey).toBe(
+      createPartWorldMatrix(moved, movedDocument).elements.join(','),
+    )
+    expect(geometryDispose).not.toHaveBeenCalled()
+    expect(materialDispose).not.toHaveBeenCalled()
+
+    // A pivot-only change is likewise matrix-only: same mesh, new matrix.
+    const pivoted: PartRecord = {
+      ...moved,
+      pivot: { x: 1, y: 0, z: 0 },
+    }
+    scene.sync(createProject({ parts: [pivoted] }))
+    expect(scene.getPartObject(box.id)).toBe(first)
+    expect(first.derived.geometry).toBe(geometry)
+    expect(first.object.matrix.elements[12]).toBeCloseTo(2)
+    expect(geometryDispose).not.toHaveBeenCalled()
+
+    scene.dispose()
+  })
+
+  it('reuses descendants when only an ancestor group transform changes', () => {
+    const scene = new DocumentScene()
+    const group = createGroup({ id: 'group-parent', name: 'Parent' })
+    const box: PartRecord = { ...boxPart(), parentGroupId: group.id }
+    scene.sync(createProject({ groups: [group], parts: [box] }))
+    const first = scene.getPartObject(box.id)!
+    const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+    const materialDispose = vi.spyOn(first.materials[0], 'dispose')
+
+    const movedGroup = {
+      ...group,
+      position: { x: 5, y: 1, z: 0 },
+    }
+    const movedDocument = createProject({
+      groups: [movedGroup],
+      parts: [box],
+    })
+    scene.sync(movedDocument)
+
+    expect(scene.getPartObject(box.id)).toBe(first)
+    expect(first.part).toBe(box)
+    expect(first.object.matrix.elements).toEqual(
+      createPartWorldMatrix(box, movedDocument).elements,
+    )
+    expect(geometryDispose).not.toHaveBeenCalled()
+    expect(materialDispose).not.toHaveBeenCalled()
+
+    scene.dispose()
+  })
+
+  it('refreshes rename metadata on the reused render object', () => {
+    const scene = new DocumentScene()
+    const box = boxPart()
+    scene.sync(createProject({ parts: [box] }))
+    const first = scene.getPartObject(box.id)!
+    const geometry = first.derived.geometry
+
+    const renamed: PartRecord = { ...box, name: 'Renamed box' }
+    scene.sync(createProject({ parts: [renamed] }))
+
+    expect(scene.getPartObject(box.id)).toBe(first)
+    expect(first.derived.geometry).toBe(geometry)
+    expect(first.part).toBe(renamed)
+    expect(first.object.name).toBe('Renamed box')
+    expect(first.object.userData.partId).toBe(box.id)
+
+    scene.dispose()
+  })
+
+  it('preserves identity across preview cancel, commit, undo and redo', () => {
+    const box = boxPart()
+    const session = new EditorSession(createProject({ parts: [box] }))
+    const scene = new DocumentScene()
+    scene.sync(session.document)
+    const first = scene.getPartObject(box.id)!
+    const geometry = first.derived.geometry
+    const materials = first.materials
+    const geometryDispose = vi.spyOn(geometry, 'dispose')
+    const materialDispose = vi.spyOn(materials[0], 'dispose')
+    const moveTo = (x: number) => (document: typeof session.document) =>
+      setNodeLocalTransform(document, box.id, {
+        position: { x, y: 0, z: 0 },
+        rotation: box.rotation,
+        scale: box.scale,
+      })
+    const expectAt = (x: number) => {
+      expect(scene.getPartObject(box.id)).toBe(first)
+      expect(first.derived.geometry).toBe(geometry)
+      expect(first.materials).toBe(materials)
+      expect(first.object.matrix.elements[12]).toBeCloseTo(x)
+    }
+
+    session.begin()
+    for (const x of [1, 2, 3]) {
+      session.preview(moveTo(x))
+      scene.sync(session.document)
+      expectAt(x)
+    }
+    expect(session.cancel()).toBe(true)
+    scene.sync(session.document)
+    expectAt(0)
+
+    session.begin()
+    session.preview(moveTo(4))
+    expect(session.commit()).toBe(true)
+    scene.sync(session.document)
+    expectAt(4)
+
+    expect(session.undo()).toBe(true)
+    scene.sync(session.document)
+    expectAt(0)
+
+    expect(session.redo()).toBe(true)
+    scene.sync(session.document)
+    expectAt(4)
+
+    expect(geometryDispose).not.toHaveBeenCalled()
+    expect(materialDispose).not.toHaveBeenCalled()
+
+    scene.dispose()
+  })
+
+  it('picks at the new world position after a part or ancestor move', () => {
+    const scene = new DocumentScene()
+    const group = createGroup({ id: 'group-parent', name: 'Parent' })
+    const box: PartRecord = { ...boxPart(), parentGroupId: group.id }
+    scene.sync(createProject({ groups: [group], parts: [box] }))
+    const first = scene.getPartObject(box.id)!
+
+    const pickAt = (x: number) => {
+      first.object.updateMatrixWorld(true)
+      const raycaster = new THREE.Raycaster()
+      raycaster.set(
+        new THREE.Vector3(x, 0, 5),
+        new THREE.Vector3(0, 0, -1),
+      )
+      return pickPart(raycaster, first.object, first.derived)
+    }
+
+    expect(pickAt(0)?.faceId).toBe('part-box-face-front')
+
+    const movedGroup = { ...group, position: { x: 5, y: 0, z: 0 } }
+    scene.sync(
+      createProject({ groups: [movedGroup], parts: [box] }),
+    )
+    expect(scene.getPartObject(box.id)).toBe(first)
+    const groupHit = pickAt(5)
+    expect(groupHit?.partId).toBe(box.id)
+    expect(groupHit?.faceId).toBe('part-box-face-front')
+    expect(groupHit?.point.x).toBeCloseTo(5)
+    expect(groupHit?.localPoint.x).toBeCloseTo(0)
+
+    const movedBox: PartRecord = {
+      ...box,
+      position: { x: -2, y: 0, z: 0 },
+    }
+    scene.sync(
+      createProject({ groups: [movedGroup], parts: [movedBox] }),
+    )
+    expect(scene.getPartObject(box.id)).toBe(first)
+    const partHit = pickAt(3)
+    expect(partHit?.partId).toBe(box.id)
+    expect(partHit?.point.x).toBeCloseTo(3)
+
+    scene.dispose()
+  })
+
+  it('rebuilds and disposes only when geometry actually changes', () => {
+    const scene = new DocumentScene()
+    const box = boxPart()
+    scene.sync(createProject({ parts: [box] }))
+    const first = scene.getPartObject(box.id)!
+    const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+    const materialDispose = vi.spyOn(first.materials[0], 'dispose')
+
+    const reshaped: PartRecord = {
+      ...box,
+      mesh: {
+        vertices: box.mesh.vertices.map((vertex, index) =>
+          index === 0
+            ? {
+                ...vertex,
+                position: { ...vertex.position, x: vertex.position.x + 1 },
+              }
+            : vertex,
+        ),
+        faces: box.mesh.faces,
+      },
+    }
+    scene.sync(createProject({ parts: [reshaped] }))
+
+    const next = scene.getPartObject(box.id)!
+    expect(next).not.toBe(first)
+    expect(next.derived.geometry).not.toBe(first.derived.geometry)
     expect(geometryDispose).toHaveBeenCalledTimes(1)
+    expect(materialDispose).toHaveBeenCalledTimes(1)
+
+    scene.dispose()
+  })
+
+  it('rebuilds and disposes when a face material or texture binding changes', () => {
+    const scene = new DocumentScene()
+    const box = boxPart()
+    scene.sync(createProject({ parts: [box] }))
+    const first = scene.getPartObject(box.id)!
+    const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+    const materialDispose = vi.spyOn(first.materials[0], 'dispose')
+
+    const recoloured: PartRecord = {
+      ...box,
+      mesh: {
+        vertices: box.mesh.vertices,
+        faces: box.mesh.faces.map((face, index) =>
+          index === 0
+            ? { ...face, baseColor: [255, 0, 0, 255] as const }
+            : face,
+        ),
+      },
+    }
+    scene.sync(createProject({ parts: [recoloured] }))
+
+    const second = scene.getPartObject(box.id)!
+    expect(second).not.toBe(first)
+    expect(geometryDispose).toHaveBeenCalledTimes(1)
+    expect(materialDispose).toHaveBeenCalledTimes(1)
+    scene.dispose()
+
+    // Texture binding: same plane, face gains a texture mapping.
+    const bindingScene = new DocumentScene()
+    const plane = planePart()
+    const texture = { ...textureRecord(), ownerPartId: plane.id }
+    bindingScene.sync(
+      createProject({ parts: [plane], textures: [texture] }),
+    )
+    const planeFirst = bindingScene.getPartObject(plane.id)!
+    const planeGeometryDispose = vi.spyOn(
+      planeFirst.derived.geometry,
+      'dispose',
+    )
+    const mapped = mappedPlanePart(plane.id)
+    bindingScene.sync(
+      createProject({ parts: [mapped], textures: [texture] }),
+    )
+    const planeSecond = bindingScene.getPartObject(plane.id)!
+    expect(planeSecond).not.toBe(planeFirst)
+    expect(planeSecond.derived.materials[0].textureId).toBe('texture-test')
+    expect(planeGeometryDispose).toHaveBeenCalledTimes(1)
+
+    bindingScene.dispose()
+  })
+
+  it('reuses render objects across renamed or shallow-copied meshes', () => {
+    const box = boxPart()
+    const moved: PartRecord = {
+      ...box,
+      name: 'Elsewhere',
+      position: { x: 9, y: 0, z: 0 },
+      mesh: { ...box.mesh },
+    }
+    expect(partRenderKey(moved)).toBe(partRenderKey(box))
+
+    const recoloured: PartRecord = {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face, index) =>
+          index === 0
+            ? { ...face, baseColor: [0, 255, 0, 255] as const }
+            : face,
+        ),
+      },
+    }
+    expect(partRenderKey(recoloured)).not.toBe(partRenderKey(box))
+  })
+
+  it('reuses a mapped part across a same-size paint stroke', () => {
+    const scene = new DocumentScene()
+    const mapped = mappedPlanePart()
+    const texture = { ...textureRecord(), ownerPartId: mapped.id }
+    scene.sync(createProject({ parts: [mapped], textures: [texture] }))
+    const first = scene.getPartObject(mapped.id)!
+    const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+    const materialDispose = vi.spyOn(first.materials[0], 'dispose')
+
+    const stroked: TextureRecord = {
+      ...texture,
+      pixels: Uint8Array.of(1, 2, 3, 255, 4, 5, 6, 255),
+    }
+    scene.sync(createProject({ parts: [mapped], textures: [stroked] }))
+
+    expect(scene.getPartObject(mapped.id)).toBe(first)
+    expect(geometryDispose).not.toHaveBeenCalled()
+    expect(materialDispose).not.toHaveBeenCalled()
 
     scene.dispose()
   })
@@ -266,4 +595,152 @@ describe('DocumentScene', () => {
 
     scene.dispose()
   })
+})
+
+describe('imported camper drag', () => {
+  const fixtureRoot = new URL(
+    '../import/fixtures/bosozoku-camper/',
+    import.meta.url,
+  )
+
+  function fixtureFile(name: string): GltfImportFile {
+    const bytes = new Uint8Array(readFileSync(new URL(name, fixtureRoot)))
+    return {
+      name,
+      size: bytes.byteLength,
+      type: name.endsWith('.png') ? 'image/png' : undefined,
+      arrayBuffer: async () => bytes.slice().buffer,
+    }
+  }
+
+  beforeAll(() => {
+    // GLTFLoader's image path reads `self`; Node has no browser globals.
+    vi.stubGlobal('self', globalThis)
+    vi.stubGlobal(
+      'createImageBitmap',
+      async () => ({ width: 2, height: 2, close: () => {} }),
+    )
+  })
+
+  afterAll(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps every geometry/material across repeated part and group preview drags and cancels', async () => {
+    const imported = await importModelFiles(
+      [
+        fixtureFile('bosozoku-camper.gltf'),
+        fixtureFile('bosozoku-camper.bin'),
+        fixtureFile('bosozoku-camper-side.png'),
+        fixtureFile('bosozoku-camper-front.png'),
+      ],
+      { idPrefix: 'scene-camper' },
+    )
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+
+    const session = new EditorSession(
+      appendImportedModel(
+        createProject({ id: 'project-camper-drag', name: 'Camper drag' }),
+        imported.model,
+      ),
+    )
+    expect(session.document.parts).toHaveLength(48)
+
+    const scene = new DocumentScene()
+    scene.sync(session.document)
+
+    const initial = new Map(
+      session.document.parts.map((part) => {
+        const partObject = scene.getPartObject(part.id)!
+        return [
+          part.id,
+          {
+            partObject,
+            geometry: partObject.derived.geometry,
+            materials: partObject.materials,
+            matrix: [...partObject.object.matrix.elements],
+          },
+        ] as const
+      }),
+    )
+    const geometryDisposes = [...initial.values()].map((entry) =>
+      vi.spyOn(entry.geometry, 'dispose'),
+    )
+    const materialDisposes = [...initial.values()].flatMap((entry) =>
+      entry.materials.map((material) => vi.spyOn(material, 'dispose')),
+    )
+    const seenGeometries = new Set(
+      [...initial.values()].map((entry) => entry.geometry),
+    )
+
+    const expectInitialIdentity = () => {
+      for (const [partId, entry] of initial) {
+        const partObject = scene.getPartObject(partId)!
+        expect(partObject).toBe(entry.partObject)
+        expect(partObject.derived.geometry).toBe(entry.geometry)
+        expect(partObject.materials).toBe(entry.materials)
+        seenGeometries.add(partObject.derived.geometry)
+      }
+      // No new geometry was built for any part during the drags.
+      expect(seenGeometries.size).toBe(initial.size)
+    }
+
+    const firstPart = session.document.parts[0]
+    session.begin()
+    for (let step = 1; step <= 20; step += 1) {
+      session.preview((document) =>
+        setNodeLocalTransform(document, firstPart.id, {
+          position: {
+            x: firstPart.position.x + step * 0.1,
+            y: firstPart.position.y,
+            z: firstPart.position.z,
+          },
+          rotation: firstPart.rotation,
+          scale: firstPart.scale,
+        }),
+      )
+      scene.sync(session.document)
+      expectInitialIdentity()
+    }
+    expect(session.cancel()).toBe(true)
+    scene.sync(session.document)
+    expectInitialIdentity()
+
+    const firstGroup = session.document.groups[0]
+    expect(firstGroup).toBeDefined()
+    session.begin()
+    for (let step = 1; step <= 10; step += 1) {
+      session.preview((document) =>
+        setNodeLocalTransform(document, firstGroup.id, {
+          position: {
+            x: firstGroup.position.x + step * 0.1,
+            y: firstGroup.position.y,
+            z: firstGroup.position.z,
+          },
+          rotation: firstGroup.rotation,
+          scale: firstGroup.scale,
+        }),
+      )
+      scene.sync(session.document)
+      expectInitialIdentity()
+    }
+    expect(session.cancel()).toBe(true)
+    scene.sync(session.document)
+    expectInitialIdentity()
+
+    for (const [partId, entry] of initial) {
+      expect(
+        [...scene.getPartObject(partId)!.object.matrix.elements],
+      ).toEqual(entry.matrix)
+    }
+    for (const dispose of geometryDisposes) {
+      expect(dispose).not.toHaveBeenCalled()
+    }
+    for (const dispose of materialDisposes) {
+      expect(dispose).not.toHaveBeenCalled()
+    }
+
+    scene.dispose()
+  }, 60_000)
 })

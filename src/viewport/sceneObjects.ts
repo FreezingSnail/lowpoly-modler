@@ -9,7 +9,12 @@
  */
 
 import * as THREE from 'three'
-import type { PartRecord, ProjectDocument, TextureRecord } from '../editor/document'
+import type {
+  Mesh,
+  PartRecord,
+  ProjectDocument,
+  TextureRecord,
+} from '../editor/document'
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
@@ -20,14 +25,16 @@ import {
   type VertexSnapState,
 } from './vertexSnap'
 import {
-  createNodeLocalMatrix,
-  createPartWorldMatrix,
   derivePartGeometry,
   isSingleFacePart,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
-  type PoseOverrideMap,
 } from './meshGeometry'
+import {
+  createNodeLocalMatrix,
+  createPartWorldMatrix,
+  type PoseOverrideMap,
+} from '../scene/sceneMath'
 
 /** One rendered part plus the resources that must be released together. */
 export interface PartObject {
@@ -38,7 +45,85 @@ export interface PartObject {
   materials: readonly THREE.Material[]
   /** Cheap key for deciding whether the transform changed. */
   transformKey: string
+  /**
+   * Fingerprint of the mesh/material inputs the geometry and materials were
+   * built from, independent of the part-record identity. A transform,
+   * rename, pivot or reparent keeps this key; a vertex, face, colour, UV or
+   * texture-binding change replaces it and forces a rebuild + disposal.
+   */
+  renderKey: string
   dispose(): void
+}
+
+/**
+ * Fingerprints cached by mesh-object identity. Documents are immutable
+ * snapshots (see `EditorSession`): a geometry/material edit presents a new
+ * mesh object, so a cache hit means the exact mesh that was fingerprinted,
+ * while any presented new mesh is fingerprinted by value and can still
+ * compare equal to the built render objects. The weak cache keeps a drag
+ * over many previews from re-stringifying every vertex/face per frame.
+ */
+const renderKeyByMesh = new WeakMap<Mesh, string>()
+
+/**
+ * Structural fingerprint of everything `derivePartGeometry` and material
+ * creation read from a part's mesh: vertex ids/positions, face loops,
+ * base colours, texture bindings/slots and UVs (face count included, so the
+ * single-face double-sided rule is covered). Part-record transforms, names
+ * and parents are deliberately excluded — those are matrix/metadata-only.
+ */
+export function partRenderKey(part: Pick<PartRecord, 'mesh'>): string {
+  const cached = renderKeyByMesh.get(part.mesh)
+  if (cached !== undefined) {
+    return cached
+  }
+  const key = computePartRenderKey(part)
+  renderKeyByMesh.set(part.mesh, key)
+  return key
+}
+
+function computePartRenderKey(part: Pick<PartRecord, 'mesh'>): string {
+  const { vertices, faces } = part.mesh
+  const chunks: string[] = []
+  for (const vertex of vertices) {
+    chunks.push(
+      `v:${vertex.id}@${vertex.position.x},${vertex.position.y},${vertex.position.z}`,
+    )
+  }
+  for (const face of faces) {
+    const uvs =
+      face.uvs === null
+        ? '-'
+        : face.uvs.map((uv) => `${uv.u},${uv.v}`).join('|')
+    chunks.push(
+      `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
+        `t:${face.textureId}s:${face.slot}uv:${uvs}`,
+    )
+  }
+  return chunks.join(';')
+}
+
+/**
+ * Matrix-only refresh shared by ordinary sync and pose playback: retarget
+ * the existing render object at the current part record (name/picking
+ * metadata stays current) and copy the world matrix, without touching
+ * geometry, materials or textures. Returns whether the matrix changed.
+ */
+function refreshPartObject(
+  partObject: PartObject,
+  part: PartRecord,
+  worldMatrix: THREE.Matrix4,
+  transformKey: string,
+): boolean {
+  partObject.part = part
+  partObject.object.name = part.name
+  if (transformKey === partObject.transformKey) {
+    return false
+  }
+  partObject.object.matrix.copy(worldMatrix)
+  partObject.object.matrixWorldNeedsUpdate = true
+  partObject.transformKey = transformKey
+  return true
 }
 
 export interface CreatePartObjectOptions {
@@ -257,6 +342,7 @@ export function createPartObject(
     derived,
     materials,
     transformKey: worldMatrix.elements.join(','),
+    renderKey: partRenderKey(part),
     dispose(): void {
       if (disposed) {
         return
@@ -271,9 +357,12 @@ export function createPartObject(
 }
 
 /**
- * Keeps one Three.js mesh per document part in sync. Unchanged parts are
- * reused; replaced parts, removed parts and changed textures release their
- * previous GPU objects.
+ * Keeps one Three.js mesh per document part in sync. Parts whose mesh and
+ * bound texture data are unchanged are reused in place — a part or ancestor
+ * transform, rename, pivot or reparent only refreshes metadata and the
+ * world matrix via the same path as pose playback. Only an actual mesh,
+ * face-material or texture-binding change (or a texture-object replacement)
+ * rebuilds the mesh and releases its previous GPU objects.
  */
 export class DocumentScene {
   readonly root = new THREE.Group()
@@ -330,6 +419,7 @@ export class DocumentScene {
   ): void {
     const texturesChanged = this.textures.sync(document.textures)
     const nextPartIds = new Set<string>()
+    let sceneChanged = texturesChanged
 
     for (const part of document.parts) {
       if (this.hiddenPartIds.has(part.id)) {
@@ -349,9 +439,13 @@ export class DocumentScene {
       if (
         !texturesChanged &&
         existing !== undefined &&
-        existing.part === part &&
-        existing.transformKey === transformKey
+        existing.renderKey === partRenderKey(part)
       ) {
+        // Transform/rename/pivot/reparent only: reuse geometry, materials
+        // and textures, refresh current metadata + world matrix in place.
+        if (refreshPartObject(existing, part, worldMatrix, transformKey)) {
+          sceneChanged = true
+        }
         continue
       }
 
@@ -369,6 +463,7 @@ export class DocumentScene {
 
       this.parts.set(part.id, next)
       this.root.add(next.object)
+      sceneChanged = true
     }
 
     for (const [partId, partObject] of [...this.parts]) {
@@ -376,10 +471,13 @@ export class DocumentScene {
         this.root.remove(partObject.object)
         partObject.dispose()
         this.parts.delete(partId)
+        sceneChanged = true
       }
     }
 
-    this.root.updateMatrixWorld(true)
+    if (sceneChanged) {
+      this.root.updateMatrixWorld(true)
+    }
   }
 
   /**
@@ -405,14 +503,11 @@ export class DocumentScene {
         poseOverrides,
       )
       const transformKey = worldMatrix.elements.join(',')
-      if (transformKey === partObject.transformKey) {
-        continue
+      if (
+        refreshPartObject(partObject, part, worldMatrix, transformKey)
+      ) {
+        changed = true
       }
-
-      partObject.object.matrix.copy(worldMatrix)
-      partObject.object.matrixWorldNeedsUpdate = true
-      partObject.transformKey = transformKey
-      changed = true
     }
 
     if (changed) {

@@ -17,7 +17,7 @@ import type {
 } from '../editor/document'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
 import type { DocumentEdit } from '../editor/session'
-import { createParentWorldMatrix, createPartWorldMatrix } from './meshGeometry'
+import { createParentWorldMatrix, createPartWorldMatrix } from '../scene/sceneMath'
 
 export interface WorldVertexBounds {
   min: Vec3

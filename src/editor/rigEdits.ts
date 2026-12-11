@@ -35,8 +35,11 @@ import type {
   Quaternion,
   Vec3,
 } from './document'
-import { createNodeLocalMatrix, createNodeWorldMatrix } from '../viewport/meshGeometry'
-import { worldMatrixToLocalTransform } from '../viewport/partTransform'
+import {
+  createNodeLocalMatrix,
+  createNodeWorldMatrix,
+  worldMatrixToLocalTransform,
+} from '../scene/sceneMath'
 import type { DocumentEdit } from './session'
 
 /** Relative tolerance for comparing a recomposed matrix with the desired one. */

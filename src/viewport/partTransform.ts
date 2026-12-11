@@ -13,7 +13,6 @@
 
 import * as THREE from 'three'
 import type {
-  NodeRecord,
   ProjectDocument,
   Quaternion,
   Vec3,
@@ -27,15 +26,15 @@ import {
   createNodeLocalMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
-  type PoseOverrideMap,
-} from './meshGeometry'
+  type NodeLocalTransform,
+} from '../scene/sceneMath'
 
-/** Local document transform produced by a completed render handle gesture. */
-export interface NodeLocalTransform {
-  position: Vec3
-  rotation: Quaternion
-  scale: Vec3
-}
+/**
+ * World-handle decomposition is shared scene math (editor rig edits use it
+ * too); re-exported so gesture callers keep importing it from here.
+ */
+export { worldMatrixToLocalTransform } from '../scene/sceneMath'
+export type { NodeLocalTransform } from '../scene/sceneMath'
 
 function toVec3(value: THREE.Vector3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
@@ -43,40 +42,6 @@ function toVec3(value: THREE.Vector3): Vec3 {
 
 function toQuaternion(value: THREE.Quaternion): Quaternion {
   return { x: value.x, y: value.y, z: value.z, w: value.w }
-}
-
-/**
- * Convert a pivot-centred world handle matrix into the local position,
- * rotation and scale of `node`, preserving the node's existing pivot.
- *
- * `handleWorld` places its origin at the pivot, so the parent-space matrix is
- * already `translate(position) * rotate(rotation) * scale(scale)` and can be
- * decomposed directly. The document's trailing `translate(-pivot)` is applied
- * by the renderer and is not part of the handle.
- */
-export function worldMatrixToLocalTransform(
-  node: NodeRecord,
-  document: ProjectDocument,
-  handleWorld: THREE.Matrix4,
-  poseOverrides?: PoseOverrideMap,
-): NodeLocalTransform {
-  const parent = createParentWorldMatrix(
-    node,
-    document,
-    poseOverrides,
-  ).invert()
-  const local = parent.multiply(handleWorld.clone())
-
-  const position = new THREE.Vector3()
-  const rotation = new THREE.Quaternion()
-  const scale = new THREE.Vector3()
-  local.decompose(position, rotation, scale)
-
-  return {
-    position: toVec3(position),
-    rotation: toQuaternion(rotation),
-    scale: toVec3(scale),
-  }
 }
 
 /**

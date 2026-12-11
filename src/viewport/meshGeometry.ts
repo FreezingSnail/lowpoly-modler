@@ -14,29 +14,28 @@
 import * as THREE from 'three'
 import type {
   Face,
-  NodeRecord,
   PartRecord,
-  ProjectDocument,
-  Quaternion,
   Rgba,
   Uv,
   Vec3,
 } from '../editor/document'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 
-/** Local position, rotation and optional scale staged or sampled for one node. */
-export interface NodePoseOverride {
-  readonly position: Vec3
-  readonly rotation: Quaternion
-  /**
-   * Absolute local scale. When omitted, the node keeps its authored rest
-   * scale, so clips authored before scale was animatable are unchanged.
-   */
-  readonly scale?: Vec3
-}
-
-/** Sampled local pose overrides keyed by part or group id. */
-export type PoseOverrideMap = ReadonlyMap<string, NodePoseOverride>
+/**
+ * Shared transform composition lives in scene math (used by editor and
+ * viewport alike); re-exported here so existing geometry/render callers keep
+ * one import surface for derived-geometry helpers.
+ */
+export {
+  createNodeLocalMatrix,
+  createNodeWorldMatrix,
+  createParentWorldMatrix,
+  createPartWorldMatrix,
+} from '../scene/sceneMath'
+export type {
+  NodePoseOverride,
+  PoseOverrideMap,
+} from '../scene/sceneMath'
 
 /** Geometry-space triangle identity retained for picking. */
 export interface DerivedTriangle {
@@ -108,95 +107,6 @@ function toVector3(value: Vec3): THREE.Vector3 {
 
 function toVec3(value: THREE.Vector3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
-}
-
-/**
- * Composed node transform around its saved pivot:
- * `translate(position) * rotate(rotation) * scale(scale) * translate(-pivot)`.
- */
-export function createNodeLocalMatrix(
-  node: NodeRecord,
-  pose?: NodePoseOverride | null,
-): THREE.Matrix4 {
-  const position = toVector3(pose?.position ?? node.position)
-  const rotation = pose?.rotation ?? node.rotation
-  const quaternion = new THREE.Quaternion(
-    rotation.x,
-    rotation.y,
-    rotation.z,
-    rotation.w,
-  )
-  const scale =
-    pose?.scale === undefined
-      ? new THREE.Vector3(node.scale.x, node.scale.y, node.scale.z)
-      : toVector3(pose.scale)
-
-  return new THREE.Matrix4()
-    .compose(position, quaternion, scale)
-    .multiply(
-      new THREE.Matrix4().makeTranslation(
-        -node.pivot.x,
-        -node.pivot.y,
-        -node.pivot.z,
-      ),
-    )
-}
-
-/**
- * World matrix of the node's parent group chain, excluding the node itself.
- * The nearest group is applied first and ancestors premultiply it, so a
- * world-space delta can be pulled back into the node's parent space.
- */
-export function createParentWorldMatrix(
-  node: NodeRecord,
-  document: ProjectDocument,
-  poseOverrides?: PoseOverrideMap,
-): THREE.Matrix4 {
-  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
-  const matrix = new THREE.Matrix4()
-  const visited = new Set<string>([node.id])
-
-  let parentId = node.parentGroupId
-  while (parentId !== null) {
-    if (visited.has(parentId)) {
-      break
-    }
-    visited.add(parentId)
-
-    const group = groupsById.get(parentId)
-    if (group === undefined) {
-      break
-    }
-
-    // Parent-space transform applied to the child's local matrix. The same
-    // sampled override map drives rendering and pointer-drag conversion.
-    matrix.premultiply(
-      createNodeLocalMatrix(group, poseOverrides?.get(group.id)),
-    )
-    parentId = group.parentGroupId
-  }
-
-  return matrix
-}
-
-/** World matrix for any part or group, composing its parent group chain. */
-export function createNodeWorldMatrix(
-  node: NodeRecord,
-  document: ProjectDocument,
-  poseOverrides?: PoseOverrideMap,
-): THREE.Matrix4 {
-  return createParentWorldMatrix(node, document, poseOverrides).multiply(
-    createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
-  )
-}
-
-/** World matrix for a part, kept as the renderer-facing helper name. */
-export function createPartWorldMatrix(
-  part: PartRecord,
-  document: ProjectDocument,
-  poseOverrides?: PoseOverrideMap,
-): THREE.Matrix4 {
-  return createNodeWorldMatrix(part, document, poseOverrides)
 }
 
 function materialKeyForFace(face: Face): string {

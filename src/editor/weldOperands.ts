@@ -29,7 +29,7 @@ import type {
   Vec3,
 } from './document'
 import { faceNormal, triangulateFace } from './faceGeometry'
-import { createNodeLocalMatrix } from '../viewport/meshGeometry'
+import { createNodeLocalMatrix } from '../scene/sceneMath'
 
 export type WeldOperandFailureKind =
   | 'invalid-selection'

@@ -13,7 +13,7 @@ import {
   createNodeWorldMatrix,
   createParentWorldMatrix,
   type PoseOverrideMap,
-} from './meshGeometry'
+} from '../scene/sceneMath'
 
 function rotationScaleMatrix(node: NodeRecord): THREE.Matrix4 {
   return new THREE.Matrix4().compose(

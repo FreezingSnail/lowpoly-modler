@@ -27,7 +27,7 @@ import type {
   TextureRecord,
   Vec3,
 } from './document'
-import { createNodeLocalMatrix } from '../viewport/meshGeometry'
+import { createNodeLocalMatrix } from '../scene/sceneMath'
 import type { DocumentEdit } from './session'
 
 /** Determinant magnitude below which a destination transform is singular. */
