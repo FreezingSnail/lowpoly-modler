@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   canHoverShapeFace,
+  edgeLengthControlState,
+  formatEdgeLengthValue,
   insetFaceControlState,
+  parseEdgeLengthValue,
   selectedCornersMovable,
   SHAPE_FACE_ACTIONS,
   shapeOverlayVisibility,
@@ -79,6 +82,90 @@ describe('Inset Face control', () => {
     expect(control.visible).toBe(true)
     expect(control.disabled).toBe(true)
     expect(control.hint).toBe('Locked part · unlock it to inset')
+  })
+})
+
+describe('Edge Length control', () => {
+  const base = {
+    pointEditing: true,
+    partLocked: false,
+    edgeFormed: true,
+    currentLength: 2,
+    requestedLength: 1,
+  }
+
+  it('enables Apply for a formed edge with a new positive length', () => {
+    const control = edgeLengthControlState(base)
+    expect(control.visible).toBe(true)
+    expect(control.canApply).toBe(true)
+    expect(control.disabled).toBe(false)
+    expect(control.fieldDisabled).toBe(false)
+    expect(control.currentLength).toBe(2)
+    expect(control.draftLength).toBe('2')
+    expect(control.hint).toContain('midpoint')
+  })
+
+  it('hides outside Edit Points', () => {
+    const control = edgeLengthControlState({ ...base, pointEditing: false })
+    expect(control.visible).toBe(false)
+    expect(control.canApply).toBe(false)
+    expect(control.disabled).toBe(true)
+  })
+
+  it('disables Apply and the field on locked geometry', () => {
+    const control = edgeLengthControlState({ ...base, partLocked: true })
+    expect(control.visible).toBe(true)
+    expect(control.disabled).toBe(true)
+    expect(control.canApply).toBe(false)
+    expect(control.fieldDisabled).toBe(true)
+    expect(control.hint).toBe('Locked part · unlock it to resize an edge')
+  })
+
+  it('disables Apply while a gesture is active', () => {
+    const control = edgeLengthControlState({ ...base, isEditing: true })
+    expect(control.disabled).toBe(true)
+    expect(control.fieldDisabled).toBe(true)
+    expect(control.hint).toContain('Finish the current edit')
+  })
+
+  it('asks for two points on one edge when the selection forms none', () => {
+    const control = edgeLengthControlState({
+      ...base,
+      edgeFormed: false,
+      currentLength: null,
+      requestedLength: null,
+    })
+    expect(control.disabled).toBe(true)
+    expect(control.fieldDisabled).toBe(true)
+    expect(control.currentLength).toBeNull()
+    expect(control.draftLength).toBeNull()
+    expect(control.hint).toBe('Select two points on one edge')
+  })
+
+  it('requires a positive draft and a changed value', () => {
+    const invalid = edgeLengthControlState({ ...base, requestedLength: null })
+    expect(invalid.disabled).toBe(true)
+    expect(invalid.fieldDisabled).toBe(false)
+    expect(invalid.hint).toBe('Enter a positive edge length')
+
+    const unchanged = edgeLengthControlState({
+      ...base,
+      requestedLength: 2,
+    })
+    expect(unchanged.disabled).toBe(true)
+    expect(unchanged.hint).toBe('Edge length unchanged')
+  })
+
+  it('parses and formats dock drafts', () => {
+    expect(parseEdgeLengthValue('1')).toBe(1)
+    expect(parseEdgeLengthValue(' 2.5 ')).toBe(2.5)
+    expect(parseEdgeLengthValue('')).toBeNull()
+    expect(parseEdgeLengthValue('0')).toBeNull()
+    expect(parseEdgeLengthValue('-1')).toBeNull()
+    expect(parseEdgeLengthValue('abc')).toBeNull()
+    expect(parseEdgeLengthValue('Infinity')).toBeNull()
+    expect(formatEdgeLengthValue(2)).toBe('2')
+    expect(formatEdgeLengthValue(0.5)).toBe('0.5')
   })
 })
 

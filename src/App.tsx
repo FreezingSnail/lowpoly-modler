@@ -45,9 +45,11 @@ import {
 } from './editor/editPolicy'
 import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
 import {
+  probeSelectedEdgeLength,
   resizeCapEdit,
   translateVerticesEdit,
 } from './editor/editCorners'
+import { runEdgeLengthAction } from './editor/edgeLengthAction'
 import {
   pullFaceWithUvsAndAutoJoin,
   type PullFaceWithUvResult,
@@ -79,7 +81,9 @@ import { simplifyModelControlState } from './ui/simplifyModelControl'
 import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
+  edgeLengthControlState,
   insetFaceControlState,
+  parseEdgeLengthValue,
 } from './viewport/shapeSelection'
 import {
   EditorSession,
@@ -486,6 +490,7 @@ export default function App() {
   } | null>(null)
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [shapePointEditing, setShapePointEditing] = useState(false)
+  const [edgeLengthDraft, setEdgeLengthDraft] = useState('')
   const [autoJoinOnPull, setAutoJoinOnPull] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
@@ -645,6 +650,7 @@ export default function App() {
   const shapeDragBaselineRef = useRef<ProjectDocument | null>(null)
   const shapePullResultRef = useRef<PullFaceWithUvResult | null>(null)
   const shapeDragKindRef = useRef<'corners' | 'pull' | null>(null)
+  const edgeLengthFieldFocusedRef = useRef(false)
   /**
    * Ordered members and tool of the in-flight shared transform gesture,
    * or null outside one. The tool is frozen at drag start so status wording
@@ -1083,6 +1089,29 @@ export default function App() {
     pointEditing: shapePointEditing,
     partLocked: selectedPartLocked,
   })
+  const edgeLengthProbe =
+    shapePointEditing && primaryPartId !== null
+      ? probeSelectedEdgeLength(document, primaryPartId, effectiveCornerIds)
+      : null
+  const edgeLengthControl = edgeLengthControlState({
+    pointEditing: shapePointEditing,
+    partLocked: selectedPartLocked,
+    isEditing: session.isEditing,
+    edgeFormed: edgeLengthProbe?.ok ?? false,
+    currentLength:
+      edgeLengthProbe?.ok ? edgeLengthProbe.currentLength : null,
+    requestedLength: parseEdgeLengthValue(edgeLengthDraft),
+  })
+  const edgeLengthDraftSeed =
+    edgeLengthProbe?.ok ? (edgeLengthControl.draftLength ?? '') : ''
+  const edgeSelectionKey = edgeLengthProbe?.ok
+    ? edgeLengthProbe.vertexIds.join('\u0000')
+    : ''
+  useEffect(() => {
+    if (!edgeLengthFieldFocusedRef.current) {
+      setEdgeLengthDraft(edgeLengthDraftSeed)
+    }
+  }, [edgeLengthDraftSeed, edgeSelectionKey, primaryPartId, shapePointEditing])
   const shapeStatus =
     primaryPartId === null
       ? 'Select a part, then click a face'
@@ -2060,6 +2089,24 @@ export default function App() {
           : 'Face size unchanged',
       )
     })
+  }
+
+  const handleEdgeLengthApply = (): void => {
+    const length = parseEdgeLengthValue(edgeLengthDraft)
+    if (length === null) {
+      setStatus('Enter a positive edge length')
+      return
+    }
+    const result = runEdgeLengthAction({
+      session,
+      partId: primaryPartId,
+      vertexIds: effectiveCornerIds,
+      length,
+      viewState: partViewState,
+    })
+    // The point selection is deliberately preserved so the resized edge
+    // stays selected for a follow-up numeric edit or a corner drag.
+    setStatus(result.status)
   }
 
   const handleInsetFace = (): void => {
@@ -5756,6 +5803,71 @@ export default function App() {
                     </button>
                   ))}
               </div>
+              {edgeLengthControl.visible && (
+                <div
+                  className="edge-length-control"
+                  data-edge-length-control=""
+                  role="group"
+                  aria-label="Edge Length"
+                >
+                  <label>
+                    Edge Length
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="transform-input"
+                      data-edge-length-input=""
+                      aria-label="Edge Length"
+                      aria-invalid={
+                        edgeLengthProbe?.ok &&
+                        parseEdgeLengthValue(edgeLengthDraft) === null
+                      }
+                      value={edgeLengthDraft}
+                      disabled={edgeLengthControl.fieldDisabled}
+                      onFocus={() => {
+                        edgeLengthFieldFocusedRef.current = true
+                      }}
+                      onChange={(event) =>
+                        setEdgeLengthDraft(event.target.value)
+                      }
+                      onBlur={() => {
+                        edgeLengthFieldFocusedRef.current = false
+                        if (parseEdgeLengthValue(edgeLengthDraft) === null) {
+                          setEdgeLengthDraft(edgeLengthDraftSeed)
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          handleEdgeLengthApply()
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault()
+                          setEdgeLengthDraft(edgeLengthDraftSeed)
+                          event.currentTarget.blur()
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    data-edge-length-apply=""
+                    aria-label="Apply Edge Length"
+                    disabled={edgeLengthControl.disabled}
+                    onClick={handleEdgeLengthApply}
+                  >
+                    Apply
+                  </button>
+                  <span
+                    className="shape-dock-hint"
+                    data-edge-length-hint=""
+                    role="status"
+                  >
+                    {edgeLengthControl.hint}
+                  </span>
+                </div>
+              )}
               <p className="shape-dock-hint">
                 {shapePointEditing
                   ? 'Click corners to add or remove · Shift-click also works · camera drags stay on empty space'

@@ -73,6 +73,97 @@ export function insetFaceControlState(options: {
   }
 }
 
+/** Parse a Shape dock Edge Length draft; null is empty, non-finite, or <= 0. */
+export function parseEdgeLengthValue(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return null
+  }
+  const value = Number(trimmed)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+/** Format a part-local edge length for the dock field. */
+export function formatEdgeLengthValue(length: number): string {
+  return String(Number(length.toFixed(6)))
+}
+
+/** Availability of the Shape dock Edge Length field and its Apply button. */
+export interface EdgeLengthControlState {
+  /** The field lives in the Edit Points dock; hidden in Faces mode. */
+  visible: boolean
+  /** The numeric field itself rejects input. */
+  fieldDisabled: boolean
+  /** Apply (or Enter) may commit. */
+  disabled: boolean
+  canApply: boolean
+  /** Current part-local length when the selection forms an edge. */
+  currentLength: number | null
+  /** Draft text to seed the field with for the current edge. */
+  draftLength: string | null
+  hint: string
+}
+
+/**
+ * Edge Length sits in the Edit Points dock beside the corner handles. The
+ * field shows the current length once exactly two selected points form an
+ * edge; Apply stays disabled for a locked part, a non-edge selection, an
+ * invalid draft, a no-op value, or while a gesture is active.
+ */
+export function edgeLengthControlState(options: {
+  pointEditing: boolean
+  partLocked: boolean
+  isEditing?: boolean
+  edgeFormed: boolean
+  currentLength?: number | null
+  requestedLength?: number | null
+}): EdgeLengthControlState {
+  const currentLength = options.currentLength ?? null
+  const requestedLength = options.requestedLength ?? null
+  const visible = options.pointEditing
+  const fieldDisabled =
+    options.partLocked || (options.isEditing ?? false) || !options.edgeFormed
+  const unchanged =
+    options.edgeFormed &&
+    currentLength !== null &&
+    requestedLength !== null &&
+    Math.abs(requestedLength - currentLength) <=
+      Math.max(1e-9, Math.abs(currentLength) * 1e-9)
+  const canApply =
+    visible &&
+    options.edgeFormed &&
+    !options.partLocked &&
+    !(options.isEditing ?? false) &&
+    requestedLength !== null &&
+    !unchanged
+
+  let hint: string
+  if (options.partLocked) {
+    hint = 'Locked part · unlock it to resize an edge'
+  } else if (options.isEditing ?? false) {
+    hint = 'Finish the current edit before resizing an edge'
+  } else if (!options.edgeFormed) {
+    hint = 'Select two points on one edge'
+  } else if (requestedLength === null) {
+    hint = 'Enter a positive edge length'
+  } else if (unchanged) {
+    hint = 'Edge length unchanged'
+  } else {
+    hint = 'Resize about the edge midpoint · opposite points stay put'
+  }
+
+  return {
+    visible,
+    fieldDisabled,
+    disabled: !canApply,
+    canApply,
+    currentLength,
+    draftLength:
+      currentLength === null ? null : formatEdgeLengthValue(currentLength),
+    hint,
+  }
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean

@@ -9,14 +9,24 @@ import {
   type TextureRecord,
   type Uv,
 } from './document'
+import { allocateUv } from '../paint/allocateUv'
+import { fillFaceInDocument } from '../paint/fillFace'
 import {
+  probeSelectedEdgeLength,
   resizeCap,
   resizeCapEdit,
+  resizeEdgeLength,
+  resizeEdgeLengthEdit,
+  selectedEdgeLength,
   translateVertices,
   translateVerticesEdit,
 } from './editCorners'
 import { createBoxMesh, createCylinderMesh } from './primitives'
 import { EditorSession } from './session'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
 
 function mappedFace(
   source: Face,
@@ -354,5 +364,496 @@ describe('invalid edits', () => {
     ).toThrow('finite number')
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+const AWNING_FRONT: readonly [string, string] = [
+  'awning-vertex-front-left',
+  'awning-vertex-front-right',
+]
+
+/** Painted 2 x 1 horizontal awning quad; the front edge is 2 units long. */
+function paintedAwningDocument(): ProjectDocument {
+  const vertices = [
+    { id: 'awning-vertex-front-left', position: { x: -1, y: 0, z: 0.5 } },
+    { id: 'awning-vertex-front-right', position: { x: 1, y: 0, z: 0.5 } },
+    { id: 'awning-vertex-back-right', position: { x: 1, y: 0, z: -0.5 } },
+    { id: 'awning-vertex-back-left', position: { x: -1, y: 0, z: -0.5 } },
+  ]
+  const start = createProject({
+    id: 'project-awning',
+    name: 'Awning',
+    parts: [
+      createPart({
+        id: 'awning',
+        name: 'Awning',
+        mesh: {
+          vertices,
+          faces: [
+            {
+              id: 'awning-face-top',
+              vertexIds: vertices.map((vertex) => vertex.id),
+              baseColor: [200, 200, 200, 255],
+              textureId: null,
+              slot: null,
+              uvs: null,
+            },
+          ],
+        },
+      }),
+    ],
+  })
+  const allocated = allocateUv(start, 'awning', ['awning-face-top']).document
+  return fillFaceInDocument(allocated, 'awning-face-top', [220, 40, 30, 255])
+}
+
+function awningWithExtraFace(
+  extraVertexId: string,
+  extraPosition: { x: number; y: number; z: number },
+  extraLoop: string[],
+): ProjectDocument {
+  const base = paintedAwningDocument()
+  const part = findPart(base, 'awning')
+  return createProject({
+    ...base,
+    parts: [
+      {
+        ...part,
+        mesh: {
+          vertices: [
+            ...part.mesh.vertices,
+            { id: extraVertexId, position: extraPosition },
+          ],
+          faces: [
+            ...part.mesh.faces,
+            {
+              id: 'awning-face-extra',
+              vertexIds: extraLoop,
+              baseColor: [200, 200, 200, 255],
+              textureId: null,
+              slot: null,
+              uvs: null,
+            },
+          ],
+        },
+      },
+    ],
+  })
+}
+
+function vertexPosition(
+  document: ProjectDocument,
+  partId: string,
+  vertexId: string,
+): { x: number; y: number; z: number } {
+  return findPart(document, partId).mesh.vertices.find(
+    (vertex) => vertex.id === vertexId,
+  )!.position
+}
+
+describe('resizeEdgeLength', () => {
+  it('narrows a painted awning front edge 2 to 1 about its midpoint', () => {
+    const start = paintedAwningDocument()
+    const beforePart = findPart(start, 'awning')
+    const beforeFace = beforePart.mesh.faces[0]
+
+    // Reversed selection order canonicalizes to the same centered edit.
+    const next = resizeEdgeLength(
+      start,
+      'awning',
+      [AWNING_FRONT[1], AWNING_FRONT[0]],
+      1,
+    )
+
+    expect(vertexPosition(next, 'awning', AWNING_FRONT[0])).toEqual({
+      x: -0.5,
+      y: 0,
+      z: 0.5,
+    })
+    expect(vertexPosition(next, 'awning', AWNING_FRONT[1])).toEqual({
+      x: 0.5,
+      y: 0,
+      z: 0.5,
+    })
+    // The opposite (back) edge keeps its exact vertex records and length.
+    expect(
+      findPart(next, 'awning').mesh.vertices.find(
+        (vertex) => vertex.id === 'awning-vertex-back-right',
+      ),
+    ).toBe(
+      beforePart.mesh.vertices.find(
+        (vertex) => vertex.id === 'awning-vertex-back-right',
+      ),
+    )
+    expect(
+      selectedEdgeLength(next, 'awning', [
+        'awning-vertex-back-left',
+        'awning-vertex-back-right',
+      ]),
+    ).toBe(2)
+
+    // Identity, UVs, paint bytes, and the part transform are untouched.
+    const afterFace = findPart(next, 'awning').mesh.faces[0]
+    expect(afterFace.id).toBe(beforeFace.id)
+    expect(afterFace.vertexIds).toEqual(beforeFace.vertexIds)
+    expect(afterFace.textureId).toBe(beforeFace.textureId)
+    expect(
+      afterFace.textureId === null ? null : afterFace.uvs,
+    ).toBe(beforeFace.textureId === null ? null : beforeFace.uvs)
+    expect(next.textures).toBe(start.textures)
+    const afterPart = findPart(next, 'awning')
+    expect(afterPart.rotation).toBe(beforePart.rotation)
+    expect(afterPart.scale).toBe(beforePart.scale)
+    expect(afterPart.position).toBe(beforePart.position)
+  })
+
+  it('reports the current length through the non-throwing probe', () => {
+    const start = paintedAwningDocument()
+    const probe = probeSelectedEdgeLength(start, 'awning', AWNING_FRONT)
+    expect(probe.ok).toBe(true)
+    if (probe.ok) {
+      expect(probe.currentLength).toBe(2)
+      expect(probe.midpoint).toEqual({ x: 0, y: 0, z: 0.5 })
+    }
+    expect(selectedEdgeLength(start, 'awning', AWNING_FRONT)).toBe(2)
+    const diagonal = probeSelectedEdgeLength(start, 'awning', [
+      'awning-vertex-front-left',
+      'awning-vertex-back-right',
+    ])
+    expect(diagonal.ok).toBe(false)
+  })
+
+  it('returns the input document for a no-op length', () => {
+    const start = paintedAwningDocument()
+    expect(resizeEdgeLength(start, 'awning', AWNING_FRONT, 2)).toBe(start)
+
+    const session = new EditorSession(start)
+    expect(
+      session.apply(resizeEdgeLengthEdit('awning', AWNING_FRONT, 2)),
+    ).toBe(false)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document).toBe(start)
+  })
+
+  it('applies as one session step and undoes and redoes cleanly', () => {
+    const start = paintedAwningDocument()
+    const session = new EditorSession(start)
+
+    expect(
+      session.apply(resizeEdgeLengthEdit('awning', AWNING_FRONT, 1)),
+    ).toBe(true)
+    expect(session.revision).toBe(1)
+    expect(session.canUndo).toBe(true)
+    expect(selectedEdgeLength(session.document, 'awning', AWNING_FRONT)).toBe(1)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    expect(session.redo()).toBe(true)
+    expect(selectedEdgeLength(session.document, 'awning', AWNING_FRONT)).toBe(1)
+  })
+
+  it('reshapes every face sharing a box corner pair', () => {
+    const start = createMappedDocument()
+    const beforeBox = findPart(start, 'box')
+
+    const next = resizeEdgeLength(
+      start,
+      'box',
+      ['box-vertex-6', 'box-vertex-7'],
+      0.5,
+    )
+
+    expect(vertexPosition(next, 'box', 'box-vertex-6')).toEqual({
+      x: 0.25,
+      y: 0.5,
+      z: 0.5,
+    })
+    expect(vertexPosition(next, 'box', 'box-vertex-7')).toEqual({
+      x: -0.25,
+      y: 0.5,
+      z: 0.5,
+    })
+    // Unselected corners keep their exact records; loops keep their ids.
+    for (const beforeVertex of beforeBox.mesh.vertices) {
+      if (
+        beforeVertex.id === 'box-vertex-6' ||
+        beforeVertex.id === 'box-vertex-7'
+      ) {
+        continue
+      }
+      expect(
+        findPart(next, 'box').mesh.vertices.find(
+          (vertex) => vertex.id === beforeVertex.id,
+        ),
+      ).toBe(beforeVertex)
+    }
+    expect(findPart(next, 'box').mesh.faces.map((face) => face.id)).toEqual(
+      beforeBox.mesh.faces.map((face) => face.id),
+    )
+    expect(findPart(next, 'box').mesh.faces.map((face) => face.vertexIds)).toEqual(
+      beforeBox.mesh.faces.map((face) => face.vertexIds),
+    )
+  })
+
+  it('edits in part-local units on a rotated and scaled part', () => {
+    const start = paintedAwningDocument()
+    const rotated: ProjectDocument = {
+      ...start,
+      parts: start.parts.map((candidate) =>
+        candidate.id === 'awning'
+          ? {
+              ...candidate,
+              rotation: {
+                x: 0,
+                y: Math.sin(Math.PI / 8),
+                z: 0,
+                w: Math.cos(Math.PI / 8),
+              },
+              scale: { x: 2, y: 3, z: 4 },
+              position: { x: 5, y: 6, z: 7 },
+            }
+          : candidate,
+      ),
+    }
+
+    const next = resizeEdgeLength(rotated, 'awning', AWNING_FRONT, 1)
+
+    // Local endpoints match the unrotated edit exactly...
+    expect(vertexPosition(next, 'awning', AWNING_FRONT[0])).toEqual({
+      x: -0.5,
+      y: 0,
+      z: 0.5,
+    })
+    expect(vertexPosition(next, 'awning', AWNING_FRONT[1])).toEqual({
+      x: 0.5,
+      y: 0,
+      z: 0.5,
+    })
+    // ...and the world placement is carried untouched.
+    const afterPart = findPart(next, 'awning')
+    expect(afterPart.rotation).toEqual(
+      findPart(rotated, 'awning').rotation,
+    )
+    expect(afterPart.scale).toEqual({ x: 2, y: 3, z: 4 })
+    expect(afterPart.position).toEqual({ x: 5, y: 6, z: 7 })
+  })
+
+  it('scales its tolerances with a tiny patch', () => {
+    const start = paintedAwningDocument()
+    const tiny: ProjectDocument = {
+      ...start,
+      parts: start.parts.map((part) => ({
+        ...part,
+        mesh: {
+          ...part.mesh,
+          vertices: part.mesh.vertices.map((vertex) => ({
+            ...vertex,
+            position: {
+              x: vertex.position.x * 0.001,
+              y: vertex.position.y * 0.001,
+              z: vertex.position.z * 0.001,
+            },
+          })),
+        },
+      })),
+    }
+
+    const next = resizeEdgeLength(tiny, 'awning', AWNING_FRONT, 0.001)
+
+    expect(
+      selectedEdgeLength(next, 'awning', AWNING_FRONT),
+    ).toBeCloseTo(0.001, 12)
+  })
+
+  it('survives a save and reopen round trip', () => {
+    const start = paintedAwningDocument()
+    const session = new EditorSession(start)
+    expect(
+      session.apply(resizeEdgeLengthEdit('awning', AWNING_FRONT, 1)),
+    ).toBe(true)
+
+    const reopened = decodeProjectArchive(
+      encodeProjectArchive(session.document),
+    )
+
+    expect(vertexPosition(reopened, 'awning', AWNING_FRONT[0])).toEqual({
+      x: -0.5,
+      y: 0,
+      z: 0.5,
+    })
+    expect(selectedEdgeLength(reopened, 'awning', AWNING_FRONT)).toBe(1)
+    expect(reopened.textures[0].pixels).toEqual(
+      session.document.textures[0].pixels,
+    )
+    expect(new EditorSession(reopened).canUndo).toBe(false)
+  })
+
+  it('rejects non-edge and malformed selections before changing anything', () => {
+    const start = paintedAwningDocument()
+    const session = new EditorSession(start)
+    const back = 'awning-vertex-back-right'
+
+    expect(() => resizeEdgeLength(start, 'awning', [AWNING_FRONT[0]], 1)).toThrow(
+      'Select two points on one edge',
+    )
+    expect(() =>
+      resizeEdgeLength(start, 'awning', [...AWNING_FRONT, back], 1),
+    ).toThrow('Select two points on one edge')
+    expect(() =>
+      resizeEdgeLength(
+        start,
+        'awning',
+        [AWNING_FRONT[0], AWNING_FRONT[0]],
+        1,
+      ),
+    ).toThrow('distinct points on one edge')
+    expect(() =>
+      resizeEdgeLength(start, 'awning', ['awning-vertex-missing', AWNING_FRONT[1]], 1),
+    ).toThrow('unknown vertex')
+    expect(() => resizeEdgeLength(start, 'missing', AWNING_FRONT, 1)).toThrow(
+      'unknown part',
+    )
+    // Diagonal corners of the awning quad are not an edge.
+    expect(() =>
+      resizeEdgeLength(
+        start,
+        'awning',
+        [AWNING_FRONT[0], back],
+        1,
+      ),
+    ).toThrow('do not form an edge')
+
+    expect(() =>
+      session.apply(
+        resizeEdgeLengthEdit('awning', [AWNING_FRONT[0], back], 1),
+      ),
+    ).toThrow('do not form an edge')
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects non-finite and non-positive lengths', () => {
+    const start = paintedAwningDocument()
+    for (const length of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        resizeEdgeLength(start, 'awning', AWNING_FRONT, length),
+      ).toThrow(/edge length/)
+    }
+  })
+
+  it('rejects a collapsed current edge', () => {
+    const collapsed = createProject({
+      parts: [
+        createPart({
+          id: 'flat',
+          name: 'Flat',
+          mesh: {
+            vertices: [
+              { id: 'flat-a', position: { x: 0, y: 0, z: 0 } },
+              { id: 'flat-b', position: { x: 0, y: 0, z: 0 } },
+              { id: 'flat-c', position: { x: 1, y: 0, z: 0 } },
+            ],
+            faces: [
+              {
+                id: 'flat-face',
+                vertexIds: ['flat-a', 'flat-b', 'flat-c'],
+                baseColor: [200, 200, 200, 255],
+                textureId: null,
+                slot: null,
+                uvs: null,
+              },
+            ],
+          },
+        }),
+      ],
+    })
+
+    expect(() =>
+      resizeEdgeLength(collapsed, 'flat', ['flat-a', 'flat-b'], 1),
+    ).toThrow('collapsed edge')
+  })
+
+  it('rejects a resize that collapses a neighboring face', () => {
+    // The extra vertex sits where the front-right corner lands at length 4.
+    const start = awningWithExtraFace(
+      'awning-vertex-extra',
+      { x: 2, y: 0, z: 0.5 },
+      [
+        'awning-vertex-front-right',
+        'awning-vertex-back-right',
+        'awning-vertex-extra',
+      ],
+    )
+
+    expect(() =>
+      resizeEdgeLength(start, 'awning', AWNING_FRONT, 4),
+    ).toThrow('collapse face "awning-face-extra"')
+  })
+
+  it('rejects a resize that flips a neighboring triangle', () => {
+    // Shrinking the front edge to 0.5 carries the front-right corner past
+    // the extra vertex on its line, flipping the extra triangle.
+    const start = awningWithExtraFace(
+      'awning-vertex-extra',
+      { x: 0.5, y: 0, z: 0.5 },
+      [
+        'awning-vertex-front-right',
+        'awning-vertex-back-right',
+        'awning-vertex-extra',
+      ],
+    )
+
+    expect(() =>
+      resizeEdgeLength(start, 'awning', AWNING_FRONT, 0.5),
+    ).toThrow('flip face "awning-face-extra"')
+  })
+
+  it('rejects a resize that makes a neighboring loop self-crossing', () => {
+    const base = paintedAwningDocument()
+    const part = findPart(base, 'awning')
+    const start: ProjectDocument = {
+      ...base,
+      parts: [
+        {
+          ...part,
+          mesh: {
+            vertices: [
+              ...part.mesh.vertices,
+              {
+                id: 'awning-vertex-mid-back',
+                position: { x: 0, y: 0, z: -0.5 },
+              },
+              {
+                id: 'awning-vertex-mid-front',
+                position: { x: 0.5, y: 0, z: 0.5 },
+              },
+            ],
+            faces: [
+              ...part.mesh.faces,
+              {
+                id: 'awning-face-extra',
+                vertexIds: [
+                  'awning-vertex-front-right',
+                  'awning-vertex-back-right',
+                  'awning-vertex-mid-back',
+                  'awning-vertex-mid-front',
+                ],
+                baseColor: [200, 200, 200, 255],
+                textureId: null,
+                slot: null,
+                uvs: null,
+              },
+            ],
+          },
+        },
+      ],
+    }
+
+    expect(() =>
+      resizeEdgeLength(start, 'awning', AWNING_FRONT, 0.5),
+    ).toThrow('self-crossing')
   })
 })
