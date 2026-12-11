@@ -24,6 +24,7 @@ import type {
 } from './document'
 import {
   evaluateLoopClosure,
+  localPosesEqual,
   normalizeQuaternion,
   resolveClipTracks,
   sampleClipPose,
@@ -201,36 +202,17 @@ export function toggleClipLoop(
   return replaceClip(document, clipId, (clip) => ({ ...clip, loop: !clip.loop }))
 }
 
-function componentsEqual(left: Vec3, right: Vec3): boolean {
-  return (
-    Math.abs(left.x - right.x) <= 1e-9 &&
-    Math.abs(left.y - right.y) <= 1e-9 &&
-    Math.abs(left.z - right.z) <= 1e-9
-  )
-}
-
 /**
- * Whether two keys describe the same effective pose. An omitted scale means
- * the node's rest scale, and rotations compare by orientation, so a negated
- * quaternion representing the same turn is not a visible change.
+ * Whether two keys describe the same effective pose. Delegates to
+ * `localPosesEqual`, the comparison Auto Key also uses, so a negated
+ * quaternion representing the same turn never generates extra history.
  */
 function sameEffectivePose(
   left: PoseKey,
   right: PoseKey,
   restScale: Vec3,
 ): boolean {
-  if (!componentsEqual(left.position, right.position)) {
-    return false
-  }
-  const leftScale = left.scale ?? restScale
-  const rightScale = right.scale ?? restScale
-  if (!componentsEqual(leftScale, rightScale)) {
-    return false
-  }
-  const a = normalizeQuaternion(left.rotation)
-  const b = normalizeQuaternion(right.rotation)
-  const dot = Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)
-  return dot > 1 - 1e-9
+  return localPosesEqual(left, right, restScale)
 }
 
 /**

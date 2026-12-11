@@ -40,6 +40,9 @@ export interface AnimationTimelineProps {
   frame: number
   playing: boolean
   staged: boolean
+  /** Session-only Auto Key switch; visibly armed while a completed drag keys. */
+  autoKey: boolean
+  onToggleAutoKey: (enabled: boolean) => void
   onCreateClip: (name: string) => void
   onRenameClip: (name: string) => void
   onDeleteClip: () => void
@@ -149,6 +152,8 @@ export default function AnimationTimeline({
   frame,
   playing,
   staged,
+  autoKey,
+  onToggleAutoKey,
   onCreateClip,
   onRenameClip,
   onDeleteClip,
@@ -383,6 +388,7 @@ export default function AnimationTimeline({
       data-animation-frame={frameLabel(frame)}
       data-animation-playing={playing ? 'true' : 'false'}
       data-animation-staged={staged ? 'true' : 'false'}
+      data-animation-auto-key-state={autoKey ? 'true' : 'false'}
       data-animation-target-id={selectedNodeId ?? ''}
       data-animation-target-scale={
         selectedScale === null ? '' : formatScale(selectedScale)
@@ -497,6 +503,15 @@ export default function AnimationTimeline({
           onClick={onToggleLoop}
         >
           Loop
+        </button>
+        <button
+          type="button"
+          data-animation-auto-key=""
+          aria-pressed={autoKey}
+          title="When armed, a completed Move, Rotate or Resize drag writes one key at the current frame"
+          onClick={() => onToggleAutoKey(!autoKey)}
+        >
+          Auto Key
         </button>
         <button
           type="button"
@@ -804,9 +819,13 @@ export default function AnimationTimeline({
           ? 'Add a clip to start. Keys save the selected part or pivot at the current frame.'
           : staged
             ? 'Pose staged in memory · Add Keyframe saves it · scrubbing discards it'
-            : selectedNodeId === null
-              ? 'Select a part or pivot in Parts, then move it and Add Keyframe.'
-              : 'Move, rotate or resize the selected target, then Add Keyframe at this frame.'}
+            : autoKey
+              ? selectedNodeId === null
+                ? 'Auto Key armed · select a part or pivot to key completed drags.'
+                : 'Auto Key armed · a completed drag writes one key at this frame.'
+              : selectedNodeId === null
+                ? 'Select a part or pivot in Parts, then move it and Add Keyframe.'
+                : 'Move, rotate or resize the selected target, then Add Keyframe at this frame.'}
       </p>
     </section>
   )

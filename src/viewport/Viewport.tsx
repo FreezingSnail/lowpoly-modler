@@ -821,6 +821,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let multiMoveCancelled = false
     let multiMoveBlocked = false
     let multiCancelListenersActive = false
+    let singleMoveCancelled = false
+    let singleCancelListenersActive = false
 
     const clearMultiMoveGesture = (): void => {
       multiMoveBaseline = null
@@ -888,6 +890,54 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       multiCancelListenersActive = true
       window.addEventListener('keydown', onMultiMoveEscape)
       window.addEventListener('pointercancel', onMultiMovePointerCancel)
+    }
+
+    const removeSingleCancelListeners = (): void => {
+      if (!singleCancelListenersActive) {
+        return
+      }
+      singleCancelListenersActive = false
+      window.removeEventListener('keydown', onSingleMoveEscape)
+      window.removeEventListener('pointercancel', onSingleMovePointerCancel)
+    }
+
+    /**
+     * Escape or pointer cancellation of a single-target drag mirrors the
+     * shared move: reset the proxy, report the cancellation so App can
+     * discard its preview (staged pose or session preview), and suppress
+     * the normal end callback when the controls drag finishes. This is
+     * what keeps a cancelled Animate drag from writing an Auto Key.
+     */
+    const cancelActiveSingleMove = (): void => {
+      if (singleMoveCancelled) {
+        return
+      }
+      singleMoveCancelled = true
+      transformControls.reset()
+      onTransformCancelRef.current?.()
+      transformControls.pointerUp(null)
+      requestRender()
+    }
+
+    const onSingleMoveEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+      event.preventDefault()
+      cancelActiveSingleMove()
+    }
+
+    const onSingleMovePointerCancel = (): void => {
+      cancelActiveSingleMove()
+    }
+
+    const addSingleCancelListeners = (): void => {
+      if (singleCancelListenersActive) {
+        return
+      }
+      singleCancelListenersActive = true
+      window.addEventListener('keydown', onSingleMoveEscape)
+      window.addEventListener('pointercancel', onSingleMovePointerCancel)
     }
 
     let attachedNodeId: string | null = null
@@ -1303,10 +1353,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         } else if (pivotEditActive) {
           onPivotStartRef.current?.()
         } else {
+          singleMoveCancelled = false
           onTransformStartRef.current?.()
+          addSingleCancelListeners()
         }
       } else {
         removeMultiCancelListeners()
+        removeSingleCancelListeners()
         if (pivotEditActive) {
           onPivotEndRef.current?.()
         } else if (multiMoveAttached) {
@@ -1325,6 +1378,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               onTransformEndRef.current?.()
             }
           }
+        } else if (singleMoveCancelled) {
+          // Cancellation was already reported; suppress the normal end so
+          // a late release cannot commit the cancelled gesture.
+          singleMoveCancelled = false
         } else {
           onTransformEndRef.current?.()
         }
@@ -2606,6 +2663,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onTransformDraggingChanged,
       )
       removeMultiCancelListeners()
+      removeSingleCancelListeners()
       transformControls.dispose()
       scene.remove(transformHelper)
       scene.remove(transformProxy)

@@ -11,6 +11,7 @@ import {
 } from './document'
 import {
   evaluateLoopClosure,
+  localPosesEqual,
   resolveClipTracks,
   sampleClipPose,
   type LocalPose,
@@ -519,5 +520,43 @@ describe('evaluateLoopClosure', () => {
       loop: false,
       closed: false,
     })
+  })
+})
+
+describe('localPosesEqual', () => {
+  const restScale = { x: 1, y: 2, z: 3 }
+  const base: LocalPose = {
+    position: { x: 1, y: 0, z: 0 },
+    rotation: { ...IDENTITY },
+    scale: { ...restScale },
+  }
+
+  it('treats negated quaternions and omitted scale as the same pose', () => {
+    expect(
+      localPosesEqual(
+        base,
+        {
+          position: { x: 1, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: -1 },
+        },
+        restScale,
+      ),
+    ).toBe(true)
+  })
+
+  it('detects position, rotation and scale changes', () => {
+    expect(
+      localPosesEqual(base, { ...base, position: { x: 2, y: 0, z: 0 } }, restScale),
+    ).toBe(false)
+    expect(
+      localPosesEqual(base, { ...base, rotation: rotationY(90) }, restScale),
+    ).toBe(false)
+    expect(
+      localPosesEqual(
+        base,
+        { ...base, scale: { x: 9, y: 2, z: 3 } },
+        restScale,
+      ),
+    ).toBe(false)
   })
 })

@@ -11,6 +11,7 @@
 
 import { ANIMATION_FPS, type AnimationClip } from '../editor/animationTypes'
 import {
+  localPosesEqual,
   resolveClipTracks,
   restPoseForNode,
   sampleClipPose,
@@ -27,11 +28,51 @@ export interface AnimationWorkspaceSnapshot {
   /** Fractional during playback; integer after a scrub or key action. */
   readonly frame: number
   readonly playing: boolean
+  /**
+   * Session-only Auto Key switch. Starts off when entering Animate or
+   * opening a project and stays armed across clip switches in one session.
+   */
+  readonly autoKey: boolean
   /** Node ids with unkeyed staging that Set Key can capture. */
   readonly stagedNodeIds: readonly string[]
   /** Sampled clip poses merged with staging, keyed by node id. */
   readonly poseOverrides: ReadonlyMap<string, LocalPose>
 }
+
+/**
+ * Context frozen at the start of one viewport transform gesture. A gesture
+ * identity plus this context is what a later release must still match before
+ * Auto Key may commit; anything superseded in between makes the release
+ * stale instead of writing a key for a pose nobody is looking at.
+ */
+export interface AutoKeyGesture {
+  /** Monotonic identity; a late release from an older gesture never matches. */
+  readonly id: number
+  readonly clipId: string
+  /** Whole playhead frame the gesture started at. */
+  readonly frame: number
+  readonly nodeId: string
+  /** Committed document revision the gesture started against. */
+  readonly revision: number
+  /** Whether Auto Key was armed when the gesture started. */
+  readonly autoKey: boolean
+  /** Effective pose (staging, sampled clip, or rest) at gesture start. */
+  readonly initialPose: LocalPose
+}
+
+/** Outcome of ending one captured gesture; only `commit` may write a key. */
+export type AutoKeyGestureEnd =
+  | {
+      readonly status: 'commit'
+      readonly clipId: string
+      readonly nodeId: string
+      readonly frame: number
+      readonly pose: LocalPose
+    }
+  | { readonly status: 'unchanged' }
+  | { readonly status: 'off' }
+  | { readonly status: 'stale' }
+  | { readonly status: 'no-gesture' }
 
 const EMPTY_POSES: ReadonlyMap<string, LocalPose> = new Map()
 
@@ -58,6 +99,9 @@ export class AnimationWorkspaceController {
   private activeClipId: string | null = null
   private frame = 0
   private playing = false
+  private autoKey = false
+  private activeGesture: AutoKeyGesture | null = null
+  private gestureCounter = 0
   private readonly staging = new Map<string, LocalPose>()
   private resolved: {
     document: ProjectDocument
@@ -70,6 +114,7 @@ export class AnimationWorkspaceController {
     activeClipId: null,
     frame: 0,
     playing: false,
+    autoKey: false,
     stagedNodeIds: [],
     poseOverrides: EMPTY_POSES,
   }
@@ -83,17 +128,32 @@ export class AnimationWorkspaceController {
     }
   }
 
-  /** Keep the controller in step with the committed document revision. */
-  syncDocument(document: ProjectDocument, revision: number): void {
+  /**
+   * Keep the controller in step with the committed document revision.
+   * `projectReplaced` marks an Open/New boundary: Auto Key starts off again
+   * for the newly opened project. Ordinary revisions keep the switch armed
+   * but still supersede any gesture captured against the old revision.
+   */
+  syncDocument(
+    document: ProjectDocument,
+    revision: number,
+    options: { readonly projectReplaced?: boolean } = {},
+  ): void {
     const documentChanged = this.document !== document
     const revisionChanged = revision !== this.revision
 
     this.document = document
     this.revision = revision
 
+    if (options.projectReplaced === true) {
+      this.autoKey = false
+    }
+
     if (revisionChanged) {
       // A committed edit replaced the preview baseline. Stale staging would
-      // now describe a different authored snapshot, so discard it.
+      // now describe a different authored snapshot, so discard it, along
+      // with any Auto Key gesture captured against that baseline.
+      this.activeGesture = null
       this.staging.clear()
     }
 
@@ -121,7 +181,7 @@ export class AnimationWorkspaceController {
       this.frame = clamp(this.frame, 0, clip.endFrame)
     }
 
-    if (documentChanged || revisionChanged) {
+    if (documentChanged || revisionChanged || options.projectReplaced === true) {
       this.publish()
     }
   }
@@ -133,7 +193,12 @@ export class AnimationWorkspaceController {
     }
     this.active = active
     this.playing = false
+    this.activeGesture = null
     this.staging.clear()
+    if (active) {
+      // Auto Key is session-only and starts off on entering Animate.
+      this.autoKey = false
+    }
 
     if (active && this.activeClipId === null) {
       this.activeClipId = this.document?.clips[0]?.id ?? null
@@ -157,6 +222,7 @@ export class AnimationWorkspaceController {
     this.activeClipId = clipId
     this.frame = 0
     this.playing = false
+    this.activeGesture = null
     this.staging.clear()
     this.publish()
   }
@@ -179,6 +245,7 @@ export class AnimationWorkspaceController {
     this.frame =
       clip === null ? 0 : clamp(Math.round(next), 0, clip.endFrame)
     this.playing = false
+    this.activeGesture = null
     this.staging.clear()
     this.publish()
   }
@@ -188,6 +255,7 @@ export class AnimationWorkspaceController {
     if (!this.active || clip === null) {
       return
     }
+    this.activeGesture = null
     this.staging.clear()
     if (this.frame >= clip.endFrame) {
       this.frame = 0
@@ -254,6 +322,12 @@ export class AnimationWorkspaceController {
     if (!this.active || this.activeClip() === null) {
       return
     }
+    if (this.activeGesture !== null && nodeId !== this.activeGesture.nodeId) {
+      // A preview for a different target supersedes the captured gesture:
+      // its release must not write a key for the node it started on.
+      this.staging.delete(this.activeGesture.nodeId)
+      this.activeGesture = null
+    }
     // Staging is paused editing: the sampled baseline it replaces must be the
     // same whole frame a manual key would be written at.
     this.playing = false
@@ -268,6 +342,141 @@ export class AnimationWorkspaceController {
     }
     this.staging.clear()
     this.publish()
+  }
+
+  /**
+   * Arm or disarm Auto Key for this Animate session. Toggling mid-gesture
+   * invalidates the captured gesture (its release writes nothing) but keeps
+   * the staged preview, matching the Auto Key off release behaviour.
+   */
+  setAutoKey(enabled: boolean): void {
+    if (this.autoKey === enabled) {
+      return
+    }
+    this.autoKey = enabled
+    this.activeGesture = null
+    this.publish()
+  }
+
+  /**
+   * Freeze the context of one viewport transform gesture: active clip,
+   * whole frame, target node, committed revision, keying mode and the
+   * effective starting pose. Capture happens before the caller clears
+   * staging, so a pose staged by an earlier drag is the pose the gizmo
+   * actually starts from. Returns null outside an editable Animate pose.
+   * Pointer updates keep staging; nothing here touches the document.
+   */
+  beginAutoKeyGesture(nodeId: string | null): AutoKeyGesture | null {
+    if (!this.active || nodeId === null) {
+      return null
+    }
+    const clip = this.activeClip()
+    const initialPose = this.poseForNode(nodeId)
+    if (clip === null || initialPose === null) {
+      return null
+    }
+    this.gestureCounter += 1
+    const gesture: AutoKeyGesture = {
+      id: this.gestureCounter,
+      clipId: clip.id,
+      frame: clamp(Math.round(finiteFrame(this.frame)), 0, clip.endFrame),
+      nodeId,
+      revision: this.revision,
+      autoKey: this.autoKey,
+      initialPose: clonePose(initialPose),
+    }
+    this.activeGesture = gesture
+    return gesture
+  }
+
+  /**
+   * End the captured gesture on release and decide whether it may write one
+   * key through the same writer as Add Keyframe. The captured context is
+   * rechecked against live state, and the final staged pose is compared
+   * with the starting pose by effective orientation. A cancelled,
+   * superseded or unchanged gesture commits zero changes; consumed or
+   * identity-mismatched releases report `stale` and never disturb a newer
+   * gesture's staging.
+   */
+  endAutoKeyGesture(gestureId: number): AutoKeyGestureEnd {
+    if (this.activeGesture === null) {
+      return gestureId > 0 ? { status: 'stale' } : { status: 'no-gesture' }
+    }
+    if (gestureId !== this.activeGesture.id) {
+      return { status: 'stale' }
+    }
+    const gesture = this.activeGesture
+    this.activeGesture = null
+
+    if (!gesture.autoKey || !this.autoKey) {
+      return { status: 'off' }
+    }
+
+    const clip = this.activeClip()
+    const node =
+      this.document === null
+        ? undefined
+        : (this.document.parts.find((part) => part.id === gesture.nodeId) ??
+          this.document.groups.find((group) => group.id === gesture.nodeId))
+    const frame = clamp(Math.round(finiteFrame(this.frame)), 0, clip?.endFrame ?? 0)
+    if (
+      !this.active ||
+      this.playing ||
+      clip === null ||
+      clip.id !== gesture.clipId ||
+      frame !== gesture.frame ||
+      this.revision !== gesture.revision ||
+      node === undefined
+    ) {
+      return { status: 'stale' }
+    }
+
+    const staged = this.staging.get(gesture.nodeId)
+    if (staged === undefined) {
+      return { status: 'unchanged' }
+    }
+    if (localPosesEqual(staged, gesture.initialPose, node.scale)) {
+      this.staging.delete(gesture.nodeId)
+      this.publish()
+      return { status: 'unchanged' }
+    }
+
+    this.staging.delete(gesture.nodeId)
+    this.publish()
+    return {
+      status: 'commit',
+      clipId: gesture.clipId,
+      nodeId: gesture.nodeId,
+      frame: gesture.frame,
+      pose: clonePose(staged),
+    }
+  }
+
+  /**
+   * Abandon the active gesture and clear its preview, showing the sampled
+   * pose again. Returns whether a gesture was active.
+   */
+  cancelAutoKeyGesture(): boolean {
+    return this.dropActiveGesture()
+  }
+
+  /**
+   * Supersede the active gesture after a context change the workspace does
+   * not observe itself (selection, tool, lock, pivot mode). Same effect as
+   * cancellation: no key, preview cleared back to the sampled pose.
+   */
+  invalidateAutoKeyGesture(): boolean {
+    return this.dropActiveGesture()
+  }
+
+  private dropActiveGesture(): boolean {
+    if (this.activeGesture === null) {
+      return false
+    }
+    this.staging.delete(this.activeGesture.nodeId)
+    this.activeGesture = null
+    this.publish()
+    return true
   }
 
   /** The current pose for a target: staging, sampled clip, or rest. */
@@ -355,6 +564,7 @@ export class AnimationWorkspaceController {
       activeClipId: this.activeClipId,
       frame: this.frame,
       playing: this.playing,
+      autoKey: this.autoKey,
       stagedNodeIds: [...this.staging.keys()],
       poseOverrides: this.poseOverrides(),
     }

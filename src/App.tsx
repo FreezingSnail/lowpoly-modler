@@ -141,7 +141,10 @@ import {
   setKeyEdit,
 } from './editor/animationEdits'
 import { evaluateLoopClosure } from './editor/animationPose'
-import { AnimationWorkspaceController } from './ui/animationWorkspace'
+import {
+  AnimationWorkspaceController,
+  type AutoKeyGesture,
+} from './ui/animationWorkspace'
 import {
   createLiveEditorApi,
   installLiveEditorApi,
@@ -708,6 +711,17 @@ export default function App() {
     partIds: string[]
     tool: TransformTool
   } | null>(null)
+  /**
+   * Captured Animate transform gesture for Auto Key, with the animate tool
+   * frozen at drag start. The workspace owns the commit decision; this ref
+   * carries the gesture identity and tool so a late release can be matched
+   * and a mid-drag selection/tool/lock change can supersede it.
+   */
+  const autoKeyGestureRef = useRef<{
+    gesture: AutoKeyGesture
+    tool: AnimateTool
+  } | null>(null)
+  const projectGenerationRef = useRef(projectLifecycle.generation)
 
   const liveApi = useMemo(
     () =>
@@ -736,8 +750,13 @@ export default function App() {
   )
 
   useEffect(() => {
-    animationWorkspace.syncDocument(document, session.revision)
-  }, [animationWorkspace, document, session])
+    const generation = projectLifecycle.generation
+    const projectReplaced = generation !== projectGenerationRef.current
+    projectGenerationRef.current = generation
+    animationWorkspace.syncDocument(document, session.revision, {
+      projectReplaced,
+    })
+  }, [animationWorkspace, document, projectLifecycle, session])
 
   // A project replacement invalidates the frozen turntable snapshot. Opening
   // a project closes the dialog before the new identity is published.
@@ -1616,8 +1635,17 @@ export default function App() {
         return
       }
       animationWorkspace.pause()
+      // Capture before clearing staging: the starting pose is the effective
+      // pose the gizmo drags from, including any earlier staged preview.
+      const gesture = animationWorkspace.beginAutoKeyGesture(selectedNodeId)
+      autoKeyGestureRef.current =
+        gesture === null ? null : { gesture, tool: animateTool }
       animationWorkspace.clearStaging()
-      setStatus('Staging pose in memory · release, then Add Keyframe to save')
+      setStatus(
+        gesture?.autoKey === true
+          ? 'Auto Key armed · drag to pose · release writes one key'
+          : 'Staging pose in memory · release, then Add Keyframe to save',
+      )
       return
     }
 
@@ -1731,8 +1759,17 @@ export default function App() {
   }
 
   const handleTransformCancel = (reason?: string): void => {
+    if (animationWorkspace.cancelAutoKeyGesture()) {
+      autoKeyGestureRef.current = null
+      setStatus(reason ?? 'Transform cancelled · staged pose discarded')
+      return
+    }
     const gesture = multiMoveGestureRef.current
     if (gesture === null) {
+      if (session.isEditing) {
+        session.cancel()
+        setStatus(reason ?? 'Transform cancelled · selection restored')
+      }
       return
     }
     multiMoveGestureRef.current = null
@@ -1751,7 +1788,59 @@ export default function App() {
 
   const handleTransformEnd = (): void => {
     if (timelinePoseMode) {
-      setStatus('Pose staged · Add Keyframe saves one edit · scrubbing discards it')
+      const captured = autoKeyGestureRef.current
+      autoKeyGestureRef.current = null
+      if (captured === null) {
+        setStatus('Pose staged · Add Keyframe saves one edit · scrubbing discards it')
+        return
+      }
+      const outcome = animationWorkspace.endAutoKeyGesture(captured.gesture.id)
+      if (outcome.status === 'commit') {
+        // Recheck the live editor context the workspace cannot see (tool,
+        // selection, lock, pivot mode, session revision) before writing.
+        // The workspace has already consumed the gesture and its staging,
+        // so a superseded release here still commits zero changes.
+        const contextApplies =
+          editorMode === 'animate' &&
+          !setPivotEnabled &&
+          animation.autoKey &&
+          selectedNodeId === outcome.nodeId &&
+          animateTool === captured.tool &&
+          selectedNodeTransformable &&
+          !animation.playing &&
+          Math.round(animation.frame) === outcome.frame &&
+          activeClip?.id === outcome.clipId &&
+          session.revision === captured.gesture.revision
+        if (!contextApplies) {
+          setStatus('Auto Key gesture superseded · no key written')
+          return
+        }
+        applyAction(() => {
+          const applied = session.apply(
+            setKeyEdit(outcome.clipId, outcome.nodeId, {
+              frame: outcome.frame,
+              position: { ...outcome.pose.position },
+              rotation: { ...outcome.pose.rotation },
+              ...(outcome.pose.scale === undefined
+                ? {}
+                : { scale: { ...outcome.pose.scale } }),
+            }),
+          )
+          setStatus(
+            applied
+              ? `Auto Key set key for ${selectedNode?.name ?? 'target'} at frame ${outcome.frame} · Cmd/Ctrl+Z to undo`
+              : 'Auto Key pose unchanged · no key written',
+          )
+        })
+        return
+      }
+      if (outcome.status === 'unchanged') {
+        setStatus('Pose unchanged · no key written')
+      } else if (outcome.status === 'stale') {
+        setStatus('Auto Key gesture superseded · no key written')
+      } else {
+        setStatus('Pose staged · Add Keyframe saves one edit · scrubbing discards it')
+      }
       return
     }
     const sharedGesture = multiMoveGestureRef.current
@@ -1803,6 +1892,48 @@ export default function App() {
     session,
     partViewState,
     transformTool,
+  ])
+
+  // Animate Auto Key gestures freeze their clip, frame, target, tool and
+  // revision at drag start. A selection, tool, lock, pivot-mode, frame,
+  // clip or document change mid-drag supersedes the capture: its release
+  // writes nothing and the preview returns to the sampled pose. Workspace
+  // owned changes (scrub, clip switch, playback, revision) invalidate
+  // there directly; this effect covers the editor context it cannot see.
+  useEffect(() => {
+    const captured = autoKeyGestureRef.current
+    if (captured === null) {
+      return
+    }
+    const gesture = captured.gesture
+    const stillApplies =
+      editorMode === 'animate' &&
+      !setPivotEnabled &&
+      selectedNodeId === gesture.nodeId &&
+      animateTool === captured.tool &&
+      selectedNodeTransformable &&
+      !animation.playing &&
+      activeClip?.id === gesture.clipId &&
+      Math.round(animation.frame) === gesture.frame &&
+      session.revision === gesture.revision
+    if (stillApplies) {
+      return
+    }
+    autoKeyGestureRef.current = null
+    animationWorkspace.invalidateAutoKeyGesture()
+    setStatus('Auto Key gesture superseded · no key written')
+  }, [
+    activeClip,
+    animateTool,
+    animation.frame,
+    animation.playing,
+    animationWorkspace,
+    document,
+    editorMode,
+    selectedNodeId,
+    selectedNodeTransformable,
+    session,
+    setPivotEnabled,
   ])
 
   const handlePivotStart = (): void => {
@@ -6557,6 +6688,10 @@ export default function App() {
                 frame={animation.frame}
                 playing={animation.playing}
                 staged={animationStaged}
+                autoKey={animation.autoKey}
+                onToggleAutoKey={(enabled) =>
+                  animationWorkspace.setAutoKey(enabled)
+                }
                 onCreateClip={handleCreateAnimationClip}
                 onRenameClip={handleRenameAnimationClip}
                 onDeleteClip={handleDeleteAnimationClip}

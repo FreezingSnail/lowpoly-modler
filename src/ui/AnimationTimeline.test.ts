@@ -65,6 +65,7 @@ function renderTimeline(
     selectedNodeId?: string | null
     selectedNodeName?: string | null
     selectedNodeEditable?: boolean
+    autoKey?: boolean
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -81,6 +82,8 @@ function renderTimeline(
       frame: options.frame ?? 0,
       playing: false,
       staged: false,
+      autoKey: options.autoKey ?? false,
+      onToggleAutoKey: vi.fn(),
       onCreateClip: vi.fn(),
       onRenameClip: vi.fn(),
       onDeleteClip: vi.fn(),
@@ -268,5 +271,21 @@ describe('AnimationTimeline loop closure', () => {
     expect(renderTimeline(oneShot.document, oneShot.clip)).not.toContain(
       'data-animation-loop-warning',
     )
+  })
+})
+
+describe('AnimationTimeline Auto Key toggle', () => {
+  it('renders the armed state visibly and reports it on the panel', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+
+    const armed = renderTimeline(document, clip, { autoKey: true })
+    expect(armed).toContain('data-animation-auto-key-state="true"')
+    expect(armed).toMatch(/data-animation-auto-key=""[^>]*aria-pressed="true"/)
+    expect(armed).toContain('Auto Key')
+    expect(armed).toContain('completed drag writes one key')
+
+    const off = renderTimeline(document, clip, { autoKey: false })
+    expect(off).toContain('data-animation-auto-key-state="false"')
+    expect(off).toMatch(/data-animation-auto-key=""[^>]*aria-pressed="false"/)
   })
 })

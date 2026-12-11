@@ -418,6 +418,31 @@ function rotationWithin(
 }
 
 /**
+ * Whether two local poses describe the same effective transform. An omitted
+ * scale means `restScale`, and rotations compare by orientation, so a negated
+ * quaternion representing the same turn is not a visible change. This is the
+ * shared tolerance behind the manual key writer's no-op check and Auto Key's
+ * changed-pose test, so both paths agree on what counts as a change.
+ */
+export function localPosesEqual(
+  left: LocalPose,
+  right: LocalPose,
+  restScale: Vec3,
+): boolean {
+  if (!vec3Within(left.position, right.position, 1e-9)) {
+    return false
+  }
+  const leftScale = left.scale ?? restScale
+  const rightScale = right.scale ?? restScale
+  if (!vec3Within(leftScale, rightScale, 1e-9)) {
+    return false
+  }
+  const a = normalizeQuaternion(left.rotation)
+  const b = normalizeQuaternion(right.rotation)
+  return Math.abs(dot(a, b)) > 1 - 1e-9
+}
+
+/**
  * Compare each resolved track's frame-zero and end-frame pose.
  *
  * Resolving first applies the normal boundary rules: a missing frame-zero key
