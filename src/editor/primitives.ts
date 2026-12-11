@@ -40,6 +40,48 @@ export type PrimitiveKind = (typeof PRIMITIVE_KINDS)[number]
 /** Fixed narrow chamfer for the Chamfered Box preset, in model units. */
 export const CHAMFER_BEVEL = 0.08
 
+/**
+ * Radial segment presets for the round primitives. Omission means the
+ * default of 8, which preserves the original low-sided geometry exactly.
+ */
+export const ROUND_PRIMITIVE_SEGMENT_VALUES = [8, 16, 32] as const
+
+export type RoundPrimitiveSegments =
+  (typeof ROUND_PRIMITIVE_SEGMENT_VALUES)[number]
+
+/** Default radial segments for cylinder, tube and sphere creation. */
+export const DEFAULT_ROUND_PRIMITIVE_SEGMENTS: RoundPrimitiveSegments = 8
+
+/** The only primitive kinds that accept a `segments` preset. */
+export const ROUND_PRIMITIVE_KINDS = ['cylinder', 'tube', 'sphere'] as const
+
+export type RoundPrimitiveKind = (typeof ROUND_PRIMITIVE_KINDS)[number]
+
+export function isRoundPrimitiveKind(
+  kind: PrimitiveKind,
+): kind is RoundPrimitiveKind {
+  return (ROUND_PRIMITIVE_KINDS as readonly string[]).includes(kind)
+}
+
+export function isRoundPrimitiveSegments(
+  value: unknown,
+): value is RoundPrimitiveSegments {
+  return (
+    typeof value === 'number' &&
+    (ROUND_PRIMITIVE_SEGMENT_VALUES as readonly number[]).includes(value)
+  )
+}
+
+function resolveRoundSegments(options: PrimitiveMeshOptions): number {
+  const segments = options.segments ?? DEFAULT_ROUND_PRIMITIVE_SEGMENTS
+  if (!isRoundPrimitiveSegments(segments)) {
+    throw new Error(
+      `segments must be one of ${ROUND_PRIMITIVE_SEGMENT_VALUES.join(', ')}; got ${JSON.stringify(segments)}`,
+    )
+  }
+  return segments
+}
+
 /** Low-sided cylinder, matching the Add menu's eight-sided description. */
 export const CYLINDER_SEGMENTS = 8
 
@@ -66,6 +108,11 @@ export interface PrimitiveMeshOptions {
   idPrefix: string
   /** Overrides the primitive's default face colours. */
   baseColor?: Rgba
+  /**
+   * Radial segments for cylinder, tube and sphere only (8, 16 or 32).
+   * Omission means 8, preserving the original default geometry exactly.
+   */
+  segments?: RoundPrimitiveSegments
 }
 
 export interface CreatePrimitivePartOptions {
@@ -74,6 +121,8 @@ export interface CreatePrimitivePartOptions {
   kind: PrimitiveKind
   parentGroupId?: string | null
   baseColor?: Rgba
+  /** Radial segments for cylinder, tube and sphere only; defaults to 8. */
+  segments?: RoundPrimitiveSegments
   /** Override the default placement that rests the part on the ground grid. */
   transform?: Transform
 }
@@ -325,21 +374,23 @@ export function createPlaneMesh(options: PrimitiveMeshOptions): Mesh {
 }
 
 /**
- * Eight-sided cylinder with single editable top and bottom caps. Side faces
- * are quads so a later cap resize or pull keeps the ring topology.
+ * Cylinder with single editable top and bottom caps. Side faces are quads so
+ * a later cap resize or pull keeps the ring topology. Defaults to eight
+ * segments; 16 and 32 give finer silhouettes through the same topology.
  */
 export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const segments = resolveRoundSegments(options)
 
   const bottomIds: string[] = []
   const topIds: string[] = []
   const vertices: MeshVertex[] = []
 
-  for (let index = 0; index < CYLINDER_SEGMENTS; index += 1) {
+  for (let index = 0; index < segments; index += 1) {
     const bottomId = `${idPrefix}-vertex-bottom-${index}`
     const topId = `${idPrefix}-vertex-top-${index}`
-    const bottom = ringPosition(index, CYLINDER_SEGMENTS, 0.5, -0.5)
-    const top = ringPosition(index, CYLINDER_SEGMENTS, 0.5, 0.5)
+    const bottom = ringPosition(index, segments, 0.5, -0.5)
+    const top = ringPosition(index, segments, 0.5, 0.5)
 
     bottomIds.push(bottomId)
     topIds.push(topId)
@@ -354,8 +405,8 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
     makeFace(`${idPrefix}-face-top-cap`, [...topIds], baseColor),
   ]
 
-  for (let index = 0; index < CYLINDER_SEGMENTS; index += 1) {
-    const next = (index + 1) % CYLINDER_SEGMENTS
+  for (let index = 0; index < segments; index += 1) {
+    const next = (index + 1) % segments
     faces.push(
       makeFace(
         `${idPrefix}-face-side-${index}`,
@@ -369,7 +420,8 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
 }
 
 /**
- * Upright eight-sided open tube with a practical fixed wall thickness.
+ * Upright open tube with a practical fixed wall thickness. Defaults to
+ * eight segments; 16 and 32 apply the same count to both walls.
  *
  * Outer and inner side quads share top and bottom rings, and each end gets a
  * ring of annular cap quads. The bore stays open at both ends: no face covers
@@ -379,6 +431,7 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
  */
 export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const segments = resolveRoundSegments(options)
 
   const outerBottomIds: string[] = []
   const outerTopIds: string[] = []
@@ -386,7 +439,7 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
   const innerTopIds: string[] = []
   const vertices: MeshVertex[] = []
 
-  for (let index = 0; index < TUBE_SEGMENTS; index += 1) {
+  for (let index = 0; index < segments; index += 1) {
     const ids = {
       outerBottom: `${idPrefix}-vertex-outer-bottom-${index}`,
       outerTop: `${idPrefix}-vertex-outer-top-${index}`,
@@ -395,23 +448,23 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
     }
     const outerBottom = ringPosition(
       index,
-      TUBE_SEGMENTS,
+      segments,
       TUBE_OUTER_RADIUS,
       -0.5,
     )
     const outerTop = ringPosition(
       index,
-      TUBE_SEGMENTS,
+      segments,
       TUBE_OUTER_RADIUS,
       0.5,
     )
     const innerBottom = ringPosition(
       index,
-      TUBE_SEGMENTS,
+      segments,
       TUBE_INNER_RADIUS,
       -0.5,
     )
-    const innerTop = ringPosition(index, TUBE_SEGMENTS, TUBE_INNER_RADIUS, 0.5)
+    const innerTop = ringPosition(index, segments, TUBE_INNER_RADIUS, 0.5)
 
     outerBottomIds.push(ids.outerBottom)
     outerTopIds.push(ids.outerTop)
@@ -427,8 +480,8 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
 
   const faces: SolidFace[] = []
 
-  for (let index = 0; index < TUBE_SEGMENTS; index += 1) {
-    const next = (index + 1) % TUBE_SEGMENTS
+  for (let index = 0; index < segments; index += 1) {
+    const next = (index + 1) % segments
     faces.push(
       makeFace(
         `${idPrefix}-face-outer-side-${index}`,
@@ -477,15 +530,23 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
 }
 
 /**
- * Low-resolution sphere with a single vertex at each pole. Eight longitude
- * segments and three latitude rings produce triangle caps at the poles and
- * quad bands between the rings; no face repeats a pole vertex.
+ * Sphere with a single vertex at each pole. The default eight longitude
+ * segments use three latitude rings evenly spaced from -45° to +45°; 16 and
+ * 32 segments use 7 and 15 rings at the same endpoints, so the default mesh
+ * is unchanged. Triangle caps at the poles and quad bands between the rings
+ * keep every face free of a repeated pole vertex.
  */
 export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const segments = resolveRoundSegments(options)
   const topPoleId = `${idPrefix}-vertex-top-pole`
   const bottomPoleId = `${idPrefix}-vertex-bottom-pole`
-  const latitudes = [-Math.PI / 4, 0, Math.PI / 4]
+  const ringCount = segments / 2 - 1
+  const latitudes = Array.from({ length: ringCount }, (_, ringIndex) =>
+    ringCount === 1
+      ? 0
+      : -Math.PI / 4 + (ringIndex * (Math.PI / 2)) / (ringCount - 1),
+  )
   const vertices: MeshVertex[] = [
     makeVertex(topPoleId, 0, 0.5, 0),
   ]
@@ -496,9 +557,9 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
     const radius = Math.cos(latitude) * 0.5
     const ids: string[] = []
 
-    for (let index = 0; index < SPHERE_SEGMENTS; index += 1) {
+    for (let index = 0; index < segments; index += 1) {
       const id = `${idPrefix}-vertex-ring-${ringIndex}-${index}`
-      const position = ringPosition(index, SPHERE_SEGMENTS, radius, y)
+      const position = ringPosition(index, segments, radius, y)
       ids.push(id)
       vertices.push(makeVertex(id, position.x, position.y, position.z))
     }
@@ -512,8 +573,8 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
   const upperRing = ringIds[ringIds.length - 1]
   const faces: SolidFace[] = []
 
-  for (let index = 0; index < SPHERE_SEGMENTS; index += 1) {
-    const next = (index + 1) % SPHERE_SEGMENTS
+  for (let index = 0; index < segments; index += 1) {
+    const next = (index + 1) % segments
 
     faces.push(
       makeFace(
@@ -535,8 +596,8 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
     const lower = ringIds[band]
     const upper = ringIds[band + 1]
 
-    for (let index = 0; index < SPHERE_SEGMENTS; index += 1) {
-      const next = (index + 1) % SPHERE_SEGMENTS
+    for (let index = 0; index < segments; index += 1) {
+      const next = (index + 1) % segments
       faces.push(
         makeFace(
           `${idPrefix}-face-band-${band}-${index}`,
@@ -681,6 +742,15 @@ export function createPrimitiveMesh(
   kind: PrimitiveKind,
   options: PrimitiveMeshOptions,
 ): Mesh {
+  if (options.segments !== undefined) {
+    if (!isRoundPrimitiveKind(kind)) {
+      throw new Error(
+        `segments is only supported for cylinder, tube and sphere primitives; got kind ${JSON.stringify(kind)}`,
+      )
+    }
+    // Validate the preset value even for untyped JS callers.
+    resolveRoundSegments(options)
+  }
   switch (kind) {
     case 'box':
       return createBoxMesh(options)
@@ -728,6 +798,7 @@ export function createPrimitivePart(
   const mesh = createPrimitiveMesh(options.kind, {
     idPrefix: options.id,
     baseColor: options.baseColor,
+    segments: options.segments,
   })
 
   return createPart({

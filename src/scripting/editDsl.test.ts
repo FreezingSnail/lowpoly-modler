@@ -1021,6 +1021,57 @@ describe('edit DSL add-part command', () => {
     }
   })
 
+  it('accepts segments 8, 16 and 32 for cylinder, tube and sphere only', () => {
+    for (const primitive of ['cylinder', 'tube', 'sphere']) {
+      for (const segments of [8, 16, 32]) {
+        expect(
+          validateEditBatch(addBatch({ primitive, segments })),
+        ).toEqual([])
+      }
+    }
+    // Omission keeps the pre-existing default requests valid.
+    for (const primitive of PRIMITIVE_KINDS) {
+      expect(validateEditBatch(addBatch({ primitive }))).toEqual([])
+    }
+  })
+
+  it('rejects invalid segment values with invalid-segments', () => {
+    for (const segments of [0, 7, 9, 12, 33, 16.5, '16', null, true, NaN]) {
+      expect(
+        validateEditBatch(
+          addBatch({ primitive: 'tube', segments }),
+        ),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-segments',
+          path: 'commands[0].segments',
+          commandIndex: 0,
+          field: 'segments',
+        }),
+      )
+    }
+  })
+
+  it('rejects segments on non-round primitives with invalid-segments', () => {
+    for (const primitive of PRIMITIVE_KINDS) {
+      if (primitive === 'cylinder' || primitive === 'tube' || primitive === 'sphere') {
+        continue
+      }
+      for (const segments of [8, 16, 32]) {
+        expect(
+          validateEditBatch(addBatch({ primitive, segments })),
+        ).toContainEqual(
+          expect.objectContaining({
+            code: 'invalid-segments',
+            path: 'commands[0].segments',
+            commandIndex: 0,
+            field: 'segments',
+          }),
+        )
+      }
+    }
+  })
+
   it('rejects unknown add-part fields', () => {
     expect(validateEditBatch(addBatch({ speed: 2 }))).toContainEqual(
       expect.objectContaining({

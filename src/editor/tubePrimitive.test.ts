@@ -9,6 +9,7 @@ import {
   TUBE_OUTER_RADIUS,
   createPrimitivePart,
 } from './primitives'
+import { projectAtlasPages } from '../paint/allocateUv'
 import { allocateUv, PROJECT_ATLAS_TEXTURE_ID } from '../paint/allocateUv'
 import { fillFaceInDocument } from '../paint/fillFace'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
@@ -103,6 +104,82 @@ describe('tube primitive paint regions', () => {
       }
     }
     expect(changed).toBeGreaterThan(0)
+  })
+})
+
+describe('32-sided tube primitive paint regions', () => {
+  it('creates and paints a 32-sided tube with an open bore across atlas pages', () => {
+    const tube = createPrimitivePart({
+      id: 'part-tube-32',
+      name: 'Tube 32',
+      kind: 'tube',
+      segments: 32,
+    })
+    expect(tube.mesh.faces).toHaveLength(128)
+
+    const start = createProject({
+      id: 'project-tube-32',
+      name: 'Tube 32 fixture',
+      parts: [tube],
+    })
+    const allocated = allocateUv(
+      start,
+      tube.id,
+      tube.mesh.faces.map((face) => face.id),
+    ).document
+    const faces = mappedFaces(allocated)
+
+    expect(faces).toHaveLength(128)
+    // 64 slots per default page, so the 128 faces of a 32-sided tube span
+    // exactly two atlas pages, with every slot used once.
+    const slotKeys = new Set(
+      faces.map((face) => `${face.textureId}:${face.slot}`),
+    )
+    expect(slotKeys.size).toBe(128)
+    expect(projectAtlasPages(allocated).map((page) => page.id)).toEqual([
+      'project-atlas',
+      'project-atlas-page-2',
+    ])
+
+    const inner = faces.find((face) => face.id.includes('-face-inner-side-'))!
+    const outer = faces.find((face) => face.id.includes('-face-outer-side-'))!
+    const painted = fillFaceInDocument(allocated, inner.id, [20, 180, 90, 255])
+    expect(painted).not.toBe(allocated)
+    expect(
+      painted.parts[0].mesh.faces.find(
+        (face) => face.id === outer.id,
+      ),
+    ).toMatchObject({ textureId: inner.textureId })
+
+    let paintedTexels = 0
+    for (const texture of painted.textures) {
+      for (let index = 0; index < texture.pixels.length; index += 4) {
+        if (
+          texture.pixels[index] === 20 &&
+          texture.pixels[index + 1] === 180 &&
+          texture.pixels[index + 2] === 90
+        ) {
+          paintedTexels += 1
+        }
+      }
+    }
+    expect(paintedTexels).toBeGreaterThan(0)
+
+    // The bore stays open after painting: no vertex reaches the axis.
+    const positions = new Map(
+      painted.parts[0].mesh.vertices.map(
+        (vertex) => [vertex.id, vertex.position] as const,
+      ),
+    )
+    for (const face of painted.parts[0].mesh.faces) {
+      for (const vertexId of face.vertexIds) {
+        const position = positions.get(vertexId)!
+        expect(Math.hypot(position.x, position.z)).toBeGreaterThanOrEqual(
+          TUBE_INNER_RADIUS - 1e-9,
+        )
+      }
+    }
+    expect(outer).toBeDefined()
   })
 })
 

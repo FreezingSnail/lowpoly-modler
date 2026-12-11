@@ -37,7 +37,10 @@
 
 import type { Quaternion, Rgba, Vec3 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
-import type { PrimitiveKind } from '../editor/primitives'
+import type {
+  PrimitiveKind,
+  RoundPrimitiveSegments,
+} from '../editor/primitives'
 import {
   ADD_PART_DECLARATION,
   CREATE_CLIP_DECLARATION,
@@ -67,6 +70,8 @@ import {
   PRIMITIVE_KIND_VALUES,
   REPARENT_NODE_DECLARATION,
   RESIZE_PART_DECLARATION,
+  ROUND_PRIMITIVE_KIND_VALUES,
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
   SET_KEY_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -145,7 +150,8 @@ export interface FillFaceCommand {
  * required and is the part's local pivot location; `rotation` defaults to the
  * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`. The optional
  * `name`, `baseColor` and `parentGroupId` create a named, solid-colour part
- * inside an existing group without a follow-up command.
+ * inside an existing group without a follow-up command. Optional `segments`
+ * (8, 16 or 32, default 8) refines cylinder, tube and sphere only.
  */
 export interface AddPartCommand {
   type: 'add-part'
@@ -161,6 +167,11 @@ export interface AddPartCommand {
   name?: string
   /** Optional solid RGBA base colour for every unmapped face. */
   baseColor?: Rgba
+  /**
+   * Radial segments for cylinder, tube and sphere only: 8 (default), 16 or
+   * 32. Any other value, or any other primitive, is `invalid-segments`.
+   */
+  segments?: RoundPrimitiveSegments
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
 }
@@ -789,6 +800,7 @@ export type EditDslIssueCode =
   | 'invalid-id'
   | 'invalid-axis'
   | 'invalid-factor'
+  | 'invalid-segments'
   | 'invalid-color'
   | 'invalid-transform'
   | 'invalid-name'
@@ -1559,6 +1571,43 @@ function validateAddPart(
       issues,
       'baseColor',
     )
+  }
+
+  if ('segments' in command) {
+    const segmentsValid =
+      typeof command.segments === 'number' &&
+      (ROUND_PRIMITIVE_SEGMENT_VALUES as readonly number[]).includes(
+        command.segments,
+      )
+    if (!segmentsValid) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be one of ${ROUND_PRIMITIVE_SEGMENT_VALUES.join(', ')}`,
+        ),
+      )
+    } else if (
+      typeof command.primitive === 'string' &&
+      (PRIMITIVE_KIND_VALUES as readonly string[]).includes(
+        command.primitive,
+      ) &&
+      !(ROUND_PRIMITIVE_KIND_VALUES as readonly string[]).includes(
+        command.primitive,
+      )
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `segments is only supported for ${ROUND_PRIMITIVE_KIND_VALUES.join(', ')} primitives`,
+        ),
+      )
+    }
   }
 
   if ('parentGroupId' in command) {

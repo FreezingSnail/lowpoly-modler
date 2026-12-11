@@ -426,6 +426,14 @@
               "baseColor": {
                 "$ref": "#/$defs/color"
               },
+              "segments": {
+                "enum": [
+                  8,
+                  16,
+                  32
+                ],
+                "description": "Radial segments for cylinder/tube/sphere only: 8, 16 or 32. Defaults to 8 when omitted; any other value or primitive pairing is invalid-segments at runtime."
+              },
               "parentGroupId": {
                 "oneOf": [
                   {

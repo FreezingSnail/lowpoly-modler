@@ -11,7 +11,11 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import publishedCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
-import { PRIMITIVE_KINDS } from '../editor/primitives'
+import {
+  PRIMITIVE_KINDS,
+  ROUND_PRIMITIVE_KINDS,
+  ROUND_PRIMITIVE_SEGMENT_VALUES as EDITOR_ROUND_SEGMENTS,
+} from '../editor/primitives'
 import {
   ADD_PART_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
@@ -22,6 +26,8 @@ import {
   MIN_RESIZE_FACTOR,
   PRIMITIVE_KIND_VALUES,
   RESIZE_PART_DECLARATION,
+  ROUND_PRIMITIVE_KIND_VALUES,
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
   TRANSFORM_PART_DECLARATION,
@@ -223,6 +229,24 @@ describe('generated MCP apply_edits schema', () => {
       ADD_PART_DECLARATION.fields.find((field) => field.name === 'primitive')
         ?.values,
     ).toEqual(PRIMITIVE_KIND_VALUES)
+    // The dependency-free segments copy stays pinned to the editor presets
+    // and to the round primitives that accept it.
+    expect([...ROUND_PRIMITIVE_SEGMENT_VALUES]).toEqual([
+      ...EDITOR_ROUND_SEGMENTS,
+    ])
+    expect([...ROUND_PRIMITIVE_KIND_VALUES]).toEqual([
+      ...ROUND_PRIMITIVE_KINDS,
+    ])
+    const segmentsField = ADD_PART_DECLARATION.fields.find(
+      (field) => field.name === 'segments',
+    )
+    expect(segmentsField?.required).toBe(false)
+    expect(segmentsField?.values).toEqual([8, 16, 32])
+    const addPartSchema = object(generatedDefs().addPart, 'addPart')
+    expect(object(object(addPartSchema.properties).segments).enum).toEqual([
+      8, 16, 32,
+    ])
+    expect(addPartSchema.required).toEqual(['type', 'primitive', 'position'])
 
     const factor = RESIZE_PART_DECLARATION.fields.find(
       (field) => field.name === 'factor',
@@ -561,6 +585,52 @@ describe('generated MCP apply_edits schema', () => {
             path: 'commands[0].primitive',
             commandIndex: 0,
             field: 'primitive',
+          },
+        ],
+      },
+      {
+        name: 'add-part rejects an unsupported segment value',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [
+            {
+              type: 'add-part',
+              primitive: 'tube',
+              position: { x: 0, y: 0, z: 0 },
+              segments: 12,
+            },
+          ],
+        },
+        expected: [
+          {
+            code: 'invalid-segments',
+            path: 'commands[0].segments',
+            commandIndex: 0,
+            field: 'segments',
+          },
+        ],
+      },
+      {
+        name: 'add-part rejects segments on a non-round primitive',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [
+            {
+              type: 'add-part',
+              primitive: 'box',
+              position: { x: 0, y: 0, z: 0 },
+              segments: 32,
+            },
+          ],
+        },
+        expected: [
+          {
+            code: 'invalid-segments',
+            path: 'commands[0].segments',
+            commandIndex: 0,
+            field: 'segments',
           },
         ],
       },

@@ -754,6 +754,7 @@ function applyAddPart(
     kind: command.primitive,
     parentGroupId,
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    segments: command.segments,
     transform,
   })
 

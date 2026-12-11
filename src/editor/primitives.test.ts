@@ -12,7 +12,10 @@ import {
   CHAMFER_BEVEL,
   CYLINDER_SEGMENTS,
   DEFAULT_PRIMITIVE_BASE_COLOR,
+  DEFAULT_ROUND_PRIMITIVE_SEGMENTS,
   PRIMITIVE_KINDS,
+  ROUND_PRIMITIVE_KINDS,
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
   SPHERE_SEGMENTS,
   TUBE_INNER_RADIUS,
   TUBE_OUTER_RADIUS,
@@ -26,6 +29,9 @@ import {
   createPrimitivePart,
   createSphereMesh,
   createTubeMesh,
+  isRoundPrimitiveKind,
+  isRoundPrimitiveSegments,
+  type RoundPrimitiveSegments,
 } from './primitives'
 
 function vertexPositions(mesh: Mesh): Map<string, Vec3> {
@@ -106,6 +112,14 @@ function expectOutwardFaces(mesh: Mesh): void {
 
     expect(outward).toBeGreaterThan(0)
   }
+}
+
+/** Rendered triangles for these convex faces: a fan of (corners - 2) each. */
+function triangleCount(mesh: Mesh): number {
+  return mesh.faces.reduce(
+    (total, face) => total + Math.max(0, face.vertexIds.length - 2),
+    0,
+  )
 }
 
 function minY(mesh: Mesh): number {
@@ -377,6 +391,237 @@ describe('createSphereMesh', () => {
       2,
     )
     expectOutwardFaces(mesh)
+  })
+})
+
+describe('round primitive segment presets', () => {
+  it('presets 8, 16 and 32 with 8 as the default', () => {
+    expect([...ROUND_PRIMITIVE_SEGMENT_VALUES]).toEqual([8, 16, 32])
+    expect(DEFAULT_ROUND_PRIMITIVE_SEGMENTS).toBe(8)
+    expect([...ROUND_PRIMITIVE_KINDS]).toEqual(['cylinder', 'tube', 'sphere'])
+    expect(isRoundPrimitiveKind('tube')).toBe(true)
+    expect(isRoundPrimitiveKind('box')).toBe(false)
+    expect(isRoundPrimitiveSegments(16)).toBe(true)
+    expect(isRoundPrimitiveSegments(12)).toBe(false)
+    expect(isRoundPrimitiveSegments('16')).toBe(false)
+  })
+
+  it('preserves the default mesh exactly when segments is omitted or 8', () => {
+    const creators = [
+      ['cylinder', createCylinderMesh],
+      ['tube', createTubeMesh],
+      ['sphere', createSphereMesh],
+    ] as const
+    for (const [kind, create] of creators) {
+      const omitted = create({ idPrefix: 'part-round' })
+      expect(create({ idPrefix: 'part-round', segments: 8 })).toEqual(omitted)
+      expect(createPrimitiveMesh(kind, { idPrefix: 'part-round' })).toEqual(
+        omitted,
+      )
+      expect(
+        createPrimitiveMesh(kind, {
+          idPrefix: 'part-round',
+          segments: DEFAULT_ROUND_PRIMITIVE_SEGMENTS,
+        }),
+      ).toEqual(omitted)
+    }
+  })
+
+  it.each(ROUND_PRIMITIVE_SEGMENT_VALUES)(
+    'builds a valid %i-sided cylinder shell',
+    (segments) => {
+      const mesh = createCylinderMesh({
+        idPrefix: 'part-cylinder',
+        segments,
+      })
+      expect(mesh.vertices).toHaveLength(segments * 2)
+      expect(mesh.faces).toHaveLength(segments + 2)
+      expect(triangleCount(mesh)).toBe(segments * 4 - 4)
+
+      const caps = mesh.faces.filter((face) => face.id.includes('-cap'))
+      expect(caps).toHaveLength(2)
+      for (const cap of caps) {
+        expect(cap.vertexIds).toHaveLength(segments)
+        expect(new Set(cap.vertexIds).size).toBe(segments)
+      }
+      const sides = mesh.faces.filter((face) => face.id.includes('-side-'))
+      expect(sides).toHaveLength(segments)
+      for (const side of sides) {
+        expect(side.vertexIds).toHaveLength(4)
+      }
+      expectOutwardFaces(mesh)
+      expect(
+        validateProjectDocument(
+          createProject({
+            parts: [
+              createPrimitivePart({
+                id: 'part-cylinder',
+                name: 'Cylinder',
+                kind: 'cylinder',
+                segments,
+              }),
+            ],
+          }),
+        ),
+      ).toEqual([])
+    },
+  )
+
+  it.each(ROUND_PRIMITIVE_SEGMENT_VALUES)(
+    'builds a valid %i-sided tube with an open bore',
+    (segments) => {
+      const mesh = createTubeMesh({ idPrefix: 'part-tube', segments })
+      expect(mesh.vertices).toHaveLength(segments * 4)
+      expect(mesh.faces).toHaveLength(segments * 4)
+      expect(triangleCount(mesh)).toBe(segments * 8)
+
+      const positions = vertexPositions(mesh)
+      for (const vertex of mesh.vertices) {
+        const radius = Math.hypot(vertex.position.x, vertex.position.z)
+        // Open bore: nothing reaches the axis; both walls are present.
+        expect(radius).toBeGreaterThanOrEqual(TUBE_INNER_RADIUS - 1e-9)
+        expect(
+          [TUBE_INNER_RADIUS, TUBE_OUTER_RADIUS].some(
+            (expected) => Math.abs(radius - expected) < 1e-9,
+          ),
+        ).toBe(true)
+      }
+      for (const prefix of [
+        '-face-outer-side-',
+        '-face-inner-side-',
+        '-face-bottom-cap-',
+        '-face-top-cap-',
+      ]) {
+        expect(
+          mesh.faces.filter((face) => face.id.includes(prefix)),
+        ).toHaveLength(segments)
+      }
+      for (const face of mesh.faces) {
+        const normal = faceNormal(mesh, face)
+        const centroid = faceCentroid(mesh, face)
+        const radialLength = Math.hypot(centroid.x, centroid.z)
+        const dot =
+          (normal.x * (centroid.x / radialLength) +
+            normal.z * (centroid.z / radialLength)) /
+          Math.hypot(normal.x, normal.y, normal.z)
+        if (face.id.includes('-face-outer-side-')) {
+          expect(dot).toBeGreaterThan(0.999)
+        } else if (face.id.includes('-face-inner-side-')) {
+          expect(dot).toBeLessThan(-0.999)
+        } else if (face.id.includes('-face-top-cap-')) {
+          expect(normal.y).toBeGreaterThan(0)
+        } else {
+          expect(normal.y).toBeLessThan(0)
+        }
+        for (const vertexId of face.vertexIds) {
+          const position = positions.get(vertexId)!
+          expect(Math.hypot(position.x, position.z)).toBeGreaterThanOrEqual(
+            TUBE_INNER_RADIUS - 1e-9,
+          )
+        }
+      }
+    },
+  )
+
+  it.each(ROUND_PRIMITIVE_SEGMENT_VALUES)(
+    'builds a valid %i-sided sphere with single poles and segments/2-1 rings',
+    (segments) => {
+      const mesh = createSphereMesh({ idPrefix: 'part-sphere', segments })
+      const rings = segments / 2 - 1
+      expect(mesh.vertices).toHaveLength(2 + segments * rings)
+      expect(mesh.faces).toHaveLength(segments * (rings + 1))
+      expect(triangleCount(mesh)).toBe(segments * rings * 2)
+
+      const poles = mesh.vertices.filter((vertex) =>
+        vertex.id.includes('-pole'),
+      )
+      expect(poles).toHaveLength(2)
+      expect(
+        poles.map((pole) => pole.position).sort((a, b) => a.y - b.y),
+      ).toEqual([
+        { x: 0, y: -0.5, z: 0 },
+        { x: 0, y: 0.5, z: 0 },
+      ])
+      for (const [poleId, label] of [
+        ['part-sphere-vertex-top-pole', 'top'],
+        ['part-sphere-vertex-bottom-pole', 'bottom'],
+      ] as const) {
+        const poleFaces = mesh.faces.filter((face) =>
+          face.vertexIds.includes(poleId),
+        )
+        expect(poleFaces).toHaveLength(segments)
+        for (const face of poleFaces) {
+          expect(face.vertexIds).toHaveLength(3)
+          expect(face.vertexIds.filter((id) => id === poleId)).toHaveLength(1)
+          expect(face.id).toContain(`-face-${label}-`)
+        }
+      }
+
+      // Every vertex lies on the radius-0.5 sphere; each ring sits at its
+      // evenly spaced latitude between -45° and +45° (3 rings at 8 segments).
+      for (const vertex of mesh.vertices) {
+        const { x, y, z } = vertex.position
+        expect(Math.hypot(x, y, z)).toBeCloseTo(0.5, 9)
+      }
+      for (let ring = 0; ring < rings; ring += 1) {
+        const latitude =
+          rings === 1 ? 0 : -Math.PI / 4 + (ring * (Math.PI / 2)) / (rings - 1)
+        const ringVertices = mesh.vertices.filter((vertex) =>
+          vertex.id.includes(`-vertex-ring-${ring}-`),
+        )
+        expect(ringVertices).toHaveLength(segments)
+        for (const vertex of ringVertices) {
+          expect(vertex.position.y).toBeCloseTo(Math.sin(latitude) * 0.5, 12)
+          expect(
+            Math.hypot(vertex.position.x, vertex.position.z),
+          ).toBeCloseTo(Math.cos(latitude) * 0.5, 12)
+        }
+      }
+      for (const face of mesh.faces) {
+        const normal = faceNormal(mesh, face)
+        expect(Math.hypot(normal.x, normal.y, normal.z)).toBeGreaterThan(1e-9)
+      }
+      expectOutwardFaces(mesh)
+    },
+  )
+
+  it('rejects invalid segment values and non-round pairings in the builder', () => {
+    const bad = 12 as unknown as RoundPrimitiveSegments
+    expect(() => createCylinderMesh({ idPrefix: 'x', segments: bad })).toThrow(
+      /segments must be one of 8, 16, 32/,
+    )
+    expect(() => createTubeMesh({ idPrefix: 'x', segments: bad })).toThrow(
+      /segments must be one of 8, 16, 32/,
+    )
+    expect(() => createSphereMesh({ idPrefix: 'x', segments: bad })).toThrow(
+      /segments must be one of 8, 16, 32/,
+    )
+    for (const kind of PRIMITIVE_KINDS) {
+      if (isRoundPrimitiveKind(kind)) continue
+      expect(() =>
+        createPrimitiveMesh(kind, { idPrefix: 'x', segments: 32 }),
+      ).toThrow(/only supported for cylinder, tube and sphere/)
+      expect(() =>
+        createPrimitivePart({
+          id: 'part-x',
+          name: 'X',
+          kind,
+          segments: 16,
+        }),
+      ).toThrow(/only supported for cylinder, tube and sphere/)
+    }
+  })
+
+  it('carries segments through createPrimitivePart', () => {
+    const part = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+      segments: 32,
+    })
+    expect(part.mesh.vertices).toHaveLength(128)
+    expect(part.mesh.faces).toHaveLength(128)
+    expect(triangleCount(part.mesh)).toBe(256)
   })
 })
 

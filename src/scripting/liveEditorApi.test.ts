@@ -2240,6 +2240,190 @@ describe('live editor api empty-scene creation', () => {
     expect(session.canUndo).toBe(false)
   })
 
+  it.each([8, 16, 32] as const)(
+    'creates a %i-sided tube, cylinder and sphere from add-part segments',
+    (segments) => {
+      for (const primitive of ['cylinder', 'tube', 'sphere'] as const) {
+        const start = emptyProject()
+        const session = new EditorSession(start)
+        const api = createLiveEditorApi({ session })
+        const result = api.execute({
+          dslVersion: 1,
+          baseRevision: 0,
+          commands: [
+            {
+              type: 'add-part',
+              primitive,
+              position: { x: 0, y: 0.5, z: 0 },
+              segments,
+            },
+          ],
+        })
+        expect(result.ok, primitive).toBe(true)
+        const part = session.document.parts[0]
+        const triangles = part.mesh.faces.reduce(
+          (total, face) => total + Math.max(0, face.vertexIds.length - 2),
+          0,
+        )
+        if (primitive === 'cylinder') {
+          expect(part.mesh.vertices).toHaveLength(segments * 2)
+          expect(triangles).toBe(segments * 4 - 4)
+        } else if (primitive === 'tube') {
+          expect(part.mesh.vertices).toHaveLength(segments * 4)
+          expect(part.mesh.faces).toHaveLength(segments * 4)
+          expect(triangles).toBe(segments * 8)
+        } else {
+          const rings = segments / 2 - 1
+          expect(part.mesh.vertices).toHaveLength(2 + segments * rings)
+          expect(triangles).toBe(segments * rings * 2)
+        }
+        expect(session.revision).toBe(1)
+      }
+    },
+  )
+
+  it('creates and paints a 32-sided tube with an open bore', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const created = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'tube',
+          position: { x: 0, y: 0.5, z: 0 },
+          segments: 32,
+          name: 'Pipe',
+        },
+      ],
+    })
+    expect(created).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-tube-r0-0'] },
+    })
+    const part = findPart(session.document, 'part-tube-r0-0')
+    expect(part.mesh.faces).toHaveLength(128)
+    const positions = new Map(
+      part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+    )
+    for (const vertex of part.mesh.vertices) {
+      expect(Math.hypot(vertex.position.x, vertex.position.z)).toBeGreaterThan(
+        0,
+      )
+    }
+
+    const innerFaceId = 'part-tube-r0-0-face-inner-side-0'
+    const painted = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        { type: 'make-face-paintable', faceId: innerFaceId },
+        {
+          type: 'fill-face',
+          faceId: innerFaceId,
+          color: [20, 180, 90, 255],
+        },
+      ],
+    })
+    expect(painted).toMatchObject({ ok: true, revision: 2 })
+    const paintedPart = findPart(session.document, 'part-tube-r0-0')
+    const paintedFace = paintedPart.mesh.faces.find(
+      (face) => face.id === innerFaceId,
+    )!
+    expect(paintedFace.textureId).not.toBeNull()
+    expect(paintedFace.uvs).not.toBeNull()
+    let paintedTexels = 0
+    for (const texture of session.document.textures) {
+      for (let i = 0; i < texture.pixels.length; i += 4) {
+        if (
+          texture.pixels[i] === 20 &&
+          texture.pixels[i + 1] === 180 &&
+          texture.pixels[i + 2] === 90
+        ) {
+          paintedTexels += 1
+        }
+      }
+    }
+    expect(paintedTexels).toBeGreaterThan(0)
+    // Bore remains open: every painted-part vertex stays off the axis.
+    for (const face of paintedPart.mesh.faces) {
+      for (const vertexId of face.vertexIds) {
+        const position = positions.get(vertexId)!
+        expect(Math.hypot(position.x, position.z)).toBeGreaterThan(0.3)
+      }
+    }
+  })
+
+  it('rejects invalid add-part segments atomically', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    for (const command of [
+      {
+        type: 'add-part',
+        primitive: 'tube',
+        position: { x: 0, y: 0, z: 0 },
+        segments: 12,
+      },
+      {
+        type: 'add-part',
+        primitive: 'box',
+        position: { x: 0, y: 0, z: 0 },
+        segments: 32,
+      },
+    ]) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command],
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'invalid-batch',
+        revision: 0,
+      })
+      expect(result.ok ? [] : result.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-segments',
+          path: 'commands[0].segments',
+          commandIndex: 0,
+          field: 'segments',
+        }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+
+    // A valid first command does not partially apply when a later
+    // command carries invalid segments.
+    const mixed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        {
+          type: 'add-part',
+          primitive: 'sphere',
+          position: { x: 0, y: 0, z: 0 },
+          segments: 64,
+        },
+      ],
+    })
+    expect(mixed.ok).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+
   it('rejects unknown and wrong-kind add-part parents atomically', () => {
     const start = createProject({
       id: 'project-parents',

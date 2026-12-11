@@ -59,6 +59,9 @@ The editor generates a deterministic stable part id and derives every vertex and
 face id from it with the existing `createPrimitivePart` helper. Optional
 `name`, `baseColor` and `parentGroupId` select a display name, a solid colour
 for every unmapped face and an existing parent group in the same command.
+Optional `segments` selects 8, 16 or 32 radial segments for `cylinder`,
+`tube` and `sphere` only (a 32-sided tube keeps its bore open); omitting it
+keeps the original eight-sided default geometry exactly.
 
 ```json
 {
@@ -81,6 +84,7 @@ for every unmapped face and an existing parent group in the same command.
 | `scale` | Optional positive local `{ x, y, z }` scale. Defaults to `{ x: 1, y: 1, z: 1 }`. |
 | `name` | Optional display name using the same nonblank, 120-code-point rule as `set-part`. Defaults to a title of the primitive kind. |
 | `baseColor` | Optional `[r, g, b, a]` base colour, each channel an integer in `0`-`255`. Every new face starts solid. Defaults to the primitive's existing grey. |
+| `segments` | Optional radial segment preset for `cylinder`, `tube` and `sphere`: one of `8`, `16`, `32`. Defaults to `8` (the original geometry) when omitted. Any other value, or any other primitive, is `invalid-segments` at `segments` and rolls back the batch. |
 | `parentGroupId` | Optional exact stored group id; `null` or omitted means the scene root. An unknown id is `unknown-group`; a part id is `invalid-parent`. |
 
 Position, rotation and scale are parent-local. The parent lookup matches

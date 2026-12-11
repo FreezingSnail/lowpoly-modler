@@ -83,6 +83,22 @@ export const PRIMITIVE_KIND_VALUES = [
   'car-body',
 ] as const
 
+/**
+ * Radial segment presets accepted by `add-part` for the round primitives.
+ * Mirrors `ROUND_PRIMITIVE_SEGMENT_VALUES` in `src/editor/primitives.ts`
+ * (kept dependency-free here so the generator can evaluate this module);
+ * `editBatchSchemaGeneration.test.ts` pins the two lists equal. Omission
+ * means 8, the pre-existing default geometry.
+ */
+export const ROUND_PRIMITIVE_SEGMENT_VALUES = [8, 16, 32] as const
+
+/** The only primitive kinds that accept `segments` on `add-part`. */
+export const ROUND_PRIMITIVE_KIND_VALUES = [
+  'cylinder',
+  'tube',
+  'sphere',
+] as const
+
 /** Inclusive frame bounds: key frames are nonnegative, clip ends positive. */
 export const MIN_KEY_FRAME = 0
 export const MIN_END_FRAME = 1
@@ -114,8 +130,8 @@ export interface EditFieldDeclaration {
   readonly name: string
   readonly required: boolean
   readonly kind: EditFieldSchemaKind
-  /** Allowed values for `enum` fields. */
-  readonly values?: readonly string[]
+  /** Allowed values for `enum` fields (strings, or numbers for presets). */
+  readonly values?: readonly (string | number)[]
   /** Fixed value for `const` fields (command `type`, variant `space`). */
   readonly constValue?: string | number
   /** Inclusive numeric bounds for `number` / `integer` fields. */
@@ -263,6 +279,14 @@ export const ADD_PART_DECLARATION: EditCommandDeclaration = {
     { name: 'scale', required: false, kind: 'positiveScale' },
     { name: 'name', required: false, kind: 'clipName' },
     { name: 'baseColor', required: false, kind: 'color' },
+    {
+      name: 'segments',
+      required: false,
+      kind: 'enum',
+      values: ROUND_PRIMITIVE_SEGMENT_VALUES,
+      description:
+        'Radial segments for cylinder/tube/sphere only: 8, 16 or 32. Defaults to 8 when omitted; any other value or primitive pairing is invalid-segments at runtime.',
+    },
     OPTIONAL_PARENT_GROUP_ID,
   ],
 }
@@ -567,7 +591,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'add-part',
-    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value.',
+    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value; segments, when present, must be 8, 16 or 32 and pairs only with cylinder/tube/sphere (invalid-segments) — the schema enum cannot express the pairing.',
   },
   {
     command: 'transform-part',

@@ -312,6 +312,10 @@ describe('MCP scene tool schema', () => {
       { $ref: '#/$defs/referenceId' },
       { type: 'null' },
     ])
+    expect(object(object(addPart.properties).segments).enum).toEqual([
+      8, 16, 32,
+    ])
+    expect(addPart.required).not.toContain('segments')
 
     const transformPart = object(definitions.transformPart)
     expect(transformPart.required).toEqual(['type', 'partId'])

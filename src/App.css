@@ -1421,6 +1421,36 @@
   color: var(--cream);
 }
 
+.add-menu-segments {
+  display: grid;
+  gap: 2px;
+  padding: 2px 1px 5px;
+  border-bottom: 1px solid var(--putty-3);
+  margin-bottom: 2px;
+}
+
+.add-menu-segments-label {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.add-menu-segment-options {
+  display: flex;
+  gap: 2px;
+}
+
+.add-menu .add-menu-segment {
+  flex: 1;
+  text-align: center;
+}
+
+.add-menu .add-menu-segment[aria-pressed='true'] {
+  background: var(--navy);
+  border-color: var(--navy-line);
+  color: var(--cream);
+}
+
 .parts-list-scroll {
   flex: 0 0 auto;
   min-width: 0;

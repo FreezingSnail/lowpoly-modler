@@ -43,7 +43,14 @@ import {
   nodeLockedBlock,
   type EditPolicyBlock,
 } from './editor/editPolicy'
-import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
+import {
+  DEFAULT_ROUND_PRIMITIVE_SEGMENTS,
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
+  createPrimitivePart,
+  isRoundPrimitiveKind,
+  type PrimitiveKind,
+  type RoundPrimitiveSegments,
+} from './editor/primitives'
 import {
   probeSelectedEdgeLength,
   resizeCapEdit,
@@ -508,6 +515,8 @@ export default function App() {
   const [dirtySaveBusy, setDirtySaveBusy] = useState(false)
   const [dirtySaveMessage, setDirtySaveMessage] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [addSegments, setAddSegments] =
+    useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
@@ -1153,6 +1162,7 @@ export default function App() {
         id: partId,
         name: nextPartName(document.parts, label),
         kind,
+        segments: isRoundPrimitiveKind(kind) ? addSegments : undefined,
       })
       const slot = nextPartSlot(document.parts.length)
       const part = {
@@ -5568,6 +5578,28 @@ export default function App() {
               </button>
               {addOpen && (
                 <div className="add-menu" role="menu" aria-label="Add primitive">
+                  <div className="add-menu-segments">
+                    <span className="add-menu-segments-label" id="add-segments-label">
+                      Round segments
+                    </span>
+                    <div
+                      className="add-menu-segment-options"
+                      role="group"
+                      aria-labelledby="add-segments-label"
+                    >
+                      {ROUND_PRIMITIVE_SEGMENT_VALUES.map((segments) => (
+                        <button
+                          key={segments}
+                          type="button"
+                          className="add-menu-segment"
+                          aria-pressed={addSegments === segments}
+                          onClick={() => setAddSegments(segments)}
+                        >
+                          {segments}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {primitiveOptions.map((option) => (
                     <button
                       key={option.kind}
