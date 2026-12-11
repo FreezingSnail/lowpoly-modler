@@ -551,6 +551,50 @@ mirror commits — and undoes — as one step.
 }
 ```
 
+### Scattered parts
+
+`scatter-parts` scatters independent editable copies of one part inside
+parent-local bounds from a deterministic seed in a single command —
+star and debris fields without authoring each placement. It is
+copies-only: `count` (1–256) is the number of *new* copies at ids
+`${idPrefix}-1` … `${idPrefix}-${count}`, the source is untouched, and
+copies are parented exactly like the source with fresh ids, fresh
+paint regions and no animation tracks. Placement is a pure function of
+the seed: a mulberry32 PRNG (integer ops only, never `Math.random`)
+draws position components first per attempt, resampling origins that
+land inside an exclusion box (boundary inclusive) after exactly those
+draws, then a random rotation axis, angle and uniform scale scalar on
+accepted attempts. `rotationDegrees` (default the full 0–360 turn)
+samples the angle premultiplied onto the source rotation
+(`axisRotation * sourceRotation`); `scaleRange` (default 1) samples
+the scalar multiplied onto the source scale. Attempts are bounded
+(100 per copy, 4,096 per command) and all placements are computed
+before any copy exists, so an impossible request (e.g. an exclusion
+covering the whole bounds) fails with `scatter-placement-failed` and
+changes nothing; generation is also preflighted against the shared
+expansion budgets (`expansion-budget-exceeded`). The whole field
+commits — and undoes — as one step, and the same seed recreates it
+identically.
+
+```json
+{
+  "type": "scatter-parts",
+  "partId": "part-shard",
+  "idPrefix": "debris-field",
+  "seed": 7,
+  "bounds": {
+    "min": { "x": -20, "y": -20, "z": -20 },
+    "max": { "x": 20, "y": 20, "z": 20 }
+  },
+  "count": 80,
+  "rotationDegrees": { "min": 0, "max": 360 },
+  "scaleRange": { "min": 0.5, "max": 1.5 },
+  "exclusions": [
+    { "min": { "x": -5, "y": -5, "z": -5 }, "max": { "x": 5, "y": 5, "z": 5 } }
+  ]
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

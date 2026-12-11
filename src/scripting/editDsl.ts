@@ -51,6 +51,11 @@
  *   hierarchy across the axis plane through the source root's parent origin,
  *   with remapped descendant ids and the shared budgets; locked nodes,
  *   authored keys and Shared Rig membership in the subtree reject explicitly.
+ * - `scatter-parts` deterministically scatters copies of one part inside
+ *   parent-local bounds from a mulberry32 seed (copies-only: the source is
+ *   untouched), with sampled rotation/scale ranges, exclusion boxes and
+ *   bounded placement attempts; an impossible request rejects before any
+ *   copy is created.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -98,6 +103,7 @@ import {
   LINEAR_ARRAY_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   MIRROR_GROUP_DECLARATION,
+  SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -109,6 +115,11 @@ import {
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RADIAL_SWEEP_DEGREES,
   MAX_RESIZE_FACTOR,
+  MAX_SCATTER_ATTEMPTS_PER_COMMAND,
+  MAX_SCATTER_ATTEMPTS_PER_COPY,
+  MAX_SCATTER_EXCLUSIONS_PER_COMMAND,
+  MAX_SCATTER_ROTATION_DEGREES,
+  MAX_SCATTER_SEED,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
@@ -157,6 +168,11 @@ export {
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RADIAL_SWEEP_DEGREES,
   MAX_RESIZE_FACTOR,
+  MAX_SCATTER_ATTEMPTS_PER_COMMAND,
+  MAX_SCATTER_ATTEMPTS_PER_COPY,
+  MAX_SCATTER_EXCLUSIONS_PER_COMMAND,
+  MAX_SCATTER_ROTATION_DEGREES,
+  MAX_SCATTER_SEED,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
@@ -938,6 +954,99 @@ export interface MirrorGroupCommand {
   name?: string
 }
 
+/** Parent-local axis-aligned box: an inclusive {min, max} range per axis. */
+export interface ScatterBounds {
+  min: Vec3
+  max: Vec3
+}
+
+/** Inclusive numeric range: a sampled value lies between min and max. */
+export interface ScatterScalarRange {
+  min: number
+  max: number
+}
+
+/**
+ * Scatter independent editable copies of one part at deterministic seeded
+ * positions inside parent-local bounds.
+ *
+ * Copies-only (the divergence from the array commands): there is no
+ * `includeSource`. `count` is the number of NEW copies by that exact
+ * number, ids `${idPrefix}-${k}` for k = 1..count; the source keeps its
+ * id, transform and parent and is never moved or counted. Copies are
+ * parented exactly like the source (no parent override field, as for the
+ * arrays) and bounds/exclusions are expressed in that parent space.
+ *
+ * Determinism: placement is a pure function of the command and the
+ * working document. A mulberry32 PRNG seeded with `seed` (integer ops
+ * only via Math.imul/>>>0; never Math.random) yields unsigned 32-bit
+ * draws; each unit sample is draw/4294967295 in [0, 1], mapped
+ * inclusively into its range and clamped so rounding can never push a
+ * sample outside it. Per attempt the stream draws position x, y, z; a
+ * sample inside any exclusion (boundary inclusive) is discarded after
+ * exactly those draws and resampled. An accepted attempt then draws a
+ * rotation-axis triple (components 2u-1, normalized; a triple whose
+ * squared norm is below 1e-12 is discarded and redrawn), the rotation
+ * angle, and the uniform scale scalar, in that order — always, even
+ * when a range is omitted or degenerate, so the stream depends only on
+ * the seed and the attempt sequence, never on which optional fields
+ * were spelled out.
+ *
+ * Defaults: omitted `rotationDegrees` is {min: 0, max: 360} (a full-turn
+ * random orientation); omitted `scaleRange` is {min: 1, max: 1} (source
+ * scale verbatim); omitted `exclusions` is none. Copy rotation is
+ * axisRotation(sampledAngle) * sourceRotation, normalized (angle 0
+ * keeps the source rotation); copy scale is the sampled scalar times
+ * the source scale on every axis. Overlaps between copies are NOT
+ * checked: placement is point sampling of origins, with no volume.
+ *
+ * Attempts are bounded (100 position samples per copy,
+ * {@link MAX_SCATTER_ATTEMPTS_PER_COMMAND} per command). All placements
+ * are computed before any copy is created; when the caps cannot place
+ * `count` copies the whole command rejects with
+ * `scatter-placement-failed` on `count` and publishes nothing. Copy and
+ * texture behaviour matches `duplicate-part` exactly (fresh ids and
+ * atlas regions, no animation tracks); copies are named
+ * `${source name} ${k}` and keep the source pivot. Generation is
+ * preflighted against the shared expansion budgets before creation.
+ * The whole scatter commits as one undo step.
+ */
+export interface ScatterPartsCommand {
+  type: 'scatter-parts'
+  /** Exact stored id of an existing part (or one created earlier in the batch). */
+  partId: string
+  /**
+   * Stable id base for generated copies: copy `k` is `${idPrefix}-${k}`.
+   * The generated id must fit the 128-character stable-id limit.
+   */
+  idPrefix: string
+  /**
+   * Unsigned 32-bit mulberry32 seed: a safe integer in
+   * 0..{@link MAX_SCATTER_SEED}. Same seed, same placements.
+   */
+  seed: number
+  /** Parent-local inclusive bounds every copy origin is sampled within. */
+  bounds: ScatterBounds
+  /**
+   * Number of NEW copies to create: a safe integer in the inclusive range
+   * MIN_EXPANSION_STEPS..MAX_EXPANSION_STEPS_PER_COMMAND (1..256). The
+   * source is untouched and uncounted.
+   */
+  count: number
+  /**
+   * Inclusive sampled rotation-angle range in degrees, both ends within
+   * ±{@link MAX_SCATTER_ROTATION_DEGREES}. Defaults to {min: 0, max: 360}.
+   */
+  rotationDegrees?: ScatterScalarRange
+  /**
+   * Inclusive sampled uniform-scale range with 0 < min <= max; the scalar
+   * multiplies the source scale. Defaults to {min: 1, max: 1}.
+   */
+  scaleRange?: ScatterScalarRange
+  /** Parent-local exclusion boxes (at most 32); samples inside are resampled. */
+  exclusions?: ScatterBounds[]
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -997,6 +1106,7 @@ export type EditCommand =
   | LinearArrayCommand
   | RadialArrayCommand
   | MirrorGroupCommand
+  | ScatterPartsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1979,6 +2089,11 @@ export type EditDslIssueCode =
   | 'invalid-rotation-alignment'
   | 'expansion-budget-exceeded'
   | 'mirror-group-rig-member'
+  | 'invalid-seed'
+  | 'invalid-bounds'
+  | 'invalid-rotation-range'
+  | 'invalid-scale-range'
+  | 'scatter-placement-failed'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2095,6 +2210,9 @@ const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SCATTER_PARTS_FIELDS = SCATTER_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -4573,6 +4691,378 @@ function validateMirrorGroup(
   // time against the working document (invalid-id on idPrefix).
 }
 
+/**
+ * Strict parent-local {min, max} box for `scatter-parts`: exact members,
+ * finite vec3 ends, and min <= max on every axis (equal ends are legal).
+ * Every structural problem is `invalid-bounds` on the box field.
+ */
+function validateScatterVec3Box(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-bounds',
+        path,
+        commandIndex,
+        field,
+        `expected a { min, max } ${field} object`,
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['min', 'max'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          field,
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  const ends: Partial<Record<'min' | 'max', Record<string, unknown>>> = {}
+  for (const end of ['min', 'max'] as const) {
+    if (!(end in value)) {
+      issues.push(
+        issue(
+          'invalid-bounds',
+          `${path}.${end}`,
+          commandIndex,
+          field,
+          `missing ${field}.${end}`,
+        ),
+      )
+      continue
+    }
+    const endValue = value[end]
+    if (!isRecord(endValue)) {
+      issues.push(
+        issue(
+          'invalid-bounds',
+          `${path}.${end}`,
+          commandIndex,
+          field,
+          `expected ${field}.${end} to be a { x, y, z } object`,
+        ),
+      )
+      continue
+    }
+    ends[end] = endValue
+    for (const key of Object.keys(endValue)) {
+      if (!['x', 'y', 'z'].includes(key)) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${end}.${key}`,
+            commandIndex,
+            field,
+            `unknown field "${key}"`,
+          ),
+        )
+      }
+    }
+    for (const axis of ['x', 'y', 'z'] as const) {
+      if (!isFiniteNumber(endValue[axis])) {
+        issues.push(
+          issue(
+            'invalid-bounds',
+            `${path}.${end}.${axis}`,
+            commandIndex,
+            field,
+            `expected ${field}.${end}.${axis} to be a finite number`,
+          ),
+        )
+      }
+    }
+  }
+
+  const min = ends.min
+  const max = ends.max
+  if (
+    min !== undefined &&
+    max !== undefined &&
+    (['x', 'y', 'z'] as const).every((axis) => isFiniteNumber(min[axis]) && isFiniteNumber(max[axis]))
+  ) {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      if ((min[axis] as number) > (max[axis] as number)) {
+        issues.push(
+          issue(
+            'invalid-bounds',
+            path,
+            commandIndex,
+            field,
+            `expected ${field}.min.${axis} to be at most ${field}.max.${axis}`,
+          ),
+        )
+        break
+      }
+    }
+  }
+}
+
+/**
+ * Strict {min, max} numeric range for `scatter-parts`: exact members,
+ * finite ends, min <= max, plus the field-specific bound from `check`
+ * (rotation window / positive scale floor), reported as `code`.
+ */
+function validateScatterScalarRange(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  code: EditDslIssueCode,
+  check: (min: number, max: number) => string | null,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(code, path, commandIndex, field, `expected a { min, max } ${field} object`),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['min', 'max'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          field,
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  let min: number | null = null
+  let max: number | null = null
+  for (const end of ['min', 'max'] as const) {
+    if (!isFiniteNumber(value[end])) {
+      issues.push(
+        issue(
+          code,
+          `${path}.${end}`,
+          commandIndex,
+          field,
+          `expected ${field}.${end} to be a finite number`,
+        ),
+      )
+    } else if (end === 'min') {
+      min = value[end]
+    } else {
+      max = value[end]
+    }
+  }
+
+  if (min !== null && max !== null) {
+    if (min > max) {
+      issues.push(
+        issue(
+          code,
+          path,
+          commandIndex,
+          field,
+          `expected ${field}.min to be at most ${field}.max`,
+        ),
+      )
+      return
+    }
+    const problem = check(min, max)
+    if (problem !== null) {
+      issues.push(issue(code, path, commandIndex, field, problem))
+    }
+  }
+}
+
+function validateScatterParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SCATTER_PARTS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.seed`, commandIndex, 'seed', 'missing seed'),
+    )
+  } else if (
+    typeof command.seed !== 'number' ||
+    !Number.isSafeInteger(command.seed) ||
+    command.seed < 0 ||
+    command.seed > MAX_SCATTER_SEED
+  ) {
+    issues.push(
+      issue(
+        'invalid-seed',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        `expected a safe integer seed in the 0-${MAX_SCATTER_SEED} range`,
+      ),
+    )
+  }
+
+  if (!('bounds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.bounds`,
+        commandIndex,
+        'bounds',
+        'missing bounds',
+      ),
+    )
+  } else {
+    validateScatterVec3Box(
+      command.bounds,
+      `${path}.bounds`,
+      commandIndex,
+      'bounds',
+      issues,
+    )
+  }
+
+  let validCount: number | null = null
+  if (!('count' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.count`, commandIndex, 'count', 'missing count'),
+    )
+  } else if (
+    typeof command.count !== 'number' ||
+    !Number.isSafeInteger(command.count) ||
+    command.count < MIN_EXPANSION_STEPS ||
+    command.count > MAX_EXPANSION_STEPS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        `expected a safe integer count in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+      ),
+    )
+  } else {
+    validCount = command.count
+  }
+
+  if ('rotationDegrees' in command) {
+    validateScatterScalarRange(
+      command.rotationDegrees,
+      `${path}.rotationDegrees`,
+      commandIndex,
+      'rotationDegrees',
+      'invalid-rotation-range',
+      (min, max) =>
+        min < -MAX_SCATTER_ROTATION_DEGREES || max > MAX_SCATTER_ROTATION_DEGREES
+          ? `expected rotationDegrees within the -${MAX_SCATTER_ROTATION_DEGREES}-${MAX_SCATTER_ROTATION_DEGREES} range`
+          : null,
+      issues,
+    )
+  }
+
+  if ('scaleRange' in command) {
+    validateScatterScalarRange(
+      command.scaleRange,
+      `${path}.scaleRange`,
+      commandIndex,
+      'scaleRange',
+      'invalid-scale-range',
+      (min) => (min <= 0 ? 'expected scaleRange.min to be greater than 0' : null),
+      issues,
+    )
+  }
+
+  if ('exclusions' in command) {
+    if (!Array.isArray(command.exclusions)) {
+      issues.push(
+        issue(
+          'invalid-bounds',
+          `${path}.exclusions`,
+          commandIndex,
+          'exclusions',
+          'expected exclusions to be an array of { min, max } boxes',
+        ),
+      )
+    } else {
+      if (command.exclusions.length > MAX_SCATTER_EXCLUSIONS_PER_COMMAND) {
+        issues.push(
+          issue(
+            'invalid-bounds',
+            `${path}.exclusions`,
+            commandIndex,
+            'exclusions',
+            `expected at most ${MAX_SCATTER_EXCLUSIONS_PER_COMMAND} exclusions, received ${command.exclusions.length}`,
+          ),
+        )
+      }
+      command.exclusions.forEach((exclusion, exclusionIndex) => {
+        validateScatterVec3Box(
+          exclusion,
+          `${path}.exclusions[${exclusionIndex}]`,
+          commandIndex,
+          'exclusions',
+          issues,
+        )
+      })
+    }
+  }
+
+  // Generated ids are `${idPrefix}-${step}` for steps 1..count (copies-only),
+  // exactly as for the arrays without a source step.
+  const prefix = command.idPrefix
+  if (
+    validCount !== null &&
+    typeof prefix === 'string' &&
+    prefix.length <= MAX_STABLE_ID_LENGTH
+  ) {
+    if (prefix.length + 1 + String(validCount).length > MAX_STABLE_ID_LENGTH) {
+      issues.push(
+        issue(
+          'invalid-id',
+          `${path}.idPrefix`,
+          commandIndex,
+          'idPrefix',
+          `generated ids such as "${prefix}-${validCount}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -4700,6 +5190,9 @@ function validateCommand(
       return
     case 'mirror-group':
       validateMirrorGroup(value, path, index, issues)
+      return
+    case 'scatter-parts':
+      validateScatterParts(value, path, index, issues)
       return
     default:
       issues.push(

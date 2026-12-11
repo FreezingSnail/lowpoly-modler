@@ -73,6 +73,10 @@ import {
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
+  MAX_SCATTER_ATTEMPTS_PER_COMMAND,
+  MAX_SCATTER_ATTEMPTS_PER_COPY,
+  MAX_SCATTER_ROTATION_DEGREES,
+  MAX_SCATTER_SEED,
   MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   PART_INSPECTION_FIELDS,
@@ -386,6 +390,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'linear-array',
   'radial-array',
   'mirror-group',
+  'scatter-parts',
 ])
 
 function issue(
@@ -3623,6 +3628,418 @@ function applyRadialArray(
 }
 
 /**
+ * Deterministic unsigned-32 stream for `scatter-parts`: mulberry32.
+ * Integer ops only (Math.imul and >>>), so the stream is identical across
+ * runs, engines and platforms; Math.random is never used. Each call
+ * advances the state by 0x6D2B79F5 and mixes it exactly as the canonical
+ * mulberry32 generator does.
+ */
+function createScatterUint32Stream(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return (t ^ (t >>> 14)) >>> 0
+  }
+}
+
+/**
+ * Expand one part into `count` independent seeded-scatter copies inside
+ * parent-local bounds. Copies-only: the source is untouched and uncounted
+ * (no `includeSource`, unlike the arrays). Copies follow `duplicate-part`
+ * semantics exactly (fresh ids, independent atlas regions, no animation
+ * tracks, source parent and pivot), are named `${source name} ${k}` with
+ * deterministic ids `${idPrefix}-${k}` for k = 1..count.
+ *
+ * Sampling is a pure function of the command: a mulberry32 stream (see
+ * {@link createScatterUint32Stream}) seeded by `seed`. Each unit sample
+ * is nextUint32()/4294967295 in [0, 1], mapped inclusively into its
+ * range (`min + u * (max - min)`) and clamped, so both ends are
+ * reachable and rounding can never escape the range. Per attempt the
+ * stream draws position x, y, z; an origin inside any exclusion
+ * (boundary inclusive) is discarded after exactly those three draws and
+ * resampled. An accepted attempt then draws the rotation axis triple
+ * (components 2u-1, discarded and redrawn while the squared norm is
+ * below 1e-12, then normalized), the angle, and the scale scalar — in
+ * that order, always, even for omitted or degenerate ranges. Rotation
+ * is axisRotation(angle) * sourceRotation normalized (the radial
+ * premultiply convention); omitted rotationDegrees defaults to the full
+ * 0..360 turn and omitted scaleRange to the scalar 1. Scale is the
+ * sampled scalar times the source scale. Overlaps are not checked.
+ *
+ * Everything is preflighted against the working document before the
+ * first copy is created — source existence (sequential semantics),
+ * locks, generated-id collisions, ALL placements (bounded at 100
+ * attempts per copy and 4096 per command; exhaustion is
+ * `scatter-placement-failed` on `count`) and the shared expansion
+ * budgets — exactly as `applyRadialArray`; any failure discards the
+ * candidate whole.
+ */
+function applyScatterParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'scatter-parts' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some(
+      (group) => group.id === command.partId,
+    )
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const ancestorSeen = new Set<string>()
+  let ancestorId = part.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `ancestor group "${ancestorId}" is locked`,
+        ),
+      )
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)
+        ?.parentGroupId ?? null
+  }
+
+  const steps: number[] = []
+  for (let step = 1; step <= command.count; step += 1) {
+    steps.push(step)
+  }
+
+  const generatedIds = steps.map((step) => `${command.idPrefix}-${step}`)
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (const generatedId of generatedIds) {
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+  }
+
+  const rotationRange = command.rotationDegrees ?? {
+    min: 0,
+    max: MAX_SCATTER_ROTATION_DEGREES,
+  }
+  const scaleRange = command.scaleRange ?? { min: 1, max: 1 }
+  const exclusions = command.exclusions ?? []
+  const sourceQuaternion = new THREE.Quaternion(
+    part.rotation.x,
+    part.rotation.y,
+    part.rotation.z,
+    part.rotation.w,
+  )
+
+  const transformFail = (field: string, message: string): never =>
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        message,
+      ),
+    )
+
+  const nextUint32 = createScatterUint32Stream(command.seed)
+  const nextUnit = (): number => nextUint32() / MAX_SCATTER_SEED
+  const sampleRange = (min: number, max: number): number =>
+    Math.min(max, Math.max(min, min + nextUnit() * (max - min)))
+
+  const placements = new Map<
+    number,
+    { position: Vec3; rotation: Quaternion; scale: Vec3 }
+  >()
+  let totalAttempts = 0
+  for (const step of steps) {
+    let placed = false
+    for (
+      let attempt = 0;
+      attempt < MAX_SCATTER_ATTEMPTS_PER_COPY;
+      attempt += 1
+    ) {
+      if (totalAttempts >= MAX_SCATTER_ATTEMPTS_PER_COMMAND) {
+        fail(
+          issue(
+            'scatter-placement-failed',
+            `${commandPath}.count`,
+            index,
+            'count',
+            `scatter-parts ran out of placement attempts (${MAX_SCATTER_ATTEMPTS_PER_COMMAND} attempts per command) before placing copy ${step}; the bounds may be too small or the exclusions may cover too much of it`,
+          ),
+        )
+      }
+      totalAttempts += 1
+
+      const position = {
+        x: sampleRange(command.bounds.min.x, command.bounds.max.x),
+        y: sampleRange(command.bounds.min.y, command.bounds.max.y),
+        z: sampleRange(command.bounds.min.z, command.bounds.max.z),
+      }
+      if (
+        !Number.isFinite(position.x) ||
+        !Number.isFinite(position.y) ||
+        !Number.isFinite(position.z)
+      ) {
+        transformFail(
+          'bounds',
+          `sampled position for copy ${step} is not finite`,
+        )
+      }
+
+      const insideExclusion = exclusions.some(
+        (box) =>
+          position.x >= box.min.x &&
+          position.x <= box.max.x &&
+          position.y >= box.min.y &&
+          position.y <= box.max.y &&
+          position.z >= box.min.z &&
+          position.z <= box.max.z,
+      )
+      if (insideExclusion) {
+        continue
+      }
+
+      let axisX = 0
+      let axisY = 0
+      let axisZ = 0
+      let axisNormSq = 0
+      do {
+        axisX = 2 * nextUnit() - 1
+        axisY = 2 * nextUnit() - 1
+        axisZ = 2 * nextUnit() - 1
+        axisNormSq = axisX * axisX + axisY * axisY + axisZ * axisZ
+      } while (axisNormSq < 1e-12)
+      const axisNorm = Math.sqrt(axisNormSq)
+      axisX /= axisNorm
+      axisY /= axisNorm
+      axisZ /= axisNorm
+
+      const angleDegrees = sampleRange(rotationRange.min, rotationRange.max)
+      const scaleScalar = sampleRange(scaleRange.min, scaleRange.max)
+
+      const axisRotation = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(axisX, axisY, axisZ),
+        (angleDegrees * Math.PI) / 180,
+      )
+      const composed = axisRotation.multiply(sourceQuaternion)
+      if (
+        !Number.isFinite(composed.x) ||
+        !Number.isFinite(composed.y) ||
+        !Number.isFinite(composed.z) ||
+        !Number.isFinite(composed.w)
+      ) {
+        transformFail(
+          'rotationDegrees',
+          `computed rotation for copy ${step} is not finite`,
+        )
+      }
+      const rotation = normalizeQuaternion({
+        x: composed.x,
+        y: composed.y,
+        z: composed.z,
+        w: composed.w,
+      })
+      if (
+        !Number.isFinite(rotation.x) ||
+        !Number.isFinite(rotation.y) ||
+        !Number.isFinite(rotation.z) ||
+        !Number.isFinite(rotation.w)
+      ) {
+        transformFail(
+          'rotationDegrees',
+          `computed rotation for copy ${step} is not finite`,
+        )
+      }
+
+      const scale = {
+        x: part.scale.x * scaleScalar,
+        y: part.scale.y * scaleScalar,
+        z: part.scale.z * scaleScalar,
+      }
+      if (
+        !Number.isFinite(scale.x) ||
+        !Number.isFinite(scale.y) ||
+        !Number.isFinite(scale.z)
+      ) {
+        transformFail(
+          'scaleRange',
+          `computed scale for copy ${step} is not finite`,
+        )
+      }
+
+      placements.set(step, { position, rotation, scale })
+      placed = true
+      break
+    }
+    if (!placed) {
+      fail(
+        issue(
+          'scatter-placement-failed',
+          `${commandPath}.count`,
+          index,
+          'count',
+          `scatter-parts could not place copy ${step} within ${MAX_SCATTER_ATTEMPTS_PER_COPY} attempts per copy (${totalAttempts} attempts used); the bounds may be too small or the exclusions may cover too much of it`,
+        ),
+      )
+    }
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.count`,
+        index,
+        'count',
+        message,
+      ),
+    )
+  const copies = steps.length
+  if (copies > 0) {
+    const generatedFaces = copies * part.mesh.faces.length
+    const generatedVertices = copies * part.mesh.vertices.length
+    const generatedWork = copies + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `scatter-parts would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + copies
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const initialWorking = working
+  for (const step of steps) {
+    const generatedId = `${command.idPrefix}-${step}`
+    let result: ReturnType<typeof duplicatePart>
+    try {
+      result = duplicatePart(working, part.id, {
+        id: generatedId,
+        name: `${part.name} ${step}`,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            `could not allocate a paint region for the copy "${generatedId}"`,
+          ),
+        )
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('already exists')) {
+        fail(
+          issue(
+            'duplicate-id',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'copy-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message || 'failed to copy the part for the scatter',
+        ),
+      )
+    }
+
+    const placement = placements.get(step)!
+    working = {
+      ...result.document,
+      parts: result.document.parts.map((candidate) =>
+        candidate.id === generatedId
+          ? {
+              ...candidate,
+              position: placement.position,
+              rotation: placement.rotation,
+              scale: placement.scale,
+            }
+          : candidate,
+      ),
+    }
+
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === generatedId,
+    )!
+    recordAffected(affected, 'part', generatedId)
+    for (const face of copy.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+
+  recordTextureChanges(initialWorking, working, affected)
+  recordClipChanges(initialWorking, working, affected)
+  return working
+}
+
+/**
  * Mirror one group subtree across the named axis plane through the origin of
  * the source root group's parent space, as an editable mirrored hierarchy
  * parented under that same parent (see `mirrorGroup` in `../editor/copyPart`
@@ -5999,6 +6416,8 @@ function applyPlannedCommand(
       return applyRadialArray(working, command, index, viewState, affected)
     case 'mirror-group':
       return applyMirrorGroup(working, command, index, viewState, affected)
+    case 'scatter-parts':
+      return applyScatterParts(working, command, index, viewState, affected)
   }
 }
 
@@ -6067,7 +6486,9 @@ function accountGeneratedExpansion(
           : null
   if (exceeded !== null) {
     const field =
-      command.type === 'linear-array' || command.type === 'radial-array'
+      command.type === 'linear-array' ||
+      command.type === 'radial-array' ||
+      command.type === 'scatter-parts'
         ? 'count'
         : command.type === 'mirror-group'
           ? 'groupId'

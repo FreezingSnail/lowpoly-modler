@@ -41,7 +41,10 @@ import {
   LINEAR_ARRAY_DECLARATION,
   MIRROR_GROUP_DECLARATION,
   RADIAL_ARRAY_DECLARATION,
+  SCATTER_PARTS_DECLARATION,
   MAX_EXPANSION_STEPS_PER_COMMAND,
+  MAX_SCATTER_EXCLUSIONS_PER_COMMAND,
+  MAX_SCATTER_SEED,
   MAX_RESIZE_FACTOR,
   MIN_RESIZE_FACTOR,
   PRIMITIVE_KIND_VALUES,
@@ -180,7 +183,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 33 defs', () => {
+  it('is the full published apply schema, envelope and all 34 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -204,7 +207,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 33 command defs, in declaration order after the shared set.
+    // 11 shared defs + 34 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -256,6 +259,7 @@ describe('generated MCP apply_edits schema', () => {
       'linear-array',
       'radial-array',
       'mirror-group',
+      'scatter-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -276,6 +280,35 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LINEAR_ARRAY_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RADIAL_ARRAY_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(MIRROR_GROUP_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SCATTER_PARTS_DECLARATION)
+    const scatterSchema = object(generatedDefs().scatterParts, 'scatterParts')
+    expect(scatterSchema.required).toEqual([
+      'type',
+      'partId',
+      'idPrefix',
+      'seed',
+      'bounds',
+      'count',
+    ])
+    expect(object(object(scatterSchema.properties).seed)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+    })
+    expect(object(object(object(scatterSchema.properties).bounds).properties).min).toMatchObject({
+      $ref: '#/$defs/vec3',
+    })
+    expect(object(object(scatterSchema.properties).count)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+    })
+    expect(object(object(scatterSchema.properties).exclusions)).toMatchObject({
+      type: 'array',
+      maxItems: MAX_SCATTER_EXCLUSIONS_PER_COMMAND,
+    })
+    expect(scatterSchema.description).toContain('mulberry32')
+    expect(scatterSchema.description).toContain('scatter-placement-failed')
     const countField = LINEAR_ARRAY_DECLARATION.fields.find(
       (field) => field.name === 'count',
     )
@@ -525,11 +558,30 @@ describe('generated MCP apply_edits schema', () => {
           axis: 'x',
           idPrefix: 'mir',
         },
+        {
+          type: 'scatter-parts',
+          partId: 'part-sign',
+          idPrefix: 'debris-field',
+          seed: 7,
+          bounds: {
+            min: { x: -20, y: -20, z: -20 },
+            max: { x: 20, y: 20, z: 20 },
+          },
+          count: 80,
+          rotationDegrees: { min: 0, max: 360 },
+          scaleRange: { min: 0.5, max: 1.5 },
+          exclusions: [
+            {
+              min: { x: -5, y: -5, z: -5 },
+              max: { x: 5, y: 5, z: 5 },
+            },
+          ],
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 33
+    // The generated catalog describes the same batch: the demo covers all 34
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

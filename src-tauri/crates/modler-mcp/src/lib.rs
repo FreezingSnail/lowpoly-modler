@@ -36,10 +36,10 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 33 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 34 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
-/// lowpoly-modler-1p3.6 and lowpoly-modler-1p3.7),
+/// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7 and lowpoly-modler-1p3.8),
 /// emitted from the shared TypeScript
 /// declarations in `src/scripting/editBatchDeclarations.ts` by
 /// `scripts/generate-edit-batch-schema.mjs`. The generator also splices this
@@ -984,7 +984,8 @@ mod tests {
                 "weld-parts",
                 "linear-array",
                 "radial-array",
-                "mirror-group"
+                "mirror-group",
+                "scatter-parts"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1000,13 +1001,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 33 command defs.
+        // envelope and all 34 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 44);
+        assert_eq!(generated_defs.len(), 45);
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(
@@ -1154,6 +1155,65 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("parent space"));
+
+        let scatter_parts = &generated_defs["scatterParts"];
+        assert_eq!(
+            scatter_parts["properties"]["type"]["const"],
+            json!("scatter-parts")
+        );
+        assert_eq!(
+            scatter_parts["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("partId"),
+                json!("idPrefix"),
+                json!("seed"),
+                json!("bounds"),
+                json!("count")
+            ]
+        );
+        assert_eq!(
+            scatter_parts["properties"]["partId"]["$ref"],
+            json!("#/$defs/referenceId")
+        );
+        assert_eq!(
+            scatter_parts["properties"]["idPrefix"]["$ref"],
+            json!("#/$defs/stableId")
+        );
+        assert_eq!(scatter_parts["properties"]["seed"]["type"], json!("integer"));
+        assert_eq!(scatter_parts["properties"]["seed"]["minimum"], json!(0));
+        assert_eq!(
+            scatter_parts["properties"]["seed"]["maximum"],
+            json!(4294967295u64)
+        );
+        assert_eq!(
+            scatter_parts["properties"]["bounds"]["properties"]["min"]["$ref"],
+            json!("#/$defs/vec3")
+        );
+        assert_eq!(
+            scatter_parts["properties"]["bounds"]["properties"]["max"]["$ref"],
+            json!("#/$defs/vec3")
+        );
+        assert_eq!(
+            scatter_parts["properties"]["count"]["maximum"],
+            json!(256)
+        );
+        assert_eq!(
+            scatter_parts["properties"]["exclusions"]["maxItems"],
+            json!(32)
+        );
+        assert!(scatter_parts["description"]
+            .as_str()
+            .unwrap()
+            .contains("mulberry32"));
+        assert!(scatter_parts["description"]
+            .as_str()
+            .unwrap()
+            .contains("scatter-placement-failed"));
+        assert!(scatter_parts["description"]
+            .as_str()
+            .unwrap()
+            .contains("expansion-budget-exceeded"));
 
         // Tool discovery advertises the same schema through the embedded catalog.
         let (_, tools) = tool_catalog();

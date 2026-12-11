@@ -349,6 +349,9 @@
                 },
                 {
                   "$ref": "#/$defs/mirrorGroup"
+                },
+                {
+                  "$ref": "#/$defs/scatterParts"
                 }
               ]
             }
@@ -1661,6 +1664,115 @@
               }
             },
             "description": "Duplicates one group subtree as an editable mirrored hierarchy (duplicate-part/mirror-part copy semantics per part: fresh part/vertex/face/texture ids, fresh atlas regions, reversed face loops with UVs paired to their corners). The mirror plane is the named axis plane through the origin of the source root group's parent space; the mirrored root is parented under that same parent, descendant ids are remapped as `${idPrefix}-${sourceId}`, and every descendant origin and vertex lands on the reflection of its source point in that parent space. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group mirrors to an empty mirrored group. The whole mirror is one undo step."
+          },
+          "scatterParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "idPrefix",
+              "seed",
+              "bounds",
+              "count"
+            ],
+            "properties": {
+              "type": {
+                "const": "scatter-parts"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId",
+                "description": "Caller-supplied stable id base. Copy k (1..count) is created with id `${idPrefix}-${k}`. The prefix itself is not created; any generated-id collision rejects the batch."
+              },
+              "seed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295,
+                "description": "Unsigned 32-bit mulberry32 seed (a safe integer from 0 to 4294967295). The same seed and command shape against the same document always produce identical placements; a different seed produces a different stream. Math.random is never used."
+              },
+              "bounds": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "properties": {
+                  "min": {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  "max": {
+                    "$ref": "#/$defs/vec3"
+                  }
+                },
+                "description": "Parent-local { min, max } box as exact { x, y, z } records. Each copy origin is sampled componentwise in the inclusive range [min, max] per axis (min = max is legal). Malformed, non-finite or min > max boxes are invalid-bounds."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "description": "Number of NEW copies to create, at most 256. scatter-parts is copies-only: the source is untouched and uncounted (there is no includeSource)."
+              },
+              "rotationDegrees": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  }
+                },
+                "description": "Inclusive sampled rotation-angle range in degrees, finite with min <= max and both ends within -360..360. Defaults to { min: 0, max: 360 } (a full-turn random orientation). The sampled angle rotates about a randomly drawn axis and is premultiplied onto the source rotation (axisRotation * sourceRotation); { min: 0, max: 0 } keeps the source rotation."
+              },
+              "scaleRange": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  }
+                },
+                "description": "Inclusive sampled uniform-scale range: finite with 0 < min <= max. The sampled scalar multiplies every source scale component. Defaults to { min: 1, max: 1 } (source scale verbatim)."
+              },
+              "exclusions": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "properties": {
+                    "min": {
+                      "$ref": "#/$defs/vec3"
+                    },
+                    "max": {
+                      "$ref": "#/$defs/vec3"
+                    }
+                  }
+                },
+                "description": "Optional parent-local exclusion boxes (at most 32), each { min, max } like bounds. A sampled origin inside any exclusion (boundary inclusive) is rejected and resampled. Defaults to no exclusions."
+              }
+            },
+            "description": "Creates `count` independent editable seeded-scatter copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks), parented exactly like the source and named `${source name} ${k}` with deterministic ids `${idPrefix}-${k}`; the source is untouched and uncounted. Placement is deterministic: a mulberry32 PRNG seeded by `seed` (integer ops via Math.imul/>>>0 only; never Math.random). Each sample is nextUint32()/4294967295 in [0, 1], mapped inclusively into its range and clamped against rounding, so both range ends are reachable. Stream order per attempt is position x, y, z; an attempt landing inside an exclusion (boundary inclusive) is discarded after exactly those three draws and resampled. An accepted attempt then draws a rotation axis triple (components 2u-1, normalized; a near-zero axis with squared norm below 1e-12 is discarded and redrawn), the rotation angle, and the uniform scale scalar — in that order — even when a range is omitted or degenerate. The copy origin is sampled in `bounds` (parent-local, inclusive); rotation is axisRotation(angle) * sourceRotation, normalized; scale is the sampled scalar times the source scale. Overlaps between copies are not checked (point sampling only, no volume). Placement attempts are bounded (100 per copy, 4096 per command); if `count` copies cannot be placed within the caps the whole command rejects with scatter-placement-failed before any copy is created and publishes nothing. Generation is also preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded. The whole scatter is one undo step."
           }
         }
       }

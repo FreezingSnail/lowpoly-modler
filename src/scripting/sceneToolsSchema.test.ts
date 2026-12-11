@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-three commands with canonical kinds and limits', () => {
+  it('documents all thirty-four commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -487,6 +487,7 @@ describe('MCP scene tool schema', () => {
       'linearArray',
       'radialArray',
       'mirrorGroup',
+      'scatterParts',
     ])
 
     const definitions = schemaDefinitions()
@@ -981,6 +982,58 @@ describe('MCP scene tool schema', () => {
     expect(mirrorGroup.description).toContain('Shared Rig')
     expect(mirrorGroup.description).toContain('parent space')
 
+    const scatterParts = object(definitions.scatterParts)
+    expect(scatterParts.required).toEqual([
+      'type',
+      'partId',
+      'idPrefix',
+      'seed',
+      'bounds',
+      'count',
+    ])
+    expect(object(object(scatterParts.properties).type).const).toBe(
+      'scatter-parts',
+    )
+    expect(object(object(scatterParts.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(scatterParts.properties).idPrefix).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(scatterParts.properties).seed)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: 4294967295,
+    })
+    const scatterBounds = object(object(scatterParts.properties).bounds)
+    expect(scatterBounds.required).toEqual(['min', 'max'])
+    expect(object(object(scatterBounds.properties).min).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(scatterBounds.properties).max).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(scatterParts.properties).count)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+    })
+    for (const rangeField of ['rotationDegrees', 'scaleRange']) {
+      const range = object(object(object(scatterParts.properties)[rangeField]))
+      expect(range.required).toEqual(['min', 'max'])
+      expect(object(object(range.properties).min).type).toBe('number')
+      expect(object(object(range.properties).max).type).toBe('number')
+    }
+    const scatterExclusions = object(object(scatterParts.properties).exclusions)
+    expect(scatterExclusions.type).toBe('array')
+    expect(scatterExclusions.maxItems).toBe(32)
+    expect(object(object(scatterExclusions.items).properties).min).toMatchObject({
+      $ref: '#/$defs/vec3',
+    })
+    expect(scatterParts.description).toContain('mulberry32')
+    expect(scatterParts.description).toContain('scatter-placement-failed')
+    expect(scatterParts.description).toContain('expansion-budget-exceeded')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1037,6 +1090,7 @@ describe('MCP scene tool schema', () => {
       'radial-array',
       'reparent-node',
       'resize-part',
+      'scatter-parts',
       'set-edge-length',
       'set-face-shading',
       'set-group-pivot',

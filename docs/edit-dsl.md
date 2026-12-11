@@ -996,6 +996,105 @@ every created group and part (in remap order: root group first, then
 descendant groups depth-first, then parts in document order) and every
 created face.
 
+### `scatter-parts`
+
+Scatter independent editable copies of one part at deterministic seeded
+positions inside parent-local bounds — the declarative replacement for
+authoring a star or debris field placement by placement. It is
+**copies-only**: unlike the arrays there is no `includeSource`; `count`
+is the number of *new* copies (ids `${idPrefix}-${k}`, `k = 1..count`),
+the source is untouched and uncounted, and copies are parented exactly
+like the source in its parent space (where `bounds` and `exclusions`
+are expressed). The whole scatter is one command in the 64-command
+envelope and commits as one undo step.
+
+```json
+{
+  "type": "scatter-parts",
+  "partId": "part-shard",
+  "idPrefix": "debris-field",
+  "seed": 7,
+  "bounds": {
+    "min": { "x": -20, "y": -20, "z": -20 },
+    "max": { "x": 20, "y": 20, "z": 20 }
+  },
+  "count": 80,
+  "rotationDegrees": { "min": 0, "max": 360 },
+  "scaleRange": { "min": 0.5, "max": 1.5 },
+  "exclusions": [
+    { "min": { "x": -5, "y": -5, "z": -5 }, "max": { "x": 5, "y": 5, "z": 5 } }
+  ]
+}
+```
+
+The example above recreates an 80-fragment field with a clear central
+region (the exclusion box is the box approximation of a central sphere)
+from one request and the same seed.
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part (or one created earlier in the batch). Unknown is `unknown-part` on `partId`; a group id is rejected the same way. A source deleted by an earlier command in the batch is unknown. A locked source or ancestor group is `part-locked` on `partId`. |
+| `idPrefix` | Required stable id base. Copy `k` is created with id `${idPrefix}-${k}`; the prefix itself is never created. A malformed prefix, or generated ids over 128 characters, is `invalid-id` on `idPrefix`. A generated id already used by a part or group — including one created earlier in the batch — is `duplicate-id` on `idPrefix`. |
+| `seed` | Required unsigned 32-bit mulberry32 seed: a safe integer from 0 to 4,294,967,295. Anything else is `invalid-seed` on `seed`. |
+| `bounds` | Required parent-local `{ min, max }` box of exact `{ x, y, z }` records. Copy origins are sampled componentwise in the inclusive range per axis (`min = max` is legal). Malformed, non-finite or `min > max` boxes are `invalid-bounds` on `bounds`. |
+| `count` | Required number of new copies, a safe integer from 1 to 256. Any other value is `invalid-count` on `count`. |
+| `rotationDegrees` | Optional inclusive `{ min, max }` angle range in degrees, finite with both ends within −360..360; defaults to `{ min: 0, max: 360 }` (full random orientation). Malformed, non-finite, inverted or out-of-window ranges are `invalid-rotation-range` on `rotationDegrees`. |
+| `scaleRange` | Optional inclusive `{ min, max }` uniform-scale range, finite with `0 < min <= max`; defaults to `{ min: 1, max: 1 }` (source scale verbatim). Anything else is `invalid-scale-range` on `scaleRange`. |
+| `exclusions` | Optional list of at most 32 parent-local `{ min, max }` boxes, validated like `bounds` (`invalid-bounds` on `exclusions` / `exclusions[i]`). Defaults to none. |
+
+**Determinism (the sampling contract).** Placement is a pure function
+of the seed and the command shape, produced by a **mulberry32** PRNG:
+integer ops only (`Math.imul`, `>>>0`), never `Math.random`, so the
+stream is identical across runs and platforms. Each unit sample is
+`nextUint32() / 4294967295` in [0, 1], mapped inclusively into its
+range (`min + u * (max − min)`) and clamped, so both range ends are
+reachable and rounding never escapes the range. Per attempt the stream
+draws, in this fixed order:
+
+1. position `x`, `y`, `z` — the sampled copy origin (parent-local);
+2. if the origin is inside any exclusion (boundary inclusive) the
+   attempt is discarded after exactly those three draws and resampled;
+3. otherwise a rotation axis triple (components `2u − 1`, normalized; a
+   triple with squared norm below 1e-12 is discarded and redrawn);
+4. the rotation angle from `rotationDegrees`;
+5. the uniform scale scalar from `scaleRange`.
+
+Steps 3–5 are drawn on every accepted attempt even when a range is
+omitted (defaults above) or degenerate, so the stream depends only on
+the seed and the attempt sequence. Copy rotation is
+`axisRotation(angle) * sourceRotation`, normalized (angle 0 keeps the
+source rotation); copy scale is the sampled scalar times the source
+scale on every axis. Overlaps between copies are not checked —
+placement is point sampling of origins, with no volume. The same seed
+and command against the same document reproduce identical ids,
+positions, rotations and scales; a different seed produces a different
+stream.
+
+Attempts are bounded at 100 position samples per copy and 4,096 per
+command. All placements are computed before any copy is created: if
+`count` copies cannot be placed within the caps (for example an
+exclusion covering the whole bounds) the whole command rejects with
+`scatter-placement-failed` on `count` and publishes nothing — document,
+revision and undo history untouched. A computed position, rotation or
+scale that overflows to non-finite rejects with `invalid-transform`
+on `bounds`, `rotationDegrees` or `scaleRange` respectively, likewise
+before any copy exists.
+
+Copies follow `duplicate-part` semantics exactly: fresh part, vertex,
+face and texture ids; owned and referenced imported textures copied by
+value; atlas-mapped faces allocated fresh project-wide slots with the
+source pixels carried over, so repainting one copy never changes the
+source or a sibling. Copies keep the source parent and pivot, start
+without animation tracks, and are named `${source name} ${k}`.
+Generation is preflighted against the shared expansion budgets — the
+same ledger as the arrays, summed across the whole batch — before the
+first copy is created: faces against the per-command cap (4,096), and
+generated parts (512), faces (8,192) and work (32,768) against the
+per-batch caps. Over-budget input rejects with
+`expansion-budget-exceeded` on `count` and publishes nothing. Atlas
+allocation or copy failures are `paint-allocation-failed` or
+`copy-failed` on `idPrefix` and likewise roll the whole batch back.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -1411,6 +1510,17 @@ command codes above.
   transforms or a zero part scale; `invalid-id` / `duplicate-id` on
   `idPrefix` for over-length or colliding `${idPrefix}-${sourceId}` ids;
   `expansion-budget-exceeded` on `groupId` for over-budget subtrees. All are
+  preflighted before any copy is created; nothing is published.
+- `unknown-part` on `partId` when a `scatter-parts` source is missing or
+  names a group, and `part-locked` on `partId` for a locked source or
+  ancestor; `invalid-seed` on `seed`, `invalid-bounds` on `bounds` /
+  `exclusions[i]`, `invalid-rotation-range` on `rotationDegrees` and
+  `invalid-scale-range` on `scaleRange` for malformed or out-of-range
+  scatter parameters; `invalid-transform` on `bounds` / `rotationDegrees` /
+  `scaleRange` when a computed placement overflows to non-finite;
+  `scatter-placement-failed` on `count` when the per-copy (100) or
+  per-command (4,096) attempt caps are exhausted before `count` copies
+  can be placed outside the exclusions. All placements and budgets are
   preflighted before any copy is created; nothing is published.
 
 An unexpected planner or commit failure on the new command path reports a

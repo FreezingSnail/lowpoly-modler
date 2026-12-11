@@ -880,6 +880,45 @@ created groups, parts and faces in remap order plus changed textures; the
 compact result and changes journal pick the hierarchy up automatically from
 the committed diff.
 
+### Scatter-parts command
+
+`scatter-parts` expands one part into `count` independent
+seeded-scatter copies inside the same planner and shared expansion
+ledger as the array commands. It is copies-only (no `includeSource`,
+unlike the arrays): `count` (1–256) new copies are created at
+deterministic ids `${idPrefix}-${k}` for k = 1..count, the source is
+never moved or counted, and copies keep the source parent and pivot,
+named `${source name} ${k}`. Placement is deterministic mulberry32
+sampling (integer ops only via `Math.imul`/`>>>0`, seeded by the
+command's unsigned 32-bit `seed`; never `Math.random`), implemented
+in the planner as `applyScatterParts` in
+`src/scripting/liveEditorApi.ts`. Each unit draw is
+`nextUint32()/4294967295` in [0, 1], mapped inclusively into its range
+and clamped. Per attempt the stream draws position x, y, z in the
+source parent space; an origin inside any exclusion box (boundary
+inclusive) is discarded after exactly those draws and resampled; an
+accepted attempt then draws a normalized random axis triple
+(components 2u−1; squared norm below 1e-12 redraws), the rotation
+angle, and the uniform scale scalar — always, even for omitted or
+degenerate ranges. Omitted `rotationDegrees` defaults to the full
+0–360 turn and omitted `scaleRange` to scalar 1; copy rotation is
+`axisRotation(angle) * sourceRotation` normalized (the radial
+premultiply convention) and copy scale is the scalar times the source
+scale. Overlaps between copies are not checked (point sampling only).
+Copies reuse `duplicatePart` unchanged — fresh ids, independent atlas
+regions, no animation tracks. The applier mirrors `applyRadialArray`:
+sequential source resolution (unknown/locked source or ancestor,
+generated-id collisions), then ALL placements are computed before any
+copy exists — bounded at 100 attempts per copy and 4,096 per command,
+exhaustion rejecting with `scatter-placement-failed` on `count`, and
+non-finite computed transforms with `invalid-transform` on `bounds`,
+`rotationDegrees` or `scaleRange` — followed by the shared budget
+preflight, so a rejection discards the candidate whole (one undo step
+on success, through both `execute` and `executeAsync`). The result
+reports created parts and faces in copy order plus changed textures;
+the compact result and changes journal pick the field up automatically
+from the committed diff.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

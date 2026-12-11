@@ -521,6 +521,35 @@
           }
         ]
       }
+    },
+    {
+      "name": "scatter-parts-debris-field",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Scatter debris field",
+        "commands": [
+          {
+            "type": "scatter-parts",
+            "partId": "part-shard",
+            "idPrefix": "debris-field",
+            "seed": 7,
+            "bounds": {
+              "min": { "x": -20, "y": -20, "z": -20 },
+              "max": { "x": 20, "y": 20, "z": 20 }
+            },
+            "count": 80,
+            "rotationDegrees": { "min": 0, "max": 360 },
+            "scaleRange": { "min": 0.5, "max": 1.5 },
+            "exclusions": [
+              {
+                "min": { "x": -5, "y": -5, "z": -5 },
+                "max": { "x": 5, "y": 5, "z": 5 }
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1320,6 +1349,70 @@
             "type": "mirror-group",
             "axis": "x",
             "idPrefix": "mir"
+          }
+        ]
+      }
+    },
+    {
+      "name": "scatter-parts-bad-seed",
+      "expectedCodes": ["invalid-seed"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "scatter-parts",
+            "partId": "part-shard",
+            "idPrefix": "debris-field",
+            "seed": 4294967296,
+            "bounds": {
+              "min": { "x": -20, "y": -20, "z": -20 },
+              "max": { "x": 20, "y": 20, "z": 20 }
+            },
+            "count": 80
+          }
+        ]
+      }
+    },
+    {
+      "name": "scatter-parts-bad-bounds",
+      "expectedCodes": ["invalid-bounds"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "scatter-parts",
+            "partId": "part-shard",
+            "idPrefix": "debris-field",
+            "seed": 7,
+            "bounds": {
+              "min": { "x": 20, "y": -20, "z": -20 },
+              "max": { "x": -20, "y": 20, "z": 20 }
+            },
+            "count": 80
+          }
+        ]
+      }
+    },
+    {
+      "name": "scatter-parts-bad-scale-range",
+      "expectedCodes": ["invalid-scale-range"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "scatter-parts",
+            "partId": "part-shard",
+            "idPrefix": "debris-field",
+            "seed": 7,
+            "bounds": {
+              "min": { "x": -20, "y": -20, "z": -20 },
+              "max": { "x": 20, "y": 20, "z": 20 }
+            },
+            "count": 80,
+            "scaleRange": { "min": 0, "max": 1.5 }
           }
         ]
       }
