@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-four commands with canonical kinds and limits', () => {
+  it('documents all thirty-five commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -488,6 +488,7 @@ describe('MCP scene tool schema', () => {
       'radialArray',
       'mirrorGroup',
       'scatterParts',
+      'createArc',
     ])
 
     const definitions = schemaDefinitions()
@@ -1034,6 +1035,36 @@ describe('MCP scene tool schema', () => {
     expect(scatterParts.description).toContain('scatter-placement-failed')
     expect(scatterParts.description).toContain('expansion-budget-exceeded')
 
+    const createArc = object(definitions.createArc)
+    expect(createArc.required).toEqual([
+      'type',
+      'position',
+      'radius',
+      'tubeRadius',
+      'spanDegrees',
+      'arcSegments',
+      'tubeSegments',
+    ])
+    expect(object(object(createArc.properties).type).const).toBe('create-arc')
+    expect(object(object(createArc.properties).position).$ref).toBe('#/$defs/vec3')
+    expect(object(object(createArc.properties).spanDegrees)).toMatchObject({
+      type: 'number',
+      minimum: -360,
+      maximum: 360,
+    })
+    expect(object(object(createArc.properties).arcSegments)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 256,
+    })
+    expect(object(object(createArc.properties).tubeSegments)).toMatchObject({
+      type: 'integer',
+      minimum: 3,
+      maximum: 64,
+    })
+    expect(createArc.description).toContain('expansion-budget-exceeded')
+    expect(createArc.description).toContain('seam')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1073,6 +1104,7 @@ describe('MCP scene tool schema', () => {
       'capture-shared-rig',
       'clear-shared-rig',
       'close-loop',
+      'create-arc',
       'create-clip',
       'create-group',
       'cut-face',

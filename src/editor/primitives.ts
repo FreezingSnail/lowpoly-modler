@@ -115,6 +115,145 @@ export const SPHERE_SEGMENTS = 8
 /** Neutral base colour for a newly added primitive with no texture. */
 export const DEFAULT_PRIMITIVE_BASE_COLOR: Rgba = [200, 200, 200, 255]
 
+/**
+ * `create-arc` geometry budgets (lowpoly-modler-1p3.9). Mirrored in
+ * `editBatchDeclarations.ts` (kept dependency-free for the schema
+ * generator); `createArc.test.ts` pins the two sets equal. The hard
+ * per-axis caps keep a single command's topology sane; the shared
+ * expansion budgets (faces per command / per batch) still apply on top.
+ */
+export const MIN_ARC_SEGMENTS = 1
+export const MAX_ARC_SEGMENTS = 256
+/** Smallest closed cross-section polygon is a triangle. */
+export const MIN_ARC_TUBE_SEGMENTS = 3
+export const MAX_ARC_TUBE_SEGMENTS = 64
+/** Largest accepted absolute arc span, in degrees. */
+export const MAX_ARC_SPAN_DEGREES = 360
+
+export interface ArcMeshOptions {
+  /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /** Centreline radius from the +Y axis. Finite and > 0. */
+  radius: number
+  /** Tube cross-section radius. Finite, > 0 and < `radius`. */
+  tubeRadius: number
+  /**
+   * Signed sweep in degrees, finite, non-zero, |span| <= 360. Angle 0 is
+   * +X and increasing angle goes toward +Z (the XZ plane about +Y).
+   * Negative spans sweep the other way. |span| = 360 is a complete,
+   * seam-welded loop.
+   */
+  spanDegrees: number
+  /** Arc intervals along the sweep: integer 1..256. */
+  arcSegments: number
+  /** Cross-section sides: integer 3..64. Index 0 sits at outward radial. */
+  tubeSegments: number
+  /**
+   * Fan caps (centre vertex + one triangle per cross-section edge) at
+   * each open end of a partial arc. Defaults to true. A complete 360
+   * loop has no open ends, so caps are ignored there (no cap faces or
+   * centre vertices are emitted).
+   */
+  caps?: boolean
+  /**
+   * When true, side quads are tagged smooth (caps stay flat), matching
+   * the cylinder/tube convention. Defaults to flat.
+   */
+  smoothShading?: boolean
+}
+
+export interface CreateArcPartOptions extends Omit<ArcMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/**
+ * Exact topology counts for an arc. Partial (|span| < 360): rings =
+ * arcSegments+1, side quads = arcSegments*tubeSegments, plus (caps ?
+ * 2*tubeSegments fan triangles : 0) and 2 cap-centre vertices when capped.
+ * Complete (|span| = 360): rings = arcSegments (seam welded, wrap quads),
+ * side faces = arcSegments*tubeSegments, no caps regardless of `caps`.
+ */
+export function countArcGeometry(options: {
+  spanDegrees: number
+  arcSegments: number
+  tubeSegments: number
+  caps?: boolean
+}): { vertices: number; faces: number } {
+  const complete = Math.abs(options.spanDegrees) === 360
+  const rings = complete ? options.arcSegments : options.arcSegments + 1
+  const capped = !complete && (options.caps ?? true)
+  return {
+    vertices: rings * options.tubeSegments + (capped ? 2 : 0),
+    faces:
+      options.arcSegments * options.tubeSegments +
+      (capped ? 2 * options.tubeSegments : 0),
+  }
+}
+
+function resolveArcOptions(options: ArcMeshOptions): {
+  caps: boolean
+  smooth: boolean
+  complete: boolean
+} {
+  const { radius, tubeRadius, spanDegrees, arcSegments, tubeSegments } = options
+  if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+    throw new Error(`arc radius must be a finite number greater than 0; got ${JSON.stringify(radius)}`)
+  }
+  if (typeof tubeRadius !== 'number' || !Number.isFinite(tubeRadius) || tubeRadius <= 0) {
+    throw new Error(`arc tubeRadius must be a finite number greater than 0; got ${JSON.stringify(tubeRadius)}`)
+  }
+  if (tubeRadius >= radius) {
+    throw new Error(
+      `arc tubeRadius (${tubeRadius}) must be less than radius (${radius}); at or past the radius the tube hole closes and the swept ring self-intersects`,
+    )
+  }
+  if (
+    typeof spanDegrees !== 'number' ||
+    !Number.isFinite(spanDegrees) ||
+    spanDegrees === 0 ||
+    Math.abs(spanDegrees) > MAX_ARC_SPAN_DEGREES
+  ) {
+    throw new Error(
+      `arc spanDegrees must be finite, non-zero and within ±${MAX_ARC_SPAN_DEGREES}; got ${JSON.stringify(spanDegrees)}`,
+    )
+  }
+  if (
+    !Number.isSafeInteger(arcSegments) ||
+    arcSegments < MIN_ARC_SEGMENTS ||
+    arcSegments > MAX_ARC_SEGMENTS
+  ) {
+    throw new Error(
+      `arc arcSegments must be an integer in ${MIN_ARC_SEGMENTS}-${MAX_ARC_SEGMENTS}; got ${JSON.stringify(arcSegments)}`,
+    )
+  }
+  if (
+    !Number.isSafeInteger(tubeSegments) ||
+    tubeSegments < MIN_ARC_TUBE_SEGMENTS ||
+    tubeSegments > MAX_ARC_TUBE_SEGMENTS
+  ) {
+    throw new Error(
+      `arc tubeSegments must be an integer in ${MIN_ARC_TUBE_SEGMENTS}-${MAX_ARC_TUBE_SEGMENTS}; got ${JSON.stringify(tubeSegments)}`,
+    )
+  }
+  if (options.caps !== undefined && typeof options.caps !== 'boolean') {
+    throw new Error(`arc caps must be a boolean; got ${JSON.stringify(options.caps)}`)
+  }
+  const smooth =
+    options.smoothShading !== undefined &&
+    resolveSmoothShading({ idPrefix: options.idPrefix, smoothShading: options.smoothShading })
+  return {
+    caps: options.caps ?? true,
+    smooth,
+    complete: Math.abs(spanDegrees) === MAX_ARC_SPAN_DEGREES,
+  }
+}
+
 export interface PrimitiveMeshOptions {
   /** Unique id prefix; use the owning part id to keep ids document-wide unique. */
   idPrefix: string
@@ -768,6 +907,144 @@ export function createCarBodyMesh(options: PrimitiveMeshOptions): Mesh {
   }
 
   return { vertices, faces }
+}
+
+/**
+ * One open tubular arc: a circular tube cross-section swept along an arc
+ * of `radius` in the XZ plane about +Y.
+ *
+ * Convention: ring angle θ starts at +X and increases toward +Z
+ * (`centre = radius*(cos θ, 0, sin θ)`); ring i sits at
+ * θi = spanDegrees * i / arcSegments. A tube vertex j sits at
+ * centre + tubeRadius*(cos φj * radial + sin φj * +Y), φj = 2πj/tubeSegments,
+ * radial = (cos θ, 0, sin θ) — so j=0 is the outermost point, and the
+ * cross-section lies in the plane spanned by the radial direction and +Y.
+ * A negative span sweeps θ decreasing; face loops are reversed so faces
+ * still wind outward (positive signed volume when capped/complete).
+ *
+ * Partial arcs have arcSegments+1 rings including both endpoints.
+ * Complete (±360) arcs weld the seam: arcSegments rings, wrap quads from
+ * the last ring back to the first, and no caps (there are no open ends).
+ * Partial caps are fans — a centre vertex on the centreline at each end
+ * plus one triangle per cross-section edge — rather than the cylinder's
+ * single ngon cap: a fan keeps every face a triangle whose normal is the
+ * axial end direction, stays valid for tubeSegments=3, and matches the
+ * sphere's pole-fan convention; side quads remain single quad faces.
+ *
+ * Counts (see {@link countArcGeometry}): side faces arcSegments *
+ * tubeSegments; capped partial adds 2*tubeSegments triangles and 2
+ * centre vertices. Vertex ids are `${idPrefix}-vertex-ring-${i}-${j}`
+ * (cap centres `-vertex-cap-start` / `-vertex-cap-end`); face ids are
+ * `-face-side-${i}-${j}`, `-face-cap-start-${j}`, `-face-cap-end-${j}`.
+ */
+export function createArcMesh(options: ArcMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const { radius, tubeRadius, spanDegrees, arcSegments, tubeSegments } = options
+  const { caps, smooth, complete } = resolveArcOptions(options)
+  const negative = spanDegrees < 0
+  const capped = !complete && caps
+  const ringCount = complete ? arcSegments : arcSegments + 1
+  const vertexId = (ring: number, j: number): string =>
+    `${idPrefix}-vertex-ring-${ring}-${j}`
+
+  const vertices: MeshVertex[] = []
+  const ringIds: string[][] = []
+  for (let ring = 0; ring < ringCount; ring += 1) {
+    const theta = ((spanDegrees * ring) / arcSegments) * (Math.PI / 180)
+    const cosT = Math.cos(theta)
+    const sinT = Math.sin(theta)
+    const ids: string[] = []
+    for (let j = 0; j < tubeSegments; j += 1) {
+      const phi = (j / tubeSegments) * Math.PI * 2
+      const radial = Math.cos(phi) * tubeRadius
+      const id = vertexId(ring, j)
+      ids.push(id)
+      vertices.push(
+        makeVertex(
+          id,
+          radius * cosT + radial * cosT,
+          Math.sin(phi) * tubeRadius,
+          radius * sinT + radial * sinT,
+        ),
+      )
+    }
+    ringIds.push(ids)
+  }
+
+  const flip = (ids: string[]): string[] => (negative ? [...ids].reverse() : ids)
+  const faces: SolidFace[] = []
+  for (let i = 0; i < arcSegments; i += 1) {
+    const nextRing = complete ? (i + 1) % arcSegments : i + 1
+    for (let j = 0; j < tubeSegments; j += 1) {
+      const nextJ = (j + 1) % tubeSegments
+      faces.push(
+        makeFace(
+          `${idPrefix}-face-side-${i}-${j}`,
+          flip([
+            ringIds[i][j],
+            ringIds[i][nextJ],
+            ringIds[nextRing][nextJ],
+            ringIds[nextRing][j],
+          ]),
+          baseColor,
+          smooth,
+        ),
+      )
+    }
+  }
+
+  if (capped) {
+    const startTheta = 0
+    const endTheta = spanDegrees * (Math.PI / 180)
+    const startId = `${idPrefix}-vertex-cap-start`
+    const endId = `${idPrefix}-vertex-cap-end`
+    vertices.push(
+      makeVertex(startId, radius * Math.cos(startTheta), 0, radius * Math.sin(startTheta)),
+      makeVertex(endId, radius * Math.cos(endTheta), 0, radius * Math.sin(endTheta)),
+    )
+    const first = ringIds[0]
+    const last = ringIds[ringCount - 1]
+    for (let j = 0; j < tubeSegments; j += 1) {
+      const nextJ = (j + 1) % tubeSegments
+      // Positive sweep: start cap faces -tangent, end cap faces +tangent.
+      faces.push(
+        makeFace(
+          `${idPrefix}-face-cap-start-${j}`,
+          flip([startId, first[nextJ], first[j]]),
+          baseColor,
+        ),
+        makeFace(
+          `${idPrefix}-face-cap-end-${j}`,
+          flip([endId, last[j], last[nextJ]]),
+          baseColor,
+        ),
+      )
+    }
+  }
+
+  return { vertices, faces }
+}
+
+/** Build a document part whose mesh is one tubular arc. See {@link createArcMesh}. */
+export function createArcPart(options: CreateArcPartOptions): PartRecord {
+  const mesh = createArcMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    radius: options.radius,
+    tubeRadius: options.tubeRadius,
+    spanDegrees: options.spanDegrees,
+    arcSegments: options.arcSegments,
+    tubeSegments: options.tubeSegments,
+    caps: options.caps,
+    smoothShading: options.smoothShading,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
 }
 
 export function createPrimitiveMesh(

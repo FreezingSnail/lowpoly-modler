@@ -919,6 +919,34 @@ reports created parts and faces in copy order plus changed textures;
 the compact result and changes journal pick the field up automatically
 from the committed diff.
 
+### Create-arc command
+
+`create-arc` builds one editable tubular arc in the same planner,
+reusing `createArcMesh`/`createArcPart` from
+`src/editor/primitives.ts` (the shared mesh builder; the cylinder
+convention of quad sides plus a fan cap avoids a single ngon cap and
+keeps cap triangles axial). Placement follows `applyAddPart`
+exactly — position required, rotation/scale defaults, deterministic
+`part-arc-r{baseRevision}-{index}` id via the shared `generatePartId`
+(`'arc'` kind), optional name (default `Arc`), baseColor and parent
+group. Geometry is pinned in the builder docs: XZ plane about +Y,
+angle 0 at +X increasing toward +Z, ring centres on `radius`,
+cross-sections in the radial/+Y plane with index 0 outermost,
+signed span with outward winding in both directions, seam welding at
+±360 (no duplicated ring, no caps), fan caps with centre vertices at
+partial ends, and per-face smooth shading on side quads only. The
+planner preflights the shared expansion budgets from the exact count
+formula (`countArcGeometry`) before building — faces per command and
+parts/faces/work per batch summed with earlier commands — rejecting
+with `expansion-budget-exceeded` on `arcSegments` and discarding the
+candidate whole; `accountGeneratedExpansion` then post-counts the
+new part's faces/vertices into the same ledger, so an arc plus
+sibling commands that sum over the batch caps rejects the whole
+batch. One undo step on success, through both `execute` and
+`executeAsync`; the result reports the created part and its faces,
+and the compact result and changes journal pick the arc up from the
+committed diff automatically.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

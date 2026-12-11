@@ -12,6 +12,10 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import publishedCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
 import {
+  MAX_ARC_SEGMENTS as EDITOR_MAX_ARC_SEGMENTS,
+  MAX_ARC_TUBE_SEGMENTS as EDITOR_MAX_ARC_TUBE_SEGMENTS,
+  MIN_ARC_SEGMENTS as EDITOR_MIN_ARC_SEGMENTS,
+  MIN_ARC_TUBE_SEGMENTS as EDITOR_MIN_ARC_TUBE_SEGMENTS,
   PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES as EDITOR_ROUND_SEGMENTS,
@@ -32,6 +36,7 @@ import {
   CLOSE_LOOP_DECLARATION,
   CUT_FACE_DECLARATION,
   CUT_FACE_MAX_FRACTION,
+  CREATE_ARC_DECLARATION,
   CUT_FACE_MIN_FRACTION,
   DRAW_FACE_SHAPE_DECLARATION,
   EDIT_BATCH_ENVELOPE_DECLARATION,
@@ -42,7 +47,11 @@ import {
   MIRROR_GROUP_DECLARATION,
   RADIAL_ARRAY_DECLARATION,
   SCATTER_PARTS_DECLARATION,
+  MAX_ARC_SEGMENTS,
+  MAX_ARC_TUBE_SEGMENTS,
   MAX_EXPANSION_STEPS_PER_COMMAND,
+  MIN_ARC_SEGMENTS,
+  MIN_ARC_TUBE_SEGMENTS,
   MAX_SCATTER_EXCLUSIONS_PER_COMMAND,
   MAX_SCATTER_SEED,
   MAX_RESIZE_FACTOR,
@@ -183,7 +192,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 34 defs', () => {
+  it('is the full published apply schema, envelope and all 35 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -207,7 +216,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 34 command defs, in declaration order after the shared set.
+    // 11 shared defs + 35 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -260,6 +269,7 @@ describe('generated MCP apply_edits schema', () => {
       'radial-array',
       'mirror-group',
       'scatter-parts',
+      'create-arc',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -281,6 +291,33 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RADIAL_ARRAY_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(MIRROR_GROUP_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SCATTER_PARTS_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_ARC_DECLARATION)
+    expect(MAX_ARC_SEGMENTS).toBe(EDITOR_MAX_ARC_SEGMENTS)
+    expect(MAX_ARC_TUBE_SEGMENTS).toBe(EDITOR_MAX_ARC_TUBE_SEGMENTS)
+    expect(MIN_ARC_SEGMENTS).toBe(EDITOR_MIN_ARC_SEGMENTS)
+    expect(MIN_ARC_TUBE_SEGMENTS).toBe(EDITOR_MIN_ARC_TUBE_SEGMENTS)
+    const createArcSchema = object(generatedDefs().createArc, 'createArc')
+    expect(createArcSchema.required).toEqual([
+      'type',
+      'position',
+      'radius',
+      'tubeRadius',
+      'spanDegrees',
+      'arcSegments',
+      'tubeSegments',
+    ])
+    expect(object(object(createArcSchema.properties).arcSegments)).toMatchObject({
+      type: 'integer',
+      minimum: MIN_ARC_SEGMENTS,
+      maximum: MAX_ARC_SEGMENTS,
+    })
+    expect(object(object(createArcSchema.properties).tubeSegments)).toMatchObject({
+      type: 'integer',
+      minimum: MIN_ARC_TUBE_SEGMENTS,
+      maximum: MAX_ARC_TUBE_SEGMENTS,
+    })
+    expect(createArcSchema.description).toContain('expansion-budget-exceeded')
+    expect(createArcSchema.description).toContain('seam')
     const scatterSchema = object(generatedDefs().scatterParts, 'scatterParts')
     expect(scatterSchema.required).toEqual([
       'type',
@@ -577,11 +614,22 @@ describe('generated MCP apply_edits schema', () => {
             },
           ],
         },
+        {
+          type: 'create-arc',
+          position: { x: 0, y: 0, z: 0 },
+          radius: 2,
+          tubeRadius: 0.5,
+          spanDegrees: 270,
+          arcSegments: 6,
+          tubeSegments: 8,
+          caps: true,
+          smoothShading: true,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 34
+    // The generated catalog describes the same batch: the demo covers all 35
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

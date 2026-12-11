@@ -550,6 +550,26 @@
           }
         ]
       }
+    },
+    {
+      "name": "create-arc-capped-270",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Create capped 270 degree arc",
+        "commands": [
+          {
+            "type": "create-arc",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "radius": 2,
+            "tubeRadius": 0.5,
+            "spanDegrees": 270,
+            "arcSegments": 6,
+            "tubeSegments": 8,
+            "caps": true
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1413,6 +1433,63 @@
             },
             "count": 80,
             "scaleRange": { "min": 0, "max": 1.5 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-arc-bad-radius",
+      "expectedCodes": ["invalid-arc-radius"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-arc",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "radius": 0,
+            "tubeRadius": 0.5,
+            "spanDegrees": 270,
+            "arcSegments": 6,
+            "tubeSegments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-arc-tube-not-less-than-radius",
+      "expectedCodes": ["invalid-arc-tube-radius"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-arc",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "radius": 2,
+            "tubeRadius": 2,
+            "spanDegrees": 270,
+            "arcSegments": 6,
+            "tubeSegments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-arc-bad-span",
+      "expectedCodes": ["invalid-arc-span"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-arc",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "radius": 2,
+            "tubeRadius": 0.5,
+            "spanDegrees": 0,
+            "arcSegments": 6,
+            "tubeSegments": 8
           }
         ]
       }

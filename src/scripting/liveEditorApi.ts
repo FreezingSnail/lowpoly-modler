@@ -148,6 +148,8 @@ import {
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
+  countArcGeometry,
+  createArcPart,
   createPrimitivePart,
   type PrimitiveKind,
 } from '../editor/primitives'
@@ -391,6 +393,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'radial-array',
   'mirror-group',
   'scatter-parts',
+  'create-arc',
 ])
 
 function issue(
@@ -476,7 +479,7 @@ function primitiveDisplayName(primitive: PrimitiveKind): string {
  */
 function generatePartId(
   document: ProjectDocument,
-  primitive: PrimitiveKind,
+  primitive: PrimitiveKind | 'arc',
   baseRevision: number,
   commandIndex: number,
 ): string {
@@ -2179,6 +2182,88 @@ function applyAddPart(
     recordAffected(affected, 'group', parentGroupId)
   }
 
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyCreateArc(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-arc' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const counts = countArcGeometry({
+    spanDegrees: command.spanDegrees,
+    arcSegments: command.arcSegments,
+    tubeSegments: command.tubeSegments,
+    caps: command.caps,
+  })
+  // Preflight the shared expansion budgets before creating anything:
+  // this command's faces against the per-command cap, and its generated
+  // part/faces/work summed with earlier batch commands against the batch
+  // caps. accountGeneratedExpansion re-posts the same totals afterwards.
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `create-arc would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.arcSegments`,
+        index,
+        'arcSegments',
+        exceeded,
+      ),
+    )
+  }
+  const id = generatePartId(working, 'arc', baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  const transform: Transform = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : cloneQuaternion(IDENTITY_ROTATION),
+    scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+  const part = createArcPart({
+    id,
+    name: command.name ?? 'Arc',
+    parentGroupId,
+    radius: command.radius,
+    tubeRadius: command.tubeRadius,
+    spanDegrees: command.spanDegrees,
+    arcSegments: command.arcSegments,
+    tubeSegments: command.tubeSegments,
+    caps: command.caps,
+    smoothShading: command.smoothShading,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    transform,
+  })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
   return {
     ...working,
     parts: [...working.parts, part],
@@ -6418,6 +6503,8 @@ function applyPlannedCommand(
       return applyMirrorGroup(working, command, index, viewState, affected)
     case 'scatter-parts':
       return applyScatterParts(working, command, index, viewState, affected)
+    case 'create-arc':
+      return applyCreateArc(working, command, index, baseRevision, affected)
   }
 }
 
@@ -6490,9 +6577,11 @@ function accountGeneratedExpansion(
       command.type === 'radial-array' ||
       command.type === 'scatter-parts'
         ? 'count'
-        : command.type === 'mirror-group'
-          ? 'groupId'
-          : 'type'
+        : command.type === 'create-arc'
+          ? 'arcSegments'
+          : command.type === 'mirror-group'
+            ? 'groupId'
+            : 'type'
     fail(
       issue(
         'expansion-budget-exceeded',

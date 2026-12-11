@@ -56,6 +56,10 @@
  *   untouched), with sampled rotation/scale ranges, exclusion boxes and
  *   bounded placement attempts; an impossible request rejects before any
  *   copy is created.
+ * - `create-arc` creates one editable open tubular arc (a circular tube
+ *   swept along an XZ-plane arc about +Y) with explicit segment budgets,
+ *   fan caps and add-part placement; its topology is preflighted against
+ *   the shared expansion budgets before anything is created.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -86,6 +90,7 @@ import {
   CUT_FACE_DECLARATION,
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
+  CREATE_ARC_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_GROUP_DECLARATION,
   DELETE_CLIP_DECLARATION,
@@ -112,6 +117,9 @@ import {
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_ARC_SEGMENTS,
+  MAX_ARC_SPAN_DEGREES,
+  MAX_ARC_TUBE_SEGMENTS,
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RADIAL_SWEEP_DEGREES,
   MAX_RESIZE_FACTOR,
@@ -121,6 +129,8 @@ import {
   MAX_SCATTER_ROTATION_DEGREES,
   MAX_SCATTER_SEED,
   MAX_STABLE_ID_LENGTH,
+  MIN_ARC_SEGMENTS,
+  MIN_ARC_TUBE_SEGMENTS,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
   MIN_QUATERNION_LENGTH,
@@ -157,6 +167,9 @@ export {
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   EDIT_DSL_VERSION,
+  MAX_ARC_SEGMENTS,
+  MAX_ARC_SPAN_DEGREES,
+  MAX_ARC_TUBE_SEGMENTS,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -174,6 +187,8 @@ export {
   MAX_SCATTER_ROTATION_DEGREES,
   MAX_SCATTER_SEED,
   MAX_STABLE_ID_LENGTH,
+  MIN_ARC_SEGMENTS,
+  MIN_ARC_TUBE_SEGMENTS,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
   MIN_QUATERNION_LENGTH,
@@ -1047,6 +1062,65 @@ export interface ScatterPartsCommand {
   exclusions?: ScatterBounds[]
 }
 
+/**
+ * Create one editable open tubular arc: a circular tube swept along an
+ * arc in the XZ plane about +Y, as a single part (not a chain of
+ * primitives).
+ *
+ * Placement follows `add-part` exactly: `position` is required,
+ * `rotation` defaults to identity, `scale` to unit, and `name`,
+ * `baseColor` and `parentGroupId` are optional. The new part receives a
+ * deterministic stable id derived exactly as add-part does
+ * (`part-arc-r{baseRevision}-{index}`, deterministically collision
+ * suffixed); vertex ids are `${partId}-vertex-ring-{i}-{j}` plus cap
+ * centres `${partId}-vertex-cap-start|end`, and face ids are
+ * `${partId}-face-side-{i}-{j}` plus cap fans
+ * `${partId}-face-cap-start|end-{j}`.
+ *
+ * Geometry: ring angle 0 is +X and increasing angle goes toward +Z;
+ * ring centres sit on `radius` at θi = spanDegrees*i/arcSegments.
+ * Cross-section vertex j sits at centre + tubeRadius*(cos φj * radial +
+ * sin φj * +Y), φj = 2πj/tubeSegments, radial = (cos θ, 0, sin θ), so
+ * j=0 is outermost. Partial arcs (|span| < 360) have arcSegments+1
+ * rings including both endpoints; complete ±360 arcs weld the seam
+ * (arcSegments rings, wrap quads, no caps). `caps` (default true) adds
+ * fan caps at each open end of a partial arc; false leaves holes.
+ * `smoothShading` (default flat) tags side quads smooth, caps flat.
+ * Faces: arcSegments*tubeSegments side quads (+ 2*tubeSegments cap
+ * triangles when capped partial). Vertices: rings*tubeSegments
+ * (+ 2 cap centres). Generation is preflighted against the shared
+ * expansion budgets before anything is created.
+ */
+export interface CreateArcCommand {
+  type: 'create-arc'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Arc". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Centreline radius from the +Y axis: finite, > 0. */
+  radius: number
+  /** Tube cross-section radius: finite, > 0 and < radius. */
+  tubeRadius: number
+  /** Signed sweep, non-zero, |spanDegrees| <= 360. */
+  spanDegrees: number
+  /** Arc intervals: integer 1..256. */
+  arcSegments: number
+  /** Cross-section sides: integer 3..64. */
+  tubeSegments: number
+  /** Fan caps at partial ends; defaults to true. Ignored at ±360. */
+  caps?: boolean
+  /** Smooth side quads (caps flat); defaults to flat. */
+  smoothShading?: boolean
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1107,6 +1181,7 @@ export type EditCommand =
   | RadialArrayCommand
   | MirrorGroupCommand
   | ScatterPartsCommand
+  | CreateArcCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2094,6 +2169,10 @@ export type EditDslIssueCode =
   | 'invalid-rotation-range'
   | 'invalid-scale-range'
   | 'scatter-placement-failed'
+  | 'invalid-arc-radius'
+  | 'invalid-arc-tube-radius'
+  | 'invalid-arc-span'
+  | 'invalid-arc-caps'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2213,6 +2292,9 @@ const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SCATTER_PARTS_FIELDS = SCATTER_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_ARC_FIELDS = CREATE_ARC_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -5063,6 +5145,159 @@ function validateScatterParts(
   }
 }
 
+function validateCreateArc(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_ARC_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  let radius: number | null = null
+  if (!('radius' in command)) {
+    issues.push(issue('missing-field', `${path}.radius`, commandIndex, 'radius', 'missing radius'))
+  } else if (!isFiniteNumber(command.radius) || command.radius <= 0) {
+    issues.push(
+      issue(
+        'invalid-arc-radius',
+        `${path}.radius`,
+        commandIndex,
+        'radius',
+        'expected radius to be a finite number greater than 0',
+      ),
+    )
+  } else {
+    radius = command.radius
+  }
+
+  let tubeRadius: number | null = null
+  if (!('tubeRadius' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.tubeRadius`, commandIndex, 'tubeRadius', 'missing tubeRadius'),
+    )
+  } else if (!isFiniteNumber(command.tubeRadius) || command.tubeRadius <= 0) {
+    issues.push(
+      issue(
+        'invalid-arc-tube-radius',
+        `${path}.tubeRadius`,
+        commandIndex,
+        'tubeRadius',
+        'expected tubeRadius to be a finite number greater than 0',
+      ),
+    )
+  } else {
+    tubeRadius = command.tubeRadius
+  }
+  if (radius !== null && tubeRadius !== null && tubeRadius >= radius) {
+    issues.push(
+      issue(
+        'invalid-arc-tube-radius',
+        `${path}.tubeRadius`,
+        commandIndex,
+        'tubeRadius',
+        `expected tubeRadius (${tubeRadius}) to be less than radius (${radius}); at or past the radius the tube hole closes and the swept ring self-intersects`,
+      ),
+    )
+  }
+
+  if (!('spanDegrees' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.spanDegrees`, commandIndex, 'spanDegrees', 'missing spanDegrees'),
+    )
+  } else if (
+    !isFiniteNumber(command.spanDegrees) ||
+    command.spanDegrees === 0 ||
+    Math.abs(command.spanDegrees) > MAX_ARC_SPAN_DEGREES
+  ) {
+    issues.push(
+      issue(
+        'invalid-arc-span',
+        `${path}.spanDegrees`,
+        commandIndex,
+        'spanDegrees',
+        `expected spanDegrees to be finite, non-zero and within ±${MAX_ARC_SPAN_DEGREES}`,
+      ),
+    )
+  }
+
+  const segmentFields: ReadonlyArray<readonly [string, number, number]> = [
+    ['arcSegments', MIN_ARC_SEGMENTS, MAX_ARC_SEGMENTS],
+    ['tubeSegments', MIN_ARC_TUBE_SEGMENTS, MAX_ARC_TUBE_SEGMENTS],
+  ]
+  for (const [field, minimum, maximum] of segmentFields) {
+    if (!(field in command)) {
+      issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+    } else if (
+      typeof command[field] !== 'number' ||
+      !Number.isSafeInteger(command[field]) ||
+      (command[field] as number) < minimum ||
+      (command[field] as number) > maximum
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a safe integer in the ${minimum}-${maximum} range`,
+        ),
+      )
+    }
+  }
+
+  if ('caps' in command && typeof command.caps !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-arc-caps',
+        `${path}.caps`,
+        commandIndex,
+        'caps',
+        'expected a boolean caps value',
+      ),
+    )
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-smooth-shading',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'expected a boolean smoothShading value',
+      ),
+    )
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -5193,6 +5428,9 @@ function validateCommand(
       return
     case 'scatter-parts':
       validateScatterParts(value, path, index, issues)
+      return
+    case 'create-arc':
+      validateCreateArc(value, path, index, issues)
       return
     default:
       issues.push(

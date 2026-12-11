@@ -595,6 +595,43 @@ identically.
 }
 ```
 
+### Tubular arcs
+
+`create-arc` creates one editable open tubular arc in a single
+command — a circular tube swept along an arc in the XZ plane about
++Y — instead of a chain of overlapping primitives. Placement follows
+`add-part` (`position` required; `rotation`/`scale`/`name`/
+`baseColor`/`parentGroupId` optional; deterministic
+`part-arc-r{baseRevision}-{index}` part id). Angle 0 is +X increasing
+toward +Z; `spanDegrees` is signed and non-zero within ±360 (negative
+sweeps the other way; ±360 is a complete seam-welded loop with no
+caps). `radius` must be positive and finite, `tubeRadius` positive,
+finite and strictly less than `radius` (otherwise the tube hole
+closes), `arcSegments` 1–256 and `tubeSegments` 3–64. `caps` (default
+true) adds centre-vertex fan caps at partial ends; `smoothShading`
+(default flat) smooths the side quads only, caps flat. Counts are
+exact: `arcSegments * tubeSegments` side faces, plus
+`2 * tubeSegments` cap triangles and 2 cap centres for a capped
+partial arc. Generation is preflighted against the shared expansion
+budgets (`expansion-budget-exceeded` on `arcSegments`, nothing
+published), face ids are stable and deterministic
+(`${partId}-face-side-{i}-{j}`, cap fans `-face-cap-start|end-{j}`),
+and the arc commits — and undoes — as one step, ready to paint and
+export like any primitive.
+
+```json
+{
+  "type": "create-arc",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "radius": 2,
+  "tubeRadius": 0.5,
+  "spanDegrees": 270,
+  "arcSegments": 6,
+  "tubeSegments": 8,
+  "caps": true
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

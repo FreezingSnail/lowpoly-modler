@@ -1095,6 +1095,78 @@ per-batch caps. Over-budget input rejects with
 allocation or copy failures are `paint-allocation-failed` or
 `copy-failed` on `idPrefix` and likewise roll the whole batch back.
 
+### `create-arc`
+
+Create one editable open tubular arc — a circular tube swept along an
+arc — as a single part, instead of a chain of overlapping primitives.
+Placement follows `add-part` exactly: `position` is required and
+`rotation` (identity), `scale` (unit), `name` (`Arc`), `baseColor` and
+`parentGroupId` are optional, and the part id is the deterministic
+add-part id for kind `arc` (`part-arc-r{baseRevision}-{index}`,
+collision-suffixed deterministically). Vertex ids are
+`${partId}-vertex-ring-{i}-{j}` plus cap centres
+`${partId}-vertex-cap-start` / `-vertex-cap-end`; face ids are
+`${partId}-face-side-{i}-{j}` plus cap fans
+`${partId}-face-cap-start-{j}` / `-face-cap-end-{j}`.
+
+```json
+{
+  "type": "create-arc",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "radius": 2,
+  "tubeRadius": 0.5,
+  "spanDegrees": 270,
+  "arcSegments": 6,
+  "tubeSegments": 8,
+  "caps": true
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Arc`; a non-null parent must name an existing group). |
+| `radius` | Required centreline radius from the +Y axis: finite and > 0, otherwise `invalid-arc-radius` on `radius`. |
+| `tubeRadius` | Required cross-section radius: finite, > 0 and strictly less than `radius`. At or past `radius` the tube hole closes and the swept ring self-intersects: `invalid-arc-tube-radius` on `tubeRadius`. |
+| `spanDegrees` | Required signed sweep: finite, non-zero, \|span\| ≤ 360, otherwise `invalid-arc-span` on `spanDegrees`. Angle 0 is +X and increasing angle goes toward +Z in the XZ plane about +Y; negative spans sweep the other way. \|span\| = 360 is a complete loop. |
+| `arcSegments` | Required arc intervals: a safe integer from 1 to 256, otherwise `invalid-segments` on `arcSegments`. |
+| `tubeSegments` | Required cross-section sides: a safe integer from 3 (triangle) to 64, otherwise `invalid-segments` on `tubeSegments`. Index 0 is the outermost (radial) point. |
+| `caps` | Optional fan caps at each open end of a partial arc: a centre vertex on the centreline plus one triangle per cross-section edge. Defaults to `true`; `false` leaves open ends (holes). Ignored for a complete ±360 loop (no open ends, no cap vertices/faces). Non-boolean is `invalid-arc-caps` on `caps`. |
+| `smoothShading` | Optional: when true, side quads are tagged smooth and cap fans stay flat (the cylinder convention, stored per face as the authored smooth flag). Defaults to flat. Non-boolean is `invalid-smooth-shading` on `smoothShading`. |
+
+**Geometry.** Ring `i` sits at angle `spanDegrees * i / arcSegments`
+with centre on `radius` (`radius * (cos θ, 0, sin θ)`); a partial arc
+has `arcSegments + 1` rings including both endpoints (270° ends at
+`(0, 0, -radius)`). Cross-section vertex `j` sits at
+`centre + tubeRadius * (cos φj * radial + sin φj * +Y)`,
+`φj = 2πj / tubeSegments`, `radial = (cos θ, 0, sin θ)` — the
+cross-section lies in the radial/+Y plane, `j = 0` is the outermost
+point at distance `radius + tubeRadius` from the axis, and the
+innermost point is `radius - tubeRadius`. A complete ±360 arc welds
+the seam: `arcSegments` rings (no duplicated seam ring), wrap quads
+from the last ring back to the first, and no caps. Faces wind outward
+for both sweep directions (a capped arc has positive signed volume);
+side faces are single quads.
+
+**Counts (exact).** Side faces: `arcSegments * tubeSegments`. Capped
+partial arcs add `2 * tubeSegments` cap triangles and 2 cap-centre
+vertices: faces `arcSegments * tubeSegments + 2 * tubeSegments`,
+vertices `(arcSegments + 1) * tubeSegments + 2`. Open partial arcs:
+faces `arcSegments * tubeSegments`, vertices
+`(arcSegments + 1) * tubeSegments`. Complete arcs:
+`arcSegments * tubeSegments` faces and vertices regardless of `caps`.
+
+**Budgets.** Generation is preflighted before anything is created
+against the shared expansion budgets: this command's faces against
+the per-command cap (4,096), and generated parts (512), faces (8,192)
+and work (32,768), summed with every earlier command in the batch,
+against the per-batch caps. Over-budget input rejects with
+`expansion-budget-exceeded` on `arcSegments` and publishes nothing —
+document, revision and undo history untouched. The arc commits as
+one undo step. Its faces are ordinary editable faces: allocate paint
+with `make-face-paintable` and paint with `fill-face` /
+`draw-face-shape` in later commands, exactly like primitive faces.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

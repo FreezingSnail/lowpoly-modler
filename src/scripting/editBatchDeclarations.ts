@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 34 commands (migrated in
+ * command-field metadata of all 35 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -199,6 +199,21 @@ export const MAX_SCATTER_ATTEMPTS_PER_COPY = 100
 export const MAX_SCATTER_ATTEMPTS_PER_COMMAND = 4096
 export const MAX_SCATTER_EXCLUSIONS_PER_COMMAND = 32
 export const MAX_SCATTER_ROTATION_DEGREES = 360
+
+/**
+ * `create-arc` hard segment caps (lowpoly-modler-1p3.9). Mirrors
+ * `MIN_ARC_SEGMENTS` / `MAX_ARC_SEGMENTS` / `MIN_ARC_TUBE_SEGMENTS` /
+ * `MAX_ARC_TUBE_SEGMENTS` / `MAX_ARC_SPAN_DEGREES` in
+ * `src/editor/primitives.ts` (kept dependency-free here so the generator
+ * can evaluate this module); `createArc.test.ts` pins the two sets equal.
+ * These bound one command's topology per axis; the shared expansion
+ * budgets still cap the product (faces per command/batch, work).
+ */
+export const MIN_ARC_SEGMENTS = 1
+export const MAX_ARC_SEGMENTS = 256
+export const MIN_ARC_TUBE_SEGMENTS = 3
+export const MAX_ARC_TUBE_SEGMENTS = 64
+export const MAX_ARC_SPAN_DEGREES = 360
 
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
@@ -1124,8 +1139,80 @@ export const SCATTER_PARTS_DECLARATION: EditCommandDeclaration = {
     'Creates `count` independent editable seeded-scatter copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks), parented exactly like the source and named `${source name} ${k}` with deterministic ids `${idPrefix}-${k}`; the source is untouched and uncounted. Placement is deterministic: a mulberry32 PRNG seeded by `seed` (integer ops via Math.imul/>>>0 only; never Math.random). Each sample is nextUint32()/4294967295 in [0, 1], mapped inclusively into its range and clamped against rounding, so both range ends are reachable. Stream order per attempt is position x, y, z; an attempt landing inside an exclusion (boundary inclusive) is discarded after exactly those three draws and resampled. An accepted attempt then draws a rotation axis triple (components 2u-1, normalized; a near-zero axis with squared norm below 1e-12 is discarded and redrawn), the rotation angle, and the uniform scale scalar — in that order — even when a range is omitted or degenerate. The copy origin is sampled in `bounds` (parent-local, inclusive); rotation is axisRotation(angle) * sourceRotation, normalized; scale is the sampled scalar times the source scale. Overlaps between copies are not checked (point sampling only, no volume). Placement attempts are bounded (100 per copy, 4096 per command); if `count` copies cannot be placed within the caps the whole command rejects with scatter-placement-failed before any copy is created and publishes nothing. Generation is also preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded. The whole scatter is one undo step.',
 }
 
+/** `create-arc`: one editable open tubular arc swept in the XZ plane about +Y. */
+export const CREATE_ARC_DECLARATION: EditCommandDeclaration = {
+  type: 'create-arc',
+  schemaName: 'createArc',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-arc' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'radius',
+      required: true,
+      kind: 'number',
+      description:
+        'Centreline radius from the +Y axis, in model units. Finite and greater than 0; otherwise invalid-arc-radius.',
+    },
+    {
+      name: 'tubeRadius',
+      required: true,
+      kind: 'number',
+      description:
+        'Tube cross-section radius. Finite, greater than 0 and strictly less than radius; at or past radius the tube hole closes and the swept ring self-intersects (invalid-arc-tube-radius).',
+    },
+    {
+      name: 'spanDegrees',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_ARC_SPAN_DEGREES,
+      maximum: MAX_ARC_SPAN_DEGREES,
+      description:
+        'Signed sweep in degrees, non-zero with |span| <= 360. Angle 0 is +X and increasing angle goes toward +Z in the XZ plane about +Y; negative spans sweep the other way. |span| = 360 is a complete seam-welded loop (no caps). Zero or beyond ±360 is invalid-arc-span.',
+    },
+    {
+      name: 'arcSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_ARC_SEGMENTS,
+      maximum: MAX_ARC_SEGMENTS,
+      description:
+        'Arc intervals along the sweep, an integer from 1 to 256; otherwise invalid-segments. A partial arc has arcSegments+1 rings; a complete 360 arc has arcSegments rings (seam welded).',
+    },
+    {
+      name: 'tubeSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_ARC_TUBE_SEGMENTS,
+      maximum: MAX_ARC_TUBE_SEGMENTS,
+      description:
+        'Cross-section sides, an integer from 3 (triangle) to 64, wrapped closed; otherwise invalid-segments. Index 0 is the outermost (radial) point.',
+    },
+    {
+      name: 'caps',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Fan caps (centre vertex plus one triangle per cross-section edge) at each open end of a partial arc. Defaults to true; false leaves open ends. Ignored for a complete 360 loop. A non-boolean is invalid-arc-caps.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, side quads are tagged smooth and cap fans stay flat (the cylinder convention). Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable open tubular arc (a circular tube swept along an arc) as a single part with stable deterministic face ids derived from the generated part id (`part-arc-r{baseRevision}-{index}`: `-vertex-ring-{i}-{j}`, `-face-side-{i}-{j}`, cap centres/fans `-vertex-cap-start|end` / `-face-cap-start|end-{j}`). Geometry lies in the XZ plane about +Y: ring centres sit on `radius` at angle 0=+X increasing toward +Z, cross-sections lie in the radial/+Y plane. Face count is arcSegments*tubeSegments side quads plus, for a capped partial arc, 2*tubeSegments cap triangles; vertex count is (arcSegments+1)*tubeSegments plus 2 cap centres, or arcSegments*tubeSegments for a complete ±360 loop (seam welded, wrap quads, no caps). Position/rotation/scale follow add-part exactly (position required; rotation/scale/name/baseColor/parentGroupId optional). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on arcSegments and leaves the document unchanged. The whole arc is one undo step.',
+}
+
 /**
- * All 34 command declarations in published `oneOf` order (the order the
+ * All 35 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1133,7 +1220,8 @@ export const SCATTER_PARTS_DECLARATION: EditCommandDeclaration = {
  * then the lowpoly-modler-1p3.5 bounded linear-array expansion command,
  * then the lowpoly-modler-1p3.6 bounded radial-array expansion command,
  * then the lowpoly-modler-1p3.7 mirrored-hierarchy mirror-group command,
- * then the lowpoly-modler-1p3.8 seeded scatter-parts command).
+ * then the lowpoly-modler-1p3.8 seeded scatter-parts command, then the
+ * lowpoly-modler-1p3.9 tubular create-arc command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1171,6 +1259,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   RADIAL_ARRAY_DECLARATION,
   MIRROR_GROUP_DECLARATION,
   SCATTER_PARTS_DECLARATION,
+  CREATE_ARC_DECLARATION,
 ]
 
 /**
@@ -1338,6 +1427,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'scatter-parts',
     rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics as for linear-array). A locked source or locked ancestor group rejects with part-locked on partId. Copies-only: count (a safe integer in 1..256, invalid-count) is the number of NEW copies; the source is untouched and uncounted and there is no includeSource field. seed must be a safe integer in 0..4294967295 (invalid-seed) feeding a mulberry32 PRNG (integer ops only; never Math.random). bounds is a parent-local {min,max} box of strict finite vec3 records with min <= max per axis (invalid-bounds on bounds; equal ends are legal); exclusions, when present, is a list of at most 32 such boxes (invalid-bounds on exclusions/exclusions[i]). rotationDegrees, when present, is a strict {min,max} finite range with min <= max within -360..360 (invalid-rotation-range) defaulting to {0,360}; scaleRange, when present, is a strict finite range with 0 < min <= max (invalid-scale-range) defaulting to {1,1}. Sampling: each unit draw is nextUint32()/4294967295 in [0,1], mapped inclusively into its range and clamped; per attempt the stream draws position x,y,z first, an origin inside any exclusion (boundary inclusive) is discarded after exactly those draws and resampled, and an accepted attempt then draws the axis triple (2u-1 components, normalized; squared norm below 1e-12 redraws), the angle, then the scale scalar — always, even for omitted or degenerate ranges. Copy rotation is axisRotation(angle) * sourceRotation normalized (zero angle keeps the source rotation); copy scale is the scalar times the source scale; a non-finite computed position rejects on bounds, a non-finite rotation on rotationDegrees and a non-finite scale on scaleRange. Overlaps between copies are not checked. Attempts are bounded at 100 per copy and 4096 per command; exhaustion rejects with scatter-placement-failed on count before any copy is created. Generated ids `${idPrefix}-${k}` for k=1..count must be unused across parts and groups (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh ids, independent paint, no animation tracks), keep the source parent and pivot, and are named `${source name} ${k}`. Before any copy is created the command preflights the shared expansion budgets exactly as linear-array does; over-budget rejects with expansion-budget-exceeded on count and publishes nothing.',
+  },
+  {
+    command: 'create-arc',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). radius must be finite and > 0 (invalid-arc-radius); tubeRadius must be finite, > 0 and strictly less than radius (invalid-arc-tube-radius); spanDegrees must be finite, non-zero and within ±360 (invalid-arc-span); arcSegments must be a safe integer in 1..256 and tubeSegments a safe integer in 3..64 (invalid-segments); caps, when present, must be a boolean defaulting to true (invalid-arc-caps) and smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: XZ plane about +Y, angle 0 at +X increasing toward +Z, cross-sections in the radial/+Y plane with index 0 outermost; partial arcs have arcSegments+1 rings, complete ±360 arcs weld the seam (arcSegments rings, wrap quads, no caps). The part id is generated exactly as add-part (`part-arc-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (arcSegments*tubeSegments plus 2*tubeSegments cap triangles for a capped partial arc) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on arcSegments and publishes nothing.',
   },
 ]
 
@@ -1680,7 +1773,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 34) and the shared defs
+ * envelope plus one `$defs` entry per command (all 35) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in
