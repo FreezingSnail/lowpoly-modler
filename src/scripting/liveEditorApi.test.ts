@@ -16,6 +16,11 @@ import {
 import { createSampleDocument } from '../editor/document.fixtures'
 import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
+import { createPartViewState } from '../editor/editability'
+import {
+  deletePartsWithPolicy,
+  type EditPolicyBlock,
+} from '../editor/editPolicy'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import {
   PAINT_PAGE_HEIGHT,
@@ -4824,6 +4829,159 @@ describe('live editor api part copy and delete planner', () => {
     expect(Array.from(findTexture(broken, atlas.id).pixels)).toEqual(
       beforePixels,
     )
+  })
+
+  it('rejects deleting a locked part with an indexed part-locked issue', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () =>
+        createPartViewState({ lockedPartIds: ['part-wall'] }),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'delete-part', partId: 'part-wall' }],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result).toMatchObject({ code: 'invalid-batch', revision: 0 })
+    expect(result.ok ? [] : result.issues).toEqual([
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].partId',
+        commandIndex: 0,
+        field: 'partId',
+      }),
+    ])
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rolls back an earlier valid command when a later delete is locked', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () =>
+        createPartViewState({ lockedPartIds: ['part-wall'] }),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-sign',
+          position: { x: 5, y: 6, z: 7 },
+        },
+        { type: 'delete-part', partId: 'part-wall' },
+      ],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].partId',
+        commandIndex: 1,
+        field: 'partId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('deletes an explicitly addressed hidden but unlocked part', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () =>
+        createPartViewState({ hiddenPartIds: ['part-wall'] }),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'delete-part', partId: 'part-wall' }],
+    })
+
+    expect(result.ok).toBe(true)
+    expect(
+      session.document.parts.some((part) => part.id === 'part-wall'),
+    ).toBe(false)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('demo: lock rejects UI and automation deletes, unlock then deletes in one undo step', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    let viewState = createPartViewState({ lockedPartIds: ['part-wall'] })
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => viewState,
+    })
+
+    // UI entry point: the toolbar delete runs the shared policy against
+    // the session document and keeps the snapshot when blocked.
+    const uiOutcome: { block: EditPolicyBlock | null } = { block: null }
+    const uiApplied = session.apply((current) => {
+      const result = deletePartsWithPolicy(current, ['part-wall'], viewState)
+      if (!result.ok) {
+        uiOutcome.block = result.block
+        return current
+      }
+      return result.value
+    })
+    expect(uiApplied).toBe(false)
+    expect(uiOutcome.block?.kind).toBe('part-locked')
+    expect(uiOutcome.block?.partIds).toEqual(['part-wall'])
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    // Automation entry point: the same lock rejects the batch delete.
+    const rejected = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'delete-part', partId: 'part-wall' }],
+    })
+    expect(rejected.ok).toBe(false)
+    expect(rejected.ok ? [] : rejected.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].partId',
+        commandIndex: 0,
+        field: 'partId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    // Unlock, delete through automation, and restore with one undo.
+    viewState = createPartViewState()
+    const deleted = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'delete-part', partId: 'part-wall' }],
+    })
+    expect(deleted.ok).toBe(true)
+    expect(
+      session.document.parts.some((part) => part.id === 'part-wall'),
+    ).toBe(false)
+    expect(session.revision).toBe(1)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
   })
 })
 

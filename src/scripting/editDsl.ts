@@ -790,6 +790,7 @@ export type EditDslIssueCode =
   | 'invalid-pixel-coordinate'
   | 'unknown-primitive'
   | 'unknown-part'
+  | 'part-locked'
   | 'unknown-face'
   | 'unmapped-face'
   | 'missing-texture'

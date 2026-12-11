@@ -35,10 +35,13 @@ import {
   type MirrorAxis,
 } from './editor/copyPart'
 import {
-  deleteNode,
   groupSiblingsEdit,
   renameNodeEdit,
 } from './editor/partEdits'
+import {
+  deletePartsWithPolicy,
+  type EditPolicyBlock,
+} from './editor/editPolicy'
 import { createPrimitivePart, type PrimitiveKind } from './editor/primitives'
 import {
   resizeCapEdit,
@@ -656,6 +659,13 @@ export default function App() {
       createLiveEditorApi({
         session,
         getSelection: () => liveSelectionRef.current,
+        // The refs above mirror the latest hidden/locked sets on every
+        // render, so automation consults the same session-only lock
+        // state as the toolbar delete below.
+        getPartViewState: () => ({
+          hiddenPartIds: asepriteHiddenPartIdsRef.current,
+          lockedPartIds: asepriteLockedPartIdsRef.current,
+        }),
       }),
     [session],
   )
@@ -4073,10 +4083,22 @@ export default function App() {
       if (partIds.length === 0) {
         return
       }
-      const locked = partIds.filter((partId) =>
-        isPartLocked(partId, partViewState),
-      )
-      if (locked.length > 0) {
+      // The shared edit policy resolves the targets against the
+      // session's current document inside the apply, so a locked part
+      // blocks the whole delete with no history step; returning the
+      // current snapshot keeps `apply` a no-op for that case.
+      const outcome: { block: EditPolicyBlock | null } = { block: null }
+      const applied = session.apply((current) => {
+        const result = deletePartsWithPolicy(current, partIds, partViewState)
+        if (!result.ok) {
+          outcome.block = result.block
+          return current
+        }
+        return result.value
+      })
+
+      if (outcome.block !== null) {
+        const locked = outcome.block.partIds
         setStatus(
           locked.length === 1
             ? 'Unlock the part before deleting it'
@@ -4084,13 +4106,6 @@ export default function App() {
         )
         return
       }
-
-      const applied = session.apply((current) =>
-        partIds.reduce(
-          (next, partId) => deleteNode(next, partId),
-          current,
-        ),
-      )
 
       if (applied) {
         setSelectedPartIds([])

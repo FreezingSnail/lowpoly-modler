@@ -56,7 +56,11 @@ import type {
 } from '../editor/document'
 import { createGroup, isImportedTexture } from '../editor/document'
 import { reparentNode, setNodePivot } from '../editor/rigEdits'
-import { deleteNode } from '../editor/partEdits'
+import {
+  EMPTY_PART_VIEW_STATE,
+  type PartViewState,
+} from '../editor/editability'
+import { deletePartWithPolicy } from '../editor/editPolicy'
 import { duplicatePart, mirrorPart } from '../editor/copyPart'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
@@ -110,6 +114,12 @@ export interface LiveEditorApiOptions {
   session: EditorSession
   /** Current human selection; defaults to an empty selection. */
   getSelection?: () => LiveEditorSelection
+  /**
+   * Session-only part view state consulted by the shared edit policy.
+   * Captured once per batch; omitted means every part is visible and
+   * unlocked.
+   */
+  getPartViewState?: () => PartViewState
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -1305,14 +1315,16 @@ function recordClipChanges(
 }
 
 /**
- * Delete one part through the editor's `deleteNode` helper so texture
- * ownership and animation tracks are cleaned up exactly like the human editor.
+ * Delete one part through the shared edit policy so a session lock
+ * rejects it exactly like the human editor, while texture ownership and
+ * animation tracks are cleaned up by the same `deleteNode` helper.
  * Groups are rejected: this command only removes mesh parts.
  */
 function applyDeletePart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'delete-part' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -1334,7 +1346,21 @@ function applyDeletePart(
     )
   }
 
-  const next = deleteNode(working, part.id)
+  // The lock check resolves the target against the working document, so
+  // earlier commands in this batch are taken into account.
+  const result = deletePartWithPolicy(working, part.id, viewState)
+  if (!result.ok) {
+    fail(
+      issue(
+        'part-locked',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        result.block.message,
+      ),
+    )
+  }
+  const next = result.value
 
   recordAffected(affected, 'part', part.id)
   for (const face of part.mesh.faces) {
@@ -2120,6 +2146,7 @@ function planBatch(
   document: ProjectDocument,
   commands: readonly EditCommand[],
   baseRevision: number,
+  viewState: PartViewState,
 ): PlannedBatch {
   const affected: MutableAffected = {
     partIds: new Set<string>(),
@@ -2157,7 +2184,7 @@ function planBatch(
         working = applySetPivot(working, command, index, affected)
         return
       case 'delete-part':
-        working = applyDeletePart(working, command, index, affected)
+        working = applyDeletePart(working, command, index, viewState, affected)
         return
       case 'duplicate-part':
         working = applyDuplicatePart(working, command, index, affected)
@@ -2219,7 +2246,7 @@ function usesNewCommand(commands: readonly EditCommand[]): boolean {
 export function createLiveEditorApi(
   options: LiveEditorApiOptions,
 ): LiveEditorApi {
-  const { session, getSelection } = options
+  const { session, getSelection, getPartViewState } = options
   return {
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
@@ -2397,12 +2424,18 @@ export function createLiveEditorApi(
       }
 
       const newCommands = usesNewCommand(batch.commands)
+      // Capture the session-only view state once for the synchronous
+      // batch; each command resolves its target against the working
+      // document as planning advances.
+      const partViewState =
+        getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
       let planned: PlannedBatch
       try {
         planned = planBatch(
           session.document,
           batch.commands,
           batch.baseRevision,
+          partViewState,
         )
       } catch (error) {
         if (error instanceof EditPlanError) {
