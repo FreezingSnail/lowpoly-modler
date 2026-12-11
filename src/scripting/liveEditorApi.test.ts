@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
+import { encode as encodePng } from 'fast-png'
 import {
   createGroup,
   createIdentityTransform,
@@ -27,10 +28,15 @@ import {
   PAINT_PAGE_HEIGHT,
   PAINT_PAGE_WIDTH,
   PAINT_SLOT_SIZE,
+  PaintAllocationError,
   allocateUv,
   paintSlotLocation,
   projectAtlasTextureId,
 } from '../paint/allocateUv'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
 import {
   LIVE_EDITOR_API_PROPERTY,
   createLiveEditorApi,
@@ -1613,6 +1619,1135 @@ describe('live editor api part-topology inspection', () => {
         api.inspectDetails({ ...query, element: 'faces' }),
       ).items[0].vertexIds,
     ).toHaveLength(4)
+  })
+})
+
+describe('live editor api discrete modeling planner', () => {
+  function modelingApi(
+    document: ProjectDocument,
+    viewState?: ReturnType<typeof createPartViewState>,
+  ) {
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({
+      session,
+      ...(viewState === undefined
+        ? {}
+        : { getPartViewState: () => viewState }),
+    })
+    return { session, api }
+  }
+
+  function paintedBoxDocument(): ProjectDocument {
+    const box = createPrimitivePart({
+      id: 'part-box',
+      name: 'Box',
+      kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    const solid = createProject({
+      id: 'project-box',
+      name: 'Box',
+      parts: [box],
+    })
+    return allocateUv(
+      solid,
+      'part-box',
+      box.mesh.faces.map((face) => face.id),
+    ).document
+  }
+
+  function topologyEdges(
+    api: ReturnType<typeof createLiveEditorApi>,
+    partId: string,
+  ): PartTopologyEdgesInspectionResult {
+    return detail<PartTopologyEdgesInspectionResult>(
+      api.inspectDetails({ kind: 'part-topology', partId, element: 'edges' }),
+    )
+  }
+
+  function topologyFaces(
+    api: ReturnType<typeof createLiveEditorApi>,
+    partId: string,
+  ): PartTopologyFacesInspectionResult {
+    return detail<PartTopologyFacesInspectionResult>(
+      api.inspectDetails({ kind: 'part-topology', partId, element: 'faces' }),
+    )
+  }
+
+  function expectFailure(
+    result: ReturnType<ReturnType<typeof createLiveEditorApi>['execute']>,
+    code: string,
+    path: string,
+    field: string,
+  ): void {
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code,
+          path,
+          commandIndex: expect.any(Number),
+          field,
+        }),
+      ],
+    })
+  }
+
+  // Minimal canvas globals so the GLB exporter can encode textures under
+  // the node test environment (same stub shape as sceneExport.test.ts).
+  class TestImageData {
+    readonly data: Uint8ClampedArray
+    readonly width: number
+    readonly height: number
+    constructor(
+      data: Uint8ClampedArray | Uint8Array | number[],
+      width: number,
+      height: number,
+    ) {
+      this.data =
+        data instanceof Uint8ClampedArray ? data : new Uint8ClampedArray(data)
+      this.width = width
+      this.height = height
+    }
+  }
+
+  class TestCanvasContext {
+    private image: TestImageData | null = null
+    translate(): void {}
+    scale(): void {}
+    putImageData(image: TestImageData): void {
+      this.image = image
+    }
+    encode(): Uint8Array {
+      if (this.image === null) {
+        throw new Error('test canvas has no image data')
+      }
+      return encodePng({
+        width: this.image.width,
+        height: this.image.height,
+        data: this.image.data,
+        channels: 4,
+        depth: 8,
+      })
+    }
+  }
+
+  class TestCanvas {
+    width = 1
+    height = 1
+    private readonly context = new TestCanvasContext()
+    getContext(): TestCanvasContext {
+      return this.context
+    }
+    toBlob(callback: (blob: Blob | null) => void, mimeType = 'image/png'): void {
+      const bytes = this.context.encode()
+      const copy = new Uint8Array(bytes.length)
+      copy.set(bytes)
+      callback(new Blob([copy], { type: mimeType }))
+    }
+  }
+
+  class TestFileReader {
+    result: ArrayBuffer | null = null
+    onloadend: (() => void) | null = null
+    readAsArrayBuffer(blob: Blob): void {
+      void blob.arrayBuffer().then((buffer) => {
+        this.result = buffer
+        this.onloadend?.()
+      })
+    }
+  }
+
+  function stubGlbExportGlobals(): void {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') {
+          throw new Error(`unexpected element "${tag}"`)
+        }
+        return new TestCanvas()
+      },
+    })
+    vi.stubGlobal('ImageData', TestImageData)
+    vi.stubGlobal('FileReader', TestFileReader)
+    vi.stubGlobal('self', globalThis)
+    vi.stubGlobal('createImageBitmap', async () => ({
+      width: 1,
+      height: 1,
+      close: () => {},
+    }))
+  }
+
+  it('resizes a discovered painted wall edge symmetrically, retaining ids and UVs', () => {
+    const start = createSampleDocument()
+    const { session, api } = modelingApi(start)
+    const wallBefore = findPart(start, 'part-wall')
+    const faceBefore = wallBefore.mesh.faces[0] as MappedFace
+    const pixelsBefore = findTexture(start, faceBefore.textureId!).pixels
+
+    const discovered = topologyEdges(api, 'part-wall')
+    const edge = discovered.items.find(
+      (candidate) =>
+        candidate.vertexIds[0] === 'vertex-wall-0' &&
+        candidate.vertexIds[1] === 'vertex-wall-1',
+    )!
+    expect(edge.length).toBe(2)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-edge-length',
+          partId: 'part-wall',
+          vertexIds: edge.vertexIds,
+          length: 1,
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      label: null,
+      affected: {
+        partIds: ['part-wall'],
+        faceIds: ['face-wall-front'],
+        vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+      },
+    })
+
+    const wall = findPart(session.document, 'part-wall')
+    const positionOf = (vertexId: string) =>
+      wall.mesh.vertices.find((vertex) => vertex.id === vertexId)!.position
+    // Both endpoints moved symmetrically about the saved midpoint (0, 0, 0).
+    expect(positionOf('vertex-wall-0')).toEqual({ x: -0.5, y: 0, z: 0 })
+    expect(positionOf('vertex-wall-1')).toEqual({ x: 0.5, y: 0, z: 0 })
+    expect(positionOf('vertex-wall-2')).toEqual({ x: 1, y: 2, z: 0 })
+    expect(positionOf('vertex-wall-3')).toEqual({ x: -1, y: 2, z: 0 })
+
+    const faceAfter = wall.mesh.faces[0] as MappedFace
+    expect(faceAfter.id).toBe(faceBefore.id)
+    expect(faceAfter.vertexIds).toEqual(faceBefore.vertexIds)
+    expect(faceAfter.uvs).toEqual(faceBefore.uvs)
+    expect(faceAfter.textureId).toBe(faceBefore.textureId)
+    expect(findTexture(session.document, faceAfter.textureId!).pixels).toBe(
+      pixelsBefore,
+    )
+
+    expect(session.canUndo).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('treats resizing to the current length as a no-op and rejects bad edges atomically', () => {
+    const start = createSampleDocument()
+    const { session, api } = modelingApi(start)
+
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-edge-length',
+          partId: 'part-wall',
+          vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+          length: 2,
+        },
+      ],
+    })
+    expect(noop).toEqual({
+      ok: true,
+      revision: 0,
+      label: null,
+      affected: { partIds: [], faceIds: [] },
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-missing',
+            vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+            length: 1,
+          },
+        ],
+      }),
+      'unknown-part',
+      'commands[0].partId',
+      'partId',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'group-building',
+            vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+            length: 1,
+          },
+        ],
+      }),
+      'unknown-part',
+      'commands[0].partId',
+      'partId',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-wall',
+            vertexIds: ['vertex-wall-0', 'vertex-missing'],
+            length: 1,
+          },
+        ],
+      }),
+      'unknown-vertex',
+      'commands[0].vertexIds[1]',
+      'vertexIds',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-wall',
+            // Diagonal of the quad: both endpoints exist, no edge joins them.
+            vertexIds: ['vertex-wall-0', 'vertex-wall-2'],
+            length: 1,
+          },
+        ],
+      }),
+      'unknown-edge',
+      'commands[0].vertexIds',
+      'vertexIds',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-wall',
+            vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+            length: 1e-12,
+          },
+        ],
+      }),
+      'invalid-edge-length',
+      'commands[0].length',
+      'length',
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('blocks edge edits on locked and hidden parts like the editor action', () => {
+    const start = createSampleDocument()
+    const locked = modelingApi(
+      start,
+      createPartViewState({ lockedPartIds: ['part-wall'] }),
+    )
+    expectFailure(
+      locked.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-wall',
+            vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+            length: 1,
+          },
+        ],
+      }),
+      'part-locked',
+      'commands[0].partId',
+      'partId',
+    )
+    expect(locked.session.document).toBe(start)
+
+    const hidden = modelingApi(
+      start,
+      createPartViewState({ hiddenPartIds: ['part-wall'] }),
+    )
+    expectFailure(
+      hidden.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-edge-length',
+            partId: 'part-wall',
+            vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+            length: 1,
+          },
+        ],
+      }),
+      'part-hidden',
+      'commands[0].partId',
+      'partId',
+    )
+    expect(hidden.session.document).toBe(start)
+    expect(hidden.session.canUndo).toBe(false)
+  })
+
+  it('sets and clears smooth shading for explicit faces and the whole part', () => {
+    const start = paintedBoxDocument()
+    const { session, api } = modelingApi(start)
+    const before = findPart(start, 'part-box')
+    const discovered = topologyFaces(api, 'part-box').items.map(
+      (row) => row.faceId,
+    )
+    expect(discovered).toEqual(before.mesh.faces.map((face) => face.id))
+    expect(discovered.every((_, index) => before.mesh.faces[index].smoothShading === undefined)).toBe(true)
+
+    const subset = [discovered[1], discovered[2]]
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-face-shading',
+          partId: 'part-box',
+          smoothShading: true,
+          faceIds: subset,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-box'], faceIds: subset },
+    })
+    const after = findPart(session.document, 'part-box')
+    for (const face of after.mesh.faces) {
+      expect(face.smoothShading === true).toBe(subset.includes(face.id))
+      const beforeFace = before.mesh.faces.find((f) => f.id === face.id)!
+      expect(face.vertexIds).toEqual(beforeFace.vertexIds)
+      expect(face.textureId).toBe(beforeFace.textureId)
+      expect(face.uvs).toEqual(beforeFace.uvs)
+      expect(face.twoSided).toBe(beforeFace.twoSided)
+    }
+
+    // Clearing with the flags already matching is a no-op.
+    const noopSessionDocument = session.document
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'set-face-shading',
+          partId: 'part-box',
+          smoothShading: true,
+          faceIds: subset,
+        },
+      ],
+    })
+    expect(noop).toEqual({
+      ok: true,
+      revision: 1,
+      label: null,
+      affected: { partIds: [], faceIds: [] },
+    })
+    expect(session.document).toBe(noopSessionDocument)
+
+    // Omission selects every face; clearing changes only the faces that
+    // were actually smooth, so only the subset is reported.
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        { type: 'set-face-shading', partId: 'part-box', smoothShading: false },
+      ],
+    })
+    expect(cleared).toMatchObject({ ok: true, revision: 2 })
+    if (cleared.ok) {
+      expect(cleared.affected.faceIds).toEqual(subset)
+      expect(cleared.affected.vertexIds).toBeUndefined()
+    }
+    const flat = findPart(session.document, 'part-box')
+    expect(
+      flat.mesh.faces.every((face) => face.smoothShading === undefined),
+    ).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('validates shading targets and honours lock and visibility', () => {
+    const painted = paintedBoxDocument()
+    const sample = createSampleDocument()
+    const wall = findPart(sample, 'part-wall')
+    const document = createProject({
+      id: 'project-shading',
+      name: 'Shading',
+      parts: [
+        findPart(painted, 'part-box'),
+        { ...wall, parentGroupId: null },
+        createPart({
+          id: 'part-empty',
+          name: 'Empty',
+          mesh: { vertices: [], faces: [] },
+        }),
+      ],
+      textures: [...painted.textures, ...sample.textures],
+    })
+    const { session, api } = modelingApi(document)
+
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-face-shading',
+            partId: 'part-box',
+            smoothShading: true,
+            faceIds: ['face-missing'],
+          },
+        ],
+      }),
+      'unknown-face',
+      'commands[0].faceIds[0]',
+      'faceIds',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-face-shading',
+            partId: 'part-box',
+            smoothShading: true,
+            // Exists in the project, but belongs to another part.
+            faceIds: ['face-wall-front'],
+          },
+        ],
+      }),
+      'unknown-face',
+      'commands[0].faceIds[0]',
+      'faceIds',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-face-shading',
+            partId: 'part-empty',
+            smoothShading: true,
+          },
+        ],
+      }),
+      'invalid-face-ids',
+      'commands[0].faceIds',
+      'faceIds',
+    )
+    expect(session.document).toBe(document)
+
+    const locked = modelingApi(
+      document,
+      createPartViewState({ lockedPartIds: ['part-box'] }),
+    )
+    expectFailure(
+      locked.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-face-shading',
+            partId: 'part-box',
+            smoothShading: true,
+          },
+        ],
+      }),
+      'part-locked',
+      'commands[0].partId',
+      'partId',
+    )
+
+    const hidden = modelingApi(
+      document,
+      createPartViewState({ hiddenPartIds: ['part-box'] }),
+    )
+    expectFailure(
+      hidden.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-face-shading',
+            partId: 'part-box',
+            smoothShading: true,
+          },
+        ],
+      }),
+      'part-hidden',
+      'commands[0].partId',
+      'partId',
+    )
+    expect(hidden.session.document).toBe(document)
+  })
+
+  it('cuts a two-sided sign panel, retaining the first-corner child id', () => {
+    const start = createSampleDocument()
+    const { session, api } = modelingApi(start)
+    const discovered = topologyFaces(api, 'part-sign')
+    expect(discovered.items[0].effectivelyTwoSided).toBe(true)
+    const vertexIdsBefore = new Set(
+      findPart(start, 'part-sign').mesh.vertices.map((v) => v.id),
+    )
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'cut-face',
+          partId: 'part-sign',
+          faceId: 'face-sign-front',
+          direction: 0,
+          fraction: 0.5,
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('cut failed')
+    expect(result.revision).toBe(1)
+    expect(result.affected.partIds).toEqual(['part-sign'])
+    expect(result.affected.faceIds[0]).toBe('face-sign-front')
+
+    const sign = findPart(session.document, 'part-sign')
+    expect(sign.mesh.faces).toHaveLength(2)
+    const retained = sign.mesh.faces.find(
+      (face) => face.id === 'face-sign-front',
+    )!
+    const created = sign.mesh.faces.find(
+      (face) => face.id !== 'face-sign-front',
+    )!
+    expect(result.affected.faceIds).toContain(created.id)
+    // The retained child contains the original first corner.
+    expect(retained.vertexIds).toContain('vertex-sign-0')
+    expect(created.vertexIds).not.toContain('vertex-sign-0')
+    expect(retained.vertexIds).toContain(created.vertexIds[0])
+    expect(retained.twoSided).toBe(true)
+    expect(created.twoSided).toBe(true)
+
+    const newVertexIds = result.affected.vertexIds!
+    expect(newVertexIds).toHaveLength(2)
+    for (const vertexId of newVertexIds) {
+      expect(vertexIdsBefore.has(vertexId)).toBe(false)
+      expect(
+        sign.mesh.vertices.some((vertex) => vertex.id === vertexId),
+      ).toBe(true)
+      expect(retained.vertexIds).toContain(vertexId)
+      expect(created.vertexIds).toContain(vertexId)
+    }
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('cuts a painted closed box face with conforming neighbours and cropped UVs', () => {
+    const start = paintedBoxDocument()
+    const { session, api } = modelingApi(start)
+    const boxBefore = findPart(start, 'part-box')
+    const topBefore = boxBefore.mesh.faces.find((face) =>
+      face.id.endsWith('-face-top'),
+    ) as MappedFace
+    const neighborsBefore = boxBefore.mesh.faces.filter(
+      (face) =>
+        face.id !== topBefore.id &&
+        face.vertexIds.some((vertexId) => topBefore.vertexIds.includes(vertexId)),
+    )
+    expect(neighborsBefore).toHaveLength(4)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'cut-face',
+          partId: 'part-box',
+          faceId: topBefore.id,
+          direction: 0,
+          fraction: 0.5,
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('cut failed')
+
+    const box = findPart(session.document, 'part-box')
+    expect(box.mesh.faces).toHaveLength(7)
+    const retained = box.mesh.faces.find((face) => face.id === topBefore.id) as MappedFace
+    const created = box.mesh.faces.find(
+      (face) => !boxBefore.mesh.faces.some((before) => before.id === face.id),
+    ) as MappedFace
+    expect(created).toBeDefined()
+    expect(result.affected.faceIds).toContain(created.id)
+    for (const child of [retained, created]) {
+      expect(child.vertexIds).toHaveLength(4)
+      expect(child.textureId).toBe(topBefore.textureId)
+      expect(child.uvs).toHaveLength(4)
+      expect(child.uvs).not.toEqual(topBefore.uvs)
+    }
+    // Neighbours walked by a cut edge gained the shared new vertex; the
+    // other two neighbours kept their loops.
+    const cutEdgeNeighbors = neighborsBefore.filter((face) =>
+      result.affected.faceIds.includes(face.id) && face.id !== topBefore.id,
+    )
+    expect(cutEdgeNeighbors).toHaveLength(2)
+    const gainedVertices = new Set<string>()
+    for (const neighbor of cutEdgeNeighbors) {
+      const rebuilt = box.mesh.faces.find((face) => face.id === neighbor.id)!
+      expect(rebuilt.vertexIds).toHaveLength(neighbor.vertexIds.length + 1)
+      // Each conforming neighbour gains the one new vertex on its cut edge.
+      const gained = result.affected.vertexIds!.filter((vertexId) =>
+        rebuilt.vertexIds.includes(vertexId),
+      )
+      expect(gained).toHaveLength(1)
+      gained.forEach((vertexId) => gainedVertices.add(vertexId))
+    }
+    expect(gainedVertices).toEqual(new Set(result.affected.vertexIds))
+    expect(result.affected.vertexIds).toHaveLength(2)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('runs later commands against retained ids from an earlier cut in one undo step', () => {
+    const start = createSampleDocument()
+    const { session, api } = modelingApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'cut-face',
+          partId: 'part-sign',
+          faceId: 'face-sign-front',
+          direction: 1,
+          fraction: 0.25,
+        },
+        {
+          type: 'set-face-shading',
+          partId: 'part-sign',
+          smoothShading: true,
+          faceIds: ['face-sign-front'],
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('mixed cut batch failed')
+    expect(result.affected.vertexIds).toHaveLength(2)
+    expect(result.affected.faceIds).toContain('face-sign-front')
+
+    const sign = findPart(session.document, 'part-sign')
+    expect(sign.mesh.faces).toHaveLength(2)
+    expect(
+      sign.mesh.faces.find((face) => face.id === 'face-sign-front')
+        ?.smoothShading,
+    ).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects ineligible cuts and foreign faces without publishing', () => {
+    const triangle = createProject({
+      id: 'project-triangle',
+      name: 'Triangle',
+      parts: [
+        createPart({
+          id: 'part-triangle',
+          name: 'Triangle',
+          mesh: {
+            vertices: [
+              { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+              { id: 'v1', position: { x: 1, y: 0, z: 0 } },
+              { id: 'v2', position: { x: 0, y: 1, z: 0 } },
+            ],
+            faces: [
+              {
+                id: 'face-triangle',
+                vertexIds: ['v0', 'v1', 'v2'],
+                baseColor: [1, 2, 3, 255],
+                textureId: null,
+                slot: null,
+                uvs: null,
+              },
+            ],
+          },
+        }),
+      ],
+    })
+    const { session, api } = modelingApi(triangle)
+
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'cut-face',
+            partId: 'part-triangle',
+            faceId: 'face-triangle',
+            direction: 0,
+            fraction: 0.5,
+          },
+        ],
+      }),
+      'ineligible-cut',
+      'commands[0].faceId',
+      'faceId',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'cut-face',
+            partId: 'part-triangle',
+            faceId: 'face-missing',
+            direction: 0,
+            fraction: 0.5,
+          },
+        ],
+      }),
+      'unknown-face',
+      'commands[0].faceId',
+      'faceId',
+    )
+    expect(session.document).toBe(triangle)
+    expect(session.canUndo).toBe(false)
+
+    const start = createSampleDocument()
+    const foreign = modelingApi(start)
+    expectFailure(
+      foreign.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'cut-face',
+            partId: 'part-sign',
+            faceId: 'face-wall-front',
+            direction: 0,
+            fraction: 0.5,
+          },
+        ],
+      }),
+      'unknown-face',
+      'commands[0].faceId',
+      'faceId',
+    )
+    expect(foreign.session.document).toBe(start)
+  })
+
+  it('bevels a discovered painted box edge, allocates strip paint, and exports', async () => {
+    const start = paintedBoxDocument()
+    const { session, api } = modelingApi(start)
+    const boxBefore = findPart(start, 'part-box')
+
+    const discovered = topologyEdges(api, 'part-box')
+    const edge = discovered.items.find((candidate) =>
+      candidate.faceIds.some((faceId) => faceId.endsWith('-face-top')),
+    )!
+    const endpoints = new Set(edge.vertexIds)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'bevel-edge',
+          partId: 'part-box',
+          vertexIds: edge.vertexIds,
+          width: 0.1,
+          segments: 2,
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('bevel failed')
+    expect(result.revision).toBe(1)
+    expect(result.affected.partIds).toEqual(['part-box'])
+    expect(result.affected.vertexIds).toHaveLength(6)
+    expect(result.affected.textureIds).toBeDefined()
+
+    const box = findPart(session.document, 'part-box')
+    // Both endpoints retired; six profile vertices allocated.
+    for (const vertexId of endpoints) {
+      expect(box.mesh.vertices.some((v) => v.id === vertexId)).toBe(false)
+    }
+    for (const vertexId of result.affected.vertexIds!) {
+      expect(box.mesh.vertices.some((v) => v.id === vertexId)).toBe(true)
+      expect(boxBefore.mesh.vertices.some((v) => v.id === vertexId)).toBe(false)
+    }
+    expect(box.mesh.vertices).toHaveLength(
+      boxBefore.mesh.vertices.length - 2 + 6,
+    )
+
+    const stripIds = new Set(
+      box.mesh.faces
+        .filter(
+          (face) => !boxBefore.mesh.faces.some((before) => before.id === face.id),
+        )
+        .map((face) => face.id),
+    )
+    expect(stripIds).toHaveLength(2)
+    for (const faceId of stripIds) {
+      expect(result.affected.faceIds).toContain(faceId)
+    }
+    for (const face of box.mesh.faces) {
+      if (stripIds.has(face.id)) {
+        // New strips received allocated paint.
+        expect(face.textureId).not.toBeNull()
+        expect(face.slot).not.toBeNull()
+        expect(face.uvs).toHaveLength(face.vertexIds.length)
+      } else if (edge.faceIds.includes(face.id)) {
+        // Incident faces retained their paint on the trimmed rail.
+        const before = boxBefore.mesh.faces.find((f) => f.id === face.id) as MappedFace
+        const after = face as MappedFace
+        expect(after.textureId).toBe(before.textureId)
+        expect(after.uvs).toHaveLength(after.vertexIds.length)
+      }
+    }
+    expect(box.mesh.faces).toHaveLength(boxBefore.mesh.faces.length + 2)
+
+    // Topology discovery at the new revision sees the strips.
+    const facesAfter = topologyFaces(api, 'part-box')
+    expect(facesAfter.revision).toBe(1)
+    for (const faceId of stripIds) {
+      expect(facesAfter.items.some((row) => row.faceId === faceId)).toBe(true)
+    }
+
+    // The committed document round-trips through the project archive.
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    const reopenedBox = findPart(reopened, 'part-box')
+    expect(reopenedBox.mesh.faces.map((face) => face.id)).toEqual(
+      box.mesh.faces.map((face) => face.id),
+    )
+    expect(
+      reopenedBox.mesh.faces
+        .filter((face) => stripIds.has(face.id))
+        .every((face) => face.textureId !== null),
+    ).toBe(true)
+
+    stubGlbExportGlobals()
+    try {
+      const glb = await api.exportScene({ baseRevision: 1 })
+      expect(glb.ok).toBe(true)
+      if (glb.ok) {
+        expect(glb.byteLength).toBeGreaterThan(0)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('rolls back bevels for width, topology, lock, visibility and allocation failures', () => {
+    const start = paintedBoxDocument()
+    const { session, api } = modelingApi(start)
+    const edge = topologyEdges(api, 'part-box').items[0]
+
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: edge.vertexIds,
+            width: 100,
+            segments: 1,
+          },
+        ],
+      }),
+      'ineligible-bevel',
+      'commands[0].width',
+      'width',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            // Opposite corners of the bottom quad form no edge.
+            vertexIds: ['part-box-vertex-0', 'part-box-vertex-2'],
+            width: 0.1,
+            segments: 1,
+          },
+        ],
+      }),
+      'unknown-edge',
+      'commands[0].vertexIds',
+      'vertexIds',
+    )
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: ['part-box-vertex-0', 'vertex-missing'],
+            width: 0.1,
+            segments: 1,
+          },
+        ],
+      }),
+      'unknown-vertex',
+      'commands[0].vertexIds[1]',
+      'vertexIds',
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    const locked = modelingApi(
+      start,
+      createPartViewState({ lockedPartIds: ['part-box'] }),
+    )
+    expectFailure(
+      locked.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: edge.vertexIds,
+            width: 0.1,
+            segments: 1,
+          },
+        ],
+      }),
+      'part-locked',
+      'commands[0].partId',
+      'partId',
+    )
+    const hidden = modelingApi(
+      start,
+      createPartViewState({ hiddenPartIds: ['part-box'] }),
+    )
+    expectFailure(
+      hidden.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: edge.vertexIds,
+            width: 0.1,
+            segments: 1,
+          },
+        ],
+      }),
+      'part-hidden',
+      'commands[0].partId',
+      'partId',
+    )
+
+    vi.mocked(allocateUv).mockImplementationOnce(() => {
+      throw new PaintAllocationError('atlas page is full')
+    })
+    expectFailure(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: edge.vertexIds,
+            width: 0.1,
+            segments: 1,
+          },
+        ],
+      }),
+      'paint-allocation-failed',
+      'commands[0].vertexIds',
+      'vertexIds',
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('discards earlier commands when a later modeling command fails', () => {
+    const start = createSampleDocument()
+    const { session, api } = modelingApi(start)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-edge-length',
+          partId: 'part-wall',
+          vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+          length: 1,
+        },
+        {
+          // A one-face panel is not a closed mesh, so beveling its edge is
+          // ineligible; the earlier resize must not publish either.
+          type: 'bevel-edge',
+          partId: 'part-wall',
+          vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+          width: 0.1,
+          segments: 1,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'ineligible-bevel',
+          path: 'commands[1].vertexIds',
+          commandIndex: 1,
+          field: 'vertexIds',
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })
 

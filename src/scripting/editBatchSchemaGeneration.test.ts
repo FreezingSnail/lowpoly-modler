@@ -18,9 +18,21 @@ import {
 } from '../editor/primitives'
 import { SHARED_RIG_NAME_PATTERN } from '../editor/sharedRig'
 import {
+  BEVEL_SEGMENT_VALUES as EDITOR_BEVEL_SEGMENTS,
+} from '../editor/bevelEdge'
+import {
+  CUT_FACE_MAX_FRACTION as EDITOR_CUT_MAX_FRACTION,
+  CUT_FACE_MIN_FRACTION as EDITOR_CUT_MIN_FRACTION,
+} from '../editor/cutFace'
+import {
   ADD_PART_DECLARATION,
+  BEVEL_EDGE_DECLARATION,
+  BEVEL_EDGE_SEGMENT_VALUES,
   CAPTURE_SHARED_RIG_DECLARATION,
   CLOSE_LOOP_DECLARATION,
+  CUT_FACE_DECLARATION,
+  CUT_FACE_MAX_FRACTION,
+  CUT_FACE_MIN_FRACTION,
   DRAW_FACE_SHAPE_DECLARATION,
   EDIT_BATCH_ENVELOPE_DECLARATION,
   EDIT_BATCH_RUNTIME_ONLY_RULES,
@@ -32,6 +44,8 @@ import {
   RIG_NAMESPACE_PATTERN_SOURCE,
   ROUND_PRIMITIVE_KIND_VALUES,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
+  SET_EDGE_LENGTH_DECLARATION,
+  SET_FACE_SHADING_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
@@ -159,7 +173,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 23 defs', () => {
+  it('is the full published apply schema, envelope and all 27 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -183,7 +197,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 23 command defs, in declaration order after the shared set.
+    // 11 shared defs + 27 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -225,6 +239,10 @@ describe('generated MCP apply_edits schema', () => {
       'capture-shared-rig',
       'clear-shared-rig',
       'close-loop',
+      'set-edge-length',
+      'set-face-shading',
+      'cut-face',
+      'bevel-edge',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -235,6 +253,15 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_GROUP_PIVOT_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CAPTURE_SHARED_RIG_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CLOSE_LOOP_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_EDGE_LENGTH_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_FACE_SHADING_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CUT_FACE_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(BEVEL_EDGE_DECLARATION)
+    // The dependency-free cut range and bevel segment copies stay pinned to
+    // the editor operation constants.
+    expect(CUT_FACE_MIN_FRACTION).toBe(EDITOR_CUT_MIN_FRACTION)
+    expect(CUT_FACE_MAX_FRACTION).toBe(EDITOR_CUT_MAX_FRACTION)
+    expect([...BEVEL_EDGE_SEGMENT_VALUES]).toEqual([...EDITOR_BEVEL_SEGMENTS])
     // The dependency-free rig namespace pattern stays pinned to the
     // editor's shared-rig name grammar.
     expect(RIG_NAMESPACE_PATTERN_SOURCE).toBe(SHARED_RIG_NAME_PATTERN.source)
@@ -395,11 +422,37 @@ describe('generated MCP apply_edits schema', () => {
         },
         { type: 'clear-shared-rig' },
         { type: 'close-loop', clipId: 'clip-wave' },
+        {
+          type: 'set-edge-length',
+          partId: 'part-awning',
+          vertexIds: ['vertex-awning-left', 'vertex-awning-right'],
+          length: 1.5,
+        },
+        {
+          type: 'set-face-shading',
+          partId: 'part-awning',
+          smoothShading: true,
+          faceIds: ['face-awning-top'],
+        },
+        {
+          type: 'cut-face',
+          partId: 'part-sign',
+          faceId: 'face-sign-front',
+          direction: 0,
+          fraction: 0.5,
+        },
+        {
+          type: 'bevel-edge',
+          partId: 'part-box',
+          vertexIds: ['vertex-box-a', 'vertex-box-b'],
+          width: 0.1,
+          segments: 2,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 23
+    // The generated catalog describes the same batch: the demo covers all 27
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -404,6 +404,47 @@
           }
         ]
       }
+    },
+    {
+      "name": "discrete-modeling-command-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Resize, shade, cut and bevel",
+        "commands": [
+          {
+            "type": "set-edge-length",
+            "partId": "part-awning",
+            "vertexIds": ["vertex-awning-front-left", "vertex-awning-front-right"],
+            "length": 1.5
+          },
+          {
+            "type": "set-face-shading",
+            "partId": "part-box",
+            "smoothShading": true,
+            "faceIds": ["face-box-front", "face-box-side"]
+          },
+          {
+            "type": "set-face-shading",
+            "partId": "part-sign",
+            "smoothShading": false
+          },
+          {
+            "type": "cut-face",
+            "partId": "part-sign",
+            "faceId": "face-sign-front",
+            "direction": 1,
+            "fraction": 0.5
+          },
+          {
+            "type": "bevel-edge",
+            "partId": "part-box",
+            "vertexIds": ["vertex-box-top-front-left", "vertex-box-top-front-right"],
+            "width": 0.1,
+            "segments": 2
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -944,6 +985,88 @@
             "rootGroupId": "group-body",
             "exportNamespace": "car",
             "replace": "yes"
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-edge-length-invalid-length",
+      "expectedCodes": ["invalid-edge-length"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-edge-length",
+            "partId": "part-awning",
+            "vertexIds": ["vertex-a", "vertex-b"],
+            "length": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-edge-length-duplicate-vertex",
+      "expectedCodes": ["invalid-vertex-pair"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-edge-length",
+            "partId": "part-awning",
+            "vertexIds": ["vertex-a", "vertex-a"],
+            "length": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-face-shading-empty-face-list",
+      "expectedCodes": ["invalid-face-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-face-shading",
+            "partId": "part-box",
+            "smoothShading": true,
+            "faceIds": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "cut-face-invalid-fraction",
+      "expectedCodes": ["invalid-cut-fraction"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "cut-face",
+            "partId": "part-sign",
+            "faceId": "face-sign-front",
+            "direction": 0,
+            "fraction": 0.99
+          }
+        ]
+      }
+    },
+    {
+      "name": "bevel-edge-invalid-segments",
+      "expectedCodes": ["invalid-segments"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "bevel-edge",
+            "partId": "part-box",
+            "vertexIds": ["vertex-a", "vertex-b"],
+            "width": 0.1,
+            "segments": 4
           }
         ]
       }

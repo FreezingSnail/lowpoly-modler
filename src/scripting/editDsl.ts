@@ -30,6 +30,9 @@
  *   world pose, `capture-shared-rig` / `clear-shared-rig` declare or remove the
  *   project Shared Rig, and `close-loop` copies resolved frame-zero poses to
  *   the end frame of each open track in a looping clip.
+ * - `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose
+ *   the editor's discrete Shape-mode modeling operations on exact stored
+ *   part, vertex and face ids discovered through topology inspection.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -52,9 +55,14 @@ import type {
 } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  BEVEL_EDGE_DECLARATION,
+  BEVEL_EDGE_SEGMENT_VALUES,
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
   CLOSE_LOOP_DECLARATION,
+  CUT_FACE_DECLARATION,
+  CUT_FACE_MAX_FRACTION,
+  CUT_FACE_MIN_FRACTION,
   CREATE_CLIP_DECLARATION,
   CREATE_GROUP_DECLARATION,
   DELETE_CLIP_DECLARATION,
@@ -84,6 +92,8 @@ import {
   RESIZE_PART_DECLARATION,
   ROUND_PRIMITIVE_KIND_VALUES,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
+  SET_EDGE_LENGTH_DECLARATION,
+  SET_FACE_SHADING_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SET_PART_DECLARATION,
@@ -101,6 +111,9 @@ import {
  * importers keep one entry point.
  */
 export {
+  BEVEL_EDGE_SEGMENT_VALUES,
+  CUT_FACE_MAX_FRACTION,
+  CUT_FACE_MIN_FRACTION,
   EDIT_DSL_VERSION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
@@ -508,6 +521,86 @@ export interface CloseLoopCommand {
   clipId: string
 }
 
+/**
+ * Resize one part edge symmetrically about its saved midpoint.
+ *
+ * Both endpoints move along the edge direction in part-local units; face
+ * loops, UVs, paint bytes and the part transform are untouched. The edge is
+ * named by its two endpoint vertex ids instead of a selection, so callers
+ * discover the pair through the part-topology edges query. Resizing to the
+ * current length is a no-op.
+ */
+export interface SetEdgeLengthCommand {
+  type: 'set-edge-length'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Exactly two distinct vertex ids on the part forming one edge. */
+  vertexIds: [string, string]
+  /** Positive part-local length both endpoints move symmetrically to. */
+  length: number
+}
+
+/**
+ * Set or clear the authored smooth-shading flag on faces of one part.
+ *
+ * An omitted `faceIds` selects every face on the part; an explicit list must
+ * be nonempty, unique, and name faces on that part. Sidedness, paint, loops
+ * and UVs are preserved; setting the already-authored flag is a no-op.
+ */
+export interface SetFaceShadingCommand {
+  type: 'set-face-shading'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** True to set the smooth flag, false to clear it. */
+  smoothShading: boolean
+  /** Optional nonempty unique face ids on the part; omission means all faces. */
+  faceIds?: string[]
+}
+
+/** Which pair of opposite edges a `cut-face` joins, in source loop order. */
+export type CutFaceDirectionValue = 0 | 1
+
+/**
+ * Split one planar convex quad along opposite edges.
+ *
+ * Direction 0 joins edges 0 and 2, direction 1 joins edges 1 and 3; the cut
+ * sits at `fraction` (0.05 through 0.95) along each. Neighbouring loops that
+ * walk a cut edge gain the same new vertex with their own affine UV. The
+ * child containing the original first corner keeps the source face id.
+ */
+export interface CutFaceCommand {
+  type: 'cut-face'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Exact stored id of a four-corner face on that part. */
+  faceId: string
+  direction: CutFaceDirectionValue
+  fraction: number
+}
+
+/** Strip segment counts accepted by `bevel-edge`. */
+export type BevelEdgeSegments = (typeof BEVEL_EDGE_SEGMENT_VALUES)[number]
+
+/**
+ * Bevel one eligible convex edge of a closed mesh.
+ *
+ * Retained incident and end faces keep their affine paint; the new strip
+ * faces receive fresh atlas paint regions in the candidate. Any failure —
+ * width, topology, paint map or allocation — discards the whole batch. The
+ * two bevel endpoint vertices are retired by the trim.
+ */
+export interface BevelEdgeCommand {
+  type: 'bevel-edge'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Exactly two distinct vertex ids on the part forming one convex edge. */
+  vertexIds: [string, string]
+  /** Positive part-local setback width measured in each incident face. */
+  width: number
+  /** Strip segment count: 1, 2 or 3. */
+  segments: BevelEdgeSegments
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
@@ -533,6 +626,10 @@ export type EditCommand =
   | CaptureSharedRigCommand
   | ClearSharedRigCommand
   | CloseLoopCommand
+  | SetEdgeLengthCommand
+  | SetFaceShadingCommand
+  | CutFaceCommand
+  | BevelEdgeCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -561,6 +658,13 @@ export interface EditBatchAffectedIds {
   clipIds?: string[]
   /** Texture ids changed by a paint command, omitted when none changed. */
   textureIds?: string[]
+  /**
+   * Vertex ids edited or newly allocated by the discrete modeling commands,
+   * in first-effective-command order. Omitted for legacy commands and for
+   * batches that changed no vertices; retired bevel endpoints are not
+   * reported because they no longer exist.
+   */
+  vertexIds?: string[]
   /**
    * True only when the committed batch changed or removed the stored
    * Shared Rig declaration, omitted when the declaration is identical
@@ -1088,6 +1192,18 @@ export type EditDslIssueCode =
   | 'invalid-replace'
   | 'shared-rig-exists'
   | 'clip-not-looping'
+  | 'part-hidden'
+  | 'unknown-vertex'
+  | 'unknown-edge'
+  | 'invalid-vertex-pair'
+  | 'invalid-edge-length'
+  | 'invalid-face-ids'
+  | 'invalid-cut-direction'
+  | 'invalid-cut-fraction'
+  | 'invalid-bevel-width'
+  | 'ineligible-cut'
+  | 'ineligible-bevel'
+  | 'unsupported-paint-mapping'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -1176,6 +1292,16 @@ const CLEAR_SHARED_RIG_FIELDS = CLEAR_SHARED_RIG_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CLOSE_LOOP_FIELDS = CLOSE_LOOP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_EDGE_LENGTH_FIELDS = SET_EDGE_LENGTH_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_FACE_SHADING_FIELDS = SET_FACE_SHADING_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CUT_FACE_FIELDS = CUT_FACE_DECLARATION.fields.map((field) => field.name)
+const BEVEL_EDGE_FIELDS = BEVEL_EDGE_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -2756,6 +2882,289 @@ function validateCloseLoop(
   validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
 }
 
+/** Exactly two distinct stored vertex ids naming one edge's endpoints. */
+function validateVertexPair(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('vertexIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.vertexIds`,
+        commandIndex,
+        'vertexIds',
+        'missing vertexIds',
+      ),
+    )
+    return
+  }
+
+  const value = command.vertexIds
+  if (!Array.isArray(value) || value.length !== 2) {
+    issues.push(
+      issue(
+        'invalid-vertex-pair',
+        `${path}.vertexIds`,
+        commandIndex,
+        'vertexIds',
+        'expected exactly two vertex ids forming one edge',
+      ),
+    )
+    return
+  }
+
+  value.forEach((vertexId, vertexIndex) => {
+    validateReferenceId(
+      vertexId,
+      `${path}.vertexIds[${vertexIndex}]`,
+      commandIndex,
+      'vertexIds',
+      issues,
+    )
+  })
+
+  if (
+    typeof value[0] === 'string' &&
+    typeof value[1] === 'string' &&
+    value[0] === value[1]
+  ) {
+    issues.push(
+      issue(
+        'invalid-vertex-pair',
+        `${path}.vertexIds[1]`,
+        commandIndex,
+        'vertexIds',
+        'expected two distinct vertex ids',
+      ),
+    )
+  }
+}
+
+/** A required finite, strictly positive number field with its own code. */
+function validatePositiveNumberField(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: string,
+  code: EditDslIssueCode,
+  issues: EditDslIssue[],
+): void {
+  if (!(field in command)) {
+    issues.push(
+      issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+    )
+    return
+  }
+  if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+    issues.push(
+      issue(
+        code,
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        `expected ${field} to be a finite positive number`,
+      ),
+    )
+  }
+}
+
+function validateSetEdgeLength(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_EDGE_LENGTH_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateVertexPair(command, path, commandIndex, issues)
+  validatePositiveNumberField(command, path, commandIndex, 'length', 'invalid-edge-length', issues)
+}
+
+function validateSetFaceShading(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_FACE_SHADING_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('smoothShading' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'missing smoothShading',
+      ),
+    )
+  } else if (typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-smooth-shading',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'expected a boolean smoothShading value',
+      ),
+    )
+  }
+
+  if ('faceIds' in command) {
+    const value = command.faceIds
+    if (!Array.isArray(value)) {
+      issues.push(
+        issue(
+          'invalid-face-ids',
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          'expected an array of stored face id strings',
+        ),
+      )
+    } else if (value.length === 0) {
+      issues.push(
+        issue(
+          'invalid-face-ids',
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          'expected a nonempty faceIds list, or omit faceIds for every face on the part',
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      value.forEach((faceId, faceIndex) => {
+        validateReferenceId(
+          faceId,
+          `${path}.faceIds[${faceIndex}]`,
+          commandIndex,
+          'faceIds',
+          issues,
+        )
+        if (typeof faceId === 'string') {
+          if (seen.has(faceId)) {
+            issues.push(
+              issue(
+                'invalid-face-ids',
+                `${path}.faceIds[${faceIndex}]`,
+                commandIndex,
+                'faceIds',
+                `duplicate face id "${faceId}"`,
+              ),
+            )
+          }
+          seen.add(faceId)
+        }
+      })
+    }
+  }
+}
+
+function validateCutFace(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CUT_FACE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  if (!('direction' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.direction`,
+        commandIndex,
+        'direction',
+        'missing direction',
+      ),
+    )
+  } else if (command.direction !== 0 && command.direction !== 1) {
+    issues.push(
+      issue(
+        'invalid-cut-direction',
+        `${path}.direction`,
+        commandIndex,
+        'direction',
+        'expected direction 0 or 1',
+      ),
+    )
+  }
+
+  if (!('fraction' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.fraction`,
+        commandIndex,
+        'fraction',
+        'missing fraction',
+      ),
+    )
+  } else if (
+    !isFiniteNumber(command.fraction) ||
+    command.fraction < CUT_FACE_MIN_FRACTION ||
+    command.fraction > CUT_FACE_MAX_FRACTION
+  ) {
+    issues.push(
+      issue(
+        'invalid-cut-fraction',
+        `${path}.fraction`,
+        commandIndex,
+        'fraction',
+        `expected fraction to be a finite number in the inclusive ${CUT_FACE_MIN_FRACTION}-${CUT_FACE_MAX_FRACTION} range`,
+      ),
+    )
+  }
+}
+
+function validateBevelEdge(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BEVEL_EDGE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateVertexPair(command, path, commandIndex, issues)
+  validatePositiveNumberField(command, path, commandIndex, 'width', 'invalid-bevel-width', issues)
+
+  if (!('segments' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.segments`,
+        commandIndex,
+        'segments',
+        'missing segments',
+      ),
+    )
+  } else if (
+    typeof command.segments !== 'number' ||
+    !(BEVEL_EDGE_SEGMENT_VALUES as readonly number[]).includes(command.segments)
+  ) {
+    issues.push(
+      issue(
+        'invalid-segments',
+        `${path}.segments`,
+        commandIndex,
+        'segments',
+        `expected segments to be one of ${BEVEL_EDGE_SEGMENT_VALUES.join(', ')}`,
+      ),
+    )
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -2853,6 +3262,18 @@ function validateCommand(
       return
     case 'close-loop':
       validateCloseLoop(value, path, index, issues)
+      return
+    case 'set-edge-length':
+      validateSetEdgeLength(value, path, index, issues)
+      return
+    case 'set-face-shading':
+      validateSetFaceShading(value, path, index, issues)
+      return
+    case 'cut-face':
+      validateCutFace(value, path, index, issues)
+      return
+    case 'bevel-edge':
+      validateBevelEdge(value, path, index, issues)
       return
     default:
       issues.push(

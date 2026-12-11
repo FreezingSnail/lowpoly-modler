@@ -547,6 +547,43 @@ source and destination occupancy.
 The live app's existing session subscription and animation workspace sync keep
 the active clip, scrub range and staged-pose preview valid after a batch.
 
+### Discrete modeling commands
+
+`set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` plan
+against the working candidate document with the same geometry functions the
+editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
+`bevelEdge`), so commands run sequentially and a later command may name an
+id preserved by an earlier one. Targets are exact stored part, vertex and
+face ids, intended to be discovered through the `part-topology` detail
+query. Each command mirrors its editor action's gates: a locked part
+rejects with `part-locked` and a hidden part with `part-hidden` on `partId`;
+unknown parts, vertices, edges and faces report `unknown-part`,
+`unknown-vertex`, `unknown-edge` and `unknown-face` at the offending field.
+Geometry that does not qualify reports `ineligible-cut` or
+`ineligible-bevel`, a non-affine retained paint mapping reports
+`unsupported-paint-mapping`, and bevel strip allocation failure reports
+`paint-allocation-failed` — in every case the candidate batch is discarded
+whole, including earlier commands and any atlas allocation, and commits as
+exactly one undo step when it succeeds.
+
+- `set-edge-length` moves both endpoints symmetrically about the saved
+  midpoint, keeping loops and UVs; a resize to the current length is a
+  no-op. It reports the part, incident faces and endpoint `vertexIds`.
+- `set-face-shading` sets or clears the authored smooth flag, selecting
+  every face on the part when `faceIds` is omitted; only faces whose flag
+  changed are reported.
+- `cut-face` splits the quad with conforming neighbours; the retained child
+  keeps the source face id while the new face id and cut vertex ids come
+  from the operation result and are reported in `faceIds` / `vertexIds`.
+- `bevel-edge` trims to tangency rails, replaces end-face corners with the
+  profile arc and allocates paint for the strip faces in the candidate.
+  It reports retained and strip faces, changed `textureIds`, and the newly
+  allocated profile vertices; retired endpoints are not reported.
+
+`vertexIds` appears in `affected` only when a discrete modeling command
+edited or allocated vertices; legacy commands keep the previous result
+shape exactly.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one
@@ -612,7 +649,9 @@ appears only for clip or key changes, including loop seams closed by
 `close-loop`. `sharedRigChanged: true` appears only when the committed batch
 changed or removed the stored Shared Rig declaration; it is omitted when the
 declaration is identical before and after. `textureIds` appears only for mapping or
-pixel changes by `make-face-paintable` or `draw-face-shape`. Legacy `fill-face`
+pixel changes by `make-face-paintable`, `draw-face-shape` or a `bevel-edge`
+strip allocation. `vertexIds` appears only when a discrete modeling command
+edited or allocated vertices. Legacy `fill-face`
 continues to
 report its face, through which the texture can be found. IDs are unique and
 listed in first-effective-command order. Affected ids are per-command touches,

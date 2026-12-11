@@ -629,6 +629,301 @@ describe('edit DSL group pivot, shared rig and loop closure commands', () => {
   })
 })
 
+describe('edit DSL discrete modeling commands', () => {
+  function batch(command: unknown): unknown {
+    return { dslVersion: 1, baseRevision: 0, commands: [command] }
+  }
+
+  it('accepts exact stored part, vertex and face ids with bounded parameters', () => {
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-edge-length',
+          partId: 'part awning',
+          vertexIds: ['vertex-front-left', 'vertex-front-right'],
+          length: 1.5,
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-box',
+          smoothShading: true,
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-box',
+          smoothShading: false,
+          faceIds: ['face-box-front'],
+        }),
+      ),
+    ).toEqual([])
+    for (const direction of [0, 1]) {
+      expect(
+        validateEditBatch(
+          batch({
+            type: 'cut-face',
+            partId: 'part-sign',
+            faceId: 'face sign front',
+            direction,
+            fraction: 0.5,
+          }),
+        ),
+      ).toEqual([])
+    }
+    for (const segments of [1, 2, 3]) {
+      expect(
+        validateEditBatch(
+          batch({
+            type: 'bevel-edge',
+            partId: 'part-box',
+            vertexIds: ['vertex-a', 'vertex-b'],
+            width: 0.1,
+            segments,
+          }),
+        ),
+      ).toEqual([])
+    }
+  })
+
+  it('requires a distinct vertex pair and a positive finite length or width', () => {
+    for (const command of [
+      { type: 'set-edge-length', partId: 'part-a', length: 1 },
+      { type: 'set-edge-length', partId: 'part-a', vertexIds: ['v0'], length: 1 },
+      { type: 'set-edge-length', partId: 'part-a', vertexIds: 'v0', length: 1 },
+      {
+        type: 'bevel-edge',
+        partId: 'part-a',
+        vertexIds: ['v0', 'v1', 'v2'],
+        width: 0.1,
+        segments: 1,
+      },
+    ]) {
+      expect(codes(batch(command)), JSON.stringify(command)).toContain(
+        command.vertexIds === undefined ? 'missing-field' : 'invalid-vertex-pair',
+      )
+    }
+    expect(
+      codes(
+        batch({
+          type: 'set-edge-length',
+          partId: 'part-a',
+          vertexIds: ['v0', 'v0'],
+          length: 1,
+        }),
+      ),
+    ).toContain('invalid-vertex-pair')
+    expect(
+      codes(
+        batch({
+          type: 'set-edge-length',
+          partId: 'part-a',
+          vertexIds: ['v0', '  '],
+          length: 1,
+        }),
+      ),
+    ).toContain('invalid-id')
+
+    for (const length of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '1']) {
+      expect(
+        codes(
+          batch({
+            type: 'set-edge-length',
+            partId: 'part-a',
+            vertexIds: ['v0', 'v1'],
+            length,
+          }),
+        ),
+        String(length),
+      ).toContain('invalid-edge-length')
+    }
+    expect(
+      codes(
+        batch({
+          type: 'bevel-edge',
+          partId: 'part-a',
+          vertexIds: ['v0', 'v1'],
+          width: 0,
+          segments: 1,
+        }),
+      ),
+    ).toContain('invalid-bevel-width')
+    expect(
+      codes(
+        batch({
+          type: 'bevel-edge',
+          partId: 'part-a',
+          vertexIds: ['v0', 'v1'],
+          segments: 1,
+        }),
+      ),
+    ).toContain('missing-field')
+  })
+
+  it('keeps smoothShading boolean and faceIds a nonempty unique list', () => {
+    expect(
+      codes(batch({ type: 'set-face-shading', partId: 'part-a' })),
+    ).toContain('missing-field')
+    expect(
+      codes(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-a',
+          smoothShading: 'yes',
+        }),
+      ),
+    ).toContain('invalid-smooth-shading')
+    expect(
+      codes(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-a',
+          smoothShading: true,
+          faceIds: [],
+        }),
+      ),
+    ).toContain('invalid-face-ids')
+    expect(
+      codes(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-a',
+          smoothShading: true,
+          faceIds: 'face-a',
+        }),
+      ),
+    ).toContain('invalid-face-ids')
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-a',
+          smoothShading: true,
+          faceIds: ['face-a', 'face-a', ' '],
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-face-ids',
+        path: 'commands[0].faceIds[1]',
+        field: 'faceIds',
+      }),
+    )
+    expect(
+      codes(
+        batch({
+          type: 'set-face-shading',
+          partId: 'part-a',
+          smoothShading: true,
+          faceIds: ['face-a', ' '],
+        }),
+      ),
+    ).toContain('invalid-id')
+  })
+
+  it('bounds cut direction and fraction to the editor control range', () => {
+    for (const direction of [2, -1, 0.5, '0', true, null]) {
+      expect(
+        codes(
+          batch({
+            type: 'cut-face',
+            partId: 'part-a',
+            faceId: 'face-a',
+            direction,
+            fraction: 0.5,
+          }),
+        ),
+        String(direction),
+      ).toContain('invalid-cut-direction')
+    }
+    for (const fraction of [0, 0.04, 0.96, 1, Number.NaN, '0.5']) {
+      expect(
+        codes(
+          batch({
+            type: 'cut-face',
+            partId: 'part-a',
+            faceId: 'face-a',
+            direction: 0,
+            fraction,
+          }),
+        ),
+        String(fraction),
+      ).toContain('invalid-cut-fraction')
+    }
+    for (const fraction of [0.05, 0.95]) {
+      expect(
+        validateEditBatch(
+          batch({
+            type: 'cut-face',
+            partId: 'part-a',
+            faceId: 'face-a',
+            direction: 1,
+            fraction,
+          }),
+        ),
+      ).toEqual([])
+    }
+    expect(
+      codes(batch({ type: 'cut-face', partId: 'part-a', direction: 0, fraction: 0.5 })),
+    ).toContain('missing-field')
+  })
+
+  it('keeps bevel segments to 1, 2 or 3 and rejects unknown fields', () => {
+    for (const segments of [0, 4, 1.5, '2', null]) {
+      expect(
+        codes(
+          batch({
+            type: 'bevel-edge',
+            partId: 'part-a',
+            vertexIds: ['v0', 'v1'],
+            width: 0.1,
+            segments,
+          }),
+        ),
+        String(segments),
+      ).toContain('invalid-segments')
+    }
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'bevel-edge',
+          partId: 'part-a',
+          vertexIds: ['v0', 'v1'],
+          width: 0.1,
+          segments: 1,
+          depth: 0.2,
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].depth',
+        field: 'depth',
+      }),
+    )
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'cut-face',
+          partId: 'part-a',
+          faceId: 'face-a',
+          direction: 0,
+          fraction: 0.5,
+          segments: 2,
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({ code: 'unknown-field', field: 'segments' }),
+    )
+  })
+})
+
 describe('edit DSL delete-part and duplicate-part commands', () => {
   function batch(command: unknown): unknown {
     return { dslVersion: 1, baseRevision: 0, commands: [command] }

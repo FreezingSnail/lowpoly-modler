@@ -23,7 +23,11 @@
     "set-group-pivot",
     "capture-shared-rig",
     "clear-shared-rig",
-    "close-loop"
+    "close-loop",
+    "set-edge-length",
+    "set-face-shading",
+    "cut-face",
+    "bevel-edge"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -127,6 +131,18 @@
             },
             {
               "$ref": "#/$defs/closeLoop"
+            },
+            {
+              "$ref": "#/$defs/setEdgeLength"
+            },
+            {
+              "$ref": "#/$defs/setFaceShading"
+            },
+            {
+              "$ref": "#/$defs/cutFace"
+            },
+            {
+              "$ref": "#/$defs/bevelEdge"
             }
           ]
         }
@@ -1057,6 +1073,147 @@
           }
         },
         "description": "For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip."
+      },
+      "setEdgeLength": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "vertexIds",
+          "length"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-edge-length"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "vertexIds": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Exactly two distinct stored vertex ids on the part that form one edge."
+          },
+          "length": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Positive part-local edge length; zero, negative or non-finite values are invalid-edge-length at runtime."
+          }
+        },
+        "description": "Moves both endpoints symmetrically about the saved midpoint in part-local units, keeping face loops and UVs. A length that would collapse or flip a neighbouring face rejects with invalid-edge-length."
+      },
+      "setFaceShading": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "smoothShading"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-face-shading"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "smoothShading": {
+            "type": "boolean",
+            "description": "True sets the authored smooth-shading flag; false clears it. Sidedness and paint are preserved."
+          },
+          "faceIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Optional nonempty list of known unique face ids on the part. Omission selects every face on the part."
+          }
+        },
+        "description": "Sets or clears the authored smooth-shading flag on the named faces, or on every face of the part when faceIds is omitted. Unknown, foreign or duplicate face ids reject at runtime."
+      },
+      "cutFace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "faceId",
+          "direction",
+          "fraction"
+        ],
+        "properties": {
+          "type": {
+            "const": "cut-face"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "direction": {
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Which pair of opposite edges the cut joins: 0 uses edges 0 and 2, 1 uses edges 1 and 3, in the face loop order."
+          },
+          "fraction": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 0.95,
+            "description": "Cut position along each cut edge, from 0.05 through 0.95 inclusive."
+          }
+        },
+        "description": "Cuts the requested convex quad using the editor opposite-edge ordering and conforming neighbour edits. The child containing the original first corner keeps the source face id; affine paint and effective sidedness are preserved. Ineligible geometry rejects with ineligible-cut and non-affine paint with unsupported-paint-mapping."
+      },
+      "bevelEdge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "vertexIds",
+          "width",
+          "segments"
+        ],
+        "properties": {
+          "type": {
+            "const": "bevel-edge"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "vertexIds": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Exactly two distinct stored vertex ids on the part that form one eligible convex edge."
+          },
+          "width": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Positive part-local setback width; zero, negative or non-finite values are invalid-bevel-width at runtime."
+          },
+          "segments": {
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "description": "Strip segment count: 1, 2 or 3."
+          }
+        },
+        "description": "Bevels one eligible convex edge, preserving the retained patches and allocating paint for the new strip in the candidate. The whole batch is discarded when the width, topology, paint map or allocation fails."
       }
     }
   }

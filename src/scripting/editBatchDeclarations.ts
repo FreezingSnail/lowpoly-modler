@@ -2,10 +2,11 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 23 commands (migrated in
+ * command-field metadata of all 27 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
- * in lowpoly-modler-kbu.7). `src/scripting/editDsl.ts` consumes these
+ * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
+ * added in lowpoly-modler-mgu.2). `src/scripting/editDsl.ts` consumes these
  * declarations for runtime shape validation, and
  * `scripts/generate-edit-batch-schema.mjs` consumes
  * {@link buildGeneratedApplyEditsSchema} to emit the deterministic checked-in
@@ -109,6 +110,23 @@ export const ROUND_PRIMITIVE_KIND_VALUES = [
   'sphere',
 ] as const
 
+/**
+ * Inclusive cut-position range for `cut-face`. Mirrors
+ * `CUT_FACE_MIN_FRACTION` / `CUT_FACE_MAX_FRACTION` in
+ * `src/editor/cutFace.ts` (kept dependency-free here so the generator can
+ * evaluate this module); the schema-generation tests pin the values equal.
+ */
+export const CUT_FACE_MIN_FRACTION = 0.05
+export const CUT_FACE_MAX_FRACTION = 0.95
+
+/**
+ * Strip segment counts accepted by `bevel-edge`. Mirrors
+ * `BEVEL_SEGMENT_VALUES` in `src/editor/bevelEdge.ts` (kept
+ * dependency-free here so the generator can evaluate this module); the
+ * schema-generation tests pin the two lists equal.
+ */
+export const BEVEL_EDGE_SEGMENT_VALUES = [1, 2, 3] as const
+
 /** Inclusive frame bounds: key frames are nonnegative, clip ends positive. */
 export const MIN_KEY_FRAME = 0
 export const MIN_END_FRAME = 1
@@ -129,6 +147,8 @@ export type EditFieldSchemaKind =
   | 'imagePoint'
   | 'facePoint'
   | 'rigNamespace'
+  | 'vertexIdPair'
+  | 'referenceIdList'
   | 'enum'
   | 'const'
   | 'number'
@@ -625,10 +645,128 @@ export const CLOSE_LOOP_DECLARATION: EditCommandDeclaration = {
     'For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip.',
 }
 
+/** `set-edge-length`: one part edge resized symmetrically about its midpoint. */
+export const SET_EDGE_LENGTH_DECLARATION: EditCommandDeclaration = {
+  type: 'set-edge-length',
+  schemaName: 'setEdgeLength',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-edge-length' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'vertexIds',
+      required: true,
+      kind: 'vertexIdPair',
+      description:
+        'Exactly two distinct stored vertex ids on the part that form one edge.',
+    },
+    {
+      name: 'length',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Positive part-local edge length; zero, negative or non-finite values are invalid-edge-length at runtime.',
+    },
+  ],
+  description:
+    'Moves both endpoints symmetrically about the saved midpoint in part-local units, keeping face loops and UVs. A length that would collapse or flip a neighbouring face rejects with invalid-edge-length.',
+}
+
+/** `set-face-shading`: set or clear the authored smooth flag on one part. */
+export const SET_FACE_SHADING_DECLARATION: EditCommandDeclaration = {
+  type: 'set-face-shading',
+  schemaName: 'setFaceShading',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-face-shading' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'smoothShading',
+      required: true,
+      kind: 'boolean',
+      description:
+        'True sets the authored smooth-shading flag; false clears it. Sidedness and paint are preserved.',
+    },
+    {
+      name: 'faceIds',
+      required: false,
+      kind: 'referenceIdList',
+      description:
+        'Optional nonempty list of known unique face ids on the part. Omission selects every face on the part.',
+    },
+  ],
+  description:
+    'Sets or clears the authored smooth-shading flag on the named faces, or on every face of the part when faceIds is omitted. Unknown, foreign or duplicate face ids reject at runtime.',
+}
+
+/** `cut-face`: split one convex quad along opposite edges with conforming neighbours. */
+export const CUT_FACE_DECLARATION: EditCommandDeclaration = {
+  type: 'cut-face',
+  schemaName: 'cutFace',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'cut-face' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    {
+      name: 'direction',
+      required: true,
+      kind: 'enum',
+      values: [0, 1],
+      description:
+        'Which pair of opposite edges the cut joins: 0 uses edges 0 and 2, 1 uses edges 1 and 3, in the face loop order.',
+    },
+    {
+      name: 'fraction',
+      required: true,
+      kind: 'number',
+      minimum: CUT_FACE_MIN_FRACTION,
+      maximum: CUT_FACE_MAX_FRACTION,
+      description:
+        'Cut position along each cut edge, from 0.05 through 0.95 inclusive.',
+    },
+  ],
+  description:
+    'Cuts the requested convex quad using the editor opposite-edge ordering and conforming neighbour edits. The child containing the original first corner keeps the source face id; affine paint and effective sidedness are preserved. Ineligible geometry rejects with ineligible-cut and non-affine paint with unsupported-paint-mapping.',
+}
+
+/** `bevel-edge`: bevel one eligible convex edge and allocate paint for the strip. */
+export const BEVEL_EDGE_DECLARATION: EditCommandDeclaration = {
+  type: 'bevel-edge',
+  schemaName: 'bevelEdge',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bevel-edge' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'vertexIds',
+      required: true,
+      kind: 'vertexIdPair',
+      description:
+        'Exactly two distinct stored vertex ids on the part that form one eligible convex edge.',
+    },
+    {
+      name: 'width',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Positive part-local setback width; zero, negative or non-finite values are invalid-bevel-width at runtime.',
+    },
+    {
+      name: 'segments',
+      required: true,
+      kind: 'enum',
+      values: BEVEL_EDGE_SEGMENT_VALUES,
+      description: 'Strip segment count: 1, 2 or 3.',
+    },
+  ],
+  description:
+    'Bevels one eligible convex edge, preserving the retained patches and allocating paint for the new strip in the candidate. The whole batch is discarded when the width, topology, paint map or allocation fails.',
+}
+
 /**
- * All 23 command declarations in published `oneOf` order (the order the
+ * All 27 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
- * commands appended). The generator emits `$defs` and the
+ * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
+ * commands). The generator emits `$defs` and the
  * command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -655,6 +793,10 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
   CLOSE_LOOP_DECLARATION,
+  SET_EDGE_LENGTH_DECLARATION,
+  SET_FACE_SHADING_DECLARATION,
+  CUT_FACE_DECLARATION,
+  BEVEL_EDGE_DECLARATION,
 ]
 
 /**
@@ -774,6 +916,22 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'close-loop',
     rule: 'clipId must name an existing clip (unknown-clip) whose working-document loop flag is enabled (clip-not-looping), so an earlier update-clip in the batch counts; already-closed and empty looping clips are no-ops.',
+  },
+  {
+    command: 'set-edge-length',
+    rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked and hidden parts with part-hidden, mirroring the editor Edge Length action; both vertexIds must exist on the part (unknown-vertex) and form one edge (unknown-edge); length must be finite and positive (invalid-edge-length), and a length collapsing or flipping a neighbour also rejects with invalid-edge-length. Resizing to the current length is a no-op.',
+  },
+  {
+    command: 'set-face-shading',
+    rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked and hidden parts with part-hidden; an explicit faceIds list must be nonempty and unique (invalid-face-ids) with every id on the part (unknown-face), while omission selects every face, and a part with no faces rejects with invalid-face-ids; smoothShading must be a boolean (invalid-smooth-shading). Setting the already-authored flag everywhere is a no-op.',
+  },
+  {
+    command: 'cut-face',
+    rule: 'partId must name an existing part (unknown-part) and faceId one of its faces (unknown-face); locked parts reject with part-locked and hidden parts with part-hidden; direction must be 0 or 1 (invalid-cut-direction) and fraction must lie in the inclusive 0.05-0.95 range (invalid-cut-fraction); ineligible topology or geometry rejects with ineligible-cut and a non-affine or unsupported paint mapping with unsupported-paint-mapping.',
+  },
+  {
+    command: 'bevel-edge',
+    rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked and hidden parts with part-hidden, mirroring the editor Bevel Edge action; both vertexIds must exist on the part (unknown-vertex) and form one edge (unknown-edge); width must be finite and positive (invalid-bevel-width) and segments must be 1, 2 or 3 (invalid-segments); ineligible topology, width or geometry rejects with ineligible-bevel, a non-affine paint mapping with unsupported-paint-mapping, and strip paint allocation failure with paint-allocation-failed. The bevel is planned on the candidate document, so an allocation failure publishes nothing.',
   },
 ]
 
@@ -962,6 +1120,21 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           oneOf: [refSchema('referenceId'), { type: 'null' }],
         }
         break
+      case 'vertexIdPair':
+        schema = {
+          type: 'array',
+          minItems: 2,
+          maxItems: 2,
+          items: refSchema('referenceId'),
+        }
+        break
+      case 'referenceIdList':
+        schema = {
+          type: 'array',
+          minItems: 1,
+          items: refSchema('referenceId'),
+        }
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -1062,7 +1235,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 23) and the shared defs
+ * envelope plus one `$defs` entry per command (all 27) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

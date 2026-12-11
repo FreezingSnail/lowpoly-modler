@@ -54,7 +54,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these twenty-three command names.
+`type` is the required discriminant. V1 accepts these twenty-seven command names.
 
 ### `add-part`
 
@@ -563,6 +563,125 @@ same batch when needed.
 
 The result reports the clip in `clipIds` when a seam actually changed.
 
+### `set-edge-length`
+
+Resize one part edge symmetrically about its saved midpoint, in part-local
+units, through the same operation as the editor's Edge Length action. Face
+loops, UVs, paint bytes and the part transform are untouched, so painted
+regions follow the reshaped surface. Discover the endpoint pair and current
+length through a `part-topology` edges query before sending this command.
+
+```json
+{
+  "type": "set-edge-length",
+  "partId": "part-awning",
+  "vertexIds": ["vertex-awning-front-left", "vertex-awning-front-right"],
+  "length": 1.5
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown (including a group id) is `unknown-part`. |
+| `vertexIds` | Exactly two distinct stored vertex ids on the part. A malformed pair is `invalid-vertex-pair`; an unknown endpoint is `unknown-vertex` on `vertexIds[i]`; endpoints forming no edge are `unknown-edge`. |
+| `length` | Finite positive part-local length. Zero, negative or non-finite is `invalid-edge-length`, as is a length that would collapse or flip a neighbouring face. |
+
+Locked parts reject with `part-locked` and hidden parts with `part-hidden`
+on `partId`, mirroring the editor action. Resizing to the current length is
+a no-op. A changed resize reports the part, the incident faces and both
+endpoint vertex ids.
+
+### `set-face-shading`
+
+Set or clear the authored smooth-shading flag on faces of one part, through
+the same operation as the editor's shading controls. Sidedness, paint, loops
+and UVs are preserved; clearing removes the flag entirely.
+
+```json
+{
+  "type": "set-face-shading",
+  "partId": "part-box",
+  "smoothShading": true,
+  "faceIds": ["face-box-front", "face-box-side"]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; locked is `part-locked`, hidden is `part-hidden`. |
+| `smoothShading` | JSON boolean; anything else is `invalid-smooth-shading`. |
+| `faceIds` | Optional nonempty list of known unique face ids on the part. Omission selects every face on the part. An empty, malformed or duplicate list is `invalid-face-ids`; an unknown or foreign face is `unknown-face` on `faceIds[i]`. A part with no faces rejects with `invalid-face-ids` when the list is omitted. |
+
+Only faces whose flag actually changed are reported in `faceIds`; when every
+selected face already carries the requested flag the command is a no-op.
+
+### `cut-face`
+
+Cut one planar convex four-corner face along a segment joining points at the
+same fraction on two opposite edges, through the same operation as the
+editor's Cut Face action. Neighbouring loops that walk a cut edge gain the
+same new vertex with their own affine UV, and both children keep the source
+texture binding with cropped UV polygons. Cutting a two-sided panel stamps
+explicit two-sided intent on both children. The child containing the
+original first corner keeps the source face id; the other child's id and the
+two new vertex ids are reported, never guessed.
+
+```json
+{
+  "type": "cut-face",
+  "partId": "part-sign",
+  "faceId": "face-sign-front",
+  "direction": 0,
+  "fraction": 0.5
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; locked is `part-locked`, hidden is `part-hidden`. |
+| `faceId` | Exact stored id of a face on that part. Unknown or foreign is `unknown-face`. |
+| `direction` | `0` joins loop edges 0 and 2; `1` joins edges 1 and 3. Anything else is `invalid-cut-direction`. |
+| `fraction` | Finite number in the inclusive `0.05`-`0.95` range; outside it is `invalid-cut-fraction`. |
+
+Ineligible topology or geometry (non-quad, concave, nonplanar, or not a
+closed mesh / two-sided panel) rejects with `ineligible-cut` on `faceId`; a
+non-affine or otherwise unsupported paint mapping rejects with
+`unsupported-paint-mapping`. A changed cut reports the part, the retained
+face, the new face, conforming neighbour faces, and both new vertex ids.
+
+### `bevel-edge`
+
+Bevel one eligible convex edge of a closed, consistently wound mesh, through
+the same operation as the editor's Bevel Edge action. Retained incident and
+end faces keep their affine paint; the new strip faces receive fresh atlas
+paint regions allocated in the candidate. The whole batch is discarded when
+the width, topology, paint map or allocation fails. The two bevel endpoints
+are retired by the trim and are not reported as affected vertices.
+
+```json
+{
+  "type": "bevel-edge",
+  "partId": "part-box",
+  "vertexIds": ["vertex-box-top-front-left", "vertex-box-top-front-right"],
+  "width": 0.1,
+  "segments": 2
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; locked is `part-locked`, hidden is `part-hidden`. |
+| `vertexIds` | Exactly two distinct stored vertex ids on the part forming one edge. Malformed pair is `invalid-vertex-pair`; unknown endpoint is `unknown-vertex`; no shared edge is `unknown-edge`. |
+| `width` | Finite positive part-local setback. Zero, negative or non-finite is `invalid-bevel-width`; a width that does not fit rejects with `ineligible-bevel` on `width`. |
+| `segments` | `1`, `2` or `3`; anything else is `invalid-segments`. |
+
+Other ineligible topology or geometry rejects with `ineligible-bevel` on
+`vertexIds`; a non-affine paint mapping rejects with
+`unsupported-paint-mapping`; strip allocation failure rejects with
+`paint-allocation-failed`. A changed bevel reports the part, the retained
+incident and end faces, the new strip faces, the changed texture records,
+and every newly allocated profile vertex id.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -779,6 +898,13 @@ To paint a new primitive, split allocation from the mixed batch:
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
 | Face endpoint | finite number in inclusive `0..1` | `invalid-pixel-coordinate` |
+| Vertex pair | exactly two distinct stored vertex ids | `invalid-vertex-pair` |
+| Edge length | finite positive number | `invalid-edge-length` |
+| Bevel width | finite positive number | `invalid-bevel-width` |
+| Bevel segments | `1`, `2` or `3` | `invalid-segments` |
+| Shading face list | nonempty, unique stored face ids when present | `invalid-face-ids` |
+| Cut direction | `0` or `1` | `invalid-cut-direction` |
+| Cut fraction | finite number in inclusive `0.05`-`0.95` | `invalid-cut-fraction` |
 
 An oversized batch is rejected before its commands are examined, so
 validation work stays bounded for untrusted input.
@@ -816,7 +942,9 @@ Example: the second command has an unknown field `speed`.
 `invalid-loop`, `invalid-clip-update`, `invalid-part-update`,
 `invalid-transform`, `invalid-color`, `invalid-shape`,
 `invalid-coordinate-space`, `invalid-pixel-coordinate`, `invalid-rig-namespace`,
-`invalid-replace`, plus the envelope and legacy command codes above.
+`invalid-replace`, `invalid-vertex-pair`, `invalid-edge-length`,
+`invalid-bevel-width`, `invalid-face-ids`, `invalid-cut-direction`,
+`invalid-cut-fraction`, plus the envelope and legacy command codes above.
 
 ### Part planning codes
 
@@ -874,6 +1002,29 @@ Example: the second command has an unknown field `speed`.
 - `invalid-pixel-coordinate` on `start`/`end` when an image-space component is
   outside the texture.
 
+### Modeling planning codes
+
+- `unknown-part` on `partId` when a discrete modeling command names a missing
+  part or a group.
+- `part-locked` on `partId` when the part is locked; `part-hidden` when it is
+  hidden. Both mirror the editor Edge Length, Face Shading, Cut Face and
+  Bevel Edge actions and are checked before geometry runs.
+- `unknown-vertex` on `vertexIds[i]` when an endpoint is not on the part.
+- `unknown-edge` on `vertexIds` when both endpoints exist but form no edge.
+- `unknown-face` on `faceId` (cut) or `faceIds[i]` (shading) when the face is
+  missing or belongs to another part.
+- `invalid-edge-length` on `length` when the requested length collapses or
+  flips a neighbouring face.
+- `invalid-face-ids` on `faceIds` when shading a part with no faces.
+- `ineligible-cut` on `faceId` when the quad, component or cut geometry does
+  not qualify.
+- `ineligible-bevel` on `vertexIds` (or on `width` when the requested width
+  does not fit) when the edge, junctions or width do not qualify.
+- `unsupported-paint-mapping` on `faceId` / `vertexIds` when a retained loop's
+  UV mapping is non-affine or otherwise cannot be preserved.
+- `paint-allocation-failed` on `vertexIds` when bevel strip paint cannot be
+  allocated; the candidate is discarded whole.
+
 An unexpected planner or commit failure on the new command path reports a
 generic `edit-failed` at `$` and does not leak an internal message. Legacy
 error results are unchanged.
@@ -912,7 +1063,12 @@ a group was created, transformed, had its pivot moved, or gained or lost a
 child. `clipIds` is
 present only when a clip or key changed, including tracks removed by
 `delete-part` and loop seams closed by `close-loop`. `textureIds` is present only when allocation, pixels, ownership or
-texture records changed through paint, `delete-part` or `duplicate-part`.
+texture records changed through paint, `delete-part`, `duplicate-part` or a
+`bevel-edge` strip allocation. `vertexIds` is present only when a discrete
+modeling command edited or allocated vertices (`set-edge-length` endpoints,
+`cut-face` cut vertices, `bevel-edge` profile vertices), listed in
+first-effective-command order; retired bevel endpoints are omitted because
+they no longer exist, and legacy commands never emit the field.
 `sharedRigChanged: true` is present only when the batch changed or removed the
 stored Shared Rig declaration; it is omitted when the declaration is identical
 before and after, including an identical recapture, a capture cancelled by a

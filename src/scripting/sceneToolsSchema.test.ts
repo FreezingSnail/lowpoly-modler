@@ -330,7 +330,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all twenty-three commands with canonical kinds and limits', () => {
+  it('documents all twenty-seven commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -355,6 +355,10 @@ describe('MCP scene tool schema', () => {
       'captureSharedRig',
       'clearSharedRig',
       'closeLoop',
+      'setEdgeLength',
+      'setFaceShading',
+      'cutFace',
+      'bevelEdge',
     ])
 
     const definitions = schemaDefinitions()
@@ -652,6 +656,54 @@ describe('MCP scene tool schema', () => {
     )
     expect(closeLoop.description).toContain('clip-not-looping')
 
+    const setEdgeLength = object(definitions.setEdgeLength)
+    expect(setEdgeLength.required).toEqual([
+      'type',
+      'partId',
+      'vertexIds',
+      'length',
+    ])
+    expect(object(object(setEdgeLength.properties).type).const).toBe(
+      'set-edge-length',
+    )
+    expect(object(object(setEdgeLength.properties).vertexIds).maxItems).toBe(2)
+    expect(object(object(setEdgeLength.properties).length).type).toBe('number')
+
+    const setFaceShading = object(definitions.setFaceShading)
+    expect(setFaceShading.required).toEqual(['type', 'partId', 'smoothShading'])
+    expect(object(object(setFaceShading.properties).type).const).toBe(
+      'set-face-shading',
+    )
+    expect(setFaceShading.required).not.toContain('faceIds')
+    expect(object(object(setFaceShading.properties).faceIds).minItems).toBe(1)
+
+    const cutFace = object(definitions.cutFace)
+    expect(cutFace.required).toEqual([
+      'type',
+      'partId',
+      'faceId',
+      'direction',
+      'fraction',
+    ])
+    expect(object(object(cutFace.properties).type).const).toBe('cut-face')
+    expect(object(object(cutFace.properties).direction).enum).toEqual([0, 1])
+    expect(object(object(cutFace.properties).fraction).minimum).toBe(0.05)
+    expect(object(object(cutFace.properties).fraction).maximum).toBe(0.95)
+
+    const bevelEdge = object(definitions.bevelEdge)
+    expect(bevelEdge.required).toEqual([
+      'type',
+      'partId',
+      'vertexIds',
+      'width',
+      'segments',
+    ])
+    expect(object(object(bevelEdge.properties).type).const).toBe('bevel-edge')
+    expect(object(object(bevelEdge.properties).segments).enum).toEqual([
+      1, 2, 3,
+    ])
+    expect(object(object(bevelEdge.properties).width).type).toBe('number')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -687,11 +739,13 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'bevel-edge',
       'capture-shared-rig',
       'clear-shared-rig',
       'close-loop',
       'create-clip',
       'create-group',
+      'cut-face',
       'delete-clip',
       'delete-key',
       'delete-part',
@@ -702,6 +756,8 @@ describe('MCP scene tool schema', () => {
       'move-key',
       'reparent-node',
       'resize-part',
+      'set-edge-length',
+      'set-face-shading',
       'set-group-pivot',
       'set-key',
       'set-part',

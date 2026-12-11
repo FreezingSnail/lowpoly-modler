@@ -372,6 +372,29 @@ authored keys rejects a pivot change with `keyed-target` on `partId`; an
 identical pivot is a no-op. `pivot-not-representable` reports a compensation
 that would become non-finite.
 
+### Discrete modeling edits
+
+`set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose the
+editor's Shape-mode operations over MCP. Discover the exact part, vertex and
+face ids first with a `part-topology` detail query, then send one batch: the
+commands run in order on one candidate document and commit as one undo step.
+Locked parts reject with `part-locked` and hidden parts with `part-hidden`,
+as in the editor. Generated face and vertex ids from a cut or bevel are
+returned in `affected.faceIds` and the optional `affected.vertexIds` — read
+them from the result instead of guessing spellings, then confirm with a new
+topology query at the committed revision. See
+[edit-dsl.md](./edit-dsl.md) for the exact fields and issue codes.
+
+```json
+{
+  "type": "bevel-edge",
+  "partId": "part-box",
+  "vertexIds": ["vertex-box-top-front-left", "vertex-box-top-front-right"],
+  "width": 0.1,
+  "segments": 2
+}
+```
+
 ### Full and detail reads
 
 `inspect_scene({})` returns the complete `SceneInspection`. To read committed

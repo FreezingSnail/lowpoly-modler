@@ -68,12 +68,22 @@ import {
   isFaceTwoSided,
   isImportedTexture,
 } from '../editor/document'
-import { getMeshAdjacency } from '../editor/meshAdjacency'
+import {
+  buildMeshAdjacency,
+  canonicalEdgeVertexIds,
+  findMeshEdge,
+  getMeshAdjacency,
+} from '../editor/meshAdjacency'
 import { reparentNode, setNodePivot } from '../editor/rigEdits'
 import {
   EMPTY_PART_VIEW_STATE,
+  isPartHidden,
   type PartViewState,
 } from '../editor/editability'
+import { resizeEdgeLength } from '../editor/editCorners'
+import { setFaceSmoothShading } from '../editor/faceShading'
+import { cutFace } from '../editor/cutFace'
+import { bevelEdge } from '../editor/bevelEdge'
 import {
   deletePartWithPolicy,
   faceLockedBlock,
@@ -225,6 +235,7 @@ interface MutableAffected {
   groupIds: Set<string>
   clipIds: Set<string>
   textureIds: Set<string>
+  vertexIds: Set<string>
   sharedRigChanged: boolean
 }
 
@@ -253,6 +264,10 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'capture-shared-rig',
   'clear-shared-rig',
   'close-loop',
+  'set-edge-length',
+  'set-face-shading',
+  'cut-face',
+  'bevel-edge',
 ])
 
 function issue(
@@ -991,17 +1006,18 @@ function inspectPartTopology(
   }
 }
 
-type AffectedKind = 'part' | 'face' | 'group' | 'clip' | 'texture'
+type AffectedKind = 'part' | 'face' | 'group' | 'clip' | 'texture' | 'vertex'
 
 const AFFECTED_SET_BY_KIND: Record<
   AffectedKind,
-  'partIds' | 'faceIds' | 'groupIds' | 'clipIds' | 'textureIds'
+  'partIds' | 'faceIds' | 'groupIds' | 'clipIds' | 'textureIds' | 'vertexIds'
 > = {
   part: 'partIds',
   face: 'faceIds',
   group: 'groupIds',
   clip: 'clipIds',
   texture: 'textureIds',
+  vertex: 'vertexIds',
 }
 
 function recordAffected(
@@ -1026,6 +1042,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.textureIds.length > 0) {
     result.textureIds = affected.textureIds
+  }
+  if (affected.vertexIds.length > 0) {
+    result.vertexIds = affected.vertexIds
   }
   if (affected.sharedRigChanged) {
     result.sharedRigChanged = true
@@ -2867,6 +2886,458 @@ function applyCloseLoop(
   return next
 }
 
+/**
+ * Resolve the part addressed by a discrete modeling command against the
+ * working document, so earlier commands in the batch are taken into account.
+ */
+function resolveModelingPart(
+  working: ProjectDocument,
+  partId: string,
+  commandPath: string,
+  index: number,
+): PartRecord {
+  const part = working.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === partId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${partId}" is a group, not a part`
+          : `unknown part "${partId}"`,
+      ),
+    )
+  }
+  return part
+}
+
+/**
+ * Mirror the editor modeling actions (Edge Length, Face Shading, Cut Face,
+ * Bevel Edge): a locked part blocks through the shared policy and a hidden
+ * part blocks through the same visibility gate, in that order.
+ */
+function requireModelingPartEditable(
+  working: ProjectDocument,
+  part: PartRecord,
+  viewState: PartViewState,
+  commandPath: string,
+  index: number,
+): void {
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  if (isPartHidden(part.id, viewState)) {
+    fail(
+      issue(
+        'part-hidden',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `part "${part.id}" is hidden`,
+      ),
+    )
+  }
+}
+
+/** Resolve one endpoint of a modeling vertex pair against its part. */
+function requireModelingVertex(
+  part: PartRecord,
+  vertexId: string,
+  vertexIndex: number,
+  commandPath: string,
+  index: number,
+): void {
+  if (!part.mesh.vertices.some((vertex) => vertex.id === vertexId)) {
+    fail(
+      issue(
+        'unknown-vertex',
+        `${commandPath}.vertexIds[${vertexIndex}]`,
+        index,
+        'vertexIds',
+        `unknown vertex "${vertexId}" in part "${part.id}"`,
+      ),
+    )
+  }
+}
+
+/**
+ * Resolve the canonical edge named by a modeling vertex pair. Both endpoints
+ * must exist on the part and share a face-loop walk, exactly as the editor
+ * selection probes require.
+ */
+function requireModelingEdge(
+  part: PartRecord,
+  vertexIds: readonly [string, string],
+  commandPath: string,
+  index: number,
+): { vertexIds: readonly [string, string]; faceIds: readonly string[] } {
+  vertexIds.forEach((vertexId, vertexIndex) => {
+    requireModelingVertex(part, vertexId, vertexIndex, commandPath, index)
+  })
+  const edge = findMeshEdge(
+    buildMeshAdjacency(part.mesh),
+    vertexIds[0],
+    vertexIds[1],
+  )
+  if (edge === undefined) {
+    const canonical = canonicalEdgeVertexIds(vertexIds[0], vertexIds[1])
+    fail(
+      issue(
+        'unknown-edge',
+        `${commandPath}.vertexIds`,
+        index,
+        'vertexIds',
+        `points "${canonical[0]}" and "${canonical[1]}" do not form an edge on part "${part.id}"`,
+      ),
+    )
+  }
+  return { vertexIds: edge.vertexIds, faceIds: edge.faceIds }
+}
+
+/** Whether a geometry failure came from a paint mapping the edit cannot keep. */
+function isUnsupportedPaintMapping(message: string): boolean {
+  return (
+    message.includes('UV mapping') ||
+    message.includes('affine') ||
+    message.includes('unknown texture')
+  )
+}
+
+/**
+ * Resize one edge symmetrically about its saved midpoint through the
+ * editor's `resizeEdgeLength` operation, keeping loops and UVs. A no-op
+ * resize to the current length leaves the working document untouched.
+ */
+function applySetEdgeLength(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-edge-length' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireModelingPartEditable(working, part, viewState, commandPath, index)
+  const edge = requireModelingEdge(part, command.vertexIds, commandPath, index)
+
+  let next: ProjectDocument
+  try {
+    next = resizeEdgeLength(working, part.id, command.vertexIds, command.length)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('unknown vertex')) {
+      fail(
+        issue(
+          'unknown-vertex',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          message,
+        ),
+      )
+    }
+    if (message.includes('do not form an edge')) {
+      fail(
+        issue(
+          'unknown-edge',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'invalid-edge-length',
+        `${commandPath}.length`,
+        index,
+        'length',
+        message || 'failed to resize the edge',
+      ),
+    )
+  }
+
+  if (next === working) {
+    return working
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of edge.vertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of edge.faceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
+ * Set or clear the authored smooth-shading flag through the editor's
+ * `setFaceSmoothShading` operation. Omission selects every face on the part;
+ * sidedness and paint are preserved by that operation.
+ */
+function applySetFaceShading(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-face-shading' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireModelingPartEditable(working, part, viewState, commandPath, index)
+
+  let faceIds: readonly string[]
+  if (command.faceIds === undefined) {
+    faceIds = part.mesh.faces.map((face) => face.id)
+  } else {
+    command.faceIds.forEach((faceId, faceIndex) => {
+      if (!part.mesh.faces.some((face) => face.id === faceId)) {
+        fail(
+          issue(
+            'unknown-face',
+            `${commandPath}.faceIds[${faceIndex}]`,
+            index,
+            'faceIds',
+            locateFace(working, faceId) !== null
+              ? `face "${faceId}" is not on part "${part.id}"`
+              : `unknown face "${faceId}" on part "${part.id}"`,
+          ),
+        )
+      }
+    })
+    faceIds = command.faceIds
+  }
+
+  if (faceIds.length === 0) {
+    fail(
+      issue(
+        'invalid-face-ids',
+        `${commandPath}.faceIds`,
+        index,
+        'faceIds',
+        `part "${part.id}" has no faces to shade`,
+      ),
+    )
+  }
+
+  const selected = new Set(faceIds)
+  const changedFaceIds = part.mesh.faces
+    .filter(
+      (face) =>
+        selected.has(face.id) &&
+        (face.smoothShading === true) !== command.smoothShading,
+    )
+    .map((face) => face.id)
+  if (changedFaceIds.length === 0) {
+    return working
+  }
+
+  let next: ProjectDocument
+  try {
+    next = setFaceSmoothShading(working, part.id, faceIds, command.smoothShading)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('unknown face')) {
+      fail(
+        issue(
+          'unknown-face',
+          `${commandPath}.faceIds`,
+          index,
+          'faceIds',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to set face shading',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
+ * Cut one convex quad through the editor's `cutFace` operation on the
+ * candidate document. Retained and newly allocated face ids and the new
+ * vertex ids come from the operation result, never from guessed spellings.
+ */
+function applyCutFace(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'cut-face' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireModelingPartEditable(working, part, viewState, commandPath, index)
+
+  if (!part.mesh.faces.some((face) => face.id === command.faceId)) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        locateFace(working, command.faceId) !== null
+          ? `face "${command.faceId}" is not on part "${part.id}"`
+          : `unknown face "${command.faceId}" on part "${part.id}"`,
+      ),
+    )
+  }
+
+  let result: ReturnType<typeof cutFace>
+  try {
+    result = cutFace(working, part.id, command.faceId, command.direction, command.fraction)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (isUnsupportedPaintMapping(message)) {
+      fail(
+        issue(
+          'unsupported-paint-mapping',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'ineligible-cut',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        message || 'failed to cut the face',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  recordAffected(affected, 'face', result.retainedFaceId)
+  recordAffected(affected, 'face', result.newFaceId)
+  for (const faceId of result.affectedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const vertexId of result.newVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  return result.document
+}
+
+/**
+ * Bevel one convex edge through the editor's `bevelEdge` operation. The
+ * operation plans on the candidate document and allocates strip paint
+ * atomically, so an allocation failure throws before anything publishes and
+ * the whole batch stays unapplied.
+ */
+function applyBevelEdge(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bevel-edge' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireModelingPartEditable(working, part, viewState, commandPath, index)
+  requireModelingEdge(part, command.vertexIds, commandPath, index)
+
+  let result: ReturnType<typeof bevelEdge>
+  try {
+    result = bevelEdge(working, part.id, command.vertexIds, command.width, command.segments)
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          `could not allocate a paint region for the bevel strip on part "${part.id}"`,
+        ),
+      )
+    }
+    const message = error instanceof Error ? error.message : ''
+    if (isUnsupportedPaintMapping(message)) {
+      fail(
+        issue(
+          'unsupported-paint-mapping',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          message,
+        ),
+      )
+    }
+    if (message.includes('two points on one edge')) {
+      fail(
+        issue(
+          'unknown-edge',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          message,
+        ),
+      )
+    }
+    if (message.includes('width')) {
+      fail(
+        issue(
+          'ineligible-bevel',
+          `${commandPath}.width`,
+          index,
+          'width',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'ineligible-bevel',
+        `${commandPath}.vertexIds`,
+        index,
+        'vertexIds',
+        message || 'failed to bevel the edge',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of result.incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const faceId of result.endFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const faceId of result.stripFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const vertexId of result.newVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  recordTextureChanges(working, result.document, affected)
+  return result.document
+}
+
 /** Plan the entire resulting document without touching the session. */
 function planBatch(
   document: ProjectDocument,
@@ -2880,6 +3351,7 @@ function planBatch(
     groupIds: new Set<string>(),
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
+    vertexIds: new Set<string>(),
     sharedRigChanged: false,
   }
 
@@ -2955,6 +3427,18 @@ function planBatch(
       case 'close-loop':
         working = applyCloseLoop(working, command, index, affected)
         return
+      case 'set-edge-length':
+        working = applySetEdgeLength(working, command, index, viewState, affected)
+        return
+      case 'set-face-shading':
+        working = applySetFaceShading(working, command, index, viewState, affected)
+        return
+      case 'cut-face':
+        working = applyCutFace(working, command, index, viewState, affected)
+        return
+      case 'bevel-edge':
+        working = applyBevelEdge(working, command, index, viewState, affected)
+        return
     }
   })
 
@@ -2971,6 +3455,7 @@ function planBatch(
       groupIds: [...affected.groupIds],
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
+      vertexIds: [...affected.vertexIds],
       sharedRigChanged: affected.sharedRigChanged,
     },
   }
