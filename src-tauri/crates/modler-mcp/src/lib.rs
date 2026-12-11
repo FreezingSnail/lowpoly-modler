@@ -571,7 +571,9 @@ impl ServerHandler for SceneServer {
                 "Lowpoly Modler scene tools. Start with the compact inspect_scene summary \
                  query ({query:{kind:\"summary\"}}) for revision, selection counts and \
                  part/group/face/paintable/clip totals without face rows; scoped \
-                 parts/faces queries page projected rows for one group or part; inspect_scene is read-only. \
+                 parts/faces queries page projected rows for one group or part; \
+                 changes queries return the bounded delta since a cached revision \
+                 (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
@@ -795,6 +797,7 @@ mod tests {
                 "#/$defs/partTopologyQuery",
                 "#/$defs/partsQuery",
                 "#/$defs/facesQuery",
+                "#/$defs/changesQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -895,6 +898,37 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Scoped parts and faces"));
+        let changes = &defs["changesQuery"];
+        assert_eq!(changes["properties"]["kind"]["const"], "changes");
+        assert_eq!(changes["additionalProperties"], false);
+        assert_eq!(
+            changes["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("sinceRevision")]
+        );
+        assert_eq!(
+            changes["properties"]["sinceRevision"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            changes["properties"]["sinceRevision"]["minimum"],
+            json!(0)
+        );
+        assert_eq!(
+            changes["properties"]["sinceRevision"]["maximum"],
+            json!(9007199254740991u64)
+        );
+        assert_eq!(
+            changes["properties"]["generation"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            changes["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("resyncRequired"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();

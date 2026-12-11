@@ -541,6 +541,32 @@ Reuse the same scope and fields with each `nextCursor`; a page holds at most
 Use the `face-paint` and `part-topology` queries below for texture mapping
 and mesh topology detail.
 
+To refresh a cached scene after other edits (including Undo and Redo in
+the app) without a full read, send a `changes` query with the revision
+your cache is at, echoing the `generation` token returned by your last
+changes result:
+
+```json
+{ "query": { "kind": "changes", "sinceRevision": 3, "generation": "project#p1.0.session.0" } }
+```
+
+It returns the bounded net delta to the current revision — created,
+modified and removed ids for parts, groups, clips, faces and textures,
+`paintChanges` for faces whose paint changed, `keyChanges` with the frames
+touched per clip target, exact `totals` on every page, and a
+revision-pinned `nextCursor` (at most 64 rows and 4,000 UTF-8 bytes per
+page). Refresh the named parts and faces through the scoped `parts` /
+`faces` reads above. Identity is `(generation, revision)`: after the
+project is replaced — even if the new project reuses the same revision
+number — or when the journal history your cache needs was evicted (128
+entries / 256 KiB retained) or your `sinceRevision` is ahead of the open
+project, the result is `resyncRequired: true` with a `reason`
+(`project-replaced`, `evicted-history` or `unknown-revision`), empty lists
+and the current `revision`/`generation` to resync from; it never returns
+ids from a previous project. At the current revision for the same
+generation the delta is empty. See
+[edit-dsl.md](./edit-dsl.md#read-queries) for the full semantics.
+
 `inspect_scene({})` returns the complete `SceneInspection`, retained as the
 recovery path. To read committed animation or paint state without the full
 payload, pass exactly one other `query` object:
@@ -848,7 +874,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the nine query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the ten query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |

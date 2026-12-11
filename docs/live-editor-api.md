@@ -51,13 +51,14 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The nine strict query
+`inspectDetails(query)` returns one committed page. The ten strict query
 objects are:
 
 ```ts
 { kind: 'summary', cursor?: { revision: number, offset: number } }
 { kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
+{ kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
@@ -159,6 +160,56 @@ only face-array lengths of scoped parts, and face fields are read only for
 rows on the returned page — unrelated parts' faces are never touched. Use
 the `face-paint` query for one face's texture mapping and paint bounds, and
 `part-topology` for vertex loops and shading flags.
+
+### changes
+
+```json
+{ "query": { "kind": "changes", "sinceRevision": 3, "generation": "project#p1.0.session.0" } }
+```
+
+Returns the bounded net delta between the caller's cached
+`sinceRevision` and the committed `revision`: created, modified and
+removed ids for parts, groups, clips, faces and textures, `paintChanges`
+(pre-existing faces whose pixels, mapping or base colour changed, with
+their owning `partId`), `keyChanges` (per clip/node the frames created,
+modified or deleted in the window), `sharedRigChanged`, exact `totals`
+counts on every page, and the opaque `generation` token to echo on the
+next call. Refresh the cached rows named here through the scoped
+`parts`/`faces` reads (and `keys` for key frames); the delta plus those
+projected reads reconstructs a fresh inspection without a full read.
+
+Semantics are pinned by `sceneChanges.test.ts`:
+
+- Identity is `(generation, revision)`, never revision alone. Echoing a
+  generation token from another project — including a fresh project that
+  reuses the same revision number — returns `resyncRequired: true` with
+  `reason: 'project-replaced'`, every list empty and `totals` zero, so no
+  prior-project id can leak. Resync carries the current
+  `revision`/`generation` to resync from, which is why it is a result
+  rather than a typed error; malformed shapes stay `invalid-arguments`.
+- Evicted journal history (the journal keeps at most 128 entries and
+  256 KiB, evicting oldest first; a single commit over the 64 KiB
+  per-entry cap invalidates all retained history) returns
+  `reason: 'evicted-history'`. The journal is never silently truncated:
+  a delta that cannot be expressed in full always resyncs. A
+  `sinceRevision` ahead of the current revision returns
+  `reason: 'unknown-revision'`.
+- Otherwise `resyncRequired: false` and `reason: null`. At
+  `sinceRevision === revision` for the same generation the delta is
+  empty. The lists are net across the window: created then removed
+  inside the window appears in neither list, removed then recreated with
+  the same id is modified, and Undo/Redo steps are journal entries like
+  any other commit. No-op batches record no entry (the revision does not
+  move).
+- Pages slice one flattened row sequence (parts, groups, clips, faces,
+  textures, then paint and key rows; created, modified, removed within
+  each kind) at most 64 rows and 4,000 UTF-8 bytes per page, always at
+  least one row. `totals` count the full delta on every page, so page
+  lists are partial exactly while `nextCursor` is non-null. A cursor
+  from another revision is `stale-revision` while its window is still
+  retained; once that window is evicted the cursor answers
+  `evicted-history` resync instead. The query is read-only: it never
+  mutates the journal or the session.
 
 ### clips
 
@@ -374,10 +425,10 @@ mesh. The query is read-only.
 ### Pagination
 
 Clip, key, intersection pair, shared-rig control, part-topology, scoped
-parts/faces and summary group pages
-contain at most 64 rows (summary group rows and scoped parts/faces items are
-additionally byte-bounded — at most 4,000 UTF-8 bytes of serialized rows per
-page, always at least one row; see above). Omit `cursor`
+parts/faces, changes and summary group pages
+contain at most 64 rows (summary group rows, scoped parts/faces items and
+changes rows are additionally byte-bounded — at most 4,000 UTF-8 bytes of
+serialized rows per page, always at least one row; see above). Omit `cursor`
 to start at offset zero. A cursor is exactly:
 
 ```json
@@ -392,7 +443,8 @@ the earlier page. Return `nextCursor` for the next
 offset, or `null` at the end. A valid empty clip or project returns an empty
 page with `nextCursor: null`.
 
-- A cursor from another revision is `stale-revision`.
+- A cursor from another revision is `stale-revision` (for `changes`, an
+  evicted window answers `evicted-history` resync instead; see above).
 - An offset outside the current result set is `invalid-arguments`.
 - Keys are sliced or iterated per page. The whole key list is not copied.
 
@@ -415,7 +467,10 @@ object. Detail replies never echo the raw query or an internal exception.
 - Previews, cancels and no-op edits do not advance it.
 - `replaceDocument` always advances it by exactly one and never resets it, so a
   project reopened in the same session receives a fresh identity. A batch based
-  on the earlier project cannot match the new revision.
+  on the earlier project cannot match the new revision. The session also
+  carries a separate generation counter that advances only on replacement;
+  together with the host project generation it keys the changes journal, so
+  a cache from the replaced project resyncs instead of aliasing on revision.
 
 A batch is accepted only when `baseRevision` exactly equals the committed
 revision at execution time. Otherwise `execute` returns `stale-revision` with

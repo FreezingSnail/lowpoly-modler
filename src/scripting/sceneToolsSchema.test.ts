@@ -13,6 +13,10 @@ import {
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
+  MAX_CHANGE_ENTRY_BYTES,
+  MAX_CHANGE_JOURNAL_BYTES,
+  MAX_CHANGE_JOURNAL_ENTRIES,
+  MAX_CHANGES_PAGE_BYTES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
@@ -238,6 +242,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/partTopologyQuery',
       '#/$defs/partsQuery',
       '#/$defs/facesQuery',
+      '#/$defs/changesQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -373,6 +378,34 @@ describe('MCP scene tool schema', () => {
       'cursor',
     ])
     expect(inspect.description).toContain('Scoped parts and faces')
+    const changesQuery = object(definitions.changesQuery)
+    expect(changesQuery.required).toEqual(['kind', 'sinceRevision'])
+    expect(changesQuery.additionalProperties).toBe(false)
+    expect(object(object(changesQuery.properties).kind).const).toBe('changes')
+    expect(object(object(changesQuery.properties).sinceRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(object(changesQuery.properties).generation).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(changesQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(changesQuery.properties))).toEqual([
+      'kind',
+      'sinceRevision',
+      'generation',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('changes query')
+    expect(inspect.description).toContain('resyncRequired')
+    expect(inspect.inputSchema.description).toContain('sinceRevision')
+    expect(MAX_CHANGE_JOURNAL_ENTRIES).toBe(128)
+    expect(MAX_CHANGE_JOURNAL_BYTES).toBe(256 * 1024)
+    expect(MAX_CHANGE_ENTRY_BYTES).toBe(64 * 1024)
+    expect(MAX_CHANGES_PAGE_BYTES).toBe(4000)
     expect(
       object(object(definitions.intersectionsQuery).properties).nodeIds,
     ).toMatchObject({

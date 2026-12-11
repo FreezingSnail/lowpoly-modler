@@ -15,6 +15,10 @@
  */
 
 import type {
+  ChangesInspectionQuery,
+  ChangesInspectionResult,
+  ChangesInspectionTotals,
+  ChangesResyncReason,
   ClipsInspectionResult,
   CompactEditBatchResult,
   EditBatchAffectedIds,
@@ -47,6 +51,8 @@ import type {
   PartTopologyInspectionResult,
   PartsInspectionResult,
   SceneInspectionFaceRow,
+  SceneInspectionKeyChange,
+  SceneInspectionPaintChange,
   SceneInspectionPartRow,
   SceneSummaryTotals,
   SharedRigInspectionResult,
@@ -55,6 +61,10 @@ import type {
 import {
   FACE_INSPECTION_FIELDS,
   InspectionError,
+  MAX_CHANGE_ENTRY_BYTES,
+  MAX_CHANGE_JOURNAL_BYTES,
+  MAX_CHANGE_JOURNAL_ENTRIES,
+  MAX_CHANGES_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
   MAX_INSPECTION_PAGE_ROWS,
@@ -242,8 +252,8 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one summary, scoped parts/faces, clip, key, face-paint,
-   * intersections, shared-rig or part-topology page at the committed
+   * Read one summary, scoped parts/faces, changes-since-revision, clip, key,
+   * face-paint, intersections, shared-rig or part-topology page at the committed
    * revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
    */
@@ -1668,6 +1678,406 @@ function sharedRigChangedBetween(
     return previous !== next
   }
   return !sharedRigDefinitionsEqual(previous, next)
+}
+
+/**
+ * One committed step of the changes journal: the net document diff between
+ * consecutive committed snapshots. Entries are computed from before/after
+ * snapshots (the same source as the compact edit result), never from
+ * per-command affected lists, so an entity created and removed inside one
+ * step appears in neither list and affected ids are never double-counted.
+ * `bytes` is the UTF-8 length of the serialized entry lists and drives the
+ * journal byte caps.
+ */
+interface ChangeJournalEntry {
+  fromRevision: number
+  toRevision: number
+  createdPartIds: string[]
+  modifiedPartIds: string[]
+  removedPartIds: string[]
+  createdGroupIds: string[]
+  modifiedGroupIds: string[]
+  removedGroupIds: string[]
+  createdClipIds: string[]
+  modifiedClipIds: string[]
+  removedClipIds: string[]
+  createdFaceIds: string[]
+  modifiedFaceIds: string[]
+  removedFaceIds: string[]
+  createdTextureIds: string[]
+  modifiedTextureIds: string[]
+  removedTextureIds: string[]
+  paintChanges: SceneInspectionPaintChange[]
+  keyChanges: SceneInspectionKeyChange[]
+  sharedRigChanged: boolean
+  bytes: number
+}
+
+/** Id-list fields of a journal entry and of a changes result, in row order. */
+const CHANGE_ID_LIST_KEYS = [
+  'createdPartIds',
+  'modifiedPartIds',
+  'removedPartIds',
+  'createdGroupIds',
+  'modifiedGroupIds',
+  'removedGroupIds',
+  'createdClipIds',
+  'modifiedClipIds',
+  'removedClipIds',
+  'createdFaceIds',
+  'modifiedFaceIds',
+  'removedFaceIds',
+  'createdTextureIds',
+  'modifiedTextureIds',
+  'removedTextureIds',
+] as const
+
+type ChangeIdListKey = (typeof CHANGE_ID_LIST_KEYS)[number]
+
+type ChangeEvent = 'created' | 'modified' | 'removed'
+
+function jsonEqual(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
+type TextureRecordOf = ProjectDocument['textures'][number]
+
+/** Pixel-exact texture comparison (records also carry a byte buffer). */
+function textureRecordChanged(
+  before: TextureRecordOf,
+  after: TextureRecordOf,
+): boolean {
+  if (
+    before.ownerPartId !== after.ownerPartId ||
+    before.width !== after.width ||
+    before.height !== after.height ||
+    before.kind !== after.kind ||
+    !jsonEqual(before.source, after.source) ||
+    before.pixels.length !== after.pixels.length
+  ) {
+    return true
+  }
+  for (let index = 0; index < before.pixels.length; index += 1) {
+    if (before.pixels[index] !== after.pixels[index]) {
+      return true
+    }
+  }
+  return false
+}
+
+interface LocatedFaceRecord {
+  partId: string
+  face: Face
+}
+
+function faceRecordsOf(document: ProjectDocument): Map<string, LocatedFaceRecord> {
+  const records = new Map<string, LocatedFaceRecord>()
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      records.set(face.id, { partId: part.id, face })
+    }
+  }
+  return records
+}
+
+/**
+ * Diff two consecutive committed snapshots into one journal entry. Modified
+ * means present on both sides with different JSON content (part/group/clip
+ * records, face records plus owning part), with two content rules JSON
+ * cannot see: a face whose texture pixels changed is modified and counts
+ * as a paint change, and key changes are reported per clip target as the
+ * frames created, modified or deleted in this step. Over-reporting a
+ * modification is safe (the caller refetches); under-reporting is not, so
+ * comparisons err toward `modified`.
+ */
+function buildChangeEntry(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  fromRevision: number,
+  toRevision: number,
+): ChangeJournalEntry {
+  const modifiedIds = <T extends { id: string }>(
+    beforeRecords: readonly T[],
+    afterRecords: readonly T[],
+  ): string[] => {
+    const beforeById = new Map(beforeRecords.map((record) => [record.id, record] as const))
+    const modified: string[] = []
+    for (const record of afterRecords) {
+      const previous = beforeById.get(record.id)
+      if (previous !== undefined && !jsonEqual(previous, record)) {
+        modified.push(record.id)
+      }
+    }
+    return modified
+  }
+
+  const partDiff = diffIdLists(
+    before.parts.map((part) => part.id),
+    after.parts.map((part) => part.id),
+  )
+  const groupDiff = diffIdLists(
+    before.groups.map((group) => group.id),
+    after.groups.map((group) => group.id),
+  )
+  const clipDiff = diffIdLists(
+    before.clips.map((clip) => clip.id),
+    after.clips.map((clip) => clip.id),
+  )
+  const textureDiff = diffIdLists(
+    before.textures.map((texture) => texture.id),
+    after.textures.map((texture) => texture.id),
+  )
+  const beforeTextures = new Map(
+    before.textures.map((texture) => [texture.id, texture] as const),
+  )
+  const modifiedTextureIds: string[] = []
+  for (const texture of after.textures) {
+    const previous = beforeTextures.get(texture.id)
+    if (previous !== undefined && textureRecordChanged(previous, texture)) {
+      modifiedTextureIds.push(texture.id)
+    }
+  }
+  const changedTextureIds = new Set(modifiedTextureIds)
+
+  const beforeFaces = faceRecordsOf(before)
+  const afterFaces = faceRecordsOf(after)
+  const createdFaceIds: string[] = []
+  const modifiedFaceIds: string[] = []
+  const paintChanges: SceneInspectionPaintChange[] = []
+  for (const [faceId, located] of afterFaces) {
+    const previous = beforeFaces.get(faceId)
+    if (previous === undefined) {
+      createdFaceIds.push(faceId)
+      continue
+    }
+    const faceChanged =
+      previous.partId !== located.partId ||
+      !jsonEqual(previous.face, located.face) ||
+      (located.face.textureId !== null &&
+        changedTextureIds.has(located.face.textureId))
+    if (faceChanged) {
+      modifiedFaceIds.push(faceId)
+    }
+    const paintChanged =
+      !jsonEqual(previous.face.baseColor, located.face.baseColor) ||
+      previous.face.textureId !== located.face.textureId ||
+      previous.face.slot !== located.face.slot ||
+      !jsonEqual(previous.face.uvs, located.face.uvs) ||
+      (located.face.textureId !== null &&
+        changedTextureIds.has(located.face.textureId))
+    if (paintChanged) {
+      paintChanges.push({ faceId, partId: located.partId })
+    }
+  }
+  const removedFaceIds: string[] = []
+  for (const faceId of beforeFaces.keys()) {
+    if (!afterFaces.has(faceId)) {
+      removedFaceIds.push(faceId)
+    }
+  }
+
+  const beforeClips = new Map(
+    before.clips.map((clip) => [clip.id, clip] as const),
+  )
+  const keyChanges: SceneInspectionKeyChange[] = []
+  for (const clip of after.clips) {
+    const previousClip = beforeClips.get(clip.id)
+    if (previousClip === undefined) {
+      continue
+    }
+    const beforeTracks = new Map(
+      previousClip.tracks.map((track) => [track.nodeId, track] as const),
+    )
+    const nodeIds: string[] = []
+    for (const track of [...previousClip.tracks, ...clip.tracks]) {
+      if (!nodeIds.includes(track.nodeId)) {
+        nodeIds.push(track.nodeId)
+      }
+    }
+    for (const nodeId of nodeIds) {
+      const beforeKeys = new Map(
+        (beforeTracks.get(nodeId)?.keys ?? []).map((key) => [key.frame, key] as const),
+      )
+      const afterKeys = new Map(
+        (clip.tracks.find((track) => track.nodeId === nodeId)?.keys ?? []).map(
+          (key) => [key.frame, key] as const,
+        ),
+      )
+      const frames: number[] = []
+      for (const frame of new Set([...beforeKeys.keys(), ...afterKeys.keys()])) {
+        const previousKey = beforeKeys.get(frame)
+        const nextKey = afterKeys.get(frame)
+        if (
+          previousKey === undefined ||
+          nextKey === undefined ||
+          !jsonEqual(previousKey, nextKey)
+        ) {
+          frames.push(frame)
+        }
+      }
+      if (frames.length > 0) {
+        frames.sort((a, b) => a - b)
+        keyChanges.push({ clipId: clip.id, nodeId, frames })
+      }
+    }
+  }
+
+  const entry: Omit<ChangeJournalEntry, 'bytes'> = {
+    fromRevision,
+    toRevision,
+    createdPartIds: partDiff.created,
+    modifiedPartIds: modifiedIds(before.parts, after.parts),
+    removedPartIds: partDiff.removed,
+    createdGroupIds: groupDiff.created,
+    modifiedGroupIds: modifiedIds(before.groups, after.groups),
+    removedGroupIds: groupDiff.removed,
+    createdClipIds: clipDiff.created,
+    modifiedClipIds: modifiedIds(before.clips, after.clips),
+    removedClipIds: clipDiff.removed,
+    createdFaceIds,
+    modifiedFaceIds,
+    removedFaceIds,
+    createdTextureIds: textureDiff.created,
+    modifiedTextureIds,
+    removedTextureIds: textureDiff.removed,
+    paintChanges,
+    keyChanges,
+    sharedRigChanged: sharedRigChangedBetween(before, after),
+  }
+  return { ...entry, bytes: utf8ByteLength(JSON.stringify(entry)) }
+}
+
+/**
+ * Fold one net-state map with a journal event. First sighting fixes whether
+ * the id existed at the window start (anything but `created` did); a
+ * created-then-removed id nets out entirely, and removed-then-recreated
+ * with the same id nets to modified.
+ */
+function foldNetChange(
+  states: Map<string, ChangeEvent>,
+  id: string,
+  event: ChangeEvent,
+): void {
+  const current = states.get(id)
+  if (current === undefined) {
+    states.set(id, event)
+    return
+  }
+  if (current === 'created') {
+    if (event === 'removed') {
+      states.delete(id)
+    }
+    return
+  }
+  if (current === 'modified') {
+    if (event === 'removed') {
+      states.set(id, 'removed')
+    }
+    return
+  }
+  // current === 'removed'
+  if (event === 'created' || event === 'modified') {
+    states.set(id, 'modified')
+  }
+}
+
+interface AggregatedChanges {
+  partStates: Map<string, ChangeEvent>
+  groupStates: Map<string, ChangeEvent>
+  clipStates: Map<string, ChangeEvent>
+  faceStates: Map<string, ChangeEvent>
+  textureStates: Map<string, ChangeEvent>
+  paintChanges: SceneInspectionPaintChange[]
+  keyChanges: SceneInspectionKeyChange[]
+  sharedRigChanged: boolean
+}
+
+/**
+ * Net delta over a contiguous journal window. Paint rows survive only for
+ * faces modified net (present at both ends); key rows only for clips
+ * modified net, with frames unioned across the window.
+ */
+function aggregateChanges(entries: readonly ChangeJournalEntry[]): AggregatedChanges {
+  const partStates = new Map<string, ChangeEvent>()
+  const groupStates = new Map<string, ChangeEvent>()
+  const clipStates = new Map<string, ChangeEvent>()
+  const faceStates = new Map<string, ChangeEvent>()
+  const textureStates = new Map<string, ChangeEvent>()
+  const paintByFaceId = new Map<string, SceneInspectionPaintChange>()
+  const keyByTarget = new Map<
+    string,
+    { clipId: string; nodeId: string; frames: Set<number> }
+  >()
+  let sharedRigChanged = false
+
+  for (const entry of entries) {
+    for (const id of entry.createdPartIds) foldNetChange(partStates, id, 'created')
+    for (const id of entry.modifiedPartIds) foldNetChange(partStates, id, 'modified')
+    for (const id of entry.removedPartIds) foldNetChange(partStates, id, 'removed')
+    for (const id of entry.createdGroupIds) foldNetChange(groupStates, id, 'created')
+    for (const id of entry.modifiedGroupIds) foldNetChange(groupStates, id, 'modified')
+    for (const id of entry.removedGroupIds) foldNetChange(groupStates, id, 'removed')
+    for (const id of entry.createdClipIds) foldNetChange(clipStates, id, 'created')
+    for (const id of entry.modifiedClipIds) foldNetChange(clipStates, id, 'modified')
+    for (const id of entry.removedClipIds) foldNetChange(clipStates, id, 'removed')
+    for (const id of entry.createdFaceIds) foldNetChange(faceStates, id, 'created')
+    for (const id of entry.modifiedFaceIds) foldNetChange(faceStates, id, 'modified')
+    for (const id of entry.removedFaceIds) foldNetChange(faceStates, id, 'removed')
+    for (const id of entry.createdTextureIds) foldNetChange(textureStates, id, 'created')
+    for (const id of entry.modifiedTextureIds) foldNetChange(textureStates, id, 'modified')
+    for (const id of entry.removedTextureIds) foldNetChange(textureStates, id, 'removed')
+    for (const paint of entry.paintChanges) {
+      paintByFaceId.set(paint.faceId, paint)
+    }
+    for (const keyChange of entry.keyChanges) {
+      const key = `${keyChange.clipId}::${keyChange.nodeId}`
+      const existing = keyByTarget.get(key)
+      if (existing === undefined) {
+        keyByTarget.set(key, {
+          clipId: keyChange.clipId,
+          nodeId: keyChange.nodeId,
+          frames: new Set(keyChange.frames),
+        })
+      } else {
+        for (const frame of keyChange.frames) {
+          existing.frames.add(frame)
+        }
+      }
+    }
+    sharedRigChanged = sharedRigChanged || entry.sharedRigChanged
+  }
+
+  return {
+    partStates,
+    groupStates,
+    clipStates,
+    faceStates,
+    textureStates,
+    paintChanges: [...paintByFaceId.values()].filter(
+      (paint) => faceStates.get(paint.faceId) === 'modified',
+    ),
+    keyChanges: [...keyByTarget.values()]
+      .filter((keyChange) => clipStates.get(keyChange.clipId) === 'modified')
+      .map((keyChange) => ({
+        clipId: keyChange.clipId,
+        nodeId: keyChange.nodeId,
+        frames: [...keyChange.frames].sort((a, b) => a - b),
+      })),
+    sharedRigChanged,
+  }
+}
+
+function idsByState(
+  states: Map<string, ChangeEvent>,
+  event: ChangeEvent,
+): string[] {
+  const ids: string[] = []
+  for (const [id, state] of states) {
+    if (state === event) {
+      ids.push(id)
+    }
+  }
+  return ids
 }
 
 /** Resolve an optional parent group reference, or fail at its command field. */
@@ -4813,10 +5223,376 @@ function usesNewCommand(commands: readonly EditCommand[]): boolean {
  * stale revision or a busy session before planning, and commits a valid batch
  * exactly once through `session.apply`, so it forms one undo step.
  */
+/** Monotonic per-process API instance counter for journal generation tokens. */
+let nextLiveEditorApiInstanceId = 0
+
 export function createLiveEditorApi(
   options: LiveEditorApiOptions,
 ): LiveEditorApi {
   const { session, getSelection, getPartViewState } = options
+
+  // --- Changes journal -----------------------------------------------------
+  // Bounded per-instance journal of committed document steps, fed by the
+  // session subscription rather than by execute/executeAsync alone, so UI
+  // edits, Undo, Redo and project replacement all land in the same chain as
+  // agent batches. The listener fires for previews too, but only committed
+  // steps advance `session.revision`, so recording is deduped on
+  // (generation inputs, revision, document id): a preview or a no-op batch
+  // (no revision bump, no emission) records nothing. Identity is keyed on
+  // the generation token — API instance, session generation, host project
+  // generation, replacement count and document id — never on revision
+  // alone, so a replaced project or a fresh session reusing a revision
+  // number cannot alias a cached delta. A discontinuity clears the journal
+  // and moves the horizon to the new revision; recording never throws into
+  // a commit (failures invalidate the journal instead).
+  const instanceId = (nextLiveEditorApiInstanceId += 1)
+  const sessionGenerationOf = (): number => {
+    const generation = (session as { generation?: unknown }).generation
+    return typeof generation === 'number' &&
+      Number.isSafeInteger(generation) &&
+      generation >= 0
+      ? generation
+      : 0
+  }
+  const hostGenerationOf = (): number | undefined => {
+    try {
+      return options.getProjectGeneration?.()
+    } catch {
+      return undefined
+    }
+  }
+  const generationTokenFor = (
+    documentId: string,
+    sessionGeneration: number,
+    hostGeneration: number | undefined,
+    replacementCount: number,
+  ): string =>
+    `${documentId}#${instanceId}.${sessionGeneration}.${hostGeneration ?? 'session'}.${replacementCount}`
+
+  interface ChangeJournalState {
+    entries: ChangeJournalEntry[]
+    bytes: number
+    /** Earliest reachable sinceRevision; older deltas resync. */
+    horizonRevision: number
+    lastRevision: number
+    lastDocument: ProjectDocument
+    lastSessionGeneration: number
+    lastHostGeneration: number | undefined
+    replacementCount: number
+  }
+
+  const journal: ChangeJournalState = {
+    entries: [],
+    bytes: 0,
+    horizonRevision: session.revision,
+    lastRevision: session.revision,
+    lastDocument: session.committedDocument,
+    lastSessionGeneration: sessionGenerationOf(),
+    lastHostGeneration: hostGenerationOf(),
+    replacementCount: 0,
+  }
+
+  const resetJournalAt = (revision: number, document: ProjectDocument): void => {
+    journal.entries = []
+    journal.bytes = 0
+    journal.horizonRevision = revision
+    journal.lastRevision = revision
+    journal.lastDocument = document
+    journal.lastSessionGeneration = sessionGenerationOf()
+    journal.lastHostGeneration = hostGenerationOf()
+  }
+
+  const recordCommittedChange = (): void => {
+    try {
+      const revision = session.revision
+      const document = session.committedDocument
+      const sessionGeneration = sessionGenerationOf()
+      const hostGeneration = hostGenerationOf()
+      if (
+        revision === journal.lastRevision &&
+        sessionGeneration === journal.lastSessionGeneration &&
+        hostGeneration === journal.lastHostGeneration &&
+        document.id === journal.lastDocument.id
+      ) {
+        return
+      }
+      const discontinuity =
+        sessionGeneration !== journal.lastSessionGeneration ||
+        hostGeneration !== journal.lastHostGeneration ||
+        document.id !== journal.lastDocument.id ||
+        revision < journal.lastRevision
+      if (discontinuity) {
+        journal.replacementCount += 1
+        resetJournalAt(revision, document)
+        return
+      }
+      const entry = buildChangeEntry(
+        journal.lastDocument,
+        document,
+        journal.lastRevision,
+        revision,
+      )
+      if (entry.bytes > MAX_CHANGE_ENTRY_BYTES) {
+        // Scope invalidation: this step cannot be expressed within bounds,
+        // so all retained history is dropped rather than truncated.
+        resetJournalAt(revision, document)
+        return
+      }
+      journal.entries.push(entry)
+      journal.bytes += entry.bytes
+      while (
+        journal.entries.length > MAX_CHANGE_JOURNAL_ENTRIES ||
+        journal.bytes > MAX_CHANGE_JOURNAL_BYTES
+      ) {
+        journal.bytes -= journal.entries.shift()!.bytes
+      }
+      journal.horizonRevision =
+        journal.entries[0]?.fromRevision ?? revision
+      journal.lastRevision = revision
+      journal.lastDocument = document
+      journal.lastSessionGeneration = sessionGeneration
+      journal.lastHostGeneration = hostGeneration
+    } catch {
+      try {
+        journal.replacementCount += 1
+        resetJournalAt(session.revision, session.committedDocument)
+      } catch {
+        // Secondary failure: leave the journal marked reset below.
+        journal.entries = []
+        journal.bytes = 0
+      }
+    }
+  }
+
+  if (typeof session.subscribe === 'function') {
+    session.subscribe(() => {
+      recordCommittedChange()
+    })
+  }
+
+  const zeroChangesTotals = (): ChangesInspectionTotals => ({
+    createdPartCount: 0,
+    modifiedPartCount: 0,
+    removedPartCount: 0,
+    createdGroupCount: 0,
+    modifiedGroupCount: 0,
+    removedGroupCount: 0,
+    createdClipCount: 0,
+    modifiedClipCount: 0,
+    removedClipCount: 0,
+    createdFaceCount: 0,
+    modifiedFaceCount: 0,
+    removedFaceCount: 0,
+    createdTextureCount: 0,
+    modifiedTextureCount: 0,
+    removedTextureCount: 0,
+    paintChangeCount: 0,
+    keyChangeCount: 0,
+  })
+
+  const emptyChangeLists = (): Record<ChangeIdListKey, string[]> => ({
+    createdPartIds: [],
+    modifiedPartIds: [],
+    removedPartIds: [],
+    createdGroupIds: [],
+    modifiedGroupIds: [],
+    removedGroupIds: [],
+    createdClipIds: [],
+    modifiedClipIds: [],
+    removedClipIds: [],
+    createdFaceIds: [],
+    modifiedFaceIds: [],
+    removedFaceIds: [],
+    createdTextureIds: [],
+    modifiedTextureIds: [],
+    removedTextureIds: [],
+  })
+
+  /**
+   * Changes page pinned to the captured committed revision. Resync causes
+   * are results (see {@link ChangesInspectionResult}); a stale cursor whose
+   * window is still retained throws `stale-revision`, and an out-of-range
+   * offset throws `invalid-arguments`, matching the other paged queries.
+   * Read-only: never mutates the journal or the session.
+   */
+  const inspectChanges = (
+    query: Extract<ChangesInspectionQuery, { kind: 'changes' }>,
+    revision: number,
+    document: ProjectDocument,
+  ): ChangesInspectionResult => {
+    const generation = generationTokenFor(
+      document.id,
+      sessionGenerationOf(),
+      hostGenerationOf(),
+      journal.replacementCount,
+    )
+    const resync = (reason: ChangesResyncReason): ChangesInspectionResult => ({
+      kind: 'changes',
+      revision,
+      generation,
+      sinceRevision: query.sinceRevision,
+      resyncRequired: true,
+      reason,
+      ...emptyChangeLists(),
+      paintChanges: [],
+      keyChanges: [],
+      sharedRigChanged: false,
+      totals: zeroChangesTotals(),
+      nextCursor: null,
+    })
+
+    if (query.generation !== undefined && query.generation !== generation) {
+      return resync('project-replaced')
+    }
+    if (query.sinceRevision > revision) {
+      return resync('unknown-revision')
+    }
+    if (query.sinceRevision < journal.horizonRevision) {
+      // Eviction takes precedence over a stale page cursor: the window the
+      // cursor was paging is gone, so the only honest answer is resync.
+      return resync('evicted-history')
+    }
+    if (query.cursor !== undefined && query.cursor.revision !== revision) {
+      failInspection(
+        'stale-revision',
+        'inspection cursor belongs to another revision',
+      )
+    }
+
+    const windowEntries =
+      query.sinceRevision === revision
+        ? []
+        : journal.entries.filter(
+            (entry) => entry.fromRevision >= query.sinceRevision,
+          )
+    if (query.sinceRevision < revision) {
+      let expected = query.sinceRevision
+      let chained = windowEntries.length > 0
+      for (const entry of windowEntries) {
+        if (entry.fromRevision !== expected) {
+          chained = false
+          break
+        }
+        expected = entry.toRevision
+      }
+      if (!chained || expected !== revision) {
+        return resync('evicted-history')
+      }
+    }
+
+    const aggregated = aggregateChanges(windowEntries)
+    const fullLists: Record<ChangeIdListKey, string[]> = {
+      createdPartIds: idsByState(aggregated.partStates, 'created'),
+      modifiedPartIds: idsByState(aggregated.partStates, 'modified'),
+      removedPartIds: idsByState(aggregated.partStates, 'removed'),
+      createdGroupIds: idsByState(aggregated.groupStates, 'created'),
+      modifiedGroupIds: idsByState(aggregated.groupStates, 'modified'),
+      removedGroupIds: idsByState(aggregated.groupStates, 'removed'),
+      createdClipIds: idsByState(aggregated.clipStates, 'created'),
+      modifiedClipIds: idsByState(aggregated.clipStates, 'modified'),
+      removedClipIds: idsByState(aggregated.clipStates, 'removed'),
+      createdFaceIds: idsByState(aggregated.faceStates, 'created'),
+      modifiedFaceIds: idsByState(aggregated.faceStates, 'modified'),
+      removedFaceIds: idsByState(aggregated.faceStates, 'removed'),
+      createdTextureIds: idsByState(aggregated.textureStates, 'created'),
+      modifiedTextureIds: idsByState(aggregated.textureStates, 'modified'),
+      removedTextureIds: idsByState(aggregated.textureStates, 'removed'),
+    }
+    const totals: ChangesInspectionTotals = {
+      createdPartCount: fullLists.createdPartIds.length,
+      modifiedPartCount: fullLists.modifiedPartIds.length,
+      removedPartCount: fullLists.removedPartIds.length,
+      createdGroupCount: fullLists.createdGroupIds.length,
+      modifiedGroupCount: fullLists.modifiedGroupIds.length,
+      removedGroupCount: fullLists.removedGroupIds.length,
+      createdClipCount: fullLists.createdClipIds.length,
+      modifiedClipCount: fullLists.modifiedClipIds.length,
+      removedClipCount: fullLists.removedClipIds.length,
+      createdFaceCount: fullLists.createdFaceIds.length,
+      modifiedFaceCount: fullLists.modifiedFaceIds.length,
+      removedFaceCount: fullLists.removedFaceIds.length,
+      createdTextureCount: fullLists.createdTextureIds.length,
+      modifiedTextureCount: fullLists.modifiedTextureIds.length,
+      removedTextureCount: fullLists.removedTextureIds.length,
+      paintChangeCount: aggregated.paintChanges.length,
+      keyChangeCount: aggregated.keyChanges.length,
+    }
+
+    type ChangeRow =
+      | { list: ChangeIdListKey; id: string; cost: number }
+      | { list: 'paintChanges'; row: SceneInspectionPaintChange; cost: number }
+      | { list: 'keyChanges'; row: SceneInspectionKeyChange; cost: number }
+    const rows: ChangeRow[] = []
+    for (const list of CHANGE_ID_LIST_KEYS) {
+      for (const id of fullLists[list]) {
+        rows.push({ list, id, cost: utf8ByteLength(JSON.stringify(id)) + 1 })
+      }
+    }
+    for (const row of aggregated.paintChanges) {
+      rows.push({
+        list: 'paintChanges',
+        row,
+        cost: utf8ByteLength(JSON.stringify(row)),
+      })
+    }
+    for (const row of aggregated.keyChanges) {
+      rows.push({
+        list: 'keyChanges',
+        row,
+        cost: utf8ByteLength(JSON.stringify(row)),
+      })
+    }
+
+    const offset = query.cursor?.offset ?? 0
+    if (query.cursor !== undefined && offset >= rows.length) {
+      failInspection(
+        'invalid-arguments',
+        'cursor offset is outside the current result set',
+      )
+    }
+
+    const pageLists = emptyChangeLists()
+    const pagePaintChanges: SceneInspectionPaintChange[] = []
+    const pageKeyChanges: SceneInspectionKeyChange[] = []
+    let pageRows = 0
+    let pageBytes = 0
+    for (let index = offset; index < rows.length; index += 1) {
+      if (pageRows >= MAX_INSPECTION_PAGE_ROWS) {
+        break
+      }
+      const row = rows[index]
+      if (pageRows > 0 && pageBytes + row.cost > MAX_CHANGES_PAGE_BYTES) {
+        break
+      }
+      if (row.list === 'paintChanges') {
+        pagePaintChanges.push(row.row)
+      } else if (row.list === 'keyChanges') {
+        pageKeyChanges.push(row.row)
+      } else {
+        pageLists[row.list].push(row.id)
+      }
+      pageRows += 1
+      pageBytes += row.cost
+    }
+    const nextOffset = offset + pageRows
+
+    return {
+      kind: 'changes',
+      revision,
+      generation,
+      sinceRevision: query.sinceRevision,
+      resyncRequired: false,
+      reason: null,
+      ...pageLists,
+      paintChanges: pagePaintChanges,
+      keyChanges: pageKeyChanges,
+      sharedRigChanged: aggregated.sharedRigChanged,
+      totals,
+      nextCursor:
+        nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+    }
+  }
+
   return {
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
@@ -4868,6 +5644,8 @@ export function createLiveEditorApi(
           return inspectParts(document, revision, query)
         case 'faces':
           return inspectFaces(document, revision, query)
+        case 'changes':
+          return inspectChanges(query, revision, document)
         case 'clips':
           return inspectClips(document, revision, query)
         case 'keys':

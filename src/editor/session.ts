@@ -41,6 +41,7 @@ interface ActiveTransaction {
 export class EditorSession {
   private current: ProjectDocument
   private revisionCounter = 0
+  private generationCounter = 0
   private readonly listeners = new Set<SessionListener>()
   private readonly history: ProjectDocument[] = []
   /** Snapshots undone from the tip, newest last, until a new edit branches. */
@@ -73,6 +74,18 @@ export class EditorSession {
    */
   get revision(): number {
     return this.revisionCounter
+  }
+
+  /**
+   * Project-incarnation counter for this session. It starts at zero and
+   * advances only when the open document is replaced
+   * ({@link EditorSession.replaceDocument}), never on ordinary edits, Undo
+   * or Redo. Revision numbers alone cannot distinguish two incarnations
+   * (a fresh session reuses them), so journal-style caches key their
+   * identity on `(generation, revision)` instead of revision alone.
+   */
+  get generation(): number {
+    return this.generationCounter
   }
 
   /** Whether at least one committed edit can be undone. */
@@ -244,6 +257,7 @@ export class EditorSession {
     this.redoHistory.length = 0
     this.current = document
     this.revisionCounter += 1
+    this.generationCounter += 1
     this.emit()
   }
 

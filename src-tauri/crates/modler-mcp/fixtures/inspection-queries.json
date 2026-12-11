@@ -151,6 +151,27 @@
         "groupId": "group-building",
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "changes-empty-delta",
+      "query": { "kind": "changes", "sinceRevision": 7 }
+    },
+    {
+      "name": "changes-with-generation",
+      "query": {
+        "kind": "changes",
+        "sinceRevision": 3,
+        "generation": "project#p1.0.session.0"
+      }
+    },
+    {
+      "name": "changes-next-page",
+      "query": {
+        "kind": "changes",
+        "sinceRevision": 3,
+        "generation": "project#p1.0.session.0",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -351,6 +372,50 @@
       "expectedCodes": ["invalid-arguments"],
       "query": {
         "kind": "faces",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "changes-missing-since",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes" }
+    },
+    {
+      "name": "changes-negative-since",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": -1 }
+    },
+    {
+      "name": "changes-fractional-since",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": 1.5 }
+    },
+    {
+      "name": "changes-unsafe-since",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": 9007199254740992 }
+    },
+    {
+      "name": "changes-blank-generation",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": 3, "generation": "   " }
+    },
+    {
+      "name": "changes-numeric-generation",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": 3, "generation": 7 }
+    },
+    {
+      "name": "changes-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "changes", "sinceRevision": 3, "faceId": "face-a" }
+    },
+    {
+      "name": "changes-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "changes",
+        "sinceRevision": 3,
         "cursor": { "revision": 7, "offset": 0 }
       }
     }

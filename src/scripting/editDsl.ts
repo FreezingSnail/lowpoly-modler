@@ -176,6 +176,37 @@ export const MAX_COMPACT_RESULT_IDS_PER_LIST = 64
  */
 export const MAX_COMPACT_RESULT_BYTES = 4000
 
+/**
+ * Maximum committed entries retained by the changes-since-revision journal
+ * ({@link ChangesInspectionResult}). Older entries are evicted oldest-first;
+ * a delta whose start was evicted reports `resyncRequired` instead of a
+ * partial id list, so the journal never silently truncates.
+ */
+export const MAX_CHANGE_JOURNAL_ENTRIES = 128
+
+/**
+ * Total UTF-8 byte budget for all retained journal entries, measured as the
+ * serialized JSON of each entry's id/paint/key lists. Eviction is
+ * oldest-first and may bind before {@link MAX_CHANGE_JOURNAL_ENTRIES}.
+ */
+export const MAX_CHANGE_JOURNAL_BYTES = 256 * 1024
+
+/**
+ * Per-entry UTF-8 byte budget for one committed change. A single commit
+ * whose entry exceeds this cap cannot be expressed within bounds: the
+ * journal drops all retained history at that revision (scope invalidation),
+ * so older deltas resync while the current revision stays reachable.
+ */
+export const MAX_CHANGE_ENTRY_BYTES = 64 * 1024
+
+/**
+ * UTF-8 byte budget for the id/paint/key rows of one changes page, measured
+ * as serialized ids and rows. Pages also carry the shared 64-row cap
+ * ({@link MAX_INSPECTION_PAGE_ROWS}), so a page is bounded by whichever
+ * limit binds first and always holds at least one row.
+ */
+export const MAX_CHANGES_PAGE_BYTES = 4000
+
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 const STABLE_ID_PATTERN = new RegExp(STABLE_ID_PATTERN_SOURCE)
 
@@ -1217,6 +1248,141 @@ export interface FacesInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/**
+ * Read the bounded journal delta since a revision the caller already holds.
+ *
+ * `sinceRevision` is the revision of the caller's cache. `generation` is
+ * the opaque token returned by an earlier changes result for that cache;
+ * echoing it is what prevents a reused revision number after project
+ * replacement (a fresh project sitting at the same revision) from aliasing
+ * as an empty delta. Omitting it still works within one journal lineage:
+ * a `sinceRevision` older than the retained journal horizon resyncs.
+ * `cursor` pages the flattened delta rows pinned to the current revision,
+ * exactly like the other paged queries.
+ */
+export interface ChangesInspectionQuery {
+  kind: 'changes'
+  /** Nonnegative safe-integer cache revision; future revisions resync. */
+  sinceRevision: number
+  /** Generation token from an earlier changes result for the same cache. */
+  generation?: string
+  cursor?: SceneInspectionCursor
+}
+
+/** Why a changes delta could not be expressed and the caller must resync. */
+export type ChangesResyncReason =
+  | 'project-replaced'
+  | 'evicted-history'
+  | 'unknown-revision'
+
+/** One pre-existing face whose paint (pixels, mapping or base colour) changed. */
+export interface SceneInspectionPaintChange {
+  faceId: string
+  partId: string
+}
+
+/**
+ * Frames touched in the window for one clip target. Frames are the union of
+ * created, modified and deleted key frames across the journal entries in
+ * the window, sorted ascending; a frame deleted again inside the window is
+ * still listed because it was touched, even though it is absent at the end.
+ * Only clips present at both ends of the window appear here; created or
+ * removed clips are reported through their clip id lists instead.
+ */
+export interface SceneInspectionKeyChange {
+  clipId: string
+  nodeId: string
+  frames: number[]
+}
+
+/** Exact per-kind counts of one full changes delta, on every page. */
+export interface ChangesInspectionTotals {
+  createdPartCount: number
+  modifiedPartCount: number
+  removedPartCount: number
+  createdGroupCount: number
+  modifiedGroupCount: number
+  removedGroupCount: number
+  createdClipCount: number
+  modifiedClipCount: number
+  removedClipCount: number
+  createdFaceCount: number
+  modifiedFaceCount: number
+  removedFaceCount: number
+  createdTextureCount: number
+  modifiedTextureCount: number
+  removedTextureCount: number
+  paintChangeCount: number
+  keyChangeCount: number
+}
+
+/**
+ * Net journal delta from `sinceRevision` to the page `revision`.
+ *
+ * Semantics, pinned by `sceneChanges.test.ts`:
+ *
+ * - Identity is `(generation, revision)`, never revision alone. A replaced
+ *   project (or a fresh project reusing the same revision number) answers
+ *   `resyncRequired: true` with `reason: 'project-replaced'` and every list
+ *   empty, so no prior-project id can leak. Evicted history (including a
+ *   since-revision older than the journal horizon, and a held page cursor
+ *   whose window was evicted) answers `reason: 'evicted-history'`; a
+ *   `sinceRevision` ahead of the current revision answers
+ *   `reason: 'unknown-revision'`. Resync is a result, not a typed error,
+ *   because it is an expected recoverable state and the response carries
+ *   the current `revision`/`generation` the caller resyncs from; malformed
+ *   shapes stay typed `invalid-arguments`, and a merely stale page cursor
+ *   (window still retained) stays typed `stale-revision`.
+ * - `resyncRequired: false` with `reason: null` is a complete delta; at
+ *   `sinceRevision === revision` for the same generation it is the empty
+ *   delta. Lists are the *net* effect across the window: created then
+ *   removed inside the window appears in neither list, removed then
+ *   recreated with the same id is modified. Modified means present at both
+ *   ends with different content (transform, paint, keys, hierarchy, mesh).
+ * - Pages slice one flattened row sequence (parts, groups, clips, faces,
+ *   textures, then paint and key rows; created, modified, removed within
+ *   each kind) bounded by the shared row/byte caps. `totals` always count
+ *   the full delta, so a page's lists are partial exactly while
+ *   `nextCursor` is non-null. The query is read-only.
+ */
+export interface ChangesInspectionResult {
+  kind: 'changes'
+  /** Committed revision the delta is pinned to. */
+  revision: ProjectRevision
+  /** Opaque journal generation token; echo it on the next changes query. */
+  generation: string
+  /** Echoed cache revision the delta was computed from. */
+  sinceRevision: ProjectRevision
+  /** True when the delta cannot be expressed; resync from a full read. */
+  resyncRequired: boolean
+  /** Resync cause, or null for a complete delta. */
+  reason: ChangesResyncReason | null
+  createdPartIds: string[]
+  modifiedPartIds: string[]
+  removedPartIds: string[]
+  createdGroupIds: string[]
+  modifiedGroupIds: string[]
+  removedGroupIds: string[]
+  createdClipIds: string[]
+  modifiedClipIds: string[]
+  removedClipIds: string[]
+  createdFaceIds: string[]
+  modifiedFaceIds: string[]
+  removedFaceIds: string[]
+  createdTextureIds: string[]
+  modifiedTextureIds: string[]
+  removedTextureIds: string[]
+  /** Pre-existing faces whose paint changed in the window. */
+  paintChanges: SceneInspectionPaintChange[]
+  /** Per-target key frames touched in the window. */
+  keyChanges: SceneInspectionKeyChange[]
+  /** True when the stored Shared Rig declaration changed in the window. */
+  sharedRigChanged: boolean
+  /** Exact full-delta counts, identical on every page. */
+  totals: ChangesInspectionTotals
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** List clips with an optional next-page cursor. */
 export interface ClipsInspectionQuery {
   kind: 'clips'
@@ -1284,6 +1450,7 @@ export type SceneInspectionQuery =
   | SummaryInspectionQuery
   | PartsInspectionQuery
   | FacesInspectionQuery
+  | ChangesInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
@@ -1433,6 +1600,7 @@ export type SceneInspectionQueryResult =
   | SummaryInspectionResult
   | PartsInspectionResult
   | FacesInspectionResult
+  | ChangesInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
@@ -4286,6 +4454,48 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'faces': {
       validateScopedInspectionQuery(value, FACE_INSPECTION_FIELDS, issues)
+      return issues
+    }
+    case 'changes': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'sinceRevision', 'generation', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('sinceRevision' in value)) {
+        issues.push(
+          inspectionQueryIssue(
+            'sinceRevision',
+            'sinceRevision',
+            'missing sinceRevision',
+          ),
+        )
+      } else if (!isRevision(value.sinceRevision)) {
+        issues.push(
+          inspectionQueryIssue(
+            'sinceRevision',
+            'sinceRevision',
+            'expected a nonnegative safe integer sinceRevision',
+          ),
+        )
+      }
+      if ('generation' in value) {
+        validateInspectionReference(
+          value.generation,
+          'generation',
+          'generation',
+          issues,
+        )
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
       return issues
     }
     case 'clips': {
