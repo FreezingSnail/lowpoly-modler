@@ -81,7 +81,12 @@ import {
   EditorSession,
   createNewSessionDocument,
 } from './editor/session'
-import { ProjectLifecycle } from './editor/projectLifecycle'
+import {
+  ProjectLifecycle,
+  type DirtyReplacementConfirmation,
+  type PreparedProjectReplacement,
+  type ProjectSaveOutcome,
+} from './editor/projectLifecycle'
 import { ViewportGesture } from './editor/viewportGesture'
 import {
   attachNodeEdit,
@@ -220,6 +225,7 @@ import AgentSessionPanel from './ui/AgentSessionPanel'
 import TurntableDialog, {
   type TurntableDialogSnapshot,
 } from './ui/TurntableDialog'
+import DirtyProjectDialog from './ui/DirtyProjectDialog'
 import {
   downloadSpriteSheetPng,
   spriteSheetFileName,
@@ -405,6 +411,18 @@ function isTextTarget(target: EventTarget | null): boolean {
   )
 }
 
+/**
+ * A replacement paused for dirty confirmation: the prepared candidate and
+ * the lifecycle confirmation scoped to the snapshot consent was requested
+ * for. The candidate commits unchanged once consent (or a successful
+ * dependent save that leaves the project clean) resolves it.
+ */
+interface PendingDirtyReplacement {
+  prepared: PreparedProjectReplacement
+  kind: 'open' | 'new'
+  confirmation: DirtyReplacementConfirmation
+}
+
 /** Shortcuts must never steal number keys from a typed field or select. */
 function isShortcutTarget(target: EventTarget | null): boolean {
   return (
@@ -471,6 +489,15 @@ export default function App() {
   const [ditheredLighting, setDitheredLighting] = useState(true)
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
+  // Dirty is derived from the lifecycle's saved snapshot at render time:
+  // session publishes and save outcomes both re-render, and the lifecycle
+  // reads the committed snapshot directly, so previews never count.
+  const projectIsDirty = projectLifecycle.isDirty
+  const [savingProject, setSavingProject] = useState(false)
+  const [dirtyReplacement, setDirtyReplacement] =
+    useState<PendingDirtyReplacement | null>(null)
+  const [dirtySaveBusy, setDirtySaveBusy] = useState(false)
+  const [dirtySaveMessage, setDirtySaveMessage] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -2943,6 +2970,55 @@ export default function App() {
     }
   }
 
+  /**
+   * Write a captured snapshot through the active file adapter. Desktop
+   * resolves with the written filename only after the atomic native writer
+   * replaces the destination (`null` when the dialog is cancelled); the
+   * browser counts the save at download initiation, which happens
+   * synchronously inside this call before it returns.
+   */
+  const writeProjectFile = async (
+    document: ProjectDocument,
+  ): Promise<string | null> => {
+    if (desktopRuntime) {
+      const saved = await saveProjectFileDesktop(document)
+      return saved?.filename ?? null
+    }
+    return saveProjectFile(document).filename
+  }
+
+  /**
+   * Run the lifecycle's one pending save. The captured snapshot and
+   * generation travel with the outcome, so a stale completion touches no
+   * new project and an edit during the save stays dirty.
+   */
+  const runProjectSave = async (): Promise<ProjectSaveOutcome> => {
+    if (projectLifecycle.isSavePending) {
+      // The lifecycle reports `already-pending` without invoking the writer.
+      return projectLifecycle.saveProject(writeProjectFile)
+    }
+    const generation = projectLifecycle.generation
+    setSavingProject(true)
+    try {
+      return await projectLifecycle.saveProject(writeProjectFile)
+    } finally {
+      // A replacement can finish while this save is in flight. Only the
+      // originating generation may clear the busy state; a newer save on
+      // the replacement project must keep its own busy state.
+      if (isProjectGenerationCurrent(projectLifecycle.generation, generation)) {
+        setSavingProject(false)
+      }
+    }
+  }
+
+  const savedStatusMessage = (outcome: {
+    filename: string
+    isDirty: boolean
+  }): string =>
+    `Saved ${outcome.filename}${
+      desktopRuntime ? '' : ' · download started'
+    }${outcome.isDirty ? ' · newer changes unsaved' : ''}`
+
   const handleSaveProject = async (): Promise<void> => {
     setFileError(null)
     if (session.isEditing || paintStrokeRef.current !== null) {
@@ -2950,37 +3026,30 @@ export default function App() {
       return
     }
 
-    const generation = projectLifecycle.generation
-    if (desktopRuntime) {
-      try {
-        const saved = await saveProjectFileDesktop(session.document)
-        if (
-          !isProjectGenerationCurrent(projectLifecycle.generation, generation)
-        ) {
-          return
-        }
-        if (saved === null) {
-          return
-        }
-        setStatus(`Saved ${saved.filename}`)
-      } catch (error) {
-        if (
-          !isProjectGenerationCurrent(projectLifecycle.generation, generation)
-        ) {
-          return
-        }
+    const outcome = await runProjectSave()
+    switch (outcome.status) {
+      case 'saved':
+        setStatus(savedStatusMessage(outcome))
+        break
+      case 'failed':
         setFileError(
-          error instanceof Error ? error.message : 'Could not save project file',
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : 'Could not save project file',
         )
         setStatus('Save failed · project preserved')
-      }
-      return
+        break
+      case 'already-pending':
+        setStatus('Save already in progress')
+        break
+      case 'cancelled':
+        // Keep the previous status, matching the cancelled-picker flow:
+        // the baseline is unchanged and nothing was written.
+        break
+      case 'stale':
+        // A replacement owns the feedback now; publish nothing.
+        break
     }
-
-    applyAction(() => {
-      const saved = saveProjectFile(session.document)
-      setStatus(`Saved ${saved.filename}`)
-    })
   }
 
   const handleExportGlb = async (): Promise<void> => {
@@ -3117,6 +3186,11 @@ export default function App() {
     // project; a late save/export callback is also generation-gated.
     setExportError(null)
     setExporting(false)
+    // A dirty confirmation scoped to the replaced project is over: its
+    // dependent save, if any, completes as `stale` in the lifecycle.
+    setDirtyReplacement(null)
+    setDirtySaveBusy(false)
+    setDirtySaveMessage(null)
     setSimplifyOverflow(null)
     // Parts disclosure and search belong to the open project; a new document
     // must not inherit stale group ids from the previous one.
@@ -3161,16 +3235,181 @@ export default function App() {
     resetProjectScopedState,
   })
 
+  /** Commit a prepared candidate, reporting through the shared status line. */
+  const commitPreparedReplacement = (
+    prepared: PreparedProjectReplacement,
+    kind: PendingDirtyReplacement['kind'],
+  ): boolean => {
+    try {
+      const outcome = projectLifecycle.commitPreparedReplacement(prepared)
+      setStatus(
+        kind === 'open'
+          ? `Opened ${outcome.filename} · fresh edit history`
+          : 'New session ready · fresh edit history',
+      )
+      return true
+    } catch (error) {
+      setFileError(
+        error instanceof Error ? error.message : 'Could not replace project',
+      )
+      setStatus(
+        kind === 'open'
+          ? 'Open failed · current project preserved'
+          : 'New session failed · current project preserved',
+      )
+      return false
+    }
+  }
+
+  /**
+   * Gate a prepared replacement on the saved snapshot. Clean projects
+   * commit immediately through the lifecycle; dirty ones pause on the
+   * Save / Discard / Cancel confirmation scoped to the current snapshot.
+   * The candidate was validated before this point, so cancelling the
+   * picker or failing validation never reaches the dialog.
+   */
+  const offerReplacement = (
+    prepared: PreparedProjectReplacement,
+    kind: PendingDirtyReplacement['kind'],
+  ): void => {
+    const gate = projectLifecycle.gateReplacement()
+    if (gate.status === 'clean') {
+      commitPreparedReplacement(prepared, kind)
+      return
+    }
+    setDirtyReplacement({ prepared, kind, confirmation: gate.confirmation })
+    setDirtySaveBusy(false)
+    setDirtySaveMessage(null)
+    setStatus('Unsaved changes · confirm replacement')
+  }
+
+  /** Finish the paused replacement and close its confirmation dialog. */
+  const finishDirtyReplacement = (pending: PendingDirtyReplacement): void => {
+    if (commitPreparedReplacement(pending.prepared, pending.kind)) {
+      setDirtyReplacement(null)
+      setDirtySaveBusy(false)
+      setDirtySaveMessage(null)
+    }
+  }
+
+  /**
+   * Re-scope the paused confirmation to the current committed snapshot.
+   * Used whenever the snapshot moved under the dialog — an edit arrived
+   * while it was open or while its dependent save was pending — so the
+   * next Discard is a fresh decision about the current work.
+   */
+  const refreshDirtyConfirmation = (
+    pending: PendingDirtyReplacement,
+    message: string,
+  ): void => {
+    const gate = projectLifecycle.gateReplacement()
+    if (gate.status === 'confirmation-required') {
+      setDirtyReplacement({ ...pending, confirmation: gate.confirmation })
+    }
+    setDirtySaveMessage(message)
+  }
+
+  const handleDirtyCancel = (): void => {
+    if (dirtySaveBusy) {
+      return
+    }
+    if (dirtyReplacement !== null) {
+      projectLifecycle.cancelDirtyConfirmation(dirtyReplacement.confirmation)
+    }
+    setDirtyReplacement(null)
+    setDirtySaveBusy(false)
+    setDirtySaveMessage(null)
+    setStatus('Replacement cancelled · current project preserved')
+  }
+
+  const handleDirtyDiscard = (): void => {
+    const pending = dirtyReplacement
+    if (pending === null || dirtySaveBusy) {
+      return
+    }
+    // Recheck against the live baseline: a save may have cleaned the
+    // project since the dialog opened, and a newer edit makes the scoped
+    // consent stale and forces a fresh decision instead of committing.
+    if (!projectLifecycle.isDirty) {
+      finishDirtyReplacement(pending)
+      return
+    }
+    if (projectLifecycle.discardDirtyConfirmation(pending.confirmation)) {
+      finishDirtyReplacement(pending)
+      return
+    }
+    refreshDirtyConfirmation(
+      pending,
+      'Project changed · confirm discarding the newer changes',
+    )
+  }
+
+  const handleDirtySave = async (): Promise<void> => {
+    const pending = dirtyReplacement
+    if (pending === null || dirtySaveBusy) {
+      return
+    }
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setDirtySaveMessage('Finish the current edit before saving')
+      return
+    }
+    setDirtySaveBusy(true)
+    setDirtySaveMessage(null)
+    const outcome = await runProjectSave()
+    setDirtySaveBusy(false)
+
+    switch (outcome.status) {
+      case 'stale':
+        // A replacement superseded this dialog; its reset already closed
+        // it, and the outcome must not touch the new project.
+        return
+      case 'saved':
+        if (!projectLifecycle.isDirty) {
+          finishDirtyReplacement(pending)
+          return
+        }
+        // An edit committed during the save is not part of the saved
+        // snapshot: it stays dirty and needs a fresh decision.
+        refreshDirtyConfirmation(
+          pending,
+          `${savedStatusMessage(outcome)} · confirm replacement`,
+        )
+        return
+      case 'cancelled':
+        // Baseline kept and the dependent replacement does not proceed;
+        // the dialog stays so the user can retry, discard, or cancel.
+        refreshDirtyConfirmation(
+          pending,
+          'Save cancelled · unsaved changes kept',
+        )
+        return
+      case 'failed':
+        refreshDirtyConfirmation(
+          pending,
+          `Save failed · ${
+            outcome.error instanceof Error
+              ? outcome.error.message
+              : 'unsaved changes kept'
+          }`,
+        )
+        return
+      case 'already-pending':
+        setDirtySaveMessage('A save is already in progress')
+        return
+    }
+  }
+
   const runOpenProject = async (
     open: () => Promise<OpenedProjectFile | null>,
   ): Promise<void> => {
     setFileError(null)
-    // The lifecycle validates the candidate and commits through the shared
-    // replacement boundary; cancelled and superseded picks change nothing.
-    const outcome = await projectLifecycle.openFromPicker(open)
+    // The lifecycle prepares and validates the candidate; only a clean
+    // project commits immediately, a dirty one pauses for confirmation.
+    // Cancelled and superseded picks change nothing.
+    const outcome = await projectLifecycle.prepareOpenFromPicker(open)
     switch (outcome.status) {
-      case 'replaced':
-        setStatus(`Opened ${outcome.filename} · fresh edit history`)
+      case 'prepared':
+        offerReplacement(outcome.prepared, 'open')
         break
       case 'failed':
         setFileError(
@@ -3196,21 +3435,22 @@ export default function App() {
 
   const handleNewSessionClick = (): void => {
     setFileError(null)
-    // Open replaces the current project without a confirmation prompt, so New
-    // Session keeps the same single-step behavior rather than introducing an
-    // inconsistent cancellable dialog on only one replacement path. The
-    // toolbar title states that the current project is discarded. Both paths
-    // commit through the lifecycle, which supersedes any in-flight open or
-    // import only once the fresh document is validated.
+    // New shares Open's boundary and dirty gate: the fresh document is
+    // validated first, then a clean project commits immediately or a
+    // dirty one pauses for Save / Discard / Cancel. Both commit through
+    // the lifecycle, which supersedes any in-flight open or import only
+    // once the replacement actually commits.
+    let prepared: PreparedProjectReplacement
     try {
-      projectLifecycle.newProject()
-      setStatus('New session ready · fresh edit history')
+      prepared = projectLifecycle.prepareNewProject()
     } catch (error) {
       setFileError(
         error instanceof Error ? error.message : 'Could not start a new session',
       )
       setStatus('New session failed · current project preserved')
+      return
     }
+    offerReplacement(prepared, 'new')
   }
 
   const handleProjectFileChange = (
@@ -4563,7 +4803,7 @@ export default function App() {
             <button
               type="button"
               data-project-new-session=""
-              title="Start a new session (discards the current project)"
+              title="Start a new session (unsaved changes ask first)"
               onClick={handleNewSessionClick}
             >
               New Session
@@ -4603,6 +4843,16 @@ export default function App() {
             <button
               type="button"
               data-project-save=""
+              data-project-dirty={projectIsDirty ? 'true' : 'false'}
+              aria-busy={savingProject}
+              title={
+                savingProject
+                  ? 'Saving…'
+                  : projectIsDirty
+                    ? 'Save project (unsaved changes)'
+                    : 'Save project'
+              }
+              disabled={savingProject}
               onClick={handleSaveProject}
             >
               Save
@@ -5877,6 +6127,22 @@ export default function App() {
           </div>
         </aside>
       </main>
+
+      {dirtyReplacement !== null && (
+        <DirtyProjectDialog
+          projectName={dirtyReplacement.confirmation.document.name}
+          replacementLabel={
+            dirtyReplacement.kind === 'open'
+              ? `opening ${dirtyReplacement.prepared.filename}`
+              : 'starting a new session'
+          }
+          busy={dirtySaveBusy}
+          message={dirtySaveMessage}
+          onSave={() => void handleDirtySave()}
+          onDiscard={handleDirtyDiscard}
+          onCancel={handleDirtyCancel}
+        />
+      )}
 
       {turntableOpen && turntableSnapshot !== null && (
         <TurntableDialog

@@ -13,6 +13,19 @@
  * invalidated synchronously, and project-scoped view state is reset by the
  * host app through adapters before the new document is published.
  *
+ * The lifecycle also owns the saved snapshot: the committed document last
+ * loaded or successfully saved for the current generation. Dirty state is
+ * identity against that snapshot, so Undo returning to the exact saved
+ * snapshot is clean again (and Redo away from it is dirty), while a fresh
+ * edit that happens to reproduce the saved content stays dirty. One save is
+ * pending per window: it captures the committed snapshot and generation up
+ * front, and only a successful outcome for that capture advances the
+ * baseline to it — edits committed during the save therefore stay dirty, and
+ * a stale outcome can never update a replacement project. A dirty
+ * replacement is gated by a confirmation scoped to the generation and the
+ * committed snapshot at consent time; any newer edit makes that
+ * confirmation stale and requires a fresh decision.
+ *
  * Operation-specific identity checks stay with their owners: the session
  * revision, selection snapshots and dialog operation ids are re-verified by
  * their existing guards, which read `generation` from here.
@@ -85,6 +98,81 @@ export type ProjectOpenOutcome =
   | { status: 'stale' }
   | { status: 'failed'; error: unknown }
 
+/** A picked project that passed validation but has not committed yet. */
+export type PreparedOpenOutcome =
+  | { status: 'prepared'; prepared: PreparedProjectReplacement }
+  | { status: 'cancelled' }
+  | { status: 'stale' }
+  | { status: 'failed'; error: unknown }
+
+/**
+ * The one pending project save for the window. It pins the committed
+ * snapshot and generation captured when the save started, so its outcome can
+ * only ever mark that snapshot saved — never a newer edit, and never a
+ * replacement project.
+ */
+export interface PendingProjectSave {
+  readonly id: number
+  readonly generation: number
+  /** The committed snapshot captured at save start. */
+  readonly document: ProjectDocument
+}
+
+/**
+ * Writes a captured project snapshot and reports the destination filename.
+ * Returning `null` means the user cancelled the native save dialog; a
+ * rejection is a save failure. The browser writer returns as soon as the
+ * download has started, which is the browser's success outcome.
+ */
+export type ProjectSaveWriter = (
+  document: ProjectDocument,
+) => Promise<string | null> | string | null
+
+export type ProjectSaveOutcome =
+  | {
+      status: 'saved'
+      filename: string
+      generation: number
+      /** The snapshot this save marked saved. */
+      document: ProjectDocument
+      /** Whether the *current* committed snapshot still differs from the baseline. */
+      isDirty: boolean
+    }
+  | {
+      status: 'cancelled'
+      generation: number
+      document: ProjectDocument
+      isDirty: boolean
+    }
+  | {
+      status: 'failed'
+      error: unknown
+      generation: number
+      document: ProjectDocument
+      isDirty: boolean
+    }
+  | { status: 'already-pending'; generation: number; document: ProjectDocument; isDirty: boolean }
+  | { status: 'stale'; generation: number }
+
+/**
+ * Consent to replace a dirty project, scoped to exactly the generation and
+ * committed snapshot that were current when consent was requested. Any
+ * newer committed edit makes it stale.
+ */
+export interface DirtyReplacementConfirmation {
+  readonly id: number
+  readonly generation: number
+  /** The committed snapshot consent was requested for. */
+  readonly document: ProjectDocument
+}
+
+export type DirtyReplacementGate =
+  | { status: 'clean' }
+  | {
+      status: 'confirmation-required'
+      confirmation: DirtyReplacementConfirmation
+    }
+
 export { ProjectDocumentValidationError }
 
 /**
@@ -95,11 +183,22 @@ export { ProjectDocumentValidationError }
 export class ProjectLifecycle {
   private generationCounter = 0
   private fileRequestCounter = 0
+  /**
+   * Committed snapshot last loaded or saved for the current generation.
+   * The session document at construction is the initial clean baseline.
+   */
+  private savedDocumentValue: ProjectDocument
+  private pendingSaveValue: PendingProjectSave | null = null
+  private saveCounter = 0
+  private pendingConfirmationValue: DirtyReplacementConfirmation | null = null
+  private confirmationCounter = 0
 
   constructor(
     private readonly session: EditorSession,
     private adapters: ProjectReplacementAdapters = {},
-  ) {}
+  ) {
+    this.savedDocumentValue = session.committedDocument
+  }
 
   /** Identity of the currently open project instance. */
   get generation(): number {
@@ -130,6 +229,178 @@ export class ProjectLifecycle {
     return requestId === this.fileRequestCounter
   }
 
+  /** Committed snapshot last loaded or successfully saved for this generation. */
+  get savedDocument(): ProjectDocument {
+    return this.savedDocumentValue
+  }
+
+  /**
+   * Whether the current committed snapshot differs from the saved snapshot.
+   * Identity, not revision or content: Undo back to the saved snapshot
+   * object is clean, Redo away from it is dirty again, and an active
+   * gesture's previews do not count (the committed snapshot is its
+   * baseline until it commits).
+   */
+  get isDirty(): boolean {
+    return this.session.committedDocument !== this.savedDocumentValue
+  }
+
+  /** The in-flight save, if any. At most one runs per window. */
+  get pendingSave(): PendingProjectSave | null {
+    return this.pendingSaveValue
+  }
+
+  /** Whether a project save is currently pending. */
+  get isSavePending(): boolean {
+    return this.pendingSaveValue !== null
+  }
+
+  /** The replacement confirmation currently on offer, if any. */
+  get pendingDirtyConfirmation(): DirtyReplacementConfirmation | null {
+    return this.pendingConfirmationValue
+  }
+
+  /**
+   * Run the window's one pending save against the committed snapshot
+   * captured now. Success advances the saved baseline to that captured
+   * snapshot only, so an edit committed while the write is pending stays
+   * dirty. Cancellation and failure keep the previous baseline. A save
+   * whose capture was superseded by a replacement reports `stale` and
+   * touches nothing in the new project. A second call while one is pending
+   * reports `already-pending` and never invokes its writer.
+   */
+  async saveProject(write: ProjectSaveWriter): Promise<ProjectSaveOutcome> {
+    const generation = this.generationCounter
+    const inFlight = this.pendingSaveValue
+    if (inFlight !== null) {
+      return {
+        status: 'already-pending',
+        generation,
+        document: inFlight.document,
+        isDirty: this.isDirty,
+      }
+    }
+
+    this.saveCounter += 1
+    const pending: PendingProjectSave = {
+      id: this.saveCounter,
+      generation,
+      document: this.session.committedDocument,
+    }
+    this.pendingSaveValue = pending
+
+    let filename: string | null
+    try {
+      filename = await write(pending.document)
+    } catch (error) {
+      if (!this.isPendingSaveCurrent(pending)) {
+        return { status: 'stale', generation }
+      }
+      this.pendingSaveValue = null
+      return {
+        status: 'failed',
+        error,
+        generation,
+        document: pending.document,
+        isDirty: this.isDirty,
+      }
+    }
+
+    if (!this.isPendingSaveCurrent(pending)) {
+      return { status: 'stale', generation }
+    }
+    this.pendingSaveValue = null
+    if (filename === null) {
+      return {
+        status: 'cancelled',
+        generation,
+        document: pending.document,
+        isDirty: this.isDirty,
+      }
+    }
+
+    this.savedDocumentValue = pending.document
+    return {
+      status: 'saved',
+      filename,
+      generation,
+      document: pending.document,
+      isDirty: this.isDirty,
+    }
+  }
+
+  private isPendingSaveCurrent(pending: PendingProjectSave): boolean {
+    return (
+      this.pendingSaveValue?.id === pending.id &&
+      this.generationCounter === pending.generation
+    )
+  }
+
+  /**
+   * Decide whether a replacement may proceed immediately. A clean project
+   * proceeds (and any earlier confirmation is dropped); a dirty project
+   * requires confirmation scoped to the current generation and committed
+   * snapshot. Calling this again supersedes the previous confirmation.
+   */
+  gateReplacement(): DirtyReplacementGate {
+    if (!this.isDirty) {
+      this.pendingConfirmationValue = null
+      return { status: 'clean' }
+    }
+    this.confirmationCounter += 1
+    const confirmation: DirtyReplacementConfirmation = {
+      id: this.confirmationCounter,
+      generation: this.generationCounter,
+      document: this.session.committedDocument,
+    }
+    this.pendingConfirmationValue = confirmation
+    return { status: 'confirmation-required', confirmation }
+  }
+
+  /**
+   * Whether a confirmation still scopes the consent decision: it is the
+   * pending confirmation, for the current generation, and the committed
+   * snapshot has not changed since it was issued (and is still dirty).
+   */
+  isDirtyConfirmationCurrent(
+    confirmation: DirtyReplacementConfirmation,
+  ): boolean {
+    return (
+      this.pendingConfirmationValue?.id === confirmation.id &&
+      confirmation.generation === this.generationCounter &&
+      confirmation.document === this.session.committedDocument &&
+      this.isDirty
+    )
+  }
+
+  /**
+   * Accept a Discard decision. Returns true only when the confirmation is
+   * still current; the caller rechecks and requests fresh confirmation
+   * otherwise (for example after an edit arrived while the dialog or a
+   * dependent Save was pending).
+   */
+  discardDirtyConfirmation(
+    confirmation: DirtyReplacementConfirmation,
+  ): boolean {
+    if (!this.isDirtyConfirmationCurrent(confirmation)) {
+      return false
+    }
+    this.pendingConfirmationValue = null
+    return true
+  }
+
+  /** Drop a pending confirmation (Cancel), optionally only if it is this one. */
+  cancelDirtyConfirmation(
+    confirmation?: DirtyReplacementConfirmation,
+  ): void {
+    if (
+      confirmation === undefined ||
+      this.pendingConfirmationValue?.id === confirmation.id
+    ) {
+      this.pendingConfirmationValue = null
+    }
+  }
+
   /** Replace adapter hooks (the host app refreshes them every render). */
   updateAdapters(adapters: ProjectReplacementAdapters): void {
     this.adapters = { ...this.adapters, ...adapters }
@@ -158,20 +429,40 @@ export class ProjectLifecycle {
   }
 
   /**
-   * Start a fresh empty project through the same boundary as Open. The
-   * factory runs and its document is validated before any old-project work
-   * is cancelled, so a factory failure preserves the current project.
+   * Validate a fresh empty project without committing it, so the caller can
+   * gate a dirty replacement on confirmation before anything is cancelled.
+   * The factory runs and its document is validated up front, so a factory
+   * failure preserves the current project.
    */
+  prepareNewProject(
+    createDocument: () => ProjectDocument = createNewSessionDocument,
+  ): PreparedProjectReplacement {
+    return this.prepareReplacement({
+      filename: '',
+      document: createDocument(),
+    })
+  }
+
+  /** Start a fresh empty project through the same boundary as Open. */
   newProject(
     createDocument: () => ProjectDocument = createNewSessionDocument,
   ): ProjectReplacementOutcome {
-    return this.commitReplacement(
-      this.prepareReplacement({ filename: '', document: createDocument() }),
-    )
+    return this.commitReplacement(this.prepareNewProject(createDocument))
   }
 
   /**
-   * Run a project picker and commit its candidate through this boundary.
+   * Commit a previously prepared replacement through this boundary. The
+   * caller is responsible for the dirty gate: prepare first, gate on the
+   * saved snapshot, then commit the prepared candidate unchanged.
+   */
+  commitPreparedReplacement(
+    prepared: PreparedProjectReplacement,
+  ): ProjectReplacementOutcome {
+    return this.commitReplacement(prepared)
+  }
+
+  /**
+   * Run a project picker and validate its candidate without committing.
    * A cancelled picker or a superseded request changes nothing; an invalid
    * candidate reports `failed` and preserves the current project, including
    * pending import state, which is only reset by a successful commit.
@@ -182,9 +473,9 @@ export class ProjectLifecycle {
    * A New or import begun while the picker is pending bumps the counter and
    * makes this request stale instead.
    */
-  async openFromPicker(
+  async prepareOpenFromPicker(
     open: () => Promise<ProjectReplacementCandidate | null>,
-  ): Promise<ProjectOpenOutcome> {
+  ): Promise<PreparedOpenOutcome> {
     const requestId = this.currentFileRequestId
     let candidate: ProjectReplacementCandidate | null
     try {
@@ -201,10 +492,21 @@ export class ProjectLifecycle {
       return { status: 'cancelled' }
     }
     try {
-      return this.commitReplacement(this.prepareReplacement(candidate))
+      return { status: 'prepared', prepared: this.prepareReplacement(candidate) }
     } catch (error) {
       return { status: 'failed', error }
     }
+  }
+
+  /** Run a project picker and commit its candidate through this boundary. */
+  async openFromPicker(
+    open: () => Promise<ProjectReplacementCandidate | null>,
+  ): Promise<ProjectOpenOutcome> {
+    const outcome = await this.prepareOpenFromPicker(open)
+    if (outcome.status !== 'prepared') {
+      return outcome
+    }
+    return this.commitReplacement(outcome.prepared)
   }
 
   private commitReplacement(
@@ -227,6 +529,16 @@ export class ProjectLifecycle {
       prepared,
     )
     const generation = this.generationCounter
+
+    // The replacement is the new saved baseline, clean by definition, and
+    // any save or dirty confirmation scoped to the old project is over.
+    // Settling this before the document publishes means a subscriber
+    // reading `isDirty` during the publish already sees the new project
+    // as clean, and a late save outcome reports `stale` instead of
+    // rewriting the new project's baseline.
+    this.savedDocumentValue = prepared.document
+    this.pendingSaveValue = null
+    this.pendingConfirmationValue = null
 
     adapters.invalidatePinnedWork?.(generation, previousGeneration)
     this.notifyBridges(generation, prepared.document.name)

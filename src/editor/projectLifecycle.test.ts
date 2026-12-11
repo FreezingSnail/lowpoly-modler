@@ -349,3 +349,483 @@ describe('project replacement lifecycle', () => {
     expect(lifecycle.generation).toBe(1)
   })
 })
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined
+  let reject: (error: unknown) => void = () => undefined
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('saved snapshot and dirty state', () => {
+  it('starts clean, turns dirty on edit, and saves the committed snapshot', async () => {
+    const { session, lifecycle } = setup()
+    const initial = session.document
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.savedDocument).toBe(initial)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const edited = session.document
+    expect(lifecycle.isDirty).toBe(true)
+    expect(lifecycle.savedDocument).toBe(initial)
+
+    const outcome = await lifecycle.saveProject(async (document) => {
+      expect(document).toBe(edited)
+      return 'Sample.lowpoly'
+    })
+
+    expect(outcome).toMatchObject({
+      status: 'saved',
+      filename: 'Sample.lowpoly',
+      generation: 0,
+      isDirty: false,
+    })
+    if (outcome.status === 'saved') {
+      expect(outcome.document).toBe(edited)
+    }
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.savedDocument).toBe(edited)
+    expect(lifecycle.pendingSave).toBeNull()
+  })
+
+  it('marks clean when Undo returns to the saved snapshot and dirty again on Redo', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    await lifecycle.saveProject(async () => 'Sample.lowpoly')
+    const saved = session.document
+    expect(lifecycle.isDirty).toBe(false)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(lifecycle.isDirty).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(saved)
+    expect(lifecycle.isDirty).toBe(false)
+
+    expect(session.redo()).toBe(true)
+    expect(lifecycle.isDirty).toBe(true)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(saved)
+    expect(lifecycle.isDirty).toBe(false)
+    // The monotonic revision advanced through undo/redo yet dirty tracks
+    // identity, so returning to the saved object is clean.
+    expect(session.revision).toBeGreaterThan(2)
+  })
+
+  it('keeps a fresh content-equal edit dirty: identity, not content, is the baseline', () => {
+    const { session, lifecycle } = setup()
+    const initial = session.document
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    session.apply((document) => translatePartX(document, 'part-sign', -1))
+
+    expect(session.document).not.toBe(initial)
+    expect(session.document.parts[0].position.x).toBe(
+      initial.parts[0].position.x,
+    )
+    expect(lifecycle.isDirty).toBe(true)
+  })
+
+  it('leaves the baseline and dirty state alone during gesture previews', async () => {
+    const { session, lifecycle } = setup()
+    const committed = session.document
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 2))
+    expect(session.document).not.toBe(committed)
+    expect(session.committedDocument).toBe(committed)
+    expect(lifecycle.isDirty).toBe(false)
+
+    // A save during a gesture captures the committed baseline, not the preview.
+    let captured: ProjectDocument | null = null
+    const outcome = await lifecycle.saveProject(async (document) => {
+      captured = document
+      return 'Sample.lowpoly'
+    })
+    expect(outcome.status).toBe('saved')
+    expect(captured).toBe(committed)
+    expect(lifecycle.isDirty).toBe(false)
+
+    session.cancel()
+    expect(session.document).toBe(committed)
+    expect(lifecycle.isDirty).toBe(false)
+  })
+
+  it('keeps the baseline when the save is cancelled or fails', async () => {
+    const { session, lifecycle } = setup()
+    const initial = session.document
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const edited = session.document
+
+    const cancelled = await lifecycle.saveProject(async () => null)
+    expect(cancelled).toMatchObject({ status: 'cancelled', isDirty: true })
+    expect(lifecycle.savedDocument).toBe(initial)
+    expect(lifecycle.isDirty).toBe(true)
+    expect(lifecycle.pendingSave).toBeNull()
+    expect(session.document).toBe(edited)
+
+    const failure = new Error('disk full')
+    const failed = await lifecycle.saveProject(async () => {
+      throw failure
+    })
+    expect(failed.status).toBe('failed')
+    if (failed.status === 'failed') {
+      expect(failed.error).toBe(failure)
+      expect(failed.isDirty).toBe(true)
+    }
+    expect(lifecycle.savedDocument).toBe(initial)
+    expect(lifecycle.isDirty).toBe(true)
+    expect(lifecycle.pendingSave).toBeNull()
+    expect(session.document).toBe(edited)
+  })
+
+  it('counts a synchronous browser-style writer at initiation', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+
+    let initiated = false
+    const pending = lifecycle.saveProject((document) => {
+      // The download starts synchronously inside the writer call.
+      initiated = document === session.document
+      return 'Sample.lowpoly'
+    })
+    expect(initiated).toBe(true)
+
+    const outcome = await pending
+    expect(outcome).toMatchObject({ status: 'saved', isDirty: false })
+    expect(lifecycle.isDirty).toBe(false)
+  })
+
+  it('allows one pending save per window and never invokes a second writer', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+
+    const gate = deferred<string | null>()
+    const first = lifecycle.saveProject(() => gate.promise)
+    expect(lifecycle.isSavePending).toBe(true)
+    expect(lifecycle.pendingSave?.document).toBe(session.document)
+
+    let secondWriterCalled = false
+    const second = await lifecycle.saveProject(async () => {
+      secondWriterCalled = true
+      return 'Other.lowpoly'
+    })
+    expect(second.status).toBe('already-pending')
+    expect(secondWriterCalled).toBe(false)
+    expect(lifecycle.isSavePending).toBe(true)
+
+    gate.resolve('Sample.lowpoly')
+    const outcome = await first
+    expect(outcome).toMatchObject({ status: 'saved', isDirty: false })
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.pendingSave).toBeNull()
+  })
+
+  it('marks only the captured snapshot saved when an edit commits during Save', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const captured = session.document
+
+    const gate = deferred<string | null>()
+    let written: ProjectDocument | null = null
+    const pending = lifecycle.saveProject((document) => {
+      written = document
+      return gate.promise
+    })
+    expect(written).toBe(captured)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const newer = session.document
+    expect(lifecycle.isDirty).toBe(true)
+
+    gate.resolve('Sample.lowpoly')
+    const outcome = await pending
+    expect(outcome).toMatchObject({ status: 'saved', isDirty: true })
+    if (outcome.status === 'saved') {
+      expect(outcome.document).toBe(captured)
+    }
+    expect(lifecycle.savedDocument).toBe(captured)
+    expect(session.document).toBe(newer)
+    expect(lifecycle.isDirty).toBe(true)
+
+    // Undoing the newer edit returns to the saved capture: clean again.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(captured)
+    expect(lifecycle.isDirty).toBe(false)
+  })
+
+  it('ignores a stale save outcome after replacement instead of rewriting the new baseline', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const captured = session.document
+
+    const gate = deferred<string | null>()
+    const pending = lifecycle.saveProject(() => gate.promise)
+    const replaced = lifecycle.newProject()
+    expect(replaced.status).toBe('replaced')
+    const fresh = session.document
+    expect(lifecycle.pendingSave).toBeNull()
+    expect(lifecycle.savedDocument).toBe(fresh)
+    expect(lifecycle.isDirty).toBe(false)
+
+    gate.resolve('Sample.lowpoly')
+    const outcome = await pending
+    expect(outcome).toEqual({ status: 'stale', generation: 0 })
+    expect(session.document).toBe(fresh)
+    expect(lifecycle.savedDocument).toBe(fresh)
+    expect(lifecycle.savedDocument).not.toBe(captured)
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.generation).toBe(1)
+  })
+
+  it('ignores a stale save failure after replacement', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+
+    const gate = deferred<string | null>()
+    const pending = lifecycle.saveProject(() => gate.promise)
+    lifecycle.replaceProject(openedCandidate())
+    const fresh = session.document
+
+    gate.reject(new Error('late failure'))
+    const outcome = await pending
+    expect(outcome).toEqual({ status: 'stale', generation: 0 })
+    expect(session.document).toBe(fresh)
+    expect(lifecycle.savedDocument).toBe(fresh)
+    expect(lifecycle.isDirty).toBe(false)
+  })
+
+  it('resets the saved baseline on replacement, clean before subscribers publish', () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(lifecycle.isDirty).toBe(true)
+
+    const dirtyAtPublish: boolean[] = []
+    session.subscribe(() => {
+      dirtyAtPublish.push(lifecycle.isDirty)
+    })
+
+    const outcome = lifecycle.replaceProject(openedCandidate())
+    expect(outcome.status).toBe('replaced')
+    expect(dirtyAtPublish).toEqual([false])
+    expect(lifecycle.savedDocument).toBe(session.document)
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.pendingSave).toBeNull()
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+  })
+})
+
+describe('dirty replacement confirmation', () => {
+  it('gates clean replacements straight through and dirty ones behind scoped consent', () => {
+    const { session, lifecycle } = setup()
+    expect(lifecycle.gateReplacement()).toEqual({ status: 'clean' })
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const edited = session.document
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+    expect(gate.confirmation.generation).toBe(0)
+    expect(gate.confirmation.document).toBe(edited)
+    expect(lifecycle.isDirtyConfirmationCurrent(gate.confirmation)).toBe(true)
+
+    expect(lifecycle.discardDirtyConfirmation(gate.confirmation)).toBe(true)
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+    expect(lifecycle.isDirtyConfirmationCurrent(gate.confirmation)).toBe(false)
+  })
+
+  it('makes consent stale after a newer edit and requires a fresh confirmation', () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const firstGate = lifecycle.gateReplacement()
+    expect(firstGate.status).toBe('confirmation-required')
+    if (firstGate.status !== 'confirmation-required') {
+      return
+    }
+    const first = firstGate.confirmation
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(lifecycle.isDirtyConfirmationCurrent(first)).toBe(false)
+    expect(lifecycle.discardDirtyConfirmation(first)).toBe(false)
+
+    const secondGate = lifecycle.gateReplacement()
+    expect(secondGate.status).toBe('confirmation-required')
+    if (secondGate.status !== 'confirmation-required') {
+      return
+    }
+    const second = secondGate.confirmation
+    expect(second.id).not.toBe(first.id)
+    expect(second.document).toBe(session.document)
+    // The superseded confirmation stays rejected; the fresh one discards.
+    expect(lifecycle.discardDirtyConfirmation(first)).toBe(false)
+    expect(lifecycle.discardDirtyConfirmation(second)).toBe(true)
+  })
+
+  it('drops consent when Undo returns to the saved snapshot', () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+
+    expect(session.undo()).toBe(true)
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.isDirtyConfirmationCurrent(gate.confirmation)).toBe(false)
+    expect(lifecycle.discardDirtyConfirmation(gate.confirmation)).toBe(false)
+    expect(lifecycle.gateReplacement()).toEqual({ status: 'clean' })
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+  })
+
+  it('drops consent at replacement so a stale Discard cannot commit twice', () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+
+    lifecycle.newProject()
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+    expect(lifecycle.isDirtyConfirmationCurrent(gate.confirmation)).toBe(false)
+    expect(lifecycle.discardDirtyConfirmation(gate.confirmation)).toBe(false)
+    expect(session.document.name).toBe('Untitled project')
+  })
+
+  it('cancels consent without touching the current project', () => {
+    const { session, lifecycle, events, viewState } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const before = session.document
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+    events.length = 0
+
+    lifecycle.cancelDirtyConfirmation(gate.confirmation)
+
+    expect(lifecycle.pendingDirtyConfirmation).toBeNull()
+    expect(session.document).toBe(before)
+    expect(session.canUndo).toBe(true)
+    expect(lifecycle.generation).toBe(0)
+    expect(lifecycle.isDirty).toBe(true)
+    expect(viewState.selection).toEqual(['part-sign'])
+    expect(events).toEqual([])
+  })
+
+  it('keeps the prepared Open candidate uncommitted until Discard is confirmed', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const before = session.document
+
+    const preparedOutcome = await lifecycle.prepareOpenFromPicker(async () =>
+      openedCandidate(),
+    )
+    expect(preparedOutcome.status).toBe('prepared')
+    if (preparedOutcome.status !== 'prepared') {
+      return
+    }
+    // Preparing validated the candidate but replaced nothing.
+    expect(session.document).toBe(before)
+    expect(lifecycle.generation).toBe(0)
+    expect(session.canUndo).toBe(true)
+
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+    expect(lifecycle.discardDirtyConfirmation(gate.confirmation)).toBe(true)
+
+    const outcome = lifecycle.commitPreparedReplacement(
+      preparedOutcome.prepared,
+    )
+    expect(outcome.status).toBe('replaced')
+    expect(session.document.name).toBe('Opened project')
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.savedDocument).toBe(session.document)
+  })
+
+  it('requires fresh confirmation when an edit lands during the dependent Save', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const prepared = lifecycle.prepareNewProject()
+
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+    const confirmation = gate.confirmation
+
+    const saveGate = deferred<string | null>()
+    const pendingSave = lifecycle.saveProject(() => saveGate.promise)
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    saveGate.resolve('Sample.lowpoly')
+    const saveOutcome = await pendingSave
+
+    // The save marked its capture saved, but the newer edit is dirty and
+    // the original confirmation no longer scopes the current snapshot.
+    expect(saveOutcome).toMatchObject({ status: 'saved', isDirty: true })
+    expect(lifecycle.isDirtyConfirmationCurrent(confirmation)).toBe(false)
+    expect(lifecycle.discardDirtyConfirmation(confirmation)).toBe(false)
+    expect(session.document).toBe(session.committedDocument)
+    expect(session.document.name).toBe('Storefront study')
+    expect(lifecycle.generation).toBe(0)
+
+    const freshGate = lifecycle.gateReplacement()
+    expect(freshGate.status).toBe('confirmation-required')
+    if (freshGate.status !== 'confirmation-required') {
+      return
+    }
+    expect(freshGate.confirmation.document).toBe(session.document)
+    expect(lifecycle.discardDirtyConfirmation(freshGate.confirmation)).toBe(
+      true,
+    )
+
+    const outcome = lifecycle.commitPreparedReplacement(prepared)
+    expect(outcome.status).toBe('replaced')
+    expect(session.document.name).toBe('Untitled project')
+    expect(lifecycle.isDirty).toBe(false)
+    expect(lifecycle.savedDocument).toBe(session.document)
+  })
+
+  it('proceeds through a dependent Save that leaves the project clean, and blocks one that is cancelled', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const prepared = lifecycle.prepareNewProject()
+    const gate = lifecycle.gateReplacement()
+    expect(gate.status).toBe('confirmation-required')
+    if (gate.status !== 'confirmation-required') {
+      return
+    }
+
+    // Cancelled dependent save: baseline kept, replacement not committed.
+    const cancelled = await lifecycle.saveProject(async () => null)
+    expect(cancelled.status).toBe('cancelled')
+    expect(lifecycle.isDirty).toBe(true)
+    expect(session.document.name).not.toBe('Untitled project')
+    expect(lifecycle.generation).toBe(0)
+
+    // Successful dependent save of the same snapshot: clean, so the
+    // prepared replacement may commit without a Discard.
+    const saved = await lifecycle.saveProject(async () => 'Sample.lowpoly')
+    expect(saved).toMatchObject({ status: 'saved', isDirty: false })
+    expect(lifecycle.gateReplacement()).toEqual({ status: 'clean' })
+    const outcome = lifecycle.commitPreparedReplacement(prepared)
+    expect(outcome.status).toBe('replaced')
+    expect(session.document.name).toBe('Untitled project')
+    expect(lifecycle.isDirty).toBe(false)
+  })
+})
+
