@@ -148,11 +148,18 @@ async function viewportHash(label) {
   try {
     const location = await element.getLocation()
     const size = await element.getSize()
-    const windowSize = await browser.execute(() => ({
-      width: window.innerWidth,
-      height: window.innerHeight,
-      ratio: window.devicePixelRatio || 1,
-    }))
+    const windowSize = await browser.execute(() => {
+      // Focus rings (e.g. the clicked texture-page tab) are chrome, not
+      // scene state; blur so before/after hashes compare the 3D/2D views.
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur()
+      }
+      return {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        ratio: window.devicePixelRatio || 1,
+      }
+    })
     await element.saveScreenshot(file)
     const image = decode(await readFile(file))
     // The embedded driver can return the whole window for an element
@@ -590,6 +597,21 @@ describe('Aseprite live texture link', function () {
     let replacedState
     let openedStatus = ''
     try {
+      // 7iz.3 dirty-guard: opening over unsaved work pauses in the
+      // DirtyProjectDialog (Save / Discard / Cancel) instead of replacing
+      // immediately. Discard the scratch project, then the picked fixture
+      // commits; a clean project would skip straight to Opened.
+      const discard = $('[data-dirty-project-discard]')
+      await waitFor(
+        async () =>
+          (await appState()).globalStatus.includes('Opened') ||
+          ((await discard.isDisplayed().catch(() => false)) &&
+            (await discard.isEnabled().catch(() => false))),
+        { label: 'dirty replacement dialog or opened project', timeout: 20000 },
+      )
+      if (!(await appState()).globalStatus.includes('Opened')) {
+        await discard.click()
+      }
       openedStatus = await waitFor(
         async () => {
           const status = (await appState()).globalStatus

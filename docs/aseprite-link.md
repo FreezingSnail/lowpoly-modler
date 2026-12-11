@@ -8,7 +8,20 @@ cleanup, multi-page/shared-page pinning, and the update apply coordinator with
 pause/coalesce protections are implemented. Remaining acceptance gaps are
 listed under Open verification.
 
-## Verified round trip (revalidated 2026-12-10)
+## Verified round trip (revalidated 2026-12-11 at 13fb65d)
+
+2026-12-11 revalidation after the 7iz lifecycle/locks/dirty-guard, b0w, kbu
+and mgu epics: `npm run test:aseprite` still passes 44/44 on Aseprite
+1.3.6-arm64, and the packaged desktop smoke passes 9/9 recorded cases. Two
+spec adaptations were needed, both in `test/desktop/specs/aseprite-link.e2e.mjs`:
+opening a replacement project over the dirty scratch project now stops in the
+7iz.3 `DirtyProjectDialog`, so the spec discards it before the fixture commits
+(link ends `idle`, as before); and viewport captures blur the focused control
+first, so the undo before/after hash compares scene pixels rather than a
+texture-page tab focus ring. No product code changed. Targeted vitest
+(aseprite coordinator/link/panel/client) 34/34, full vitest 1698/1698, Rust
+texture tests 17/17, typecheck pass. Manual GUI cases remain blocked on this
+host (see Open verification).
 
 Environment:
 
@@ -158,13 +171,17 @@ draw a completed pencil stroke, and verified:
 - one Modler Undo restored the pre-stroke canvas and viewport hashes;
 - a local Modler stroke paused the link, project replacement ended it before
   the replacement project was editable, and the later Aseprite quit left the
-  link idle.
+  link idle. Since 7iz.3 the replacement first pauses in the dirty-project
+  confirmation (`Unsaved changes · confirm replacement`); the spec clicks
+  Discard changes there, after which the fixture opens
+  (`Opened example-project.lowpoly · fresh edit history`) and the link is
+  `idle` in Paint on the new project.
 
 Evidence: `evidence/lowpoly-modler-d1c.3/apply-cases.json`,
 `evidence/lowpoly-modler-d1c/desktop/` (`pairing.json`,
 `stroke-applied.json`, `extension-desktop.log`).
 
-## Apply coordinator and protections (verified 2026-12-10)
+## Apply coordinator and protections (verified 2026-12-11)
 
 `src/paint/asepriteCoordinator.ts` is the pure renderer-side decision layer. It
 pins project id/generation, texture id, dimensions and the sorted UV signature;
@@ -203,7 +220,8 @@ Packaged real-app evidence (`npm run desktop:test:build` then
   before hashing). One Modler Undo restored both hashes exactly.
 - A local 3D stroke on the linked page moved the link to `paused` with the
   local-edit status while leaving the pixels visible.
-- Opening another project ended the link before the new project was editable.
+- Opening another project ended the link before the new project was editable
+  (via the 7iz.3 dirty-project Discard confirmation; see the smoke section).
 - Retained undo memory is accounted from the real committed revision delta and
   the exact buffer: one applied atlas step retains 542,720 bytes (seed plus one
   271,360-byte 256 x 265 RGBA buffer). This is an accounting measurement, not a
