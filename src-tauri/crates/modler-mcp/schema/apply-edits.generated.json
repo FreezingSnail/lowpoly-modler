@@ -1,0 +1,371 @@
+{
+  "generatedFrom": "src/scripting/editBatchDeclarations.ts",
+  "sliceCommands": [
+    "resize-part",
+    "transform-part",
+    "draw-face-shape"
+  ],
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://lowpoly-modler.local/schema/apply-edits.json",
+    "title": "EditBatchRequest",
+    "description": "The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "dslVersion",
+      "baseRevision",
+      "commands"
+    ],
+    "properties": {
+      "dslVersion": {
+        "type": "integer",
+        "const": 1
+      },
+      "baseRevision": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "pattern": "\\S"
+      },
+      "commands": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "items": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/resizePart"
+            },
+            {
+              "$ref": "#/$defs/transformPart"
+            },
+            {
+              "$ref": "#/$defs/drawFaceShape"
+            }
+          ]
+        }
+      }
+    },
+    "$defs": {
+      "stableId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "referenceId": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      },
+      "vec3": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y",
+          "z"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          }
+        }
+      },
+      "positiveScale": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y",
+          "z"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "y": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "z": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "quaternion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y",
+          "z",
+          "w"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          }
+        },
+        "anyOf": [
+          {
+            "not": {
+              "required": [
+                "x",
+                "y",
+                "z",
+                "w"
+              ],
+              "properties": {
+                "x": {
+                  "const": 0
+                },
+                "y": {
+                  "const": 0
+                },
+                "z": {
+                  "const": 0
+                },
+                "w": {
+                  "const": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "color": {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "imagePoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "facePoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "resizePart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "axis",
+          "factor"
+        ],
+        "properties": {
+          "type": {
+            "const": "resize-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ]
+          },
+          "factor": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 1000
+          }
+        }
+      },
+      "transformPart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId"
+        ],
+        "properties": {
+          "type": {
+            "const": "transform-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "position"
+            ]
+          },
+          {
+            "required": [
+              "rotation"
+            ]
+          },
+          {
+            "required": [
+              "scale"
+            ]
+          }
+        ]
+      },
+      "drawFaceShape": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "faceId",
+              "kind",
+              "start",
+              "end",
+              "color"
+            ],
+            "description": "Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image. Filled shapes clip to the face UV coverage and paint window.",
+            "properties": {
+              "type": {
+                "const": "draw-face-shape"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "kind": {
+                "enum": [
+                  "line",
+                  "rectangle",
+                  "filled-rectangle",
+                  "filled-ellipse"
+                ]
+              },
+              "start": {
+                "$ref": "#/$defs/imagePoint"
+              },
+              "end": {
+                "$ref": "#/$defs/imagePoint"
+              },
+              "color": {
+                "$ref": "#/$defs/color"
+              },
+              "space": {
+                "const": "image"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "faceId",
+              "kind",
+              "start",
+              "end",
+              "color",
+              "space"
+            ],
+            "description": "Face-space endpoints: finite coordinates in the inclusive 0..1 range. Filled shapes clip to the face UV coverage and paint window.",
+            "properties": {
+              "type": {
+                "const": "draw-face-shape"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "kind": {
+                "enum": [
+                  "line",
+                  "rectangle",
+                  "filled-rectangle",
+                  "filled-ellipse"
+                ]
+              },
+              "start": {
+                "$ref": "#/$defs/facePoint"
+              },
+              "end": {
+                "$ref": "#/$defs/facePoint"
+              },
+              "color": {
+                "$ref": "#/$defs/color"
+              },
+              "space": {
+                "const": "face"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

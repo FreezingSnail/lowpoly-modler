@@ -38,22 +38,46 @@
 import type { Quaternion, Rgba, Vec3 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import { PRIMITIVE_KINDS, type PrimitiveKind } from '../editor/primitives'
+import {
+  DRAW_FACE_SHAPE_DECLARATION,
+  DRAW_FACE_SHAPE_KIND_VALUES,
+  EDIT_AXIS_VALUES,
+  EDIT_BATCH_ENVELOPE_DECLARATION,
+  EDIT_COORDINATE_SPACE_VALUES,
+  EDIT_DSL_VERSION,
+  MAX_BATCH_COMMANDS,
+  MAX_BATCH_LABEL_LENGTH,
+  MAX_CLIP_NAME_LENGTH,
+  MAX_COLOR_CHANNEL,
+  MAX_RESIZE_FACTOR,
+  MAX_STABLE_ID_LENGTH,
+  MIN_COLOR_CHANNEL,
+  MIN_QUATERNION_LENGTH,
+  MIN_RESIZE_FACTOR,
+  RESIZE_PART_DECLARATION,
+  STABLE_ID_PATTERN_SOURCE,
+  TRANSFORM_PART_DECLARATION,
+} from './editBatchDeclarations'
 
-/** The only DSL version accepted by this validator. */
-export const EDIT_DSL_VERSION = 1 as const
+/**
+ * Shared envelope limits and field metadata live in
+ * `editBatchDeclarations.ts`, the single source consumed by both this
+ * validator and the generated MCP schema slice. Re-exported here so existing
+ * importers keep one entry point.
+ */
+export {
+  EDIT_DSL_VERSION,
+  MAX_BATCH_COMMANDS,
+  MAX_BATCH_LABEL_LENGTH,
+  MAX_CLIP_NAME_LENGTH,
+  MAX_COLOR_CHANNEL,
+  MAX_RESIZE_FACTOR,
+  MAX_STABLE_ID_LENGTH,
+  MIN_COLOR_CHANNEL,
+  MIN_QUATERNION_LENGTH,
+  MIN_RESIZE_FACTOR,
+}
 export type EditDslVersion = typeof EDIT_DSL_VERSION
-
-/** Maximum number of commands in one batch. */
-export const MAX_BATCH_COMMANDS = 64
-
-/** Maximum number of characters in an optional batch label. */
-export const MAX_BATCH_LABEL_LENGTH = 120
-
-/** Maximum number of characters in a stable part or face id. */
-export const MAX_STABLE_ID_LENGTH = 128
-
-/** Maximum number of Unicode code points in a clip display name. */
-export const MAX_CLIP_NAME_LENGTH = 120
 
 /** Default final frame for a clip created without an explicit endFrame. */
 export const DEFAULT_CLIP_END_FRAME = ANIMATION_FPS
@@ -64,26 +88,12 @@ export const DEFAULT_CLIP_LOOP = false
 /** Maximum number of rows in one clip or key inspection page. */
 export const MAX_INSPECTION_PAGE_ROWS = 64
 
-/**
- * Accepted local resize factors. Factors outside this range are rejected as
- * out-of-range rather than allowing a part to collapse or explode silently.
- */
-export const MIN_RESIZE_FACTOR = 0.001
-export const MAX_RESIZE_FACTOR = 1000
-
-/** RGBA channels are integers in this inclusive range. */
-export const MIN_COLOR_CHANNEL = 0
-export const MAX_COLOR_CHANNEL = 255
-
-/** Smallest accepted quaternion length; zero-length rotations are invalid. */
-export const MIN_QUATERNION_LENGTH = 1e-8
-
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
-const STABLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const STABLE_ID_PATTERN = new RegExp(STABLE_ID_PATTERN_SOURCE)
 
 /** Local axes accepted by `resize-part`. */
-export type EditAxis = 'x' | 'y' | 'z'
-const EDIT_AXES: readonly EditAxis[] = ['x', 'y', 'z']
+export type EditAxis = (typeof EDIT_AXIS_VALUES)[number]
+const EDIT_AXES: readonly EditAxis[] = EDIT_AXIS_VALUES
 
 /** Scale one local axis of a part by a positive factor. */
 export interface ResizePartCommand {
@@ -270,21 +280,14 @@ export interface DuplicatePartCommand {
 }
 
 /** Raster shape kinds accepted by `draw-face-shape`. */
-export type DrawFaceShapeKind =
-  | 'line'
-  | 'rectangle'
-  | 'filled-rectangle'
-  | 'filled-ellipse'
-const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] = [
-  'line',
-  'rectangle',
-  'filled-rectangle',
-  'filled-ellipse',
-]
+export type DrawFaceShapeKind = (typeof DRAW_FACE_SHAPE_KIND_VALUES)[number]
+const DRAW_FACE_SHAPE_KINDS: readonly DrawFaceShapeKind[] =
+  DRAW_FACE_SHAPE_KIND_VALUES
 
 /** Coordinate space for `draw-face-shape` endpoints. */
-export type EditCoordinateSpace = 'image' | 'face'
-const EDIT_COORDINATE_SPACES: readonly EditCoordinateSpace[] = ['image', 'face']
+export type EditCoordinateSpace = (typeof EDIT_COORDINATE_SPACE_VALUES)[number]
+const EDIT_COORDINATE_SPACES: readonly EditCoordinateSpace[] =
+  EDIT_COORDINATE_SPACE_VALUES
 
 /** One `draw-face-shape` endpoint carrying exactly x and y. */
 export interface EditPoint {
@@ -832,7 +835,7 @@ export class EditBatchValidationError extends Error {
   }
 }
 
-const BATCH_FIELDS = ['dslVersion', 'baseRevision', 'label', 'commands'] as const
+const BATCH_FIELDS = EDIT_BATCH_ENVELOPE_DECLARATION.fields
 const ADD_PART_FIELDS = [
   'type',
   'primitive',
@@ -843,13 +846,9 @@ const ADD_PART_FIELDS = [
   'baseColor',
   'parentGroupId',
 ] as const
-const TRANSFORM_PART_FIELDS = [
-  'type',
-  'partId',
-  'position',
-  'rotation',
-  'scale',
-] as const
+const TRANSFORM_PART_FIELDS = TRANSFORM_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const CREATE_GROUP_FIELDS = [
   'type',
   'groupId',
@@ -871,7 +870,9 @@ const TRANSFORM_GROUP_FIELDS = [
   'rotation',
   'scale',
 ] as const
-const RESIZE_PART_FIELDS = ['type', 'partId', 'axis', 'factor'] as const
+const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const SET_PART_FIELDS = ['type', 'partId', 'name', 'baseColor'] as const
 const SET_PIVOT_FIELDS = ['type', 'partId', 'pivot'] as const
 const DELETE_PART_FIELDS = ['type', 'partId'] as const
@@ -916,15 +917,9 @@ const MOVE_KEY_FIELDS = [
 ] as const
 const DELETE_KEY_FIELDS = ['type', 'clipId', 'nodeId', 'frame'] as const
 const MAKE_FACE_PAINTABLE_FIELDS = ['type', 'faceId'] as const
-const DRAW_FACE_SHAPE_FIELDS = [
-  'type',
-  'faceId',
-  'kind',
-  'start',
-  'end',
-  'color',
-  'space',
-] as const
+const DRAW_FACE_SHAPE_FIELDS = DRAW_FACE_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
