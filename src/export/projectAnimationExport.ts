@@ -20,7 +20,7 @@ import type {
   AnimatedNodeTrack,
   AnimatedPoseKey,
 } from './exportGlb'
-import { createRuntimeNameAllocator } from './runtimeNames'
+import { allocateDocumentClipRuntimeNames } from './sharedRigExport'
 
 function cloneVec3(value: Vec3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
@@ -54,6 +54,15 @@ function assertStrictFloatTimes(
   }
 }
 
+export interface CreateAnimatedClipsOptions {
+  /**
+   * Restrict conversion to these stored clip ids. Runtime names are still
+   * allocated over every nonempty clip in the document before filtering, so
+   * a selected clip keeps the name it has in the bundled model export.
+   */
+  clipIds?: ReadonlySet<string>
+}
+
 /**
  * Convert every nonempty committed clip to the exporter's seconds-based shape.
  *
@@ -63,17 +72,21 @@ function assertStrictFloatTimes(
  */
 export function createAnimatedClips(
   document: ProjectDocument,
+  options: CreateAnimatedClipsOptions = {},
 ): AnimatedClip[] {
-  const allocateName = createRuntimeNameAllocator('Clip')
+  const runtimeNames = allocateDocumentClipRuntimeNames(document)
   const clips: AnimatedClip[] = []
 
   for (const clip of document.clips) {
     if (clip.tracks.length === 0) {
       continue
     }
+    if (options.clipIds !== undefined && !options.clipIds.has(clip.id)) {
+      continue
+    }
 
     const resolved = resolveClipTracks(document, clip)
-    const name = allocateName(clip.name)
+    const name = runtimeNames.get(clip.id) ?? clip.name
     const authoredTracks = new Map(
       clip.tracks.map((track) => [track.nodeId, track] as const),
     )

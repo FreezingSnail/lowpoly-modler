@@ -22,11 +22,16 @@ export function sanitizeRuntimeName(value: string, fallback: string): string {
  * Allocate unique runtime names. The first use keeps the sanitized base name;
  * later collisions receive ` 2`, ` 3`, and so on. Allocating the same base again
  * is deterministic because allocation follows document order.
+ *
+ * `reservedNames` seeds the taken set: reserved names are claimed before any
+ * allocation, so attachment names can never take a reserved (for example
+ * shared rig control) path even when a mesh is named exactly like one.
  */
 export function createRuntimeNameAllocator(
   fallback: string,
+  reservedNames?: Iterable<string>,
 ): (base: string) => string {
-  const used = new Set<string>()
+  const used = new Set<string>(reservedNames ?? [])
 
   return (base: string): string => {
     const name = sanitizeRuntimeName(base, fallback)

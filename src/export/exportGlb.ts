@@ -40,6 +40,45 @@ import {
   createRuntimeNameAllocator,
   sanitizeRuntimeName,
 } from './runtimeNames'
+import {
+  assertSharedRigCompatible,
+  SharedRigExportError,
+  sharedRigContainerName,
+  sharedRigContentsName,
+  sharedRigPivotName,
+  validateAnimationLibraryClipSelection,
+  type ExportProjectGlbOptions,
+  type GlbExportMode,
+} from './sharedRigExport'
+
+export {
+  SharedRigExportError,
+  allocateDocumentClipRuntimeNames,
+  assertSharedRigCompatible,
+  evaluateSharedRigClipEligibilities,
+  evaluateSharedRigClipEligibility,
+  requireSharedRig,
+  sharedRigContainerName,
+  sharedRigContentsName,
+  sharedRigControlPath,
+  sharedRigControlPaths,
+  sharedRigPivotName,
+  validateAnimationLibraryClipSelection,
+} from './sharedRigExport'
+export type {
+  ExportProjectGlbOptions,
+  GlbExportMode,
+  SharedRigClipEligibility,
+  SharedRigClipIneligibilityReason,
+  SharedRigControlExportPath,
+  SharedRigExportErrorCode,
+} from './sharedRigExport'
+
+const GLB_EXPORT_MODES: ReadonlySet<string> = new Set<GlbExportMode>([
+  'model-with-animations',
+  'model-only',
+  'animation-library',
+])
 
 /** A scene built for export plus the resources that must be released. */
 export interface ExportScene {
@@ -251,6 +290,13 @@ function createGroupObject(group: GroupRecord): THREE.Group {
  * Build the asset-only scene. Call `dispose` once the export has completed.
  */
 export function createExportScene(document: ProjectDocument): ExportScene {
+  if (document.sharedRig !== undefined) {
+    // A declared rig always builds through the shared carrier subtree so
+    // model-only exports expose the same stable control paths as the
+    // bundled and library exports. Incompatible rigs throw here.
+    return createSharedRigExportScene(document, [], { includeMeshes: true })
+  }
+
   const scene = new THREE.Scene()
   scene.name = document.name
 
@@ -342,29 +388,27 @@ export function createExportScene(document: ProjectDocument): ExportScene {
   }
 }
 
-/**
- * Export the whole project as one self-contained binary glTF asset.
- *
- * Committed clips are resolved through the shared sampler and exported as
- * seconds-based animations beside the rest model. Projects with no nonempty
- * clip keep the static export path unchanged. The returned buffer is a complete
- * `.glb` with geometry, hierarchy, and embedded PNG images, and contains no
- * editor-only scene objects or timeline preview state.
- */
-export async function exportProjectGlb(
-  document: ProjectDocument,
+async function serializeBuiltScene(
+  built: ExportScene,
+  animations: readonly THREE.AnimationClip[] = [],
+  sceneOptions: { trs?: boolean } = {},
 ): Promise<ArrayBuffer> {
-  const clips = createAnimatedClips(document)
-  if (clips.length > 0) {
-    return exportProjectGlbAnimated(document, clips)
-  }
-
-  const built = createExportScene(document)
-
   try {
-    const result: unknown = await new GLTFExporter().parseAsync(built.scene, {
-      binary: true,
-    })
+    const options: Record<string, unknown> = { binary: true }
+    if (sceneOptions.trs === true) {
+      // Shared rig scenes always write carrier TRS (never composed
+      // matrices) so control rest transforms look identical in the
+      // model-only export, where the exporter would otherwise fall back
+      // to matrix nodes because no animations are attached.
+      options.trs = true
+    }
+    if (animations.length > 0) {
+      options.animations = animations
+    }
+    const result: unknown = await new GLTFExporter().parseAsync(
+      built.scene,
+      options,
+    )
     if (!(result instanceof ArrayBuffer)) {
       throw new Error('GLB export did not produce a binary ArrayBuffer')
     }
@@ -372,6 +416,105 @@ export async function exportProjectGlb(
   } finally {
     built.dispose()
   }
+}
+
+/**
+ * Export the project as one self-contained binary glTF asset in one of three
+ * modes (see {@link ExportProjectGlbOptions}):
+ *
+ * - `model-with-animations` (default): rest model plus every nonempty
+ *   committed clip. This is the pre-rig behavior, unchanged for projects
+ *   without a Shared Rig declaration.
+ * - `model-only`: rest model and no clips. With a Shared Rig the control
+ *   hierarchy is built exactly as in the bundled export.
+ * - `animation-library`: declared pivot hierarchy plus the selected
+ *   eligible clips, with no meshes, materials or textures.
+ *
+ * A project with a Shared Rig builds its registered controls through one
+ * shared subtree builder in every mode (and blocks all three while the
+ * declaration is incompatible with the live hierarchy). The returned buffer
+ * is a complete `.glb` and contains no editor-only scene objects or
+ * timeline preview state.
+ */
+export async function exportProjectGlb(
+  document: ProjectDocument,
+  options: ExportProjectGlbOptions = {},
+): Promise<ArrayBuffer> {
+  const mode = options.mode ?? 'model-with-animations'
+  if (!GLB_EXPORT_MODES.has(mode)) {
+    throw new SharedRigExportError(
+      'invalid-export-mode',
+      `Unknown GLB export mode "${String(mode)}" · expected "model-with-animations", "model-only" or "animation-library"`,
+    )
+  }
+  if (mode !== 'animation-library' && options.clipIds !== undefined) {
+    throw new SharedRigExportError(
+      'invalid-clip-selection',
+      'clipIds may only be supplied for animation-library exports',
+    )
+  }
+
+  if (mode === 'animation-library') {
+    return exportProjectGlbAnimationLibrary(document, options.clipIds)
+  }
+
+  if (mode === 'model-only') {
+    if (document.sharedRig !== undefined) {
+      const built = createSharedRigExportScene(document, [], {
+        includeMeshes: true,
+      })
+      return serializeBuiltScene(built, [], { trs: true })
+    }
+    return serializeBuiltScene(createExportScene(document))
+  }
+
+  // model-with-animations
+  if (document.sharedRig !== undefined) {
+    // Rig compatibility is checked before resolving clips so a stale rig
+    // reports its affected control instead of a downstream resolution
+    // failure against a node the layout no longer contains.
+    assertSharedRigCompatible(document)
+  }
+  const clips = createAnimatedClips(document)
+  if (document.sharedRig !== undefined) {
+    // Even with no local clips the rig subtree must use the stable carrier
+    // paths so a variant can play library clips against it.
+    const built = createSharedRigExportScene(document, clips, {
+      includeMeshes: true,
+    })
+    return serializeBuiltScene(built, built.animations, { trs: true })
+  }
+  if (clips.length > 0) {
+    return exportProjectGlbAnimated(document, clips)
+  }
+
+  return serializeBuiltScene(createExportScene(document))
+}
+
+/** Model-only wrapper: rest model, no clips, stable shared paths if declared. */
+export async function exportProjectGlbModelOnly(
+  document: ProjectDocument,
+): Promise<ArrayBuffer> {
+  return exportProjectGlb(document, { mode: 'model-only' })
+}
+
+/**
+ * Animation-library wrapper: the declared pivot hierarchy and the selected
+ * clips only. `clipIds` are stored clip ids; selection is validated
+ * strictly (see `validateAnimationLibraryClipSelection`).
+ */
+export async function exportProjectGlbAnimationLibrary(
+  document: ProjectDocument,
+  clipIds: readonly string[] | undefined,
+): Promise<ArrayBuffer> {
+  const selected = validateAnimationLibraryClipSelection(document, clipIds)
+  const clips = createAnimatedClips(document, {
+    clipIds: new Set(selected.map((clip) => clip.id)),
+  })
+  const built = createSharedRigExportScene(document, clips, {
+    includeMeshes: false,
+  })
+  return serializeBuiltScene(built, built.animations, { trs: true })
 }
 
 function normalizeQuaternion(value: Quaternion): THREE.Quaternion {
@@ -511,16 +654,72 @@ function createAnimationClip(
   return new THREE.AnimationClip(clip.name, duration, tracks)
 }
 
+function configureCarrier(
+  carrier: THREE.Object3D,
+  node: Pick<GroupRecord | PartRecord, 'position' | 'rotation' | 'scale'>,
+  name: string,
+): void {
+  carrier.name = name
+  carrier.position.set(node.position.x, node.position.y, node.position.z)
+  carrier.quaternion.copy(normalizeQuaternion(node.rotation))
+  carrier.scale.set(node.scale.x, node.scale.y, node.scale.z)
+  carrier.updateMatrix()
+}
+
+function buildAnimationClips(
+  clips: readonly AnimatedClip[],
+  carriers: ReadonlyMap<string, THREE.Object3D>,
+): THREE.AnimationClip[] {
+  const clipNames = new Set<string>()
+  return clips.map((clip) => {
+    if (clipNames.has(clip.name)) {
+      throw new Error(`Animation clip name "${clip.name}" is not unique`)
+    }
+    clipNames.add(clip.name)
+    return createAnimationClip(clip, carriers)
+  })
+}
+
+function makeDispose(resources: {
+  geometries: THREE.BufferGeometry[]
+  materials: THREE.Material[]
+  textures: THREE.DataTexture[]
+}): () => void {
+  let disposed = false
+  return (): void => {
+    if (disposed) {
+      return
+    }
+    disposed = true
+    for (const geometry of resources.geometries) {
+      geometry.dispose()
+    }
+    for (const material of resources.materials) {
+      material.dispose()
+    }
+    for (const texture of resources.textures) {
+      texture.dispose()
+    }
+  }
+}
+
 /**
  * Build an animated asset scene with one pivot carrier and one fixed-offset
  * contents node per document node. Every node carries TRS so `GLTFExporter`
  * can target carriers with resolved seconds-based tracks while unkeyed nodes
  * keep their rest transforms.
+ *
+ * Projects declaring a Shared Rig delegate to the shared rig subtree
+ * builder, so registered controls keep their stable pivot/contents names
+ * and recorded rest transforms in this low-level path too.
  */
 export function createAnimatedExportScene(
   document: ProjectDocument,
   clips: readonly AnimatedClip[],
 ): AnimatedExportScene {
+  if (document.sharedRig !== undefined) {
+    return createSharedRigExportScene(document, clips, { includeMeshes: true })
+  }
   const scene = new THREE.Scene()
   scene.name = document.name
 
@@ -562,18 +761,6 @@ export function createAnimatedExportScene(
 
   const carriers = new Map<string, THREE.Object3D>()
   const bodies = new Map<string, THREE.Object3D>()
-
-  const configureCarrier = (
-    carrier: THREE.Object3D,
-    node: GroupRecord | PartRecord,
-    name: string,
-  ): void => {
-    carrier.name = name
-    carrier.position.set(node.position.x, node.position.y, node.position.z)
-    carrier.quaternion.copy(normalizeQuaternion(node.rotation))
-    carrier.scale.set(node.scale.x, node.scale.y, node.scale.z)
-    carrier.updateMatrix()
-  }
 
   for (const group of document.groups) {
     const names = outputNames.get(group.id)!
@@ -633,36 +820,225 @@ export function createAnimatedExportScene(
 
   scene.updateMatrixWorld(true)
 
-  const clipNames = new Set<string>()
-  const animations = clips.map((clip) => {
-    if (clipNames.has(clip.name)) {
-      throw new Error(`Animation clip name "${clip.name}" is not unique`)
-    }
-    clipNames.add(clip.name)
-    return createAnimationClip(clip, carriers)
-  })
+  const animations = buildAnimationClips(clips, carriers)
 
-  let disposed = false
   return {
     scene,
     carriers,
     animations,
-    dispose(): void {
-      if (disposed) {
-        return
-      }
-      disposed = true
-      for (const geometry of resources.geometries) {
-        geometry.dispose()
-      }
-      for (const material of resources.materials) {
-        material.dispose()
-      }
-      for (const texture of resources.textures) {
-        texture.dispose()
-      }
-    },
+    dispose: makeDispose(resources),
   }
+}
+
+export interface SharedRigExportSceneOptions {
+  /**
+   * `true` for model exports (mesh attachments under the control contents
+   * nodes); `false` for animation libraries, which omit every mesh,
+   * material and texture and keep only the rig container and controls.
+   */
+  includeMeshes: boolean
+}
+
+/**
+ * The one shared rig subtree builder behind all three GLB modes.
+ *
+ * The declared controls become an identity `<namespace>_Rig` container
+ * holding `<binding>_Pivot` carriers (written from the recorded rest
+ * TRS, so every copy of the declaration exports the same layout) with
+ * `<binding>_Contents` fixed-offset (`T(-pivot)`) children. Child
+ * controls and, in model modes, mesh attachments hang from the parent
+ * control's contents node. All shared names are reserved before any
+ * attachment name is allocated, so renaming or reordering meshes cannot
+ * claim a control path. Non-control nodes keep the animated exporter's
+ * carrier/body convention and transform math.
+ *
+ * Throws a `SharedRigExportError` naming the affected control when the
+ * declaration is missing, structurally invalid, or incompatible with the
+ * live hierarchy.
+ */
+export function createSharedRigExportScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[],
+  options: SharedRigExportSceneOptions,
+): AnimatedExportScene {
+  const definition = assertSharedRigCompatible(document)
+  const controlGroupIds = new Set(
+    definition.controls.map((control) => control.groupId),
+  )
+
+  const scene = new THREE.Scene()
+  scene.name = document.name
+
+  const resources = {
+    geometries: [] as THREE.BufferGeometry[],
+    materials: [] as THREE.Material[],
+    textures: [] as THREE.DataTexture[],
+  }
+  const texturesById = new Map<string, THREE.DataTexture>()
+  const textureFor = (textureId: string): THREE.Texture | null => {
+    const existing = texturesById.get(textureId)
+    if (existing !== undefined) {
+      return existing
+    }
+    const record = document.textures.find(
+      (texture) => texture.id === textureId,
+    )
+    if (record === undefined) {
+      return null
+    }
+    const texture = createExportTexture(record)
+    texturesById.set(textureId, texture)
+    resources.textures.push(texture)
+    return texture
+  }
+
+  // Reserve every shared path component before naming any attachment.
+  const containerName = sharedRigContainerName(definition)
+  const reservedNames = [containerName]
+  for (const control of definition.controls) {
+    reservedNames.push(
+      sharedRigPivotName(control),
+      sharedRigContentsName(control),
+    )
+  }
+  const allocateName = createRuntimeNameAllocator('Node', reservedNames)
+
+  const carriers = new Map<string, THREE.Object3D>()
+  const bodies = new Map<string, THREE.Object3D>()
+
+  const container = new THREE.Group()
+  container.name = containerName
+  container.updateMatrix()
+  scene.add(container)
+
+  for (const control of definition.controls) {
+    const carrier = new THREE.Group()
+    configureCarrier(carrier, control.rest, sharedRigPivotName(control))
+
+    const body = new THREE.Group()
+    body.name = sharedRigContentsName(control)
+    body.position.set(
+      -control.rest.pivot.x,
+      -control.rest.pivot.y,
+      -control.rest.pivot.z,
+    )
+    body.updateMatrix()
+    carrier.add(body)
+
+    carriers.set(control.groupId, carrier)
+    bodies.set(control.groupId, body)
+  }
+
+  for (const control of definition.controls) {
+    const carrier = carriers.get(control.groupId)!
+    if (control.parentGroupId === null) {
+      container.add(carrier)
+    } else {
+      bodies.get(control.parentGroupId)!.add(carrier)
+    }
+  }
+
+  if (options.includeMeshes) {
+    const outputNames = new Map<string, { carrier: string; body: string }>()
+    for (const group of document.groups) {
+      if (controlGroupIds.has(group.id)) {
+        continue
+      }
+      const base = sanitizeRuntimeName(group.name, 'Node')
+      outputNames.set(group.id, {
+        carrier: allocateName(base),
+        body: allocateName(`${base} body`),
+      })
+    }
+    for (const part of document.parts) {
+      const base = sanitizeRuntimeName(part.name, 'Node')
+      outputNames.set(part.id, {
+        carrier: allocateName(base),
+        body: allocateName(`${base} body`),
+      })
+    }
+
+    for (const group of document.groups) {
+      if (controlGroupIds.has(group.id)) {
+        continue
+      }
+      const names = outputNames.get(group.id)!
+      const carrier = new THREE.Group()
+      configureCarrier(carrier, group, names.carrier)
+
+      const body = new THREE.Group()
+      body.name = names.body
+      body.position.set(-group.pivot.x, -group.pivot.y, -group.pivot.z)
+      body.updateMatrix()
+      carrier.add(body)
+
+      carriers.set(group.id, carrier)
+      bodies.set(group.id, body)
+    }
+
+    for (const part of document.parts) {
+      const names = outputNames.get(part.id)!
+      const carrier = new THREE.Group()
+      configureCarrier(carrier, part, names.carrier)
+
+      const body = createPartMesh(part, textureFor, resources, {
+        name: names.body,
+        pivotOffset: part.pivot,
+      })
+      carrier.add(body)
+
+      carriers.set(part.id, carrier)
+      bodies.set(part.id, body)
+    }
+
+    const attach = (nodeId: string, parentGroupId: string | null): void => {
+      const carrier = carriers.get(nodeId)!
+      const parentBody =
+        parentGroupId === null ? null : (bodies.get(parentGroupId) ?? null)
+      if (parentBody === null) {
+        scene.add(carrier)
+      } else {
+        parentBody.add(carrier)
+      }
+    }
+    for (const group of document.groups) {
+      if (!controlGroupIds.has(group.id)) {
+        attach(group.id, group.parentGroupId)
+      }
+    }
+    for (const part of document.parts) {
+      attach(part.id, part.parentGroupId)
+    }
+  }
+
+  scene.updateMatrixWorld(true)
+
+  const animations = buildAnimationClips(clips, carriers)
+
+  return {
+    scene,
+    carriers,
+    animations,
+    dispose: makeDispose(resources),
+  }
+}
+
+/** Shared rig model scene: controls plus mesh attachments, with clips. */
+export function createSharedRigModelScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[] = [],
+): AnimatedExportScene {
+  return createSharedRigExportScene(document, clips, { includeMeshes: true })
+}
+
+/** Shared rig library scene: controls only, no meshes/materials/textures. */
+export function createSharedRigAnimationLibraryScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[],
+): AnimatedExportScene {
+  return createSharedRigExportScene(document, clips, {
+    includeMeshes: false,
+  })
 }
 
 /**
@@ -674,22 +1050,7 @@ export async function exportProjectGlbAnimated(
   clips: readonly AnimatedClip[],
 ): Promise<ArrayBuffer> {
   const built = createAnimatedExportScene(document, clips)
-
-  try {
-    const options: Record<string, unknown> = { binary: true }
-    if (built.animations.length > 0) {
-      options.animations = built.animations
-    }
-
-    const result: unknown = await new GLTFExporter().parseAsync(
-      built.scene,
-      options,
-    )
-    if (!(result instanceof ArrayBuffer)) {
-      throw new Error('GLB export did not produce a binary ArrayBuffer')
-    }
-    return result
-  } finally {
-    built.dispose()
-  }
+  return serializeBuiltScene(built, built.animations, {
+    trs: document.sharedRig !== undefined,
+  })
 }
