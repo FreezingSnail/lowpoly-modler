@@ -436,7 +436,9 @@ order:
    key must resolve before anything changes.
 5. Commits the planned document once through `session.apply`, then returns
    success with the new revision, the affected stable ids, and the optional
-   label.
+   label. When the request set `includeCompactResult: true`, the success also
+   carries a `compact` block counted from the before/after document diff
+   (see [Result shape](#result-shape)); failures never carry it.
 
 Any expected failure during planning or validation leaves the document, undo
 history and revision untouched. An unexpected planner or commit failure on the
@@ -804,6 +806,44 @@ continues to
 report its face, through which the texture can be found. IDs are unique and
 listed in first-effective-command order. Affected ids are per-command touches,
 so a step reverted later in a committed mixed batch may still appear.
+
+### Compact result (`includeCompactResult: true`)
+
+Opting in with the envelope field `includeCompactResult: true` adds a
+`compact` block to a successful result only; omitted or `false` keeps the
+legacy `{ ok, revision, affected, label }` shape byte-identical, and a
+rejected batch returns its detailed `issues` with no compact counts and the
+document unchanged. The block is computed from the actual before/after
+document diff, not estimated from the commands:
+
+```json
+{
+  "compact": {
+    "revision": 8,
+    "createdPartIds": ["part-box-r7-0"],
+    "createdGroupIds": [],
+    "createdClipIds": [],
+    "removedPartIds": [],
+    "removedGroupIds": [],
+    "removedClipIds": [],
+    "added": { "partCount": 1, "groupCount": 0, "faceCount": 6, "clipCount": 0 },
+    "removed": { "partCount": 0, "groupCount": 0, "faceCount": 0, "clipCount": 0 },
+    "faceDelta": 6,
+    "totals": { "partCount": 3, "groupCount": 1, "faceCount": 9, "paintableFaceCount": 1, "clipCount": 0 },
+    "truncated": false
+  }
+}
+```
+
+`added - removed` reconciles exactly with summary totals before the batch,
+`totals` equals the summary totals after it, and `faceDelta` is the signed
+after-minus-before face total. An entity created and deleted inside one
+batch appears in neither list and contributes no count; a no-op batch
+reports zero counts with the unchanged revision and totals. Each id list is
+capped at 64 entries and all six lists share a 4,000-byte serialized-id
+budget; `truncated: true` flags any cap while counts stay exact. The
+returned `revision` can be used directly as the next batch's
+`baseRevision`.
 
 ## Ambiguous apply recovery
 

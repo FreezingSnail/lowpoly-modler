@@ -16,6 +16,7 @@
 
 import type {
   ClipsInspectionResult,
+  CompactEditBatchResult,
   EditBatchAffectedIds,
   EditBatchRequest,
   EditBatchResult,
@@ -47,12 +48,15 @@ import type {
   PartsInspectionResult,
   SceneInspectionFaceRow,
   SceneInspectionPartRow,
+  SceneSummaryTotals,
   SharedRigInspectionResult,
   SummaryInspectionResult,
 } from './editDsl'
 import {
   FACE_INSPECTION_FIELDS,
   InspectionError,
+  MAX_COMPACT_RESULT_BYTES,
+  MAX_COMPACT_RESULT_IDS_PER_LIST,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
@@ -656,6 +660,34 @@ interface MutableGroupCount {
 }
 
 /**
+ * Global scene totals counted directly from the document arrays, exactly as
+ * the summary query reports them: face totals from array lengths and the
+ * paintable total from each face's `textureId` against the texture set. No
+ * inspection rows are built. Shared by the summary query and the opt-in
+ * compact edit result so both always reconcile.
+ */
+function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
+  const textureIds = new Set(document.textures.map((texture) => texture.id))
+  let faceCount = 0
+  let paintableFaceCount = 0
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== null && textureIds.has(face.textureId)) {
+        paintableFaceCount += 1
+      }
+    }
+    faceCount += part.mesh.faces.length
+  }
+  return {
+    partCount: document.parts.length,
+    groupCount: document.groups.length,
+    faceCount,
+    paintableFaceCount,
+    clipCount: document.clips.length,
+  }
+}
+
+/**
  * Compact summary counted directly from the committed document arrays.
  *
  * No full-inspection rows are built: face totals come from array lengths
@@ -692,8 +724,6 @@ function inspectSummary(
     }
   }
 
-  let faceCount = 0
-  let paintableFaceCount = 0
   for (const part of document.parts) {
     let partPaintableFaceCount = 0
     for (const face of part.mesh.faces) {
@@ -701,8 +731,6 @@ function inspectSummary(
         partPaintableFaceCount += 1
       }
     }
-    faceCount += part.mesh.faces.length
-    paintableFaceCount += partPaintableFaceCount
     if (part.parentGroupId !== null) {
       const parent = countsByGroupId.get(part.parentGroupId)
       if (parent !== undefined) {
@@ -746,13 +774,7 @@ function inspectSummary(
       groupCount: selection.groupIds.length,
       faceCount: selection.faceIds.length,
     },
-    totals: {
-      partCount: document.parts.length,
-      groupCount: document.groups.length,
-      faceCount,
-      paintableFaceCount,
-      clipCount: document.clips.length,
-    },
+    totals: sceneTotals(document),
     groups,
     nextCursor:
       nextOffset < document.groups.length
@@ -1492,6 +1514,143 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
     result.sharedRigChanged = true
   }
   return result
+}
+
+/**
+ * Ids present in `afterIds` but not `beforeIds` (created, in after-document
+ * order) and ids present only in `beforeIds` (removed, in before-document
+ * order), counted from the id sets themselves so the counts are exact even
+ * when a later bounding step caps the returned lists.
+ */
+function diffIdLists(
+  beforeIds: readonly string[],
+  afterIds: readonly string[],
+): { created: string[]; removed: string[] } {
+  const beforeSet = new Set(beforeIds)
+  const afterSet = new Set(afterIds)
+  return {
+    created: afterIds.filter((id) => !beforeSet.has(id)),
+    removed: beforeIds.filter((id) => !afterSet.has(id)),
+  }
+}
+
+function faceIdsOf(document: ProjectDocument): string[] {
+  const ids: string[] = []
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      ids.push(face.id)
+    }
+  }
+  return ids
+}
+
+/**
+ * Bound the six compact id lists by the shared per-list row cap and the
+ * shared byte budget, filled in list order. The first id overall is always
+ * kept, mirroring the inspection-page convention of at least one row.
+ */
+function boundCompactIdLists(lists: readonly (readonly string[])[]): {
+  bounded: string[][]
+  truncated: boolean
+} {
+  const bounded: string[][] = []
+  let truncated = false
+  let bytes = 0
+  let exhausted = false
+  for (const list of lists) {
+    const kept: string[] = []
+    bounded.push(kept)
+    for (const id of list) {
+      if (exhausted) {
+        truncated = true
+        break
+      }
+      if (kept.length >= MAX_COMPACT_RESULT_IDS_PER_LIST) {
+        // Row cap binds this list only; later lists may still fit the budget.
+        truncated = true
+        break
+      }
+      const cost = utf8ByteLength(JSON.stringify(id)) + 1
+      if (bytes > 0 && bytes + cost > MAX_COMPACT_RESULT_BYTES) {
+        truncated = true
+        exhausted = true
+        break
+      }
+      kept.push(id)
+      bytes += cost
+    }
+  }
+  return { bounded, truncated }
+}
+
+/**
+ * Compact result for one committed batch, computed from the actual
+ * before/after document diff rather than estimated from the commands: an
+ * entity created and removed inside the same batch appears in neither list
+ * and contributes no count, and a no-op batch reports zero counts with the
+ * unchanged totals. Totals come from {@link sceneTotals}, the same counting
+ * the summary query uses, so the two reconcile exactly.
+ */
+function compactEditResult(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  revision: number,
+): CompactEditBatchResult {
+  const parts = diffIdLists(
+    before.parts.map((part) => part.id),
+    after.parts.map((part) => part.id),
+  )
+  const groups = diffIdLists(
+    before.groups.map((group) => group.id),
+    after.groups.map((group) => group.id),
+  )
+  const clips = diffIdLists(
+    before.clips.map((clip) => clip.id),
+    after.clips.map((clip) => clip.id),
+  )
+  const faces = diffIdLists(faceIdsOf(before), faceIdsOf(after))
+  const totals = sceneTotals(after)
+  const beforeTotals = sceneTotals(before)
+  const { bounded, truncated } = boundCompactIdLists([
+    parts.created,
+    groups.created,
+    clips.created,
+    parts.removed,
+    groups.removed,
+    clips.removed,
+  ])
+  const [
+    createdPartIds,
+    createdGroupIds,
+    createdClipIds,
+    removedPartIds,
+    removedGroupIds,
+    removedClipIds,
+  ] = bounded
+  return {
+    revision,
+    createdPartIds,
+    createdGroupIds,
+    createdClipIds,
+    removedPartIds,
+    removedGroupIds,
+    removedClipIds,
+    added: {
+      partCount: parts.created.length,
+      groupCount: groups.created.length,
+      faceCount: faces.created.length,
+      clipCount: clips.created.length,
+    },
+    removed: {
+      partCount: parts.removed.length,
+      groupCount: groups.removed.length,
+      faceCount: faces.removed.length,
+      clipCount: clips.removed.length,
+    },
+    faceDelta: totals.faceCount - beforeTotals.faceCount,
+    totals,
+    truncated,
+  }
 }
 
 /**
@@ -4877,10 +5036,11 @@ export function createLiveEditorApi(
       // document as planning advances.
       const partViewState =
         getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+      const beforeDocument = session.document
       let planned: PlannedBatch
       try {
         planned = planBatch(
-          session.document,
+          beforeDocument,
           batch.commands,
           batch.baseRevision,
           partViewState,
@@ -4939,7 +5099,7 @@ export function createLiveEditorApi(
         }
       }
 
-      return {
+      const success: EditBatchResult = {
         ok: true,
         revision: session.revision,
         affected: applied
@@ -4947,6 +5107,14 @@ export function createLiveEditorApi(
           : { partIds: [], faceIds: [] },
         label: batch.label ?? null,
       }
+      if (batch.includeCompactResult === true && success.ok) {
+        success.compact = compactEditResult(
+          beforeDocument,
+          session.committedDocument,
+          session.revision,
+        )
+      }
+      return success
     },
 
     async executeAsync(
@@ -5181,7 +5349,7 @@ export function createLiveEditorApi(
         }
       }
 
-      return {
+      const success: EditBatchResult = {
         ok: true,
         revision: session.revision,
         affected: applied
@@ -5189,6 +5357,14 @@ export function createLiveEditorApi(
           : { partIds: [], faceIds: [] },
         label: batch.label ?? null,
       }
+      if (batch.includeCompactResult === true && success.ok) {
+        success.compact = compactEditResult(
+          capturedDocument,
+          session.committedDocument,
+          session.revision,
+        )
+      }
+      return success
     },
   }
 }

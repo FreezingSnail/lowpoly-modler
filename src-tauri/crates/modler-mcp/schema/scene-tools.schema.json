@@ -223,6 +223,10 @@
             "maxLength": 120,
             "pattern": "\\S"
           },
+          "includeCompactResult": {
+            "type": "boolean",
+            "description": "Opt-in compact result: when true, a successful batch also returns a compact block with the new revision, bounded created/removed id references, exact added/removed counts, the signed face delta and the new scene totals counted from the applied before/after diff. Omitted or false keeps the legacy result shape unchanged; a rejected batch never carries compact counts."
+          },
           "commands": {
             "type": "array",
             "minItems": 1,

@@ -22,6 +22,7 @@ Every request is a JSON object with exactly these fields:
 | `dslVersion` | yes | Literal `1`. Any other value is `unsupported-version`. |
 | `baseRevision` | yes | Non-negative safe integer returned by inspection. |
 | `label` | no | Non-empty string of at most 120 characters. |
+| `includeCompactResult` | no | Boolean opt-in. Only `true` adds a `compact` block to a successful result; omitted or `false` keeps the legacy result shape. Any non-boolean value is `invalid-compact-result`. |
 | `commands` | yes | Array of 1-64 commands. |
 
 Unknown envelope fields are rejected. A request is valid only when
@@ -1199,7 +1200,8 @@ texture reference and `paintable` flag. Full `faces` rows include
 }
 ```
 
-- Success: `{ ok: true, revision, affected, label }`.
+- Success: `{ ok: true, revision, affected, label }`, plus a `compact`
+  block only when the request set `includeCompactResult: true`.
 - Failure: `{ ok: false, code: "stale-revision" | "invalid-batch", revision,
   issues }`. `revision` is the currently open revision and the document is
   unchanged.
@@ -1226,6 +1228,49 @@ Legacy `fill-face` continues to report its face, through which the texture can
 be found. IDs are unique and listed in first-effective-command order. A step that is reverted
 later in a committed mixed batch may still appear, because affected ids are
 per-command touches, not a diff of the final document.
+
+With `"includeCompactResult": true`, a successful result also carries
+`compact`, counted from the actual before/after document diff (never
+estimated from the commands), so an agent can continue from the returned
+`revision` without another full read:
+
+```json
+{
+  "compact": {
+    "revision": 8,
+    "createdPartIds": ["part-box-r7-0"],
+    "createdGroupIds": [],
+    "createdClipIds": [],
+    "removedPartIds": [],
+    "removedGroupIds": [],
+    "removedClipIds": [],
+    "added": { "partCount": 1, "groupCount": 0, "faceCount": 6, "clipCount": 0 },
+    "removed": { "partCount": 0, "groupCount": 0, "faceCount": 0, "clipCount": 0 },
+    "faceDelta": 6,
+    "totals": {
+      "partCount": 3,
+      "groupCount": 1,
+      "faceCount": 9,
+      "paintableFaceCount": 1,
+      "clipCount": 0
+    },
+    "truncated": false
+  }
+}
+```
+
+`added - removed` reconciles exactly with the summary totals before the
+batch and `totals` equals the summary totals after it. An entity created and
+deleted inside the same batch appears in neither list and contributes no
+count; a no-op batch reports zero counts, `faceDelta: 0`, the unchanged
+revision and the unchanged totals. Each id list holds at most 64 entries and
+all six lists together stay within 4,000 UTF-8 bytes of serialized ids;
+when a bound caps a list, `truncated` is `true` while the counts stay exact.
+A rejected batch never carries `compact`, so there are no misleading counts;
+its detailed `issues` (or empty `issues` for a stale revision) are returned
+exactly as before, and the document is unchanged. Without the opt-in, the
+success shape is byte-identical to the legacy `{ ok, revision, affected,
+label }`.
 
 ## Revision and commit semantics
 

@@ -295,6 +295,21 @@ Pass that object to `apply_edits`. `dslVersion` must be the JSON number `1`, not
 the string `"1"`. A successful batch is one undo step, returns the new revision
 and stable affected ids, and can be undone with one **Undo** in the app.
 
+For the next edit without another full read, add
+`"includeCompactResult": true` to the batch envelope. The successful result
+then also carries a `compact` block: the new `revision` (usable directly as
+the next batch's `baseRevision`), bounded `createdPartIds` /
+`createdGroupIds` / `createdClipIds` and `removedPartIds` /
+`removedGroupIds` / `removedClipIds` references, exact `added`/`removed`
+part, group, face and clip counts computed from the applied before/after
+diff, the signed `faceDelta`, and the new scene `totals`. The counts
+reconcile exactly with a `summary` inspection; each id list is capped at 64
+entries within a shared 4,000-byte id budget, with `truncated: true` when a
+bound cuts a list (counts stay exact). Omit the field or set it to `false`
+for the byte-identical legacy result, and rejected batches never carry
+compact counts — they return the detailed `issues` with the document
+unchanged. See [edit-dsl.md](./edit-dsl.md#result-and-inspection-types) for the full shape.
+
 ### Build a nested rig
 
 `create-group`, `reparent-node` and `transform-group` expose the node hierarchy.

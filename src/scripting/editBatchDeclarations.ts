@@ -201,7 +201,13 @@ export interface EditCommandDeclaration {
 
 /** Batch-envelope metadata shared by the validator and the generator. */
 export const EDIT_BATCH_ENVELOPE_DECLARATION = {
-  fields: ['dslVersion', 'baseRevision', 'label', 'commands'] as const,
+  fields: [
+    'dslVersion',
+    'baseRevision',
+    'label',
+    'includeCompactResult',
+    'commands',
+  ] as const,
   required: ['dslVersion', 'baseRevision', 'commands'] as const,
   dslVersion: EDIT_DSL_VERSION,
   minCommands: 1,
@@ -914,6 +920,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'batch',
+    rule: 'includeCompactResult, when present, must be a boolean (invalid-compact-result); only literal true adds the compact result block to a successful result, and omission or false keeps the legacy result shape byte-identical.',
+  },
+  {
+    command: 'batch',
     rule: 'Exact-record checks: vec3/quaternion/point fields reject extra keys, and every numeric component must be finite (JSON Schema `number` cannot express finiteness).',
   },
   {
@@ -1390,6 +1400,11 @@ export function buildGeneratedApplyEditsSchema(): Record<string, unknown> {
           minLength: 1,
           maxLength: envelope.maxLabelLength,
           pattern: '\\S',
+        },
+        includeCompactResult: {
+          type: 'boolean',
+          description:
+            'Opt-in compact result: when true, a successful batch also returns a compact block with the new revision, bounded created/removed id references, exact added/removed counts, the signed face delta and the new scene totals counted from the applied before/after diff. Omitted or false keeps the legacy result shape unchanged; a rejected batch never carries compact counts.',
         },
         commands: {
           type: 'array',

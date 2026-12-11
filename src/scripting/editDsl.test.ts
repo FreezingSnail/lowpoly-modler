@@ -136,6 +136,64 @@ describe('edit DSL versioned batch envelope', () => {
     expect(validateEditBatch(unlabeled)).toEqual([])
   })
 
+  it('accepts the includeCompactResult opt-in only as a boolean', () => {
+    expect(validateEditBatch(resizeBatch({ includeCompactResult: true }))).toEqual(
+      [],
+    )
+    expect(
+      validateEditBatch(resizeBatch({ includeCompactResult: false })),
+    ).toEqual([])
+
+    for (const includeCompactResult of ['yes', 1, null, {}, []]) {
+      const issues = validateEditBatch(
+        resizeBatch({ includeCompactResult: includeCompactResult as never }),
+      )
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-compact-result',
+          path: 'includeCompactResult',
+          commandIndex: null,
+          field: 'includeCompactResult',
+        }),
+      )
+    }
+  })
+
+  it('rejects look-alike compact result envelope fields as unknown', () => {
+    for (const field of ['compactResult', 'compact', 'includeCompactResults']) {
+      const issues = validateEditBatch({ ...resizeBatch(), [field]: true })
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          code: 'unknown-field',
+          path: `$.${field}`,
+          commandIndex: null,
+          field,
+        }),
+      )
+    }
+
+    const nested = validateEditBatch({
+      ...resizeBatch(),
+      commands: [
+        {
+          type: 'resize-part',
+          partId: 'part-wall',
+          axis: 'y',
+          factor: 1.5,
+          includeCompactResult: true,
+        },
+      ],
+    })
+    expect(nested).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].includeCompactResult',
+        commandIndex: 0,
+        field: 'includeCompactResult',
+      }),
+    )
+  })
+
   it('rejects a non-object batch', () => {
     expect(codes(null)).toContain('invalid-envelope')
     expect(codes([])).toContain('invalid-envelope')

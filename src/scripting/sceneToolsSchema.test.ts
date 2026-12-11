@@ -408,6 +408,10 @@ describe('MCP scene tool schema', () => {
     expect(label.minLength).toBe(1)
     expect(label.maxLength).toBe(MAX_BATCH_LABEL_LENGTH)
 
+    const compactResult = object(properties.includeCompactResult)
+    expect(compactResult.type).toBe('boolean')
+    expect(compactResult.description).toContain('compact')
+
     const commands = object(properties.commands)
     expect(commands.type).toBe('array')
     expect(commands.minItems).toBe(1)

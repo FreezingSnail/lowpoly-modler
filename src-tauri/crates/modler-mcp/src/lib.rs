@@ -1012,6 +1012,62 @@ mod tests {
     }
 
     #[test]
+    fn apply_result_preserves_compact_success_block() {
+        let original = json!({
+            "ok": true,
+            "revision": 8,
+            "affected": { "partIds": ["part-box-r7-0"], "faceIds": [] },
+            "label": null,
+            "compact": {
+                "revision": 8,
+                "createdPartIds": ["part-box-r7-0"],
+                "createdGroupIds": [],
+                "createdClipIds": [],
+                "removedPartIds": [],
+                "removedGroupIds": [],
+                "removedClipIds": [],
+                "added": { "partCount": 1, "groupCount": 0, "faceCount": 6, "clipCount": 0 },
+                "removed": { "partCount": 0, "groupCount": 0, "faceCount": 0, "clipCount": 0 },
+                "faceDelta": 6,
+                "totals": {
+                    "partCount": 3,
+                    "groupCount": 1,
+                    "faceCount": 9,
+                    "paintableFaceCount": 1,
+                    "clipCount": 0
+                },
+                "truncated": false
+            }
+        });
+        let result = apply_result(original.clone());
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &original);
+        assert_eq!(text_of(&result), compact_json(&original));
+    }
+
+    #[tokio::test]
+    async fn apply_forwards_include_compact_result_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let batch = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "includeCompactResult": true,
+            "commands": [{ "type": "delete-part", "partId": "part-b" }]
+        });
+
+        let result = server
+            .apply_value(batch.as_object().unwrap().clone())
+            .await;
+
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&batch)
+        );
+        assert_eq!(result.is_error, Some(false));
+    }
+
+    #[test]
     fn apply_result_marks_stale_and_invalid_batches_as_tool_errors() {
         for fixture in [STALE, INVALID] {
             let original = json_of(fixture);

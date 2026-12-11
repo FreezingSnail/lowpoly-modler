@@ -160,6 +160,22 @@ export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
  */
 export const MAX_PARTS_FACES_PAGE_BYTES = 4000
 
+/**
+ * Maximum rows in each created/removed id list of an opt-in compact edit
+ * result ({@link CompactEditBatchResult}). Counts stay exact when a list is
+ * capped; {@link CompactEditBatchResult.truncated} flags the cap.
+ */
+export const MAX_COMPACT_RESULT_IDS_PER_LIST = 64
+
+/**
+ * UTF-8 byte budget shared by all id lists of one compact edit result,
+ * measured as the serialized JSON of the listed ids. Lists are filled in
+ * created-parts, created-groups, created-clips, removed-parts,
+ * removed-groups, removed-clips order; exceeding the budget truncates the
+ * remaining lists.
+ */
+export const MAX_COMPACT_RESULT_BYTES = 4000
+
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 const STABLE_ID_PATTERN = new RegExp(STABLE_ID_PATTERN_SOURCE)
 
@@ -729,6 +745,13 @@ export interface EditBatchRequest {
   baseRevision: number
   /** Optional human-readable purpose for the batch. */
   label?: string
+  /**
+   * Opt-in compact result, mirroring `includeLibraryEligibility` on clips
+   * inspection queries: only literal `true` adds a `compact` block to a
+   * successful result. Omitted or `false` keeps the legacy result shape
+   * byte-identical; a non-boolean value is `invalid-compact-result`.
+   */
+  includeCompactResult?: boolean
   /** Ordered commands; at least one and at most MAX_BATCH_COMMANDS. */
   commands: EditCommand[]
 }
@@ -762,6 +785,54 @@ export interface EditBatchAffectedIds {
   sharedRigChanged?: boolean
 }
 
+/** Per-entity counts of one side of a compact edit-result diff. */
+export interface CompactEditBatchCounts {
+  partCount: number
+  groupCount: number
+  faceCount: number
+  clipCount: number
+}
+
+/**
+ * Opt-in concise result of a committed batch, present only when the request
+ * set `includeCompactResult: true`. Every count is computed from the actual
+ * before/after document diff (never estimated from the commands), so
+ * `added - removed` reconciles exactly with the summary totals before the
+ * batch and {@link CompactEditBatchResult.totals} after it: a part created
+ * and deleted inside one batch appears in neither list and no count. Ids are
+ * in document order (created: after-document order; removed: before-document
+ * order) and each list is bounded by
+ * {@link MAX_COMPACT_RESULT_IDS_PER_LIST} rows and the shared
+ * {@link MAX_COMPACT_RESULT_BYTES} budget; `truncated` flags any cap while
+ * the counts remain exact.
+ */
+export interface CompactEditBatchResult {
+  /** Revision after the batch committed; same value as the result revision. */
+  revision: ProjectRevision
+  /** Part ids present after but not before, bounded. */
+  createdPartIds: string[]
+  /** Group ids present after but not before, bounded. */
+  createdGroupIds: string[]
+  /** Clip ids present after but not before, bounded. */
+  createdClipIds: string[]
+  /** Part ids present before but not after, bounded. */
+  removedPartIds: string[]
+  /** Group ids present before but not after, bounded. */
+  removedGroupIds: string[]
+  /** Clip ids present before but not after, bounded. */
+  removedClipIds: string[]
+  /** Exact entities added by the applied diff. */
+  added: CompactEditBatchCounts
+  /** Exact entities removed by the applied diff. */
+  removed: CompactEditBatchCounts
+  /** Signed after-minus-before face total; equals added minus removed faces. */
+  faceDelta: number
+  /** Scene totals after the batch, identical to a summary query's totals. */
+  totals: SceneSummaryTotals
+  /** True when any id list was capped by the row or byte bound. */
+  truncated: boolean
+}
+
 /** Machine-readable result of applying a valid, current batch. */
 export interface EditBatchSuccess {
   ok: true
@@ -771,6 +842,11 @@ export interface EditBatchSuccess {
   affected: EditBatchAffectedIds
   /** Batch label, or null when none was supplied. */
   label: string | null
+  /**
+   * Compact diff result, present only when the request opted in with
+   * `includeCompactResult: true`. Omitted for legacy requests.
+   */
+  compact?: CompactEditBatchResult
 }
 
 /** Why a batch was not applied. */
@@ -1423,6 +1499,7 @@ export type EditDslIssueCode =
   | 'unsupported-version'
   | 'invalid-revision'
   | 'invalid-label'
+  | 'invalid-compact-result'
   | 'empty-batch'
   | 'batch-too-large'
   | 'invalid-command'
@@ -3910,6 +3987,21 @@ export function validateEditBatch(value: unknown): EditDslIssue[] {
         ),
       )
     }
+  }
+
+  if (
+    'includeCompactResult' in value &&
+    typeof value.includeCompactResult !== 'boolean'
+  ) {
+    issues.push(
+      issue(
+        'invalid-compact-result',
+        'includeCompactResult',
+        null,
+        'includeCompactResult',
+        'expected a boolean includeCompactResult opt-in',
+      ),
+    )
   }
 
   if (!('commands' in value)) {
