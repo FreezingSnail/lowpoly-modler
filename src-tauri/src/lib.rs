@@ -89,6 +89,12 @@ pub fn run() {
             texture::texture_subscribe
         ]);
 
+    // Don't steal focus on launch: only activate when no other app is
+    // active, so `tauri dev` rebuilds don't yank the user out of their
+    // editor/terminal. Explicit window focus still activates normally.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(false);
+
     #[cfg(feature = "wdio-webdriver")]
     let builder = builder
         .plugin(tauri_plugin_wdio::init())
