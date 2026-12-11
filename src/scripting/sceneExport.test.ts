@@ -12,6 +12,7 @@ import {
 import { createBoxMesh } from '../editor/primitives'
 import { ANIMATION_FPS, type AnimationClip } from '../editor/animationTypes'
 import { EditorSession } from '../editor/session'
+import { captureSharedRig } from '../editor/sharedRig'
 import {
   ANIMATION_FIXTURE_CLIP_NAMES,
   ANIMATION_FIXTURE_NODE_IDS,
@@ -279,6 +280,27 @@ describe('export_scene request parsing', () => {
     expect(
       parseSceneExportRequest({ baseRevision: Number.MAX_SAFE_INTEGER }),
     ).toEqual({ baseRevision: Number.MAX_SAFE_INTEGER })
+    expect(
+      parseSceneExportRequest({ baseRevision: 0, mode: 'model-only' }),
+    ).toEqual({ baseRevision: 0, mode: 'model-only' })
+    expect(
+      parseSceneExportRequest({
+        baseRevision: 0,
+        mode: 'model-with-animations',
+      }),
+    ).toEqual({ baseRevision: 0, mode: 'model-with-animations' })
+    const libraryIds = ['clip-drive', 'clip-second']
+    const library = parseSceneExportRequest({
+      baseRevision: 3,
+      mode: 'animation-library',
+      clipIds: libraryIds,
+    })
+    expect(library).toEqual({
+      baseRevision: 3,
+      mode: 'animation-library',
+      clipIds: ['clip-drive', 'clip-second'],
+    })
+    expect(library.clipIds).not.toBe(libraryIds)
 
     for (const value of [
       {},
@@ -290,6 +312,27 @@ describe('export_scene request parsing', () => {
       { baseRevision: Number.MAX_SAFE_INTEGER + 1 },
       { baseRevision: 0, path: '/tmp/out.glb' },
       { baseRevision: 0, filename: 'out.glb' },
+      { baseRevision: 0, mode: 'library' },
+      { baseRevision: 0, mode: 1 },
+      { baseRevision: 0, mode: null },
+      { baseRevision: 0, clipIds: ['clip-drive'] },
+      { baseRevision: 0, mode: 'model-only', clipIds: ['clip-drive'] },
+      {
+        baseRevision: 0,
+        mode: 'model-with-animations',
+        clipIds: ['clip-drive'],
+      },
+      { baseRevision: 0, mode: 'animation-library' },
+      { baseRevision: 0, mode: 'animation-library', clipIds: [] },
+      { baseRevision: 0, mode: 'animation-library', clipIds: 'clip-drive' },
+      { baseRevision: 0, mode: 'animation-library', clipIds: [1] },
+      { baseRevision: 0, mode: 'animation-library', clipIds: [''] },
+      { baseRevision: 0, mode: 'animation-library', clipIds: ['  '] },
+      {
+        baseRevision: 0,
+        mode: 'animation-library',
+        clipIds: ['clip-drive', 'clip-drive'],
+      },
     ]) {
       expect(() => parseSceneExportRequest(value)).toThrow(SceneExportError)
     }
@@ -460,5 +503,374 @@ describe('revision-pinned GLB export', () => {
       ),
     ).rejects.toMatchObject({ code: 'scene-too-large' })
     expect(MAX_SCENE_EXPORT_BYTES).toBe(8 * 1024 * 1024)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Export modes over the live API: a two-control Shared Rig (car -> arm) with
+// one mesh part, an eligible clip per control, an empty clip and a clip
+// targeting the unregistered part.
+// ---------------------------------------------------------------------------
+
+const RIG_IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
+const RIG_ARM_POS = { x: 0, y: 1, z: 0 }
+const RIG_ROOT_POS = { x: 1, y: 0, z: 0 }
+
+function createRigFixture(options: {
+  withParts?: boolean
+  withRig?: boolean
+  changed?: boolean
+} = {}): ProjectDocument {
+  const { withParts = true, withRig = true, changed = false } = options
+  const key = (
+    frame: number,
+    position: { x: number; y: number; z: number },
+    rotation = RIG_IDENTITY,
+  ) => ({
+    frame,
+    position: { ...position },
+    rotation: { ...rotation },
+  })
+  const halfTurn = Math.sin(Math.PI / 8)
+  const base = createProject({
+    id: 'project-rig-export',
+    name: 'Rig fixture',
+    groups: [
+      createGroup({
+        id: 'g-root',
+        name: 'Car',
+        transform: {
+          ...createIdentityTransform(),
+          position: { ...RIG_ROOT_POS },
+        },
+      }),
+      createGroup({
+        id: 'g-arm',
+        name: 'Arm',
+        parentGroupId: 'g-root',
+        transform: {
+          ...createIdentityTransform(),
+          position: { ...RIG_ARM_POS },
+        },
+      }),
+    ],
+    parts: withParts
+      ? [
+          createPart({
+            id: 'part-arm',
+            name: 'Arm mesh',
+            parentGroupId: 'g-arm',
+            transform: createIdentityTransform(),
+            mesh: createBoxMesh({ idPrefix: 'part-arm' }),
+          }),
+        ]
+      : [],
+    clips: [
+      {
+        id: 'clip-drive',
+        name: 'Drive',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'g-arm',
+            keys: [
+              key(0, RIG_ARM_POS),
+              key(24, RIG_ARM_POS, { x: 0, y: halfTurn, z: 0, w: Math.cos(Math.PI / 8) }),
+            ],
+          },
+        ],
+      },
+      {
+        id: 'clip-second',
+        name: 'Second',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'g-root',
+            keys: [key(0, RIG_ROOT_POS), key(24, RIG_ROOT_POS)],
+          },
+        ],
+      },
+      { id: 'clip-empty', name: 'Empty', endFrame: 24, loop: false, tracks: [] },
+      // The part-target clip exists only when the part does, so the
+      // geometry-free rig document stays valid.
+      ...(withParts
+        ? [
+            {
+              id: 'clip-part',
+              name: 'PartSpin',
+              endFrame: 24,
+              loop: false,
+              tracks: [
+                {
+                  nodeId: 'part-arm',
+                  keys: [
+                    key(0, { x: 0, y: 0, z: 0 }),
+                    key(24, { x: 0.5, y: 0, z: 0 }),
+                  ],
+                },
+              ],
+            },
+          ]
+        : []),
+    ],
+  })
+  const captured = withRig ? captureSharedRig(base, 'g-root', 'car') : base
+  if (!changed) {
+    return captured
+  }
+  return {
+    ...captured,
+    groups: captured.groups.map((group) =>
+      group.id === 'g-arm'
+        ? {
+            ...group,
+            position: { x: 99, y: group.position.y, z: group.position.z },
+          }
+        : group,
+    ),
+  }
+}
+
+function nodeNames(json: Record<string, any>): string[] {
+  return (json.nodes ?? [])
+    .map((node: Record<string, any>) => node.name)
+    .filter((name: unknown): name is string => typeof name === 'string')
+}
+
+function animationNames(json: Record<string, any>): string[] {
+  return (json.animations ?? []).map(
+    (animation: Record<string, any>) => animation.name as string,
+  )
+}
+
+describe('export_scene modes', () => {
+  it('keeps the legacy request byte-identical to the explicit bundled mode', async () => {
+    const document = createRigFixture()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const legacy = await api.exportScene({ baseRevision: 0 })
+    const explicit = await api.exportScene({
+      baseRevision: 0,
+      mode: 'model-with-animations',
+    })
+
+    expect(legacy.ok && explicit.ok).toBe(true)
+    if (!legacy.ok || !explicit.ok) {
+      throw new Error('bundled exports must succeed')
+    }
+    expect(legacy.filename).toBe('Rig fixture.glb')
+    expect(explicit.filename).toBe('Rig fixture.glb')
+    expect(explicit.glb).toBe(legacy.glb)
+    expect(explicit).toMatchObject({
+      revision: 0,
+      mediaType: SCENE_EXPORT_MEDIA_TYPE,
+      byteLength: legacy.byteLength,
+    })
+
+    const { json } = parseGlb(decodeBase64(legacy.glb))
+    expect(animationNames(json)).toEqual(['Drive', 'Second', 'PartSpin'])
+    expect((json.meshes ?? []).length).toBeGreaterThan(0)
+    expect(nodeNames(json)).toContain('car_Rig')
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document).toBe(document)
+  })
+
+  it('exports model-only with shared paths, meshes and no animations', async () => {
+    const session = new EditorSession(createRigFixture())
+    const api = createLiveEditorApi({ session })
+
+    const result = await api.exportScene({ baseRevision: 0, mode: 'model-only' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      throw new Error(result.message)
+    }
+    expect(result.filename).toBe('Rig fixture-model.glb')
+    expect(result.revision).toBe(0)
+    const { json } = parseGlb(decodeBase64(result.glb))
+    expect(animationNames(json)).toEqual([])
+    expect((json.meshes ?? []).length).toBeGreaterThan(0)
+    const names = nodeNames(json)
+    expect(names).toContain('car_Rig')
+    expect(names.some((name) => name.endsWith('_Pivot'))).toBe(true)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('exports a selected animation library with no meshes or images', async () => {
+    const session = new EditorSession(createRigFixture())
+    const api = createLiveEditorApi({ session })
+
+    const result = await api.exportScene({
+      baseRevision: 0,
+      mode: 'animation-library',
+      clipIds: ['clip-second', 'clip-drive'],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      throw new Error(result.message)
+    }
+    expect(result.filename).toBe('Rig fixture-animations.glb')
+    expect(result.revision).toBe(0)
+    const { json } = parseGlb(decodeBase64(result.glb))
+    // Document order, not request order, and only the selected clips.
+    expect(animationNames(json)).toEqual(['Drive', 'Second'])
+    expect(json.meshes ?? []).toEqual([])
+    expect(json.images ?? []).toEqual([])
+    expect(json.textures ?? []).toEqual([])
+    expect(nodeNames(json)).toContain('car_Rig')
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('exports a geometry-free rig library while model modes stay empty-scene', async () => {
+    const session = new EditorSession(createRigFixture({ withParts: false }))
+    const api = createLiveEditorApi({ session })
+
+    const library = await api.exportScene({
+      baseRevision: 0,
+      mode: 'animation-library',
+      clipIds: ['clip-drive'],
+    })
+    expect(library.ok).toBe(true)
+    if (!library.ok) {
+      throw new Error(library.message)
+    }
+    expect(library.filename).toBe('Rig fixture-animations.glb')
+    const { json } = parseGlb(decodeBase64(library.glb))
+    expect(animationNames(json)).toEqual(['Drive'])
+    expect(json.meshes ?? []).toEqual([])
+    expect(nodeNames(json)).toContain('car_Rig')
+
+    await expect(
+      api.exportScene({ baseRevision: 0, mode: 'model-only' }),
+    ).resolves.toMatchObject({ ok: false, code: 'empty-scene' })
+    await expect(api.exportScene({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: false,
+      code: 'empty-scene',
+    })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects unknown and incompatible library selections in request order', async () => {
+    const session = new EditorSession(createRigFixture())
+    const api = createLiveEditorApi({ session })
+    const library = (clipIds: string[]) =>
+      api.exportScene({ baseRevision: 0, mode: 'animation-library', clipIds })
+
+    await expect(library(['clip-drive', 'clip-missing'])).resolves.toMatchObject({
+      ok: false,
+      code: 'unknown-clip',
+    })
+    const unknownFirst = await library(['clip-missing', 'clip-empty'])
+    expect(unknownFirst).toMatchObject({ ok: false, code: 'unknown-clip' })
+    if (!unknownFirst.ok) {
+      expect(unknownFirst.message).toContain('clip-missing')
+    }
+
+    await expect(library(['clip-empty'])).resolves.toMatchObject({
+      ok: false,
+      code: 'incompatible-clip',
+    })
+    const unregistered = await library(['clip-part'])
+    expect(unregistered).toMatchObject({ ok: false, code: 'incompatible-clip' })
+    if (!unregistered.ok) {
+      expect(unregistered.message).toContain('part-arm')
+    }
+
+    await expect(library(['clip-drive', 'clip-drive'])).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid-arguments',
+    })
+    await expect(
+      api.exportScene({ baseRevision: 0, mode: 'animation-library' }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    await expect(
+      api.exportScene({
+        baseRevision: 0,
+        mode: 'model-only',
+        clipIds: ['clip-drive'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('validates shape before revision and revision before clip resolution', async () => {
+    const session = new EditorSession(createRigFixture())
+    const api = createLiveEditorApi({ session })
+
+    await expect(
+      api.exportScene({
+        baseRevision: 99,
+        mode: 'animation-library',
+        clipIds: ['clip-drive', 'clip-drive'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+    await expect(
+      api.exportScene({
+        baseRevision: 99,
+        mode: 'animation-library',
+        clipIds: ['clip-missing'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(session.revision).toBe(0)
+  })
+
+  it('reports missing and changed rigs for library and bundled exports', async () => {
+    const noRig = createLiveEditorApi({
+      session: new EditorSession(createRigFixture({ withRig: false })),
+    })
+    await expect(
+      noRig.exportScene({
+        baseRevision: 0,
+        mode: 'animation-library',
+        clipIds: ['clip-drive'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'shared-rig-required' })
+
+    const changedSession = new EditorSession(createRigFixture({ changed: true }))
+    const changed = createLiveEditorApi({ session: changedSession })
+    await expect(
+      changed.exportScene({
+        baseRevision: 0,
+        mode: 'animation-library',
+        clipIds: ['clip-drive'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'shared-rig-changed' })
+    await expect(changed.exportScene({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: false,
+      code: 'shared-rig-changed',
+    })
+    await expect(
+      changed.exportScene({ baseRevision: 0, mode: 'model-only' }),
+    ).resolves.toMatchObject({ ok: false, code: 'shared-rig-changed' })
+    expect(changedSession.revision).toBe(0)
+    expect(changedSession.canUndo).toBe(false)
+  })
+
+  it('bounds library exports by the same 8 MiB limit', async () => {
+    const session = new EditorSession(createRigFixture({ withParts: false }))
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+    })
+
+    await expect(
+      api.exportScene({
+        baseRevision: 0,
+        mode: 'animation-library',
+        clipIds: ['clip-drive'],
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'scene-too-large' })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })

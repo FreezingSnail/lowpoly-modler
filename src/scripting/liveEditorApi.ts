@@ -171,7 +171,10 @@ export interface LiveEditorApi {
   renderScene(value: unknown): Promise<SceneRenderResult>
   /**
    * Export one GLB of the committed document pinned to `baseRevision`.
-   * Read-only: never changes revision, selection, viewport or Undo history.
+   * Omitted mode keeps the legacy bundled model; `model-only` and
+   * `animation-library` (with stored `clipIds`) select the other editor
+   * export shapes. Read-only: never changes revision, selection, viewport
+   * or Undo history.
    */
   exportScene(value: unknown): Promise<SceneExportResult>
   /** Validate, plan and apply one batch as a single undo step. */

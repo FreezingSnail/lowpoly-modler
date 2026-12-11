@@ -1218,7 +1218,7 @@
     {
       "name": "export_scene",
       "title": "Export a revision-pinned GLB",
-      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. Export does not change the revision, selection, viewport or Undo history. A stale baseRevision, empty scene, exporter failure or a GLB above the bounded embedded export limit returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. The optional mode is model-with-animations (the default legacy bundled model), model-only (rest model with shared binding paths when declared), or animation-library (the declared Shared Rig pivot hierarchy plus the requested clips, with no meshes or images and no visible geometry required). clipIds is accepted only in animation-library mode and must be a nonempty array of distinct exact stored clip ids. Export does not change the revision, selection, viewport or Undo history. A stale baseRevision, empty scene, exporter failure or a GLB above the bounded embedded export limit returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large. An invalid library selection returns invalid-arguments for malformed or duplicate selections, unknown-clip for an unstored id, incompatible-clip for an empty or partly unregistered clip, and shared-rig-required or shared-rig-changed for layout failures.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -1229,7 +1229,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/export-scene.json",
         "title": "ExportSceneInput",
-        "description": "export_scene pins baseRevision and accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name.",
+        "description": "export_scene pins baseRevision and optionally selects mode (model-with-animations, model-only or animation-library) plus, for animation-library only, clipIds: a nonempty array of distinct stored clip ids. It accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name for the selected mode.",
         "type": "object",
         "additionalProperties": false,
         "required": ["baseRevision"],
@@ -1238,6 +1238,25 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "model-with-animations",
+              "model-only",
+              "animation-library"
+            ],
+            "description": "Export shape. Omitted or model-with-animations returns the bundled rest model and all nonempty committed clips; model-only returns the rest model and its shared binding paths when declared; animation-library returns the declared pivot hierarchy and the requested clips with no meshes or images."
+          },
+          "clipIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "description": "Stored clip ids for an animation-library export. Required and nonempty in that mode, distinct exact ids, and accepted in no other mode. Unknown, empty or partly unregistered clips are rejected instead of being omitted."
           }
         }
       }

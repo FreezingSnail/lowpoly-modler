@@ -355,6 +355,35 @@ fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
 }
 
 #[test]
+fn fixture_transport_forwards_export_modes_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-export.json"));
+    client.initialize();
+
+    // Each advertised mode crosses stdio unmodified; the fixture transport
+    // answers with the checked-in GLB for every shape.
+    for arguments in [
+        json!({ "baseRevision": 7, "mode": "model-with-animations" }),
+        json!({ "baseRevision": 7, "mode": "model-only" }),
+        json!({
+            "baseRevision": 7,
+            "mode": "animation-library",
+            "clipIds": ["clip-drive"]
+        }),
+    ] {
+        let exported = client.call_tool("export_scene", arguments);
+        assert_eq!(exported["isError"], false);
+        assert_eq!(exported["structuredContent"]["filename"], "Export fixture.glb");
+        assert_eq!(exported["content"][0]["type"], "resource");
+        assert_eq!(
+            exported["content"][0]["resource"]["mimeType"],
+            "model/gltf-binary"
+        );
+    }
+
+    client.finish();
+}
+
+#[test]
 fn fixture_transport_exercises_both_tools_over_stdio() {
     let mut client = McpClient::spawn(Some("transport-success.json"));
     client.initialize();

@@ -9,7 +9,7 @@ stdio MCP helper. The helper exposes four scene tools:
 - `render_scene` — one read-only PNG of the committed rest pose or a sampled
   clip frame, pinned to an inspected revision.
 - `export_scene` — one read-only GLB of the committed model, pinned to an
-  inspected revision.
+  inspected revision, in bundled, model-only or animation-library mode.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -515,13 +515,47 @@ Undo history are unchanged. Static projects export their authored hierarchy,
 vertex geometry, base colours and atlas textures. A project with committed
 nonempty clips also embeds rigid animation clips.
 
+`baseRevision` is required and must equal the revision from `inspect_scene`.
+There is no filename, path or destination argument. The suggested name is
+derived from the committed project name for the selected mode. The optional
+`mode` field selects one of three shapes, using the same exporter, validation
+and filenames as the editor export dialog:
+
+| Mode | Contents | Suggested filename |
+| --- | --- | --- |
+| omitted or `model-with-animations` | The bundled rest model and all nonempty committed clips (the legacy request). | `<project>.glb` |
+| `model-only` | The rest model and its shared binding paths when a Shared Rig is declared. | `<project>-model.glb` |
+| `animation-library` | The declared Shared Rig pivot hierarchy and the requested clips; no meshes or images. | `<project>-animations.glb` |
+
 ```json
 { "baseRevision": 3 }
 ```
 
-`baseRevision` is required and must equal the revision from `inspect_scene`.
-There is no filename, path or destination argument. The suggested name is
-derived from the committed project name.
+```json
+{ "baseRevision": 3, "mode": "model-only" }
+```
+
+For a library, supply the exact stored clip ids from a clips inspection page
+(`clipIds` is accepted only in this mode, and a nonempty array of distinct
+ids is required; missing clips are never inferred or silently omitted):
+
+```json
+{
+  "baseRevision": 3,
+  "mode": "animation-library",
+  "clipIds": ["clip-drive", "clip-open-door"]
+}
+```
+
+Request shape is validated first, then the pinned revision, then the clip
+selection against the committed snapshot. A malformed mode or selection (or
+`clipIds` in a model mode) returns `invalid-arguments`; an unstored id returns
+`unknown-clip`; an empty or partly unregistered clip returns
+`incompatible-clip`; and a missing or stale Shared Rig returns
+`shared-rig-required` or `shared-rig-changed`. The first invalid id in request
+order is the one reported. Model exports still report `empty-scene` when the
+project has no visible geometry, but a library with a valid rig and clips may
+be exported from a project with no mesh parts at all.
 
 The result carries one MCP embedded blob resource with media type
 `model/gltf-binary` and structured metadata:
@@ -634,12 +668,15 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the five query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. `export_scene` accepts only `baseRevision`. |
-| `empty-scene` | `render_scene` or `export_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the five query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
+| `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
+| `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
+| `shared-rig-changed` | The declared Shared Rig no longer matches the live hierarchy, so its stable export paths cannot be promised. | Recapture the rig under a new namespace, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
 | `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |
 | `scene-too-large` | The encoded result exceeds the scene response bound, or the GLB exceeds the 8 MiB embedded export limit. | Request a smaller render size or simplify the project. |
-| `unknown-clip` | A detail keys query names no stored clip. | Read the clips page and use its exact `clipId`. |
+| `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
@@ -760,7 +797,11 @@ paint bytes are asserted in `src/export/animatedExport.test.ts`.
 through the live API, parses the GLB chunks, and checks names, group transforms,
 position accessors, the embedded PNG and committed clip names while asserting
 the revision, selection and Undo state stay unchanged. It also covers stale
-revision, empty scene and the bounded oversize failure.
+revision, empty scene and the bounded oversize failure, plus all three
+`export_scene` modes (legacy byte-identical bundled output, model-only, and a
+selected animation library — including from a rig project with no mesh parts)
+with their filenames and the unknown, incompatible, missing-rig and
+changed-rig selection errors.
 
 `test/desktop/specs/independent-weevil.e2e.mjs` is the packaged weevil workflow:
 a fresh 32-face solid body from one `add-part` and one `set-part` recolour with

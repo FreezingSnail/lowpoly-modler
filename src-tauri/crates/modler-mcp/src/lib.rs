@@ -572,7 +572,8 @@ impl ServerHandler for SceneServer {
                  infers revision, coerces input or retries an edit. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
                  samples a committed clip when clipId and frame are supplied. \
-                 export_scene returns one revision-pinned GLB blob. Open one project window to connect \
+                 export_scene returns one revision-pinned GLB blob in model-with-animations (default), \
+                 model-only or animation-library mode (library mode takes stored clipIds). Open one project window to connect \
                  automatically as the same local user.",
             )
     }
@@ -1040,6 +1041,87 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(false));
         assert!(matches!(&result.content[0], ContentBlock::Resource(_)));
+    }
+
+    #[test]
+    fn embedded_schema_advertises_export_modes_and_library_clip_selection() {
+        let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let exported = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == EXPORT_SCENE)
+            .expect("published catalog must advertise export_scene");
+        let schema = &exported["inputSchema"];
+        assert!(exported["description"]
+            .as_str()
+            .unwrap()
+            .contains("animation-library"));
+        assert!(schema["description"]
+            .as_str()
+            .unwrap()
+            .contains("clipIds"));
+        let properties = schema["properties"].as_object().unwrap();
+        let keys: Vec<_> = properties.keys().map(String::as_str).collect();
+        // serde_json maps are key-sorted without preserve_order.
+        assert_eq!(keys, vec!["baseRevision", "clipIds", "mode"]);
+        assert_eq!(
+            schema["required"].as_array().unwrap(),
+            &vec![json!("baseRevision")]
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        let mode = &properties["mode"];
+        assert_eq!(mode["type"], "string");
+        assert_eq!(
+            mode["enum"],
+            json!([
+                "model-with-animations",
+                "model-only",
+                "animation-library"
+            ])
+        );
+        let clip_ids = &properties["clipIds"];
+        assert_eq!(clip_ids["type"], "array");
+        assert_eq!(clip_ids["minItems"], 1);
+        assert_eq!(clip_ids["items"]["type"], "string");
+        assert_eq!(clip_ids["items"]["minLength"], 1);
+        assert_eq!(clip_ids["items"]["pattern"], "\\S");
+
+        // Tool discovery serves the same schema through tool_catalog().
+        let (_, tools) = tool_catalog();
+        let discovered = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == EXPORT_SCENE)
+            .expect("tool discovery must advertise export_scene");
+        let discovered_schema =
+            Value::Object((*discovered.input_schema).clone());
+        assert_eq!(discovered_schema, *schema);
+    }
+
+    #[tokio::test]
+    async fn export_forwards_each_mode_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            json!({ "baseRevision": 9, "mode": "model-with-animations" }),
+            json!({ "baseRevision": 9, "mode": "model-only" }),
+            json!({
+                "baseRevision": 9,
+                "mode": "animation-library",
+                "clipIds": ["clip-drive", "clip-open-door"]
+            }),
+        ] {
+            let object = arguments.as_object().unwrap().clone();
+            let result = server.export_value(object).await;
+            assert_eq!(
+                transport.export.lock().unwrap().as_ref(),
+                Some(&arguments),
+                "export_scene arguments must reach the transport unmodified"
+            );
+            assert_eq!(result.is_error, Some(false));
+            assert!(matches!(&result.content[0], ContentBlock::Resource(_)));
+        }
     }
 
     #[tokio::test]

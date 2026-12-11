@@ -144,12 +144,24 @@ describe('MCP scene tool schema', () => {
     expect(exported.inputSchema.type).toBe('object')
     expect(exported.inputSchema.required).toEqual(['baseRevision'])
     expect(exported.inputSchema.additionalProperties).toBe(false)
+    expect(exported.description).toContain('animation-library')
+    expect(exported.inputSchema.description).toContain('clipIds')
     const properties = object(exported.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['baseRevision'])
+    expect(Object.keys(properties)).toEqual(['baseRevision', 'mode', 'clipIds'])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
       minimum: 0,
       maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.mode)).toMatchObject({
+      type: 'string',
+      enum: ['model-with-animations', 'model-only', 'animation-library'],
+    })
+    const clipIds = object(properties.clipIds)
+    expect(clipIds).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      items: { type: 'string', minLength: 1, pattern: '\\S' },
     })
     expect(MAX_SCENE_EXPORT_BYTES).toBe(8 * 1024 * 1024)
   })
