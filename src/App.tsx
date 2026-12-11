@@ -757,6 +757,9 @@ export default function App() {
           hiddenPartIds: asepriteHiddenPartIdsRef.current,
           lockedPartIds: asepriteLockedPartIdsRef.current,
         }),
+        // Weld batches capture this generation and reject a replacement
+        // that lands while the worker union is in flight.
+        getProjectGeneration: () => projectLifecycle.generation,
       }),
     [session],
   )

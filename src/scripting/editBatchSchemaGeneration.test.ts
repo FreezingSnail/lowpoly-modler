@@ -52,6 +52,7 @@ import {
   SLICE_COMMAND_DECLARATIONS,
   TRANSFORM_PART_DECLARATION,
   TRANSFORM_PARTS_DECLARATION,
+  WELD_PARTS_DECLARATION,
   buildGeneratedApplyEditsSchema,
   buildGeneratedApplyEditsSlice,
 } from './editBatchDeclarations'
@@ -175,7 +176,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 29 defs', () => {
+  it('is the full published apply schema, envelope and all 30 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -199,7 +200,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 29 command defs, in declaration order after the shared set.
+    // 11 shared defs + 30 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -247,6 +248,7 @@ describe('generated MCP apply_edits schema', () => {
       'bevel-edge',
       'transform-parts',
       'group-parts',
+      'weld-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -263,6 +265,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(BEVEL_EDGE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(TRANSFORM_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(GROUP_PARTS_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(WELD_PARTS_DECLARATION)
     // The dependency-free cut range and bevel segment copies stay pinned to
     // the editor operation constants.
     expect(CUT_FACE_MIN_FRACTION).toBe(EDITOR_CUT_MIN_FRACTION)
@@ -467,11 +470,16 @@ describe('generated MCP apply_edits schema', () => {
           groupId: 'group-pair',
           name: 'Pair',
         },
+        {
+          type: 'weld-parts',
+          partIds: ['part-seat-base', 'part-seat-back'],
+          destinationId: 'part-seat-base',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 29
+    // The generated catalog describes the same batch: the demo covers all 30
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

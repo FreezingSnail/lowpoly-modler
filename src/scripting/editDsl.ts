@@ -36,6 +36,9 @@
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
+ * - `weld-parts` fuses closed sibling solids into an explicit destination
+ *   through the cancellable Weld worker. It runs only on the asynchronous
+ *   desktop execution path; the synchronous API rejects it.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -107,6 +110,7 @@ import {
   TRANSFORM_PART_DECLARATION,
   TRANSFORM_PARTS_DECLARATION,
   UPDATE_CLIP_DECLARATION,
+  WELD_PARTS_DECLARATION,
 } from './editBatchDeclarations'
 
 /**
@@ -646,6 +650,27 @@ export interface GroupPartsCommand {
   name: string
 }
 
+/**
+ * Fuse two or more closed sibling solids into one destination part through
+ * the cancellable Weld worker.
+ *
+ * The destination keeps its id, local transform, pivot and parent; every
+ * other input is consumed. The rebuilt exterior is flat and single-sided:
+ * compatible paint transfers directly and mixed surfaces are baked onto a
+ * new sheet owned by the destination. Locked or hidden inputs, directly
+ * keyed parts, unsupported solids, disconnected exteriors and paint
+ * allocation failures discard the whole batch. This command needs the
+ * asynchronous (desktop MCP) execution path; the synchronous API rejects
+ * it with `weld-async-required`.
+ */
+export interface WeldPartsCommand {
+  type: 'weld-parts'
+  /** Unique stored sibling part ids, at least two members. */
+  partIds: string[]
+  /** One of `partIds`; preserved as the welded part. */
+  destinationId: string
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
@@ -677,6 +702,7 @@ export type EditCommand =
   | BevelEdgeCommand
   | TransformPartsCommand
   | GroupPartsCommand
+  | WeldPartsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1254,6 +1280,12 @@ export type EditDslIssueCode =
   | 'invalid-part-ids'
   | 'transform-not-representable'
   | 'not-siblings'
+  | 'invalid-destination'
+  | 'ineligible-weld'
+  | 'weld-failed'
+  | 'weld-cancelled'
+  | 'weld-timeout'
+  | 'weld-async-required'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -1358,6 +1390,9 @@ const TRANSFORM_PARTS_FIELDS = TRANSFORM_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const GROUP_PARTS_FIELDS = GROUP_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const WELD_PARTS_FIELDS = WELD_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -3433,6 +3468,36 @@ function validateGroupParts(
   }
 }
 
+function validateWeldParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, WELD_PARTS_FIELDS, path, commandIndex, issues)
+  validatePartIdList(command, path, commandIndex, issues)
+
+  if (!('destinationId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.destinationId`,
+        commandIndex,
+        'destinationId',
+        'missing destinationId',
+      ),
+    )
+  } else {
+    validateReferenceId(
+      command.destinationId,
+      `${path}.destinationId`,
+      commandIndex,
+      'destinationId',
+      issues,
+    )
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -3548,6 +3613,9 @@ function validateCommand(
       return
     case 'group-parts':
       validateGroupParts(value, path, index, issues)
+      return
+    case 'weld-parts':
+      validateWeldParts(value, path, index, issues)
       return
     default:
       issues.push(

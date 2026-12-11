@@ -330,7 +330,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all twenty-nine commands with canonical kinds and limits', () => {
+  it('documents all thirty commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -361,6 +361,7 @@ describe('MCP scene tool schema', () => {
       'bevelEdge',
       'transformParts',
       'groupParts',
+      'weldParts',
     ])
 
     const definitions = schemaDefinitions()
@@ -742,6 +743,19 @@ describe('MCP scene tool schema', () => {
     )
     expect(object(object(groupParts.properties).partIds).minItems).toBe(1)
     expect(groupParts.description).toContain('world placement')
+
+    const weldParts = object(definitions.weldParts)
+    expect(weldParts.required).toEqual([
+      'type',
+      'partIds',
+      'destinationId',
+    ])
+    expect(object(object(weldParts.properties).type).const).toBe('weld-parts')
+    expect(object(object(weldParts.properties).destinationId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(weldParts.properties).partIds).minItems).toBe(1)
+    expect(weldParts.description).toContain('single-sided')
 
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)

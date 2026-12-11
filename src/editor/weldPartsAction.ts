@@ -47,6 +47,7 @@ import {
 import {
   runWeldUnion,
   type RunWeldUnionOptions,
+  type WeldUnionFailureKind,
   type WeldUnionHandle,
 } from './weldKernel'
 import {
@@ -308,6 +309,220 @@ function reservedIdsSurviving(
   return ids
 }
 
+/** Inputs for preparing one Weld candidate against an immutable document. */
+export interface WeldPartsCandidateInput {
+  /** Immutable input document; never mutated or committed by preparation. */
+  document: ProjectDocument
+  partIds: readonly string[]
+  destinationId: string
+  /** Cancels the in-flight union; a late completion is discarded. */
+  signal?: AbortSignal
+  /** Union timeout forwarded to the worker client. */
+  timeoutMs?: number
+  /**
+   * Union runner override, injectable for tests. Defaults to `runWeldUnion`
+   * (the bundled local worker); production callers should not set this.
+   */
+  runUnion?: (
+    operands: readonly WeldOperand[],
+    options: RunWeldUnionOptions,
+  ) => WeldUnionHandle
+  /** Worker factory forwarded to the default union runner (tests). */
+  workerFactory?: RunWeldUnionOptions['workerFactory']
+  /** Bake knobs (sheet sizing, gutter, limits); owner is forced to destination. */
+  bakeOptions?: Omit<WeldSurfaceBakeOptions, 'ownerPartId'>
+}
+
+/** Pipeline stage a failed Weld candidate stopped at. */
+export type WeldPartsCandidateStage =
+  | 'operands'
+  | 'union'
+  | 'exterior'
+  | 'surface-mapping'
+  | 'bake'
+
+/**
+ * Outcome of {@link prepareWeldPartsCandidate}. The success document is a
+ * candidate only: callers re-verify their own binding (revision, project
+ * generation, request grant, deadline and editability) synchronously and
+ * then publish it exactly once, so a stale result can never leak in.
+ */
+export type WeldPartsCandidateResult =
+  | {
+      ok: true
+      /** Candidate document with the fused destination mesh applied. */
+      document: ProjectDocument
+      mesh: Mesh
+      textureAdditions: readonly TextureRecord[]
+      consumedPartIds: readonly string[]
+      beforeFaceCount: number
+      afterFaceCount: number
+      bakedCount: number
+      solidCount: number
+      textureCount: number
+    }
+  | {
+      ok: false
+      kind: 'failed' | 'cancelled'
+      stage: WeldPartsCandidateStage
+      message: string
+      unionKind?: WeldUnionFailureKind
+    }
+
+/**
+ * Prepare the Weld geometry and paint for `partIds` against the immutable
+ * `document`: validate operands, run the cancellable solid union, rebuild
+ * the exterior, transfer/bake paint, and apply the result to a candidate
+ * copy of the document. Nothing is committed and the input document is
+ * never mutated; cancelling `signal` terminates the union job and any late
+ * completion resolves as cancelled instead of a usable candidate.
+ */
+export async function prepareWeldPartsCandidate(
+  input: WeldPartsCandidateInput,
+): Promise<WeldPartsCandidateResult> {
+  const { document, partIds, destinationId } = input
+  const cancelled = (
+    stage: WeldPartsCandidateStage = 'union',
+  ): WeldPartsCandidateResult => ({
+    ok: false,
+    kind: 'cancelled',
+    stage,
+    message: 'Weld was cancelled',
+  })
+
+  if (input.signal?.aborted) {
+    return cancelled()
+  }
+
+  try {
+    const prepared = prepareWeldOperands(document, partIds, destinationId)
+    if (!prepared.ok) {
+      const first = prepared.failures[0]
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'operands',
+        message: first?.message ?? 'selected parts are not closed solids',
+      }
+    }
+
+    const runUnion = input.runUnion ?? runWeldUnion
+    const handle = runUnion(prepared.operands, {
+      tolerance: prepared.tolerance,
+      timeoutMs: input.timeoutMs,
+      signal: input.signal,
+      workerFactory: input.workerFactory,
+    })
+    const onAbort = (): void => handle.cancel()
+    input.signal?.addEventListener('abort', onAbort, { once: true })
+    let union: Awaited<WeldUnionHandle['promise']>
+    try {
+      union = await handle.promise
+    } finally {
+      input.signal?.removeEventListener('abort', onAbort)
+    }
+
+    if (input.signal?.aborted) {
+      return cancelled()
+    }
+    if (!union.ok) {
+      if (union.kind === 'cancelled') {
+        return cancelled()
+      }
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'union',
+        message: union.message,
+        unionKind: union.kind,
+      }
+    }
+
+    const exterior = reconstructWeldExteriorFromUnion(
+      union,
+      prepared.sourceTriangles,
+      {
+        idPrefix: destinationId,
+        reservedIds: reservedIdsSurviving(document, new Set(partIds)),
+        destinationPartId: destinationId,
+        sourceTrianglePositions: collectWeldSourceTrianglePositions(
+          prepared.operands,
+        ),
+      },
+    )
+    if (!exterior.ok) {
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'exterior',
+        message: exterior.message,
+      }
+    }
+
+    const mapped = mapWeldExteriorSurfaces(exterior, {
+      destinationPartId: destinationId,
+      tolerance: prepared.tolerance,
+    })
+    if (!mapped.ok) {
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'surface-mapping',
+        message: mapped.message,
+      }
+    }
+
+    const baked = bakeWeldSurfaces(mapped, document.textures, {
+      ...input.bakeOptions,
+      ownerPartId: destinationId,
+    })
+    if (!baked.ok) {
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'bake',
+        message: baked.message,
+      }
+    }
+
+    if (input.signal?.aborted) {
+      return cancelled('bake')
+    }
+
+    const beforeFaceCount = document.parts
+      .filter((part) => partIds.includes(part.id))
+      .reduce((count, part) => count + part.mesh.faces.length, 0)
+    return {
+      ok: true,
+      document: applyWeldResultToDocument(document, {
+        partIds,
+        destinationId,
+        mesh: baked.mesh,
+        textureAdditions: baked.textureAdditions,
+      }),
+      mesh: baked.mesh,
+      textureAdditions: baked.textureAdditions,
+      consumedPartIds: partIds.filter((id) => id !== destinationId),
+      beforeFaceCount,
+      afterFaceCount: baked.mesh.faces.length,
+      bakedCount: baked.bakedCount,
+      solidCount: mapped.solidCount,
+      textureCount: mapped.textureCount,
+    }
+  } catch (error) {
+    if (input.signal?.aborted) {
+      return cancelled()
+    }
+    return {
+      ok: false,
+      kind: 'failed',
+      stage: 'union',
+      message:
+        error instanceof Error ? error.message : 'unknown weld error',
+    }
+  }
+}
+
 /**
  * Start a Weld of the selected sibling parts into the destination.
  *
@@ -353,12 +568,10 @@ export function startWeldPartsAction(
   let settled = false
   let cancelRequested = false
   const controller = new AbortController()
-  let unionHandle: WeldUnionHandle | null = null
 
   const onExternalAbort = (): void => {
     cancelRequested = true
     controller.abort()
-    unionHandle?.cancel()
   }
   if (input.signal !== undefined) {
     if (input.signal.aborted) {
@@ -464,83 +677,34 @@ export function startWeldPartsAction(
         })
       }
 
-      const prepared = prepareWeldOperands(snapshot, partIds, destinationId)
-      if (!prepared.ok) {
-        const first = prepared.failures[0]
-        return failedResult(
-          first?.message ?? 'selected parts are not closed solids',
-        )
-      }
-
-      const runUnion = input.runUnion ?? runWeldUnion
-      unionHandle = runUnion(prepared.operands, {
-        tolerance: prepared.tolerance,
-        timeoutMs: input.timeoutMs,
+      const prepared = await prepareWeldPartsCandidate({
+        document: snapshot,
+        partIds,
+        destinationId,
         signal: controller.signal,
+        timeoutMs: input.timeoutMs,
+        runUnion: input.runUnion,
         workerFactory: input.workerFactory,
+        bakeOptions: input.bakeOptions,
       })
-      const union = await unionHandle.promise
 
       if (cancelRequested) {
         return cancelledResult()
       }
-      if (!union.ok) {
-        if (union.kind === 'cancelled') {
-          return cancelledResult()
-        }
-        return failedResult(union.message)
-      }
-
-      const exterior = reconstructWeldExteriorFromUnion(
-        union,
-        prepared.sourceTriangles,
-        {
-          idPrefix: destinationId,
-          reservedIds: reservedIdsSurviving(snapshot, new Set(partIds)),
-          destinationPartId: destinationId,
-          sourceTrianglePositions: collectWeldSourceTrianglePositions(
-            prepared.operands,
-          ),
-        },
-      )
-      if (!exterior.ok) {
-        return failedResult(exterior.message)
-      }
-
-      const mapped = mapWeldExteriorSurfaces(exterior, {
-        destinationPartId: destinationId,
-        tolerance: prepared.tolerance,
-      })
-      if (!mapped.ok) {
-        return failedResult(mapped.message)
-      }
-
-      const baked = bakeWeldSurfaces(mapped, snapshot.textures, {
-        ...input.bakeOptions,
-        ownerPartId: destinationId,
-      })
-      if (!baked.ok) {
-        return failedResult(baked.message)
+      if (!prepared.ok) {
+        return prepared.kind === 'cancelled'
+          ? cancelledResult()
+          : failedResult(prepared.message)
       }
 
       // One synchronous verification immediately before the one commit.
-      if (cancelRequested) {
-        return cancelledResult()
-      }
       if (isStale()) {
         return staleResult()
       }
 
-      const nextDocument = applyWeldResultToDocument(snapshot, {
-        partIds,
-        destinationId,
-        mesh: baked.mesh,
-        textureAdditions: baked.textureAdditions,
-      })
-
       let applied = false
       try {
-        applied = session.apply(() => nextDocument)
+        applied = session.apply(() => prepared.document)
       } catch (error) {
         return failedResult(
           error instanceof Error ? error.message : 'unknown weld commit error',
@@ -562,16 +726,16 @@ export function startWeldPartsAction(
         status:
           `Welded ${partIds.length} parts into ${
             destination?.name ?? 'the destination'
-          } · ${beforeFaceCount} → ${baked.mesh.faces.length} faces` +
+          } · ${beforeFaceCount} → ${prepared.mesh.faces.length} faces` +
           (authoredFaceSettingsReset
             ? ' · authored smooth/two-sided settings reset to flat on the rebuilt exterior'
             : '') +
           ' · Cmd/Ctrl+Z to undo',
-        afterFaceCount: baked.mesh.faces.length,
+        afterFaceCount: prepared.afterFaceCount,
         consumedPartIds,
-        bakedCount: baked.bakedCount,
-        solidCount: mapped.solidCount,
-        textureCount: mapped.textureCount,
+        bakedCount: prepared.bakedCount,
+        solidCount: prepared.solidCount,
+        textureCount: prepared.textureCount,
       }
     } catch (error) {
       return failedResult(
@@ -594,7 +758,6 @@ export function startWeldPartsAction(
       }
       cancelRequested = true
       controller.abort()
-      unionHandle?.cancel()
     },
   }
 }

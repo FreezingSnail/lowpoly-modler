@@ -2,12 +2,13 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 29 commands (migrated in
+ * command-field metadata of all 30 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
  * added in lowpoly-modler-mgu.2; shared transforms and sibling grouping
- * added in lowpoly-modler-mgu.3). `src/scripting/editDsl.ts` consumes these
+ * added in lowpoly-modler-mgu.3; worker-backed Weld added in
+ * lowpoly-modler-mgu.4). `src/scripting/editDsl.ts` consumes these
  * declarations for runtime shape validation, and
  * `scripts/generate-edit-batch-schema.mjs` consumes
  * {@link buildGeneratedApplyEditsSchema} to emit the deterministic checked-in
@@ -823,13 +824,38 @@ export const GROUP_PARTS_DECLARATION: EditCommandDeclaration = {
     'Groups unique sibling parts under a new caller-supplied group whose local matrix is identity with its pivot at the group centre, so every child keeps its world placement. Reports the new group and the old parent when its child links change.',
 }
 
+/** `weld-parts`: worker-backed solid union into an explicit destination. */
+export const WELD_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'weld-parts',
+  schemaName: 'weldParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'weld-parts' },
+    {
+      name: 'partIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'Unique stored sibling part ids to fuse; at least two members at runtime.',
+    },
+    {
+      name: 'destinationId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'One of partIds. Its id, local transform, pivot and parent are preserved; the other inputs are consumed.',
+    },
+  ],
+  description:
+    'Fuses closed sibling solids into the destination through the cancellable Weld worker (desktop MCP asynchronous apply_edits path only). The rebuilt exterior is flat and single-sided; compatible paint transfers directly and mixed surfaces are baked. Unsupported solids, disconnected exteriors and paint allocation failures discard the whole batch.',
+}
+
 /**
- * All 29 command declarations in published `oneOf` order (the order the
+ * All 30 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
- * commands). The generator emits `$defs` and the
- * command `oneOf` in exactly this order.
+ * commands, then the lowpoly-modler-mgu.4 worker-backed Weld command).
+ * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
@@ -861,6 +887,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   BEVEL_EDGE_DECLARATION,
   TRANSFORM_PARTS_DECLARATION,
   GROUP_PARTS_DECLARATION,
+  WELD_PARTS_DECLARATION,
 ]
 
 /**
@@ -1004,6 +1031,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'group-parts',
     rule: 'partIds must be a unique sibling list of at least two stored part ids (invalid-part-ids; unknown-part or a group id at the offending index); groupId must be a fresh stable id unused across parts and groups (duplicate-id) and name must be nonblank at most 120 code points. Locked members reject with part-locked on partIds[i]; non-sibling members reject with not-siblings. The new group keeps an identity local matrix with its pivot at the group centre so children keep their world placement; keyed members keep their tracks because local transforms are unchanged.',
+  },
+  {
+    command: 'weld-parts',
+    rule: 'partIds must be a unique sibling list of at least two stored part ids (invalid-part-ids; unknown-part or a group id at the offending index) and destinationId must be one of them (invalid-destination). Locked members reject with part-locked and hidden members with part-hidden on partIds[i]; non-siblings reject with not-siblings and directly keyed members with keyed-target. Unsupported solids, disconnected or contact-only exteriors and surface-mapping failures reject with ineligible-weld, bake allocation failures with paint-allocation-failed, worker/kernel failures with weld-failed, aborts with weld-cancelled and deadline/worker-timeout expiry with weld-timeout; every failure discards the whole batch. Weld runs only on the asynchronous desktop path: the synchronous execute API rejects it with weld-async-required. The rebuilt exterior is flat and single-sided; destination id, transform, pivot and parent are preserved and the other inputs are consumed.',
   },
 ]
 
@@ -1307,7 +1338,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 29) and the shared defs
+ * envelope plus one `$defs` entry per command (all 30) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

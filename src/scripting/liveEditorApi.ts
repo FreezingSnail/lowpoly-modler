@@ -82,6 +82,11 @@ import {
   type PartViewState,
 } from '../editor/editability'
 import { groupSiblings } from '../editor/partEdits'
+import { directlyKeyedPartIds } from '../editor/joinParts'
+import {
+  prepareWeldPartsCandidate,
+  type WeldPartsCandidateInput,
+} from '../editor/weldPartsAction'
 import {
   captureMultiPartMove,
   captureMultiPartTransform,
@@ -166,6 +171,30 @@ export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
 /** Selection as reported by the human editor. */
 export type LiveEditorSelection = SceneInspectionSelection
 
+/** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
+export interface LiveEditorWeldOptions {
+  /** Union runner override (tests); defaults to the bundled Weld worker. */
+  runUnion?: WeldPartsCandidateInput['runUnion']
+  /** Worker factory forwarded to the default union runner (tests). */
+  workerFactory?: WeldPartsCandidateInput['workerFactory']
+  /** Per-Weld union timeout in milliseconds; the request deadline also bounds it. */
+  timeoutMs?: number
+  /** Bake knobs forwarded to Weld surface baking. */
+  bakeOptions?: WeldPartsCandidateInput['bakeOptions']
+}
+
+/**
+ * Caller binding for one asynchronous execution. `signal` cancels in-flight
+ * Weld work, `deadlineAt` (epoch milliseconds on the API clock) bounds it,
+ * and `isCurrent` reports whether the caller's request grant still holds.
+ * All three are rechecked synchronously immediately before commit.
+ */
+export interface LiveEditorExecutionContext {
+  signal?: AbortSignal
+  deadlineAt?: number
+  isCurrent?: () => boolean
+}
+
 /** Dependencies for {@link createLiveEditorApi}. */
 export interface LiveEditorApiOptions {
   /** Session bound to the currently open project. */
@@ -174,10 +203,20 @@ export interface LiveEditorApiOptions {
   getSelection?: () => LiveEditorSelection
   /**
    * Session-only part view state consulted by the shared edit policy.
-   * Captured once per batch; omitted means every part is visible and
-   * unlocked.
+   * Captured once per batch (and re-read before an asynchronous Weld
+   * commit); omitted means every part is visible and unlocked.
    */
   getPartViewState?: () => PartViewState
+  /**
+   * Current project generation, when the host owns one (the desktop app
+   * supplies its project lifecycle generation). Asynchronous Weld batches
+   * capture it at entry and reject a changed generation before commit.
+   */
+  getProjectGeneration?: () => number
+  /** Clock for request deadlines; defaults to `Date.now`. */
+  now?: () => number
+  /** Weld worker seam; omitted uses the bundled local Weld worker. */
+  weld?: LiveEditorWeldOptions
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -209,8 +248,24 @@ export interface LiveEditorApi {
    * or Undo history.
    */
   exportScene(value: unknown): Promise<SceneExportResult>
-  /** Validate, plan and apply one batch as a single undo step. */
+  /**
+   * Validate, plan and apply one batch as a single undo step. The synchronous
+   * path cannot run the cancellable Weld worker, so a batch containing
+   * `weld-parts` is rejected with `weld-async-required`; use `executeAsync`
+   * (the desktop `apply_edits` path) for Weld batches.
+   */
   execute(value: unknown): EditBatchResult
+  /**
+   * Asynchronous form of `execute`: plans commands in order on an immutable
+   * candidate, awaits any Weld worker union, rechecks the request binding
+   * (grant, generation, deadline, revision and lock/visibility immediately
+   * before commit), and publishes exactly once. Batches without Weld keep
+   * the synchronous planning behaviour.
+   */
+  executeAsync(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): Promise<EditBatchResult>
 }
 
 /** Minimal shape of the object that receives the installed API. */
@@ -280,6 +335,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'bevel-edge',
   'transform-parts',
   'group-parts',
+  'weld-parts',
 ])
 
 function issue(
@@ -3730,14 +3786,389 @@ function applyGroupParts(
   return next
 }
 
-/** Plan the entire resulting document without touching the session. */
-function planBatch(
-  document: ProjectDocument,
-  commands: readonly EditCommand[],
+/** One planned Weld, kept for the pre-commit editability recheck. */
+interface WeldGateRecord {
+  /** Candidate document the Weld was planned against (immutable input). */
+  working: ProjectDocument
+  command: Extract<EditCommand, { type: 'weld-parts' }>
+  index: number
+}
+
+/** Execution binding threaded through asynchronous planning. */
+interface WeldExecutionBinding {
+  signal?: AbortSignal
+  deadlineAt?: number
+  now: () => number
+  timeoutMs?: number
+}
+
+/**
+ * Plan one `weld-parts` command against the candidate document: granular
+ * destination/sibling/lock/visibility/keyed checks first, then the shared
+ * cancellable Weld candidate preparation (worker union, exterior rebuild,
+ * paint transfer/bake). The destination keeps its record except for the
+ * fused mesh; consumed inputs are removed. Failures throw an indexed
+ * `EditPlanError`, discarding the whole batch candidate.
+ */
+async function applyWeldParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'weld-parts' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+  execution: WeldExecutionBinding,
+  weldOptions: LiveEditorWeldOptions | undefined,
+  gateRecords: WeldGateRecord[],
+): Promise<ProjectDocument> {
+  const commandPath = `commands[${index}]`
+
+  if (!command.partIds.includes(command.destinationId)) {
+    fail(
+      issue(
+        'invalid-destination',
+        `${commandPath}.destinationId`,
+        index,
+        'destinationId',
+        `destination "${command.destinationId}" must be one of partIds`,
+      ),
+    )
+  }
+
+  const parts = command.partIds.map((partId, memberIndex) => {
+    const part = resolveSharedPart(
+      working,
+      partId,
+      memberIndex,
+      commandPath,
+      index,
+    )
+    const lockBlock = partLockedBlock(working, part.id, viewState)
+    if (lockBlock !== null) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          lockBlock.message,
+        ),
+      )
+    }
+    if (isPartHidden(part.id, viewState)) {
+      fail(
+        issue(
+          'part-hidden',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${part.id}" is hidden`,
+        ),
+      )
+    }
+    return part
+  })
+
+  const parentGroupId = parts[0].parentGroupId
+  for (let memberIndex = 1; memberIndex < parts.length; memberIndex += 1) {
+    if (parts[memberIndex].parentGroupId !== parentGroupId) {
+      fail(
+        issue(
+          'not-siblings',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${parts[memberIndex].id}" does not share a parent with part "${parts[0].id}"`,
+        ),
+      )
+    }
+  }
+
+  const keyedPartIds = directlyKeyedPartIds(working)
+  for (let memberIndex = 0; memberIndex < parts.length; memberIndex += 1) {
+    if (keyedPartIds.has(parts[memberIndex].id)) {
+      fail(
+        issue(
+          'keyed-target',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${parts[memberIndex].id}" has animation keys and cannot be welded`,
+        ),
+      )
+    }
+  }
+
+  const cancelledIssue = (): EditDslIssue =>
+    issue(
+      'weld-cancelled',
+      commandPath,
+      index,
+      'type',
+      'Weld was cancelled before it committed; nothing was applied',
+    )
+  const timeoutIssue = (): EditDslIssue =>
+    issue(
+      'weld-timeout',
+      commandPath,
+      index,
+      'type',
+      'Weld exceeded the request deadline; nothing was applied',
+    )
+
+  if (execution.signal?.aborted) {
+    fail(cancelledIssue())
+  }
+  const deadlineRemaining =
+    execution.deadlineAt === undefined
+      ? undefined
+      : execution.deadlineAt - execution.now()
+  if (deadlineRemaining !== undefined && deadlineRemaining <= 0) {
+    fail(timeoutIssue())
+  }
+  const bounds = [deadlineRemaining, execution.timeoutMs].filter(
+    (value): value is number =>
+      value !== undefined && Number.isFinite(value) && value > 0,
+  )
+  const remainingMs = bounds.length > 0 ? Math.min(...bounds) : undefined
+  if (
+    (deadlineRemaining !== undefined && deadlineRemaining <= 0) ||
+    (execution.timeoutMs !== undefined &&
+      !(execution.timeoutMs > 0) &&
+      Number.isFinite(execution.timeoutMs))
+  ) {
+    fail(timeoutIssue())
+  }
+
+  // Recorded before the await so the commit gate can recheck lock and
+  // visibility against exactly the candidate this Weld was planned on.
+  gateRecords.push({
+    working,
+    command: { ...command, partIds: [...command.partIds] },
+    index,
+  })
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onExternalAbort = (): void => controller.abort()
+  execution.signal?.addEventListener('abort', onExternalAbort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | null = null
+  if (remainingMs !== undefined) {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, remainingMs)
+  }
+
+  let prepared: Awaited<ReturnType<typeof prepareWeldPartsCandidate>>
+  try {
+    prepared = await prepareWeldPartsCandidate({
+      document: working,
+      partIds: command.partIds,
+      destinationId: command.destinationId,
+      signal: controller.signal,
+      timeoutMs: remainingMs,
+      runUnion: weldOptions?.runUnion,
+      workerFactory: weldOptions?.workerFactory,
+      bakeOptions: weldOptions?.bakeOptions,
+    })
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
+    execution.signal?.removeEventListener('abort', onExternalAbort)
+  }
+
+  const pastDeadline =
+    execution.deadlineAt !== undefined && execution.now() > execution.deadlineAt
+  if (timedOut || pastDeadline) {
+    fail(timeoutIssue())
+  }
+  if (!prepared.ok) {
+    if (prepared.kind === 'cancelled') {
+      fail(cancelledIssue())
+    }
+    if (
+      prepared.stage === 'union' &&
+      prepared.unionKind === 'worker-error' &&
+      /timed out/u.test(prepared.message)
+    ) {
+      fail(timeoutIssue())
+    }
+    if (prepared.stage === 'bake') {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.destinationId`,
+          index,
+          'destinationId',
+          prepared.message,
+        ),
+      )
+    }
+    if (
+      prepared.stage === 'union' &&
+      (prepared.unionKind === 'worker-error' ||
+        prepared.unionKind === 'kernel-error' ||
+        prepared.unionKind === undefined)
+    ) {
+      fail(
+        issue(
+          'weld-failed',
+          commandPath,
+          index,
+          'type',
+          prepared.message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'ineligible-weld',
+        `${commandPath}.partIds`,
+        index,
+        'partIds',
+        prepared.message,
+      ),
+    )
+  }
+
+  for (const partId of command.partIds) {
+    recordAffected(affected, 'part', partId)
+  }
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  const destination = prepared.document.parts.find(
+    (part) => part.id === command.destinationId,
+  )!
+  for (const face of destination.mesh.faces) {
+    recordAffected(affected, 'face', face.id)
+  }
+  for (const vertex of destination.mesh.vertices) {
+    recordAffected(affected, 'vertex', vertex.id)
+  }
+  recordTextureChanges(working, prepared.document, affected)
+  return prepared.document
+}
+
+/**
+ * Pre-commit editability recheck for one recorded Weld against a freshly
+ * read view state. Returns the indexed issue that now blocks the batch, or
+ * null when every input is still visible and unlocked.
+ */
+function weldGateIssue(
+  record: WeldGateRecord,
+  freshViewState: PartViewState,
+): EditDslIssue | null {
+  const commandPath = `commands[${record.index}]`
+  for (let memberIndex = 0; memberIndex < record.command.partIds.length; memberIndex += 1) {
+    const partId = record.command.partIds[memberIndex]
+    const lockBlock = partLockedBlock(record.working, partId, freshViewState)
+    if (lockBlock !== null) {
+      return issue(
+        'part-locked',
+        `${commandPath}.partIds[${memberIndex}]`,
+        record.index,
+        'partIds',
+        lockBlock.message,
+      )
+    }
+    if (isPartHidden(partId, freshViewState)) {
+      return issue(
+        'part-hidden',
+        `${commandPath}.partIds[${memberIndex}]`,
+        record.index,
+        'partIds',
+        `part "${partId}" is hidden`,
+      )
+    }
+  }
+  return null
+}
+
+/** Plan one synchronous command against the candidate document. */
+function applyPlannedCommand(
+  working: ProjectDocument,
+  command: EditCommand,
+  index: number,
   baseRevision: number,
   viewState: PartViewState,
-): PlannedBatch {
-  const affected: MutableAffected = {
+  affected: MutableAffected,
+): ProjectDocument {
+  switch (command.type) {
+    case 'add-part':
+      return applyAddPart(working, command, index, baseRevision, affected)
+    case 'transform-part':
+      return applyTransformPart(working, command, index, viewState, affected)
+    case 'create-group':
+      return applyCreateGroup(working, command, index, affected)
+    case 'reparent-node':
+      return applyReparentNode(working, command, index, viewState, affected)
+    case 'transform-group':
+      return applyTransformGroup(working, command, index, viewState, affected)
+    case 'resize-part':
+      return applyResizePart(working, command, index, viewState, affected)
+    case 'set-part':
+      return applySetPart(working, command, index, viewState, affected)
+    case 'set-pivot':
+      return applySetPivot(working, command, index, viewState, affected)
+    case 'delete-part':
+      return applyDeletePart(working, command, index, viewState, affected)
+    case 'duplicate-part':
+      return applyDuplicatePart(working, command, index, affected)
+    case 'fill-face':
+      return applyFillFace(working, command, index, viewState, affected)
+    case 'create-clip':
+      return applyCreateClip(working, command, index, affected)
+    case 'update-clip':
+      return applyUpdateClip(working, command, index, affected)
+    case 'delete-clip':
+      return applyDeleteClip(working, command, index, affected)
+    case 'set-key':
+      return applySetKey(working, command, index, affected)
+    case 'move-key':
+      return applyMoveKey(working, command, index, affected)
+    case 'delete-key':
+      return applyDeleteKey(working, command, index, affected)
+    case 'make-face-paintable':
+      return applyMakeFacePaintable(working, command, index, viewState, affected)
+    case 'draw-face-shape':
+      return applyDrawFaceShape(working, command, index, viewState, affected)
+    case 'set-group-pivot':
+      return applySetGroupPivot(working, command, index, viewState, affected)
+    case 'capture-shared-rig':
+      return applyCaptureSharedRig(working, command, index)
+    case 'clear-shared-rig':
+      return applyClearSharedRig(working)
+    case 'close-loop':
+      return applyCloseLoop(working, command, index, affected)
+    case 'set-edge-length':
+      return applySetEdgeLength(working, command, index, viewState, affected)
+    case 'set-face-shading':
+      return applySetFaceShading(working, command, index, viewState, affected)
+    case 'cut-face':
+      return applyCutFace(working, command, index, viewState, affected)
+    case 'bevel-edge':
+      return applyBevelEdge(working, command, index, viewState, affected)
+    case 'transform-parts':
+      return applyTransformParts(working, command, index, viewState, affected)
+    case 'group-parts':
+      return applyGroupParts(working, command, index, viewState, affected)
+    case 'weld-parts':
+      return fail(
+        issue(
+          'weld-async-required',
+          `commands[${index}].type`,
+          index,
+          'type',
+          'weld-parts requires the asynchronous desktop execution path',
+        ),
+      )
+  }
+}
+
+function newMutableAffected(): MutableAffected {
+  return {
     partIds: new Set<string>(),
     faceIds: new Set<string>(),
     groupIds: new Set<string>(),
@@ -3746,105 +4177,17 @@ function planBatch(
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
   }
+}
 
-  let working = document
-  commands.forEach((command, index) => {
-    switch (command.type) {
-      case 'add-part':
-        working = applyAddPart(working, command, index, baseRevision, affected)
-        return
-      case 'transform-part':
-        working = applyTransformPart(working, command, index, viewState, affected)
-        return
-      case 'create-group':
-        working = applyCreateGroup(working, command, index, affected)
-        return
-      case 'reparent-node':
-        working = applyReparentNode(working, command, index, viewState, affected)
-        return
-      case 'transform-group':
-        working = applyTransformGroup(working, command, index, viewState, affected)
-        return
-      case 'resize-part':
-        working = applyResizePart(working, command, index, viewState, affected)
-        return
-      case 'set-part':
-        working = applySetPart(working, command, index, viewState, affected)
-        return
-      case 'set-pivot':
-        working = applySetPivot(working, command, index, viewState, affected)
-        return
-      case 'delete-part':
-        working = applyDeletePart(working, command, index, viewState, affected)
-        return
-      case 'duplicate-part':
-        working = applyDuplicatePart(working, command, index, affected)
-        return
-      case 'fill-face':
-        working = applyFillFace(working, command, index, viewState, affected)
-        return
-      case 'create-clip':
-        working = applyCreateClip(working, command, index, affected)
-        return
-      case 'update-clip':
-        working = applyUpdateClip(working, command, index, affected)
-        return
-      case 'delete-clip':
-        working = applyDeleteClip(working, command, index, affected)
-        return
-      case 'set-key':
-        working = applySetKey(working, command, index, affected)
-        return
-      case 'move-key':
-        working = applyMoveKey(working, command, index, affected)
-        return
-      case 'delete-key':
-        working = applyDeleteKey(working, command, index, affected)
-        return
-      case 'make-face-paintable':
-        working = applyMakeFacePaintable(working, command, index, viewState, affected)
-        return
-      case 'draw-face-shape':
-        working = applyDrawFaceShape(working, command, index, viewState, affected)
-        return
-      case 'set-group-pivot':
-        working = applySetGroupPivot(working, command, index, viewState, affected)
-        return
-      case 'capture-shared-rig':
-        working = applyCaptureSharedRig(working, command, index)
-        return
-      case 'clear-shared-rig':
-        working = applyClearSharedRig(working)
-        return
-      case 'close-loop':
-        working = applyCloseLoop(working, command, index, affected)
-        return
-      case 'set-edge-length':
-        working = applySetEdgeLength(working, command, index, viewState, affected)
-        return
-      case 'set-face-shading':
-        working = applySetFaceShading(working, command, index, viewState, affected)
-        return
-      case 'cut-face':
-        working = applyCutFace(working, command, index, viewState, affected)
-        return
-      case 'bevel-edge':
-        working = applyBevelEdge(working, command, index, viewState, affected)
-        return
-      case 'transform-parts':
-        working = applyTransformParts(working, command, index, viewState, affected)
-        return
-      case 'group-parts':
-        working = applyGroupParts(working, command, index, viewState, affected)
-        return
-    }
-  })
-
+function finishPlannedBatch(
+  document: ProjectDocument,
+  working: ProjectDocument,
+  affected: MutableAffected,
+): PlannedBatch {
   // The declaration flag is a net before/after comparison: a capture
   // undone by a later clear in the same batch, or a live edit that only
   // makes the stored declaration stale, leaves it identical.
   affected.sharedRigChanged = sharedRigChangedBetween(document, working)
-
   return {
     document: working,
     affected: {
@@ -3857,6 +4200,72 @@ function planBatch(
       sharedRigChanged: affected.sharedRigChanged,
     },
   }
+}
+
+/** Plan the entire resulting document without touching the session. */
+function planBatch(
+  document: ProjectDocument,
+  commands: readonly EditCommand[],
+  baseRevision: number,
+  viewState: PartViewState,
+): PlannedBatch {
+  const affected = newMutableAffected()
+  let working = document
+  commands.forEach((command, index) => {
+    working = applyPlannedCommand(
+      working,
+      command,
+      index,
+      baseRevision,
+      viewState,
+      affected,
+    )
+  })
+  return finishPlannedBatch(document, working, affected)
+}
+
+/**
+ * Asynchronous planning: synchronous commands plan exactly as in
+ * {@link planBatch}; a Weld command awaits the shared cancellable candidate
+ * preparation against the current candidate and planning continues in order,
+ * so later commands may reference the welded destination id.
+ */
+async function planBatchAsync(
+  document: ProjectDocument,
+  commands: readonly EditCommand[],
+  baseRevision: number,
+  viewState: PartViewState,
+  execution: WeldExecutionBinding,
+  weldOptions: LiveEditorWeldOptions | undefined,
+  gateRecords: WeldGateRecord[],
+): Promise<PlannedBatch> {
+  const affected = newMutableAffected()
+  let working = document
+  for (let index = 0; index < commands.length; index += 1) {
+    const command = commands[index]
+    if (command.type === 'weld-parts') {
+      working = await applyWeldParts(
+        working,
+        command,
+        index,
+        viewState,
+        affected,
+        execution,
+        weldOptions,
+        gateRecords,
+      )
+    } else {
+      working = applyPlannedCommand(
+        working,
+        command,
+        index,
+        baseRevision,
+        viewState,
+        affected,
+      )
+    }
+  }
+  return finishPlannedBatch(document, working, affected)
 }
 
 /** Whether this batch uses any command family added by the epic. */
@@ -4055,6 +4464,26 @@ export function createLiveEditorApi(
         }
       }
 
+      const weldIndex = batch.commands.findIndex(
+        (command) => command.type === 'weld-parts',
+      )
+      if (weldIndex >= 0) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            issue(
+              'weld-async-required',
+              `commands[${weldIndex}].type`,
+              weldIndex,
+              'type',
+              'weld-parts requires the asynchronous desktop execution path (executeAsync through desktop apply_edits); the synchronous API cannot run the cancellable Weld worker',
+            ),
+          ],
+        }
+      }
+
       const newCommands = usesNewCommand(batch.commands)
       // Capture the session-only view state once for the synchronous
       // batch; each command resolves its target against the working
@@ -4096,6 +4525,248 @@ export function createLiveEditorApi(
                     : 'failed to plan the edit batch',
                 ),
           ],
+        }
+      }
+
+      let applied = false
+      try {
+        applied = session.apply(() => planned.document)
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            newCommands
+              ? issue('edit-failed', '$', null, '$', 'failed to apply the edit batch')
+              : issue(
+                  'invalid-paint-region',
+                  '$',
+                  null,
+                  '$',
+                  error instanceof Error
+                    ? error.message
+                    : 'failed to apply the edit batch',
+                ),
+          ],
+        }
+      }
+
+      return {
+        ok: true,
+        revision: session.revision,
+        affected: applied
+          ? affectedIds(planned.affected)
+          : { partIds: [], faceIds: [] },
+        label: batch.label ?? null,
+      }
+    },
+
+    async executeAsync(
+      value: unknown,
+      execution: LiveEditorExecutionContext = {},
+    ): Promise<EditBatchResult> {
+      const schemaIssues = validateEditBatch(value)
+      if (schemaIssues.length > 0) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: schemaIssues,
+        }
+      }
+
+      const batch = value as EditBatchRequest
+
+      if (batch.baseRevision !== session.revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          revision: session.revision,
+          issues: [],
+        }
+      }
+
+      if (session.isEditing) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            issue(
+              'editor-busy',
+              '$',
+              null,
+              '$',
+              'the editor is busy with an active transaction',
+            ),
+          ],
+        }
+      }
+
+      const now = options.now ?? Date.now
+      const capturedRevision = session.revision
+      const capturedDocument = session.document
+      const capturedGeneration = options.getProjectGeneration?.()
+      const partViewState = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+      const newCommands = usesNewCommand(batch.commands)
+      const gateRecords: WeldGateRecord[] = []
+
+      let planned: PlannedBatch
+      try {
+        planned = await planBatchAsync(
+          capturedDocument,
+          batch.commands,
+          batch.baseRevision,
+          partViewState,
+          {
+            signal: execution.signal,
+            deadlineAt: execution.deadlineAt,
+            now,
+            timeoutMs: options.weld?.timeoutMs,
+          },
+          options.weld,
+          gateRecords,
+        )
+      } catch (error) {
+        if (error instanceof EditPlanError) {
+          return {
+            ok: false,
+            code: 'invalid-batch',
+            revision: session.revision,
+            issues: [error.issue],
+          }
+        }
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            newCommands
+              ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
+              : issue(
+                  'invalid-paint-region',
+                  '$',
+                  null,
+                  '$',
+                  error instanceof Error
+                    ? error.message
+                    : 'failed to plan the edit batch',
+                ),
+          ],
+        }
+      }
+
+      // Commit gate: no await from here to `session.apply`, so the binding
+      // checks and the single publication are one synchronous step. Order:
+      // request grant, project generation, deadline, cancellation, editor
+      // transaction state, revision/snapshot, then lock/visibility.
+      const staleResult = (): EditBatchResult => ({
+        ok: false,
+        code: 'stale-revision',
+        revision: session.revision,
+        issues: [],
+      })
+      if (execution.isCurrent !== undefined && !execution.isCurrent()) {
+        return staleResult()
+      }
+      if (
+        capturedGeneration !== undefined &&
+        options.getProjectGeneration?.() !== capturedGeneration
+      ) {
+        return staleResult()
+      }
+      if (
+        execution.deadlineAt !== undefined &&
+        now() > execution.deadlineAt
+      ) {
+        const weldIndex = batch.commands.findIndex(
+          (command) => command.type === 'weld-parts',
+        )
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            weldIndex >= 0
+              ? issue(
+                  'weld-timeout',
+                  `commands[${weldIndex}]`,
+                  weldIndex,
+                  'type',
+                  'Weld exceeded the request deadline; nothing was applied',
+                )
+              : issue(
+                  'weld-timeout',
+                  '$',
+                  null,
+                  '$',
+                  'the edit batch exceeded the request deadline; nothing was applied',
+                ),
+          ],
+        }
+      }
+      if (execution.signal?.aborted) {
+        const weldIndex = batch.commands.findIndex(
+          (command) => command.type === 'weld-parts',
+        )
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            weldIndex >= 0
+              ? issue(
+                  'weld-cancelled',
+                  `commands[${weldIndex}]`,
+                  weldIndex,
+                  'type',
+                  'Weld was cancelled before it committed; nothing was applied',
+                )
+              : issue(
+                  'weld-cancelled',
+                  '$',
+                  null,
+                  '$',
+                  'the edit batch was cancelled before it committed; nothing was applied',
+                ),
+          ],
+        }
+      }
+      if (session.isEditing) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            issue(
+              'editor-busy',
+              '$',
+              null,
+              '$',
+              'the editor is busy with an active transaction',
+            ),
+          ],
+        }
+      }
+      if (
+        session.revision !== capturedRevision ||
+        session.document !== capturedDocument
+      ) {
+        return staleResult()
+      }
+      if (gateRecords.length > 0) {
+        const freshViewState = getPartViewState?.() ?? partViewState
+        for (const record of gateRecords) {
+          const gateIssueValue = weldGateIssue(record, freshViewState)
+          if (gateIssueValue !== null) {
+            return {
+              ok: false,
+              code: 'invalid-batch',
+              revision: session.revision,
+              issues: [gateIssueValue],
+            }
+          }
         }
       }
 

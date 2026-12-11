@@ -977,6 +977,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn weld_apply_lost_response_is_unknown_and_never_blindly_retried() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let applies = Arc::new(AtomicU64::new(0));
+        let applies_by_server = applies.clone();
+        let server = spawn_server(listener, move |stream, request| match request.action {
+            RequestAction::Apply => {
+                applies_by_server.fetch_add(1, Ordering::SeqCst);
+                // The weld-parts batch is forwarded unchanged.
+                let batch = match &request.batch {
+                    Some(RequestPayload::Object(batch)) => batch,
+                    other => panic!("expected object batch, got {other:?}"),
+                };
+                assert_eq!(batch["commands"][0]["type"], "weld-parts");
+                assert_eq!(
+                    batch["commands"][0]["destinationId"],
+                    "part-camper-saddle"
+                );
+                // Simulate a lost reply: the worker outlives the call deadline.
+                std::thread::sleep(Duration::from_millis(80));
+                true
+            }
+            RequestAction::Inspect => {
+                write_envelope(
+                    stream,
+                    &Envelope::Result(ResultFrame {
+                        id: request.id,
+                        data: Map::from_iter([("revision".to_owned(), Value::from(8))]),
+                    }),
+                )
+                .unwrap();
+                false
+            }
+            RequestAction::Render => panic!("unexpected render request"),
+            RequestAction::Export => panic!("unexpected export request"),
+        });
+
+        let transport = SocketTransport::with_timeouts(
+            &fixture.path,
+            Duration::from_millis(100),
+            Duration::from_millis(30),
+        );
+        let batch = serde_json::json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{
+                "type": "weld-parts",
+                "partIds": ["part-camper-saddle", "part-camper-seat-back"],
+                "destinationId": "part-camper-saddle"
+            }]
+        });
+        let batch = match batch {
+            Value::Object(map) => map,
+            other => panic!("expected object batch, got {other:?}"),
+        };
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch.clone()))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+
+        // No blind retry: the second edit is refused locally and the
+        // server never sees it.
+        assert_eq!(
+            transport
+                .apply(Value::Object(batch))
+                .await
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+        assert_eq!(applies.load(Ordering::SeqCst), 1);
+
+        std::thread::sleep(Duration::from_millis(100));
+        let inspected = transport.inspect(None).await.unwrap();
+        assert_eq!(inspected["revision"], 8);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn detail_inspection_is_forwarded_but_cannot_clear_an_unknown_edit() {
         let fixture = EndpointFixture::new();
         let listener = listener(&fixture.path);

@@ -418,6 +418,34 @@ See [edit-dsl.md](./edit-dsl.md) for the exact fields and issue codes.
 }
 ```
 
+### Worker-backed Weld Parts
+
+`weld-parts` fuses closed sibling solids into an explicit destination through
+MCP `apply_edits`. The destination keeps its id, transform, pivot and parent;
+the rebuilt exterior is flat and single-sided, with compatible paint
+transferred and mixed paint baked. Locked or hidden inputs, directly keyed
+parts, unsupported solids, disconnected exteriors (`ineligible-weld`) and
+paint allocation failures publish nothing. The batch may mix Weld with other
+commands — they plan in order on one candidate and commit as one undo step,
+and later commands may reference the destination id. Because the solid union
+runs in a cancellable worker, a Weld batch is bound to the request grant,
+project generation, revision and deadline: the worker is aborted on
+revocation, expiry or project replacement, and the binding plus lock and
+visibility state are rechecked immediately before the single commit. A lost
+response after a commit uses the usual unknown-outcome recovery — run a full
+`inspect_scene` before editing again, never blindly retry. Weld is desktop
+MCP only; the synchronous browser bridge rejects it with
+`weld-async-required`. See [edit-dsl.md](./edit-dsl.md) for the exact fields
+and issue codes.
+
+```json
+{
+  "type": "weld-parts",
+  "partIds": ["part-seat-base", "part-seat-back"],
+  "destinationId": "part-seat-base"
+}
+```
+
 ### Full and detail reads
 
 `inspect_scene({})` returns the complete `SceneInspection`. To read committed

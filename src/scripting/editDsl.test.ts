@@ -959,6 +959,15 @@ describe('edit DSL shared transform and grouping commands', () => {
         }),
       ),
     ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'weld-parts',
+          partIds: ['part-seat-base', 'part-seat-back'],
+          destinationId: 'part-seat-base',
+        }),
+      ),
+    ).toEqual([])
   })
 
   it('requires a unique part list of at least two stored ids', () => {
@@ -1165,6 +1174,57 @@ describe('edit DSL shared transform and grouping commands', () => {
         code: 'unknown-field',
         path: 'commands[0].parentGroupId',
         field: 'parentGroupId',
+      }),
+    )
+  })
+
+  it('requires a unique part list and a destination reference for weld-parts', () => {
+    expect(
+      validateEditBatch(
+        batch({ type: 'weld-parts', partIds: ['part-a', 'part-b'] }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].destinationId',
+        field: 'destinationId',
+      }),
+    )
+    for (const partIds of [[], ['part-a'], ['part-a', 'part-a'], 'part-a']) {
+      expect(
+        codes(
+          batch({
+            type: 'weld-parts',
+            partIds,
+            destinationId: 'part-a',
+          }),
+        ),
+        JSON.stringify(partIds),
+      ).toContain('invalid-part-ids')
+    }
+    expect(
+      codes(
+        batch({
+          type: 'weld-parts',
+          partIds: ['part-a', 'part-b'],
+          destinationId: ' ',
+        }),
+      ),
+    ).toContain('invalid-id')
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'weld-parts',
+          partIds: ['part-a', 'part-b'],
+          destinationId: 'part-a',
+          groupId: 'group-a',
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].groupId',
+        field: 'groupId',
       }),
     )
   })

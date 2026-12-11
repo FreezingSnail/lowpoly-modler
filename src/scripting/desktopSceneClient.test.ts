@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { InspectionError } from './editDsl'
-import type { LiveEditorApi } from './liveEditorApi'
+import type { LiveEditorApi, LiveEditorExecutionContext } from './liveEditorApi'
 import {
   createDesktopSceneClient,
   type SceneChannel,
@@ -62,12 +62,18 @@ function setup(options: { generation?: () => number } = {}) {
     items: [],
     nextCursor: null,
   }))
-  const execute = vi.fn((): unknown => ({
+  const execute = vi.fn((_batch?: unknown): unknown => ({
     ok: true,
     revision: 8,
     affected: { partIds: [], faceIds: [] },
     label: null,
   }))
+  const executeAsync = vi.fn(
+    async (
+      batch: unknown,
+      _execution?: LiveEditorExecutionContext,
+    ): Promise<unknown> => execute(batch),
+  )
   const renderScene = vi.fn(async (): Promise<unknown> => ({
     ok: true,
     revision: 7,
@@ -87,6 +93,7 @@ function setup(options: { generation?: () => number } = {}) {
     inspect,
     inspectDetails,
     execute,
+    executeAsync,
     renderScene,
     exportScene,
   } as unknown as LiveEditorApi
@@ -103,7 +110,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, renderScene, exportScene, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, emit, calls }
 }
 
 function requestEvent(
@@ -764,5 +771,146 @@ describe('desktop scene client', () => {
       code: 'incompatible',
       message: 'full inspect failed',
     })
+  })
+
+  it('routes an apply through executeAsync bound to the request deadline and grant', async () => {
+    const { client, execute, executeAsync, emit, calls } = setup()
+    const capturedRef: {
+      value: LiveEditorExecutionContext | null
+    } = { value: null }
+    executeAsync.mockImplementationOnce(
+      async (
+        batch: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedRef.value = execution ?? null
+        expect(batch).toMatchObject({
+          commands: [{ type: 'weld-parts' }],
+        })
+        return {
+          ok: true,
+          revision: 8,
+          affected: { partIds: ['part-a'], faceIds: [] },
+          label: null,
+        }
+      },
+    )
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'apply',
+        batch: {
+          dslVersion: 1,
+          baseRevision: 7,
+          commands: [
+            {
+              type: 'weld-parts',
+              partIds: ['part-a', 'part-b'],
+              destinationId: 'part-a',
+            },
+          ],
+        },
+      }),
+    )
+    await flush()
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(capturedRef.value?.signal).toBeInstanceOf(AbortSignal)
+    expect(capturedRef.value?.signal?.aborted).toBe(false)
+    expect(capturedRef.value?.deadlineAt).toBe(5_000)
+    expect(capturedRef.value?.isCurrent?.()).toBe(true)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        revision: 8,
+        affected: { partIds: ['part-a'], faceIds: [] },
+        label: null,
+      },
+    })
+  })
+
+  it('aborts a pending Weld apply on revoke and discards its late result', async () => {
+    const { client, executeAsync, invoke, emit } = setup()
+    const pending = deferred<unknown>()
+    let capturedSignal: AbortSignal | undefined
+    executeAsync.mockImplementationOnce(
+      async (
+        _batch: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedSignal = execution?.signal
+        return pending.promise
+      },
+    )
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'apply',
+        batch: { dslVersion: 1, baseRevision: 7, commands: [] },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    expect(capturedSignal).toBeInstanceOf(AbortSignal)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    await client.revoke('grant-1')
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pending.resolve({
+      ok: true,
+      revision: 8,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
+  })
+
+  it('aborts a pending Weld apply on project replacement and discards its late result', async () => {
+    let generation = 1
+    const { client, executeAsync, invoke, emit } = setup({
+      generation: () => generation,
+    })
+    const pending = deferred<unknown>()
+    let capturedSignal: AbortSignal | undefined
+    executeAsync.mockImplementationOnce(
+      async (
+        _batch: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedSignal = execution?.signal
+        return pending.promise
+      },
+    )
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'apply',
+        batch: { dslVersion: 1, baseRevision: 7, commands: [] },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    generation = 2
+    await client.projectChanged(2, 'Next')
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pending.resolve({
+      ok: true,
+      revision: 8,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
   })
 })

@@ -29,7 +29,8 @@
     "cut-face",
     "bevel-edge",
     "transform-parts",
-    "group-parts"
+    "group-parts",
+    "weld-parts"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -151,6 +152,9 @@
             },
             {
               "$ref": "#/$defs/groupParts"
+            },
+            {
+              "$ref": "#/$defs/weldParts"
             }
           ]
         }
@@ -1303,6 +1307,33 @@
           }
         },
         "description": "Groups unique sibling parts under a new caller-supplied group whose local matrix is identity with its pivot at the group centre, so every child keeps its world placement. Reports the new group and the old parent when its child links change."
+      },
+      "weldParts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partIds",
+          "destinationId"
+        ],
+        "properties": {
+          "type": {
+            "const": "weld-parts"
+          },
+          "partIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Unique stored sibling part ids to fuse; at least two members at runtime."
+          },
+          "destinationId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "One of partIds. Its id, local transform, pivot and parent are preserved; the other inputs are consumed."
+          }
+        },
+        "description": "Fuses closed sibling solids into the destination through the cancellable Weld worker (desktop MCP asynchronous apply_edits path only). The rebuilt exterior is flat and single-sided; compatible paint transfers directly and mixed surfaces are baked. Unsupported solids, disconnected exteriors and paint allocation failures discard the whole batch."
       }
     }
   }

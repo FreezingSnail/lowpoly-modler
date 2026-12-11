@@ -141,6 +141,10 @@ export function createDesktopSceneClient(
 
   const listeners = new Set<(state: DesktopSceneClientState) => void>()
   const handledRequests = new Set<string>()
+  // In-flight asynchronous applies (Weld batches), keyed like handled
+  // requests, so a revocation or project replacement can cancel the worker
+  // instead of merely discarding its late result.
+  const activeApplies = new Map<string, AbortController>()
   let disposed = false
   let stateEvents = 0
   // The newest identity the app has asked Rust to present. Unlike `state`, this
@@ -165,10 +169,18 @@ export function createDesktopSceneClient(
     }
   }
 
+  function abortActiveApplies(): void {
+    for (const controller of activeApplies.values()) {
+      controller.abort()
+    }
+    activeApplies.clear()
+  }
+
   function acceptSnapshot(snapshot: SceneStateSnapshot): void {
     if (disposed) {
       return
     }
+    const previousGrantId = state.activeGrant?.grantId ?? null
     // A state event for an older generation belongs to a replaced project. It
     // must not overwrite the identity the app already advanced to, because the
     // pending registration reconciliation reads that identity to name the new
@@ -193,9 +205,18 @@ export function createDesktopSceneClient(
       activeGrant: snapshot.activeGrant,
       error: null,
     })
+    // A different (or revoked) grant supersedes any in-flight Weld apply
+    // bound to the previous grant.
+    if (
+      previousGrantId !== null &&
+      snapshot.activeGrant?.grantId !== previousGrantId
+    ) {
+      abortActiveApplies()
+    }
   }
 
   function resetAccess(): void {
+    abortActiveApplies()
     publish({ activeGrant: null })
   }
 
@@ -241,6 +262,47 @@ export function createDesktopSceneClient(
    */
   function requestKey(request: SceneRequestEvent): string {
     return `${request.attachmentId}\u0000${request.requestId}`
+  }
+
+  /**
+   * Dispatch one apply through the asynchronous live API when available so a
+   * Weld batch can await its worker. The signal aborts at the request
+   * deadline and on revocation/replacement (see `abortActiveApplies`), the
+   * deadline bounds the worker, and `isCurrent` lets the live API recheck
+   * the grant synchronously before committing. APIs without the async path
+   * keep the synchronous dispatch.
+   */
+  async function dispatchApply(
+    request: SceneRequestEvent,
+  ): Promise<EditBatchResult> {
+    const batch = request.batch as Record<string, unknown>
+    if (typeof api.executeAsync !== 'function') {
+      return api.execute(batch)
+    }
+    const controller = new AbortController()
+    const key = requestKey(request)
+    activeApplies.set(key, controller)
+    const remaining = request.expiresAt - now()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    if (remaining <= 0) {
+      controller.abort()
+    } else {
+      timer = setTimeout(() => controller.abort(), remaining)
+    }
+    try {
+      return await api.executeAsync(batch, {
+        signal: controller.signal,
+        deadlineAt: request.expiresAt,
+        isCurrent: () => !disposed && isAuthorized(request),
+      })
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+      if (activeApplies.get(key) === controller) {
+        activeApplies.delete(key)
+      }
+    }
   }
 
   async function handleRequest(request: SceneRequestEvent): Promise<void> {
@@ -315,7 +377,15 @@ export function createDesktopSceneClient(
           replyAttention(request, 'The edit request has no batch.')
           return
         }
-        const applied: EditBatchResult = api.execute(request.batch)
+        const applied: EditBatchResult = await dispatchApply(request)
+        // A grant or project generation can end while a Weld union runs.
+        // The live API rechecks the binding immediately before its commit,
+        // and a result that still arrives after revocation is discarded
+        // here (the Rust router has already failed that dispatch, so the
+        // lost reply resolves through its unknown-outcome recovery).
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
         result = {
           kind: 'result',
           data: asRecord(applied),
@@ -448,6 +518,9 @@ export function createDesktopSceneClient(
     projectGeneration: number,
     projectName: string,
   ): Promise<void> {
+    if (projectGeneration !== state.projectGeneration) {
+      abortActiveApplies()
+    }
     requestedGeneration = projectGeneration
     requestedName = projectName
     if (state.registrationId === null) {
@@ -551,6 +624,7 @@ export function createDesktopSceneClient(
     revoke,
     unsubscribeScene() {
       disposed = true
+      abortActiveApplies()
       handledRequests.clear()
       listeners.clear()
       return unsubscribeScene()

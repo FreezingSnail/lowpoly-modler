@@ -54,7 +54,7 @@ typed request or throws `EditBatchValidationError`.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these twenty-nine command names.
+`type` is the required discriminant. V1 accepts these thirty command names.
 
 ### `add-part`
 
@@ -747,6 +747,54 @@ Locked members reject with `part-locked` on `partIds[i]`. The result
 reports the regrouped parts in `partIds`, the new group in `groupIds`, and
 the previous parent group too when it is not the scene root.
 
+### `weld-parts`
+
+Fuse two or more closed sibling solids into one destination part through the
+editor's cancellable Weld worker (solid union, exterior reconstruction and
+paint transfer/bake — the same pipeline as the interactive Weld action). The
+destination keeps its id, local transform, pivot and parent; every other
+input is consumed. The rebuilt exterior is always flat and single-sided, even
+when a source face was authored smooth or two-sided. Compatible paint
+transfers directly; mixed surfaces are baked onto a new sheet owned by the
+destination, and textures a surviving face still references keep their bytes
+under the destination owner. Ancestor-group animation remains available to
+the welded part; directly keyed inputs are rejected.
+
+```json
+{
+  "type": "weld-parts",
+  "partIds": ["part-seat-base", "part-seat-back"],
+  "destinationId": "part-seat-base"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partIds` | Unique list of at least two stored sibling part ids. A short, malformed or duplicate list is `invalid-part-ids`; an unknown member (or a group id) is `unknown-part` on `partIds[i]`; members under different parents are `not-siblings` on the first mismatching `partIds[i]`. |
+| `destinationId` | One of `partIds`, preserved as the welded part. A destination outside the list is `invalid-destination`. |
+
+Locked members reject with `part-locked` and hidden members with
+`part-hidden` on `partIds[i]`; directly keyed members reject with
+`keyed-target`. Unsupported solids, disconnected or contact-only exteriors
+and surface-mapping failures are `ineligible-weld`; bake allocation failures
+are `paint-allocation-failed`; worker or kernel failures are `weld-failed`;
+aborts are `weld-cancelled`; deadline or worker-timeout expiry is
+`weld-timeout`. Every failure publishes nothing.
+
+`weld-parts` needs the asynchronous desktop execution path: the batch is
+planned in order on an immutable candidate, the worker union is awaited, and
+the request grant, project generation, remaining deadline, revision and
+lock/visibility state are rechecked synchronously immediately before the
+single commit (one undo step for a mixed batch; later commands may reference
+the destination id). The synchronous live API and the browser bridge reject
+a Weld batch with `weld-async-required` instead of running it inline. If the
+response is lost after a commit, the existing unknown-outcome recovery
+applies: inspect the scene fully before editing again — never blindly retry.
+The result reports the destination and consumed parts in `partIds`, the new
+exterior faces in `faceIds`, the new vertices in `vertexIds`, the source
+parent group in `groupIds` when it is not the scene root, and every changed
+texture in `textureIds`.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -1107,6 +1155,22 @@ command codes above.
 - `not-siblings` on the first mismatching `partIds[i]` when grouped parts
   do not share one parent.
 
+### Weld planning codes
+
+- `invalid-destination` on `destinationId` when the Weld destination is not
+  one of `partIds`; `unknown-part` on the offending `partIds[i]` otherwise.
+- `part-locked` / `part-hidden` on `partIds[i]` mirroring the editor Weld
+  action, including a lock or hide that lands while the worker runs;
+  `keyed-target` on `partIds[i]` for a directly keyed member.
+- `ineligible-weld` on `partIds` for unsupported solids, disconnected or
+  contact-only results and surface-mapping failures.
+- `paint-allocation-failed` on `destinationId` when baked paint cannot be
+  allocated; `weld-failed` on the command when the worker or kernel fails.
+- `weld-cancelled` / `weld-timeout` on the command when the request is aborted
+  or its deadline (or the worker timeout) expires; nothing is applied.
+- `weld-async-required` on `type` when a Weld batch reaches the synchronous
+  API or browser bridge, which have no cancellable worker path.
+
 An unexpected planner or commit failure on the new command path reports a
 generic `edit-failed` at `$` and does not leak an internal message. Legacy
 error results are unchanged.
@@ -1145,10 +1209,12 @@ a group was created, transformed, had its pivot moved, or gained or lost a
 child. `clipIds` is
 present only when a clip or key changed, including tracks removed by
 `delete-part` and loop seams closed by `close-loop`. `textureIds` is present only when allocation, pixels, ownership or
-texture records changed through paint, `delete-part`, `duplicate-part` or a
-`bevel-edge` strip allocation. `vertexIds` is present only when a discrete
+texture records changed through paint, `delete-part`, `duplicate-part`, a
+`bevel-edge` strip allocation or a `weld-parts` bake/ownership change.
+`vertexIds` is present only when a discrete
 modeling command edited or allocated vertices (`set-edge-length` endpoints,
-`cut-face` cut vertices, `bevel-edge` profile vertices), listed in
+`cut-face` cut vertices, `bevel-edge` profile vertices, the rebuilt
+`weld-parts` exterior vertices), listed in
 first-effective-command order; retired bevel endpoints are omitted because
 they no longer exist, and legacy commands never emit the field.
 `sharedRigChanged: true` is present only when the batch changed or removed the

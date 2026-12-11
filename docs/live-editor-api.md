@@ -612,6 +612,26 @@ Neither command changes the UI selection.
   command reports the parts, the new group, and the previous parent when
   its child links change.
 
+### Worker-backed Weld command
+
+`weld-parts` fuses closed sibling solids into the destination through the
+same cancellable worker pipeline as the interactive Weld action
+(`prepareWeldPartsCandidate`): operand preparation, solid union, exterior
+reconstruction, paint transfer and bake against an immutable candidate. The
+destination keeps its id, transform, pivot and parent; the rebuilt exterior
+is flat and single-sided. It runs only through `executeAsync` (the desktop
+`apply_edits` path, which binds the request grant, project generation and
+deadline); the synchronous `execute` and the browser bridge reject it with
+`weld-async-required`. Commands before and after it plan on the same
+candidate, and the grant, generation, deadline, revision and lock/visibility
+state are rechecked synchronously immediately before the single commit.
+Locked or hidden members reject with `part-locked` / `part-hidden`, directly
+keyed members with `keyed-target`, non-siblings with `not-siblings`, and
+unsupported or disconnected solids with `ineligible-weld`; aborts and
+deadline expiry are `weld-cancelled` / `weld-timeout`. The result reports
+destination and consumed parts, source parent, new faces and vertices, and
+changed textures.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one
