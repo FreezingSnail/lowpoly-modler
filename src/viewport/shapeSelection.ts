@@ -215,6 +215,54 @@ export function faceShadingControlState(options: {
   return { visible, disabled, wholePartScope, hint }
 }
 
+/** Parse a Shape dock Cut Face draft (percent); null outside 5%-95%. */
+export function parseCutFacePercent(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return null
+  }
+  const value = Number(trimmed)
+  return Number.isFinite(value) && value >= 5 && value <= 95 ? value / 100 : null
+}
+
+/** Format a cut fraction as the dock percent draft text. */
+export function formatCutFacePercent(fraction: number): string {
+  return String(Number((fraction * 100).toFixed(6)))
+}
+
+/** Availability of the Shape dock Cut Face button. */
+export interface CutFaceControlState {
+  /** Cut Face is offered for exactly one selected face in Faces mode. */
+  visible: boolean
+  disabled: boolean
+  hint: string
+}
+
+/**
+ * Cut Face sits beside the other single-face actions. It appears for one
+ * selected face outside Edit Points and stays disabled on a locked part or
+ * during a gesture so the dock can explain why nothing changes; opening it
+ * starts the inline preview, whose Apply follows the same gates.
+ */
+export function cutFaceControlState(options: {
+  selectedFaceCount: number
+  pointEditing: boolean
+  partLocked: boolean
+  isEditing?: boolean
+}): CutFaceControlState {
+  const visible = options.selectedFaceCount === 1 && !options.pointEditing
+  const disabled = options.partLocked || (options.isEditing ?? false)
+  let hint: string
+  if (options.partLocked) {
+    hint = 'Locked part · unlock it to cut a face'
+  } else if (options.isEditing ?? false) {
+    hint = 'Finish the current edit before cutting a face'
+  } else {
+    hint = 'Split the selected quad along opposite edges at one position'
+  }
+  return { visible, disabled, hint }
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean

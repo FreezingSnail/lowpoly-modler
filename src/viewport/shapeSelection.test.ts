@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   canHoverShapeFace,
+  cutFaceControlState,
   edgeLengthControlState,
   faceShadingControlState,
+  formatCutFacePercent,
   formatEdgeLengthValue,
   insetFaceControlState,
+  parseCutFacePercent,
   parseEdgeLengthValue,
   selectedCornersMovable,
   SHAPE_FACE_ACTIONS,
@@ -213,6 +216,50 @@ describe('face shading control', () => {
       wholePartScope: false,
     })
     expect(faceShadingControlState({ ...base, hasFaces: false }).disabled).toBe(true)
+  })
+})
+
+describe('Cut Face control', () => {
+  const base = {
+    selectedFaceCount: 1,
+    pointEditing: false,
+    partLocked: false,
+  }
+
+  it('shows for exactly one selected face in Faces mode', () => {
+    const control = cutFaceControlState(base)
+    expect(control.visible).toBe(true)
+    expect(control.disabled).toBe(false)
+    expect(control.hint).toContain('opposite edges')
+  })
+
+  it('hides with no face, multiple faces, or Edit Points', () => {
+    expect(cutFaceControlState({ ...base, selectedFaceCount: 0 }).visible).toBe(false)
+    expect(cutFaceControlState({ ...base, selectedFaceCount: 2 }).visible).toBe(false)
+    expect(cutFaceControlState({ ...base, pointEditing: true }).visible).toBe(false)
+  })
+
+  it('disables with a locked-part or gesture reason', () => {
+    const locked = cutFaceControlState({ ...base, partLocked: true })
+    expect(locked.visible).toBe(true)
+    expect(locked.disabled).toBe(true)
+    expect(locked.hint).toBe('Locked part · unlock it to cut a face')
+
+    const editing = cutFaceControlState({ ...base, isEditing: true })
+    expect(editing.disabled).toBe(true)
+    expect(editing.hint).toContain('Finish the current edit')
+  })
+
+  it('parses and formats percent drafts in the 5%-95% control range', () => {
+    expect(parseCutFacePercent('50')).toBe(0.5)
+    expect(parseCutFacePercent(' 5 ')).toBe(0.05)
+    expect(parseCutFacePercent('95')).toBe(0.95)
+    expect(parseCutFacePercent('4.9')).toBeNull()
+    expect(parseCutFacePercent('95.1')).toBeNull()
+    expect(parseCutFacePercent('')).toBeNull()
+    expect(parseCutFacePercent('abc')).toBeNull()
+    expect(formatCutFacePercent(0.5)).toBe('50')
+    expect(formatCutFacePercent(0.05)).toBe('5')
   })
 })
 

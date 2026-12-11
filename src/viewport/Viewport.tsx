@@ -130,6 +130,11 @@ export interface ViewportProps {
   selectedPartIds: readonly string[]
   /** Selected group row; kept separate from the mesh-part selection. */
   selectedGroupId: string | null
+  /**
+   * Candidate Cut Face segment in part-local coordinates, drawn only as a
+   * preview line over the committed mesh; null clears it.
+   */
+  cutFacePreview?: { partId: string; positions: readonly [Vec3, Vec3] } | null
   interactionMode: CameraInteractionMode
   transformTool: TransformTool | null
   /** Move, rotate or resize while previewing a timeline clip; null hides handles. */
@@ -332,6 +337,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const selectedFaceIdRef = useRef(props.selectedFaceId)
   const selectedFaceIdsRef = useRef(props.selectedFaceIds)
   const selectedCornerIdsRef = useRef(props.selectedCornerIds)
+  const cutFacePreviewRef = useRef(props.cutFacePreview ?? null)
   const highlightFaceRef = useRef(props.highlightFace ?? null)
   const onHoverFaceRef = useRef(props.onHoverFace)
   const pointEditingRef = useRef(props.pointEditing)
@@ -462,6 +468,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     selectedCornerIdsRef.current = props.selectedCornerIds
   }, [props.selectedCornerIds])
+
+  useEffect(() => {
+    cutFacePreviewRef.current = props.cutFacePreview ?? null
+    runtimeRef.current?.syncShapeScene()
+  }, [props.cutFacePreview])
 
   useEffect(() => {
     highlightFaceRef.current = props.highlightFace ?? null
@@ -1868,7 +1879,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         (mode === 'shape' && !pointEditingRef.current
           ? hoveredShapeFace
           : null)
-      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}`
+      const cutPreview = cutFacePreviewRef.current
+      const cutPreviewKey = cutPreview === null
+        ? ''
+        : `${cutPreview.partId}|${cutPreview.positions[0].x},${cutPreview.positions[0].y},${cutPreview.positions[0].z}|${cutPreview.positions[1].x},${cutPreview.positions[1].y},${cutPreview.positions[1].z}`
+      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}|${cutPreviewKey}`
       if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
         return
       }
@@ -1885,6 +1900,40 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (partId !== null) {
         for (const faceId of faceIds) {
           addFaceHighlight(partId, faceId, 0xffc857, 0.18, 0.95, 19)
+        }
+      }
+
+      // Candidate cut segment: a single overlay line over the committed
+      // mesh, never a replacement mesh, so cancelling costs nothing.
+      if (cutPreview !== null) {
+        const previewPart = documentRef.current.parts.find(
+          (candidate) => candidate.id === cutPreview.partId,
+        )
+        const previewObject =
+          previewPart === undefined
+            ? undefined
+            : documentScene.getPartObject(previewPart.id)
+        if (previewPart !== undefined && previewObject !== undefined) {
+          previewObject.object.updateMatrixWorld(true)
+          const world = cutPreview.positions.map(
+            (position) =>
+              new THREE.Vector3(position.x, position.y, position.z).applyMatrix4(
+                previewObject.object.matrixWorld,
+              ),
+          )
+          const lineGeometry = new THREE.BufferGeometry().setFromPoints(world)
+          const line = new THREE.Line(
+            lineGeometry,
+            new THREE.LineBasicMaterial({
+              color: 0xff3860,
+              depthTest: false,
+              transparent: true,
+              opacity: 1,
+            }),
+          )
+          line.name = 'cut-face-preview'
+          line.renderOrder = 23
+          shapeGroup.add(line)
         }
       }
 
@@ -2569,6 +2618,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedFaceId,
     props.selectedFaceIds,
     props.selectedCornerIds,
+    props.cutFacePreview,
     props.pointEditing,
   ])
 
@@ -2732,6 +2782,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-selected-face-count={props.selectedFaceIds.length}
       data-selected-corner-count={props.selectedCornerIds.length}
       data-highlight-face-id={props.highlightFace?.faceId ?? ''}
+      data-cut-face-preview-part-id={props.cutFacePreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
     >

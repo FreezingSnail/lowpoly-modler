@@ -1615,6 +1615,11 @@
   font-size: 10px;
 }
 
+.cut-face-control select {
+  width: 92px;
+  font-size: 10px;
+}
+
 .parts-list {
   min-width: 0;
   margin: 0;

@@ -62,6 +62,11 @@ import {
   setFaceSmoothShadingEdit,
 } from './editor/faceShading'
 import {
+  probeCutFace,
+  type CutFaceDirection,
+} from './editor/cutFace'
+import { runCutFaceAction } from './editor/cutFaceAction'
+import {
   pullFaceWithUvsAndAutoJoin,
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
@@ -92,9 +97,11 @@ import { simplifyModelControlState } from './ui/simplifyModelControl'
 import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
+  cutFaceControlState,
   edgeLengthControlState,
   faceShadingControlState,
   insetFaceControlState,
+  parseCutFacePercent,
   parseEdgeLengthValue,
 } from './viewport/shapeSelection'
 import {
@@ -503,6 +510,14 @@ export default function App() {
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [shapePointEditing, setShapePointEditing] = useState(false)
   const [edgeLengthDraft, setEdgeLengthDraft] = useState('')
+  const [cutFacePreview, setCutFacePreview] = useState<{
+    partId: string
+    faceId: string
+    revision: number
+  } | null>(null)
+  const [cutFaceDirection, setCutFaceDirection] =
+    useState<CutFaceDirection>(0)
+  const [cutFaceDraft, setCutFaceDraft] = useState('50')
   const [autoJoinOnPull, setAutoJoinOnPull] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
@@ -1135,6 +1150,70 @@ export default function App() {
       setEdgeLengthDraft(edgeLengthDraftSeed)
     }
   }, [edgeLengthDraftSeed, edgeSelectionKey, primaryPartId, shapePointEditing])
+  const cutFaceControl = cutFaceControlState({
+    selectedFaceCount: effectiveFaceIds.length,
+    pointEditing: shapePointEditing,
+    partLocked: selectedPartLocked,
+    isEditing: session.isEditing,
+  })
+  const cutFaceFraction = parseCutFacePercent(cutFaceDraft)
+  const cutFaceProbe = useMemo(
+    () =>
+      cutFacePreview !== null && cutFaceFraction !== null
+        ? probeCutFace(
+            document,
+            cutFacePreview.partId,
+            cutFacePreview.faceId,
+            cutFaceDirection,
+            cutFaceFraction,
+          )
+        : null,
+    [document, cutFacePreview, cutFaceDirection, cutFaceFraction],
+  )
+  const cutFacePreviewLineKey =
+    cutFaceProbe?.ok === true
+      ? `${cutFaceProbe.preview.partId}|${cutFaceProbe.preview.newVertexPositions
+          .map((position) => `${position.x},${position.y},${position.z}`)
+          .join('|')}`
+      : ''
+  const cutFacePreviewLine = useMemo(
+    () =>
+      cutFaceProbe?.ok === true
+        ? {
+            partId: cutFaceProbe.preview.partId,
+            positions: cutFaceProbe.preview.newVertexPositions,
+          }
+        : null,
+    // Memoized by the serialized segment so the viewport only resyncs when
+    // the candidate line itself moves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cutFacePreviewLineKey],
+  )
+  // A cut preview is captured against one committed revision and target:
+  // mode, point-editing, selection, lock, undo or any competing edit cancels it.
+  useEffect(() => {
+    if (cutFacePreview === null) {
+      return
+    }
+    if (
+      editorMode !== 'shape' ||
+      shapePointEditing ||
+      primaryPartId !== cutFacePreview.partId ||
+      effectiveFaceId !== cutFacePreview.faceId ||
+      session.revision !== cutFacePreview.revision ||
+      selectedPartLocked
+    ) {
+      setCutFacePreview(null)
+    }
+  }, [
+    cutFacePreview,
+    editorMode,
+    shapePointEditing,
+    primaryPartId,
+    effectiveFaceId,
+    session.revision,
+    selectedPartLocked,
+  ])
   const shapeStatus =
     primaryPartId === null
       ? 'Select a part, then click a face'
@@ -2187,6 +2266,54 @@ export default function App() {
           : 'Shading unchanged',
       )
     })
+  }
+
+  const handleOpenCutFacePreview = (): void => {
+    if (primaryPartId === null || effectiveFaceId === null) {
+      setStatus('Select a face to cut')
+      return
+    }
+    if (!primaryPartEditable) {
+      setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to cut a face')
+      return
+    }
+    setCutFacePreview({
+      partId: primaryPartId,
+      faceId: effectiveFaceId,
+      revision: session.revision,
+    })
+    setCutFaceDirection(0)
+    setCutFaceDraft('50')
+    setStatus('Cut preview · choose a direction and position, then Apply')
+  }
+
+  const handleCancelCutFace = (): void => {
+    setCutFacePreview(null)
+    setStatus('Cut cancelled')
+  }
+
+  const handleCutFaceApply = (): void => {
+    if (cutFacePreview === null || cutFaceFraction === null) {
+      return
+    }
+    const result = runCutFaceAction({
+      session,
+      partId: cutFacePreview.partId,
+      faceId: cutFacePreview.faceId,
+      direction: cutFaceDirection,
+      fraction: cutFaceFraction,
+      viewState: partViewState,
+      expectedRevision: cutFacePreview.revision,
+    })
+    if (result.applied && result.retainedFaceId !== null) {
+      setSelectedPartIds([cutFacePreview.partId])
+      setSelectedFaceIds([result.retainedFaceId])
+      setSelectedCornerIds([])
+      setCutFacePreview(null)
+    } else if (result.status.startsWith('Cut preview cancelled')) {
+      setCutFacePreview(null)
+    }
+    setStatus(result.status)
   }
 
   const handlePaintStart = (sample: StrokeSample): number | undefined => {
@@ -5457,6 +5584,7 @@ export default function App() {
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
             selectedCornerIds={effectiveCornerIds}
+            cutFacePreview={cutFacePreviewLine}
             highlightFace={hoveredFace}
             intersectionPair={focusedIntersectionPair?.partIds ?? null}
             onHoverFace={handleHoverFace}
@@ -5902,6 +6030,19 @@ export default function App() {
                     Inset Face
                   </button>
                 )}
+                {cutFaceControl.visible && (
+                  <button
+                    type="button"
+                    data-cut-face=""
+                    aria-label="Cut Face"
+                    aria-pressed={cutFacePreview !== null}
+                    title={cutFaceControl.hint}
+                    disabled={cutFaceControl.disabled || cutFacePreview !== null}
+                    onClick={handleOpenCutFacePreview}
+                  >
+                    Cut Face
+                  </button>
+                )}
                 {effectiveFaceIds.length < 2 &&
                   SHAPE_FACE_ACTIONS.map((action) => (
                     <button
@@ -5981,6 +6122,91 @@ export default function App() {
                     role="status"
                   >
                     {edgeLengthControl.hint}
+                  </span>
+                </div>
+              )}
+              {cutFacePreview !== null && (
+                <div
+                  className="edge-length-control cut-face-control"
+                  data-cut-face-control=""
+                  role="group"
+                  aria-label="Cut Face preview"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      handleCancelCutFace()
+                    }
+                  }}
+                >
+                  <label>
+                    Direction
+                    <select
+                      aria-label="Cut Face direction"
+                      data-cut-face-direction=""
+                      value={cutFaceDirection}
+                      onChange={(event) =>
+                        setCutFaceDirection(
+                          Number(event.target.value) as CutFaceDirection,
+                        )
+                      }
+                    >
+                      <option value={0}>Direction 1</option>
+                      <option value={1}>Direction 2</option>
+                    </select>
+                  </label>
+                  <label>
+                    Position %
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="transform-input"
+                      data-cut-face-input=""
+                      aria-label="Cut Face position percent"
+                      aria-invalid={cutFaceFraction === null}
+                      value={cutFaceDraft}
+                      onChange={(event) => setCutFaceDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          handleCutFaceApply()
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    data-cut-face-apply=""
+                    aria-label="Apply Cut Face"
+                    disabled={
+                      cutFaceFraction === null ||
+                      cutFaceProbe?.ok !== true ||
+                      selectedPartLocked ||
+                      session.isEditing
+                    }
+                    onClick={handleCutFaceApply}
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    data-cut-face-cancel=""
+                    aria-label="Cancel Cut Face"
+                    onClick={handleCancelCutFace}
+                  >
+                    Cancel
+                  </button>
+                  <span
+                    className="shape-dock-hint"
+                    data-cut-face-preview-hint=""
+                    role="status"
+                  >
+                    {cutFaceFraction === null
+                      ? 'Enter a position between 5% and 95%'
+                      : cutFaceProbe?.ok === true
+                        ? `Cut from (${cutFaceProbe.preview.newVertexPositions[0].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].z.toFixed(2)}) to (${cutFaceProbe.preview.newVertexPositions[1].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].z.toFixed(2)})`
+                        : (cutFaceProbe?.reason ?? 'Cut Face unavailable')}
                   </span>
                 </div>
               )}
