@@ -36,8 +36,9 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 19 commands,
-/// completed in lowpoly-modler-7iz.8), emitted from the shared TypeScript
+/// Generated full `apply_edits` schema (batch envelope plus all 23 commands,
+/// completed in lowpoly-modler-7iz.8 and extended in lowpoly-modler-kbu.7),
+/// emitted from the shared TypeScript
 /// declarations in `src/scripting/editBatchDeclarations.ts` by
 /// `scripts/generate-edit-batch-schema.mjs`. The generator also splices this
 /// schema into [`SCENE_TOOLS_SCHEMA`]'s `apply_edits.inputSchema`, so tool
@@ -786,7 +787,11 @@ mod tests {
                 "move-key",
                 "delete-key",
                 "make-face-paintable",
-                "draw-face-shape"
+                "draw-face-shape",
+                "set-group-pivot",
+                "capture-shared-rig",
+                "clear-shared-rig",
+                "close-loop"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -802,13 +807,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 19 command defs.
+        // envelope and all 23 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 29);
+        assert_eq!(generated_defs.len(), 34);
 
         // Tool discovery advertises the same schema through the embedded catalog.
         let (_, tools) = tool_catalog();

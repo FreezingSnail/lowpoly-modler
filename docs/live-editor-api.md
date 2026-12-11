@@ -94,8 +94,9 @@ frame-zero pose with its end-frame pose. `loopMismatches` names each open track
 and which of position, rotation or scale differs. A missing frame-zero key uses
 the node rest pose and a missing end key holds the final authored pose. Both
 fields are inert for non-loop clips: `loopClosed` is `null` and
-`loopMismatches` is empty. Repair by setting a matching end key, or use the
-editor's Close Loop action; inspection and export never rewrite the clip.
+`loopMismatches` is empty. Repair by setting a matching end key, using the
+editor's Close Loop action, or sending a `close-loop` edit command; inspection
+and export never rewrite the clip.
 
 ### keys
 
@@ -260,7 +261,8 @@ does not leak an internal message. Legacy error results are unchanged.
 
 A successful batch is one undo step regardless of how many commands it
 contains. A successful no-op or fully reverted batch returns the same revision
-with empty `partIds`/`faceIds` and neither optional affected array.
+with empty `partIds`/`faceIds` and no optional affected arrays or
+`sharedRigChanged` flag.
 
 ## Commands
 
@@ -369,6 +371,46 @@ compensation that would become non-finite is `pivot-not-representable` on
 `pivot`. An unknown part is `unknown-part`. The result lists the part in
 `partIds`.
 
+### `set-group-pivot`
+
+Moves one group's saved pivot in its local space, through the same
+`setNodePivot` compensation as `set-pivot`, preserving the resting placement
+of the group and every descendant. Send it before the first `set-key` for that
+group in a mixed batch: a group that already owns authored keys is rejected as
+`keyed-target` on `groupId`. The group lock policy applies through any locked
+descendant part (`part-locked` on `groupId`), exactly as for
+`transform-group`. An unknown group, or a part id used as the group, is
+`unknown-group`. A non-finite compensation is `pivot-not-representable` on
+`pivot`; an identical pivot is a no-op. The result lists the group in
+`groupIds`.
+
+### `capture-shared-rig`
+
+Captures an existing top-level group and its current nested groups as the
+project's Shared Rig, through the editor's `captureSharedRig` operation in
+`src/editor/sharedRig.ts`: binding names derive from display labels, rest
+transforms and pivots are recorded per control, and mesh parts below the
+groups stay attachments rather than controls. The group may have been created
+earlier in the same batch — nested groups, a group pivot, the capture, clip
+authoring and loop closure can all commit as one revision and one undo step.
+
+An identical recapture (same root and namespace over an unchanged layout) is a
+no-op. Changing a live control afterwards only makes the stored declaration
+stale; it does not change it. Replacing a differing declaration requires
+explicit `replace: true` plus a distinct `exportNamespace`: without the flag
+the command fails as `shared-rig-exists` on `replace`, and reusing the
+existing namespace fails as `invalid-rig-namespace` on `exportNamespace`. The
+namespace itself is validated with the editor's shared-rig name grammar
+(`invalid-rig-namespace`, and `invalid-replace` for a non-boolean flag). A
+nested group or a part as the root is `invalid-rig-root` on `rootGroupId`; an
+absent id is `unknown-group`.
+
+### `clear-shared-rig`
+
+Removes the Shared Rig declaration through the editor's `clearSharedRig`
+operation. Pivot groups, meshes and clips stay in the editable project, and
+clearing an absent declaration is a no-op.
+
 ### `fill-face`
 
 Finds the mapped face across all parts, requires its texture and slot mapping,
@@ -408,6 +450,12 @@ source and destination occupancy.
   including an omitted key matching the rest scale, is also a no-op.
 - `move-key` keeps the existing pose and rejects an occupied destination.
 - `delete-key` removes the track when it was the last key and retains the clip.
+- `close-loop` runs the editor's `closeLoop` operation: for a clip whose loop
+  flag is enabled in the working document (an earlier `update-clip` in the
+  batch counts), each open track's resolved frame-zero pose is copied to the
+  end frame, leaving already-closed tracks intact. A one-shot clip is
+  `clip-not-looping` on `clipId` and a missing clip is `unknown-clip`.
+  Already-closed and empty looping clips are no-ops.
 - Animation changes the clip, so it reports `clipIds` only.
 
 The live app's existing session subscription and animation workspace sync keep
@@ -472,8 +520,12 @@ Failure:
 The open document is never changed by a failed result.
 
 `affected` always keeps `partIds` and `faceIds`. `groupIds` appears only when a
-group was created or edited, or when a node's parent link changed. `clipIds`
-appears only for clip or key changes. `textureIds` appears only for mapping or
+group was created or edited (including a `set-group-pivot`), or when a node's
+parent link changed. `clipIds`
+appears only for clip or key changes, including loop seams closed by
+`close-loop`. `sharedRigChanged: true` appears only when the committed batch
+changed or removed the stored Shared Rig declaration; it is omitted when the
+declaration is identical before and after. `textureIds` appears only for mapping or
 pixel changes by `make-face-paintable` or `draw-face-shape`. Legacy `fill-face`
 continues to
 report its face, through which the texture can be found. IDs are unique and

@@ -6,7 +6,8 @@
  * The declarations file is dependency-free TypeScript; this script transpiles
  * it with the repo's `typescript` devDependency and calls
  * `buildGeneratedApplyEditsSchema`, so runtime validation metadata and the
- * published schema share one source (lowpoly-modler-7iz.8: all 19 commands).
+ * published schema share one source (lowpoly-modler-7iz.8: all 19 original
+ * commands, plus the four lowpoly-modler-kbu.7 commands).
  *
  * Two deterministic artifacts are produced from that one output:
  *   1. the standalone artifact

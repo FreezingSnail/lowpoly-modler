@@ -26,6 +26,10 @@
  * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
  *   rasterizes a line, outline, filled rectangle or filled ellipse through the
  *   resolved face paint window.
+ * - `set-group-pivot` moves a group's saved pivot while preserving its resting
+ *   world pose, `capture-shared-rig` / `clear-shared-rig` declare or remove the
+ *   project Shared Rig, and `close-loop` copies resolved frame-zero poses to
+ *   the end frame of each open track in a looping clip.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -41,8 +45,12 @@ import type {
   PrimitiveKind,
   RoundPrimitiveSegments,
 } from '../editor/primitives'
+import { isValidSharedRigName } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  CAPTURE_SHARED_RIG_DECLARATION,
+  CLEAR_SHARED_RIG_DECLARATION,
+  CLOSE_LOOP_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_GROUP_DECLARATION,
   DELETE_CLIP_DECLARATION,
@@ -72,6 +80,7 @@ import {
   RESIZE_PART_DECLARATION,
   ROUND_PRIMITIVE_KIND_VALUES,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
+  SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -443,6 +452,58 @@ export interface DrawFaceShapeCommand {
   space?: EditCoordinateSpace
 }
 
+/**
+ * Move an existing group's saved pivot (in the group's local space) while
+ * preserving its resting world pose, mirroring `set-pivot` for parts.
+ *
+ * The planner compensates the parent-local `position` so the group and its
+ * descendants keep the same world placement, geometry, rotation and scale.
+ * A group that already owns animation keys is rejected because those keys
+ * describe motion around the old hinge. Send `set-group-pivot` before
+ * `set-key` in a mixed batch.
+ */
+export interface SetGroupPivotCommand {
+  type: 'set-group-pivot'
+  /** Exact stored id of an existing group. */
+  groupId: string
+  /** Replacement node-local pivot with finite components. */
+  pivot: Vec3
+}
+
+/**
+ * Capture an existing top-level group and its current nested groups as the
+ * project Shared Rig, using the editor's naming and rest-layout rules.
+ *
+ * Repeating the same root and namespace over an identical layout is a
+ * no-op. Replacing a differing declaration requires explicit
+ * `replace: true` together with a distinct `exportNamespace`.
+ */
+export interface CaptureSharedRigCommand {
+  type: 'capture-shared-rig'
+  /** Exact stored id of an existing top-level group. */
+  rootGroupId: string
+  /** Export namespace matching the editor shared-rig name grammar. */
+  exportNamespace: string
+  /** Explicit replacement intent; kept a real boolean when present. */
+  replace?: boolean
+}
+
+/** Remove the Shared Rig declaration only; absent is a no-op. */
+export interface ClearSharedRigCommand {
+  type: 'clear-shared-rig'
+}
+
+/**
+ * Copy each open track's resolved frame-zero pose to the clip end frame
+ * through the editor's loop-closing operation. The clip must loop in the
+ * working document; already-closed and empty looping clips are no-ops.
+ */
+export interface CloseLoopCommand {
+  type: 'close-loop'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
@@ -464,6 +525,10 @@ export type EditCommand =
   | DeleteKeyCommand
   | MakeFacePaintableCommand
   | DrawFaceShapeCommand
+  | SetGroupPivotCommand
+  | CaptureSharedRigCommand
+  | ClearSharedRigCommand
+  | CloseLoopCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -492,6 +557,13 @@ export interface EditBatchAffectedIds {
   clipIds?: string[]
   /** Texture ids changed by a paint command, omitted when none changed. */
   textureIds?: string[]
+  /**
+   * True only when the committed batch changed or removed the stored
+   * Shared Rig declaration, omitted when the declaration is identical
+   * before and after. Making a declaration stale without changing its
+   * stored definition does not set this flag.
+   */
+  sharedRigChanged?: boolean
 }
 
 /** Machine-readable result of applying a valid, current batch. */
@@ -846,6 +918,11 @@ export type EditDslIssueCode =
   | 'paint-allocation-failed'
   | 'copy-failed'
   | 'edit-failed'
+  | 'invalid-rig-root'
+  | 'invalid-rig-namespace'
+  | 'invalid-replace'
+  | 'shared-rig-exists'
+  | 'clip-not-looping'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -922,6 +999,18 @@ const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DRAW_FACE_SHAPE_FIELDS = DRAW_FACE_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_GROUP_PIVOT_FIELDS = SET_GROUP_PIVOT_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CAPTURE_SHARED_RIG_FIELDS = CAPTURE_SHARED_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CLEAR_SHARED_RIG_FIELDS = CLEAR_SHARED_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CLOSE_LOOP_FIELDS = CLOSE_LOOP_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -2403,6 +2492,105 @@ function validateDrawFaceShape(
   }
 }
 
+function validateSetGroupPivot(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_GROUP_PIVOT_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if (!('pivot' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.pivot`, commandIndex, 'pivot', 'missing pivot'),
+    )
+  } else {
+    validateStrictVec3(
+      command.pivot,
+      `${path}.pivot`,
+      commandIndex,
+      'pivot',
+      issues,
+    )
+  }
+}
+
+function validateCaptureSharedRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    CAPTURE_SHARED_RIG_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  validateRequiredReferenceId(command, path, commandIndex, 'rootGroupId', issues)
+
+  if (!('exportNamespace' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.exportNamespace`,
+        commandIndex,
+        'exportNamespace',
+        'missing exportNamespace',
+      ),
+    )
+  } else if (
+    typeof command.exportNamespace !== 'string' ||
+    !isValidSharedRigName(command.exportNamespace)
+  ) {
+    issues.push(
+      issue(
+        'invalid-rig-namespace',
+        `${path}.exportNamespace`,
+        commandIndex,
+        'exportNamespace',
+        'expected an export namespace of lowercase ASCII letters, digits and underscores, starting with a letter',
+      ),
+    )
+  }
+
+  if ('replace' in command && typeof command.replace !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-replace',
+        `${path}.replace`,
+        commandIndex,
+        'replace',
+        'expected a boolean replace',
+      ),
+    )
+  }
+}
+
+function validateClearSharedRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CLEAR_SHARED_RIG_FIELDS, path, commandIndex, issues)
+}
+
+function validateCloseLoop(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CLOSE_LOOP_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -2488,6 +2676,18 @@ function validateCommand(
       return
     case 'draw-face-shape':
       validateDrawFaceShape(value, path, index, issues)
+      return
+    case 'set-group-pivot':
+      validateSetGroupPivot(value, path, index, issues)
+      return
+    case 'capture-shared-rig':
+      validateCaptureSharedRig(value, path, index, issues)
+      return
+    case 'clear-shared-rig':
+      validateClearSharedRig(value, path, index, issues)
+      return
+    case 'close-loop':
+      validateCloseLoop(value, path, index, issues)
       return
     default:
       issues.push(

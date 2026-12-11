@@ -98,7 +98,7 @@
     {
       "name": "apply_edits",
       "title": "Apply a versioned edit batch",
-      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required parent-local position and optional rotation, positive scale, name, solid RGBA baseColor and parentGroupId (null or omitted means root). transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame, with an optional finite local scale that defaults to the target node's rest scale. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line, one-texel rectangle outline, filled rectangle or filled ellipse; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. Filled shapes paint texels whose centres fall inside both the shape and the face UV coverage, clipped to the atlas slot or page window; collapsed bounds paint a point or line. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
+      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required parent-local position and optional rotation, positive scale, name, solid RGBA baseColor and parentGroupId (null or omitted means root). transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame, with an optional finite local scale that defaults to the target node's rest scale. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line, one-texel rectangle outline, filled rectangle or filled ellipse; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. Filled shapes paint texels whose centres fall inside both the shape and the face UV coverage, clipped to the atlas slot or page window; collapsed bounds paint a point or line. set-group-pivot takes a groupId and a finite node-local pivot and preserves the resting world pose; a keyed group rejects it and an identical pivot is a no-op. capture-shared-rig takes a top-level rootGroupId, an exportNamespace (lowercase ASCII letters, digits and underscores, starting with a letter) and an optional boolean replace; an identical recapture is a no-op and a differing declaration needs replace:true with a distinct namespace. clear-shared-rig takes no fields beyond type and removes only the declaration. close-loop takes the clipId of a looping clip and copies resolved frame-zero poses to the end frame of each open track; a one-shot clip is rejected. A successful result's affected object carries optional sharedRigChanged:true only when the committed batch changed or removed the Shared Rig declaration. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -195,6 +195,18 @@
                 },
                 {
                   "$ref": "#/$defs/drawFaceShape"
+                },
+                {
+                  "$ref": "#/$defs/setGroupPivot"
+                },
+                {
+                  "$ref": "#/$defs/captureSharedRig"
+                },
+                {
+                  "$ref": "#/$defs/clearSharedRig"
+                },
+                {
+                  "$ref": "#/$defs/closeLoop"
                 }
               ]
             }
@@ -385,6 +397,11 @@
                 "maximum": 1
               }
             }
+          },
+          "rigNamespace": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "description": "Shared Rig export namespace: lowercase ASCII letters, digits and underscores, starting with a letter. Runtime validation uses the editor shared-rig name helper."
           },
           "addPart": {
             "type": "object",
@@ -1044,6 +1061,82 @@
                 }
               }
             ]
+          },
+          "setGroupPivot": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "groupId",
+              "pivot"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-group-pivot"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "pivot": {
+                "$ref": "#/$defs/vec3"
+              }
+            },
+            "description": "Moves a group's node-local pivot while preserving its resting world pose. Send set-group-pivot before set-key; a keyed group rejects the change with keyed-target, a locked group or locked descendant with part-locked, and an identical pivot is a no-op."
+          },
+          "captureSharedRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "rootGroupId",
+              "exportNamespace"
+            ],
+            "properties": {
+              "type": {
+                "const": "capture-shared-rig"
+              },
+              "rootGroupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "exportNamespace": {
+                "$ref": "#/$defs/rigNamespace"
+              },
+              "replace": {
+                "type": "boolean",
+                "description": "Explicit replacement intent for an existing differing declaration. Replacing also requires a distinct exportNamespace."
+              }
+            },
+            "description": "Captures an existing top-level group and its current nested groups as the project Shared Rig. Repeating the same root and namespace over an identical layout is a no-op. A differing existing declaration rejects with shared-rig-exists unless replace is true, and replacement with the existing namespace rejects with invalid-rig-namespace."
+          },
+          "clearSharedRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "clear-shared-rig"
+              }
+            },
+            "description": "Removes the Shared Rig declaration only. Pivot groups, meshes and clips stay in the editable project; clearing an absent declaration is a no-op."
+          },
+          "closeLoop": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId"
+            ],
+            "properties": {
+              "type": {
+                "const": "close-loop"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip."
           }
         }
       }

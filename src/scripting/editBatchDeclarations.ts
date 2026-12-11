@@ -2,9 +2,10 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 19 commands (migrated in
+ * command-field metadata of all 23 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
- * lowpoly-modler-7iz.8). `src/scripting/editDsl.ts` consumes these
+ * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
+ * in lowpoly-modler-kbu.7). `src/scripting/editDsl.ts` consumes these
  * declarations for runtime shape validation, and
  * `scripts/generate-edit-batch-schema.mjs` consumes
  * {@link buildGeneratedApplyEditsSchema} to emit the deterministic checked-in
@@ -50,6 +51,15 @@ export const MIN_QUATERNION_LENGTH = 1e-8
 
 /** Stable ids start alphanumeric and then allow `.`, `_` and `-`. */
 export const STABLE_ID_PATTERN_SOURCE = '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+
+/**
+ * Shared Rig export namespaces: lowercase ASCII letters, digits and
+ * underscores, starting with a letter. Mirrors `SHARED_RIG_NAME_PATTERN`
+ * in `src/editor/sharedRig.ts` (kept dependency-free here so the generator
+ * can evaluate this module); the schema-generation tests pin the two
+ * patterns equal, and runtime validation uses the editor helper.
+ */
+export const RIG_NAMESPACE_PATTERN_SOURCE = '^[a-z][a-z0-9_]*$'
 
 /** Local axes accepted by `resize-part` (and later `duplicate-part`). */
 export const EDIT_AXIS_VALUES = ['x', 'y', 'z'] as const
@@ -118,6 +128,7 @@ export type EditFieldSchemaKind =
   | 'color'
   | 'imagePoint'
   | 'facePoint'
+  | 'rigNamespace'
   | 'enum'
   | 'const'
   | 'number'
@@ -543,9 +554,81 @@ export const MAKE_FACE_PAINTABLE_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
+/** `set-group-pivot`: finite node-local pivot; keyed groups reject it at runtime. */
+export const SET_GROUP_PIVOT_DECLARATION: EditCommandDeclaration = {
+  type: 'set-group-pivot',
+  schemaName: 'setGroupPivot',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'set-group-pivot',
+    },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+    { name: 'pivot', required: true, kind: 'vec3' },
+  ],
+  description:
+    "Moves a group's node-local pivot while preserving its resting world pose. Send set-group-pivot before set-key; a keyed group rejects the change with keyed-target, a locked group or locked descendant with part-locked, and an identical pivot is a no-op.",
+}
+
+/** `capture-shared-rig`: top-level root, namespace and explicit replace intent. */
+export const CAPTURE_SHARED_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'capture-shared-rig',
+  schemaName: 'captureSharedRig',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'capture-shared-rig',
+    },
+    { name: 'rootGroupId', required: true, kind: 'referenceId' },
+    { name: 'exportNamespace', required: true, kind: 'rigNamespace' },
+    {
+      name: 'replace',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Explicit replacement intent for an existing differing declaration. Replacing also requires a distinct exportNamespace.',
+    },
+  ],
+  description:
+    'Captures an existing top-level group and its current nested groups as the project Shared Rig. Repeating the same root and namespace over an identical layout is a no-op. A differing existing declaration rejects with shared-rig-exists unless replace is true, and replacement with the existing namespace rejects with invalid-rig-namespace.',
+}
+
+/** `clear-shared-rig`: removes only the declaration; absent is a no-op. */
+export const CLEAR_SHARED_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'clear-shared-rig',
+  schemaName: 'clearSharedRig',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'clear-shared-rig',
+    },
+  ],
+  description:
+    'Removes the Shared Rig declaration only. Pivot groups, meshes and clips stay in the editable project; clearing an absent declaration is a no-op.',
+}
+
+/** `close-loop`: copies resolved frame-zero poses to the end of open tracks. */
+export const CLOSE_LOOP_DECLARATION: EditCommandDeclaration = {
+  type: 'close-loop',
+  schemaName: 'closeLoop',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'close-loop' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip.',
+}
+
 /**
- * All 19 command declarations in published `oneOf` order (the order the
- * advertised catalog has always used). The generator emits `$defs` and the
+ * All 23 command declarations in published `oneOf` order (the order the
+ * advertised catalog has always used, with the lowpoly-modler-kbu.7
+ * commands appended). The generator emits `$defs` and the
  * command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -568,6 +651,10 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   DELETE_KEY_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
+  SET_GROUP_PIVOT_DECLARATION,
+  CAPTURE_SHARED_RIG_DECLARATION,
+  CLEAR_SHARED_RIG_DECLARATION,
+  CLOSE_LOOP_DECLARATION,
 ]
 
 /**
@@ -672,6 +759,22 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     command: 'draw-face-shape',
     rule: 'faceId must name an existing paintable face; filled shapes clip to the face UV coverage and paint window at apply time; locked owning parts reject with part-locked.',
   },
+  {
+    command: 'set-group-pivot',
+    rule: 'groupId must name an existing group (unknown-group; a part id is the wrong kind); locked groups and locked descendants reject with part-locked, keyed groups with keyed-target, and an unrepresentable compensation with pivot-not-representable; an identical pivot is a no-op.',
+  },
+  {
+    command: 'capture-shared-rig',
+    rule: 'rootGroupId must name an existing top-level group (unknown-group, or invalid-rig-root for a part or a nested group); exportNamespace must match the editor shared-rig name grammar (invalid-rig-namespace); a differing existing declaration rejects with shared-rig-exists unless replace is true, and replacement under the existing namespace rejects with invalid-rig-namespace; an identical recapture is a no-op.',
+  },
+  {
+    command: 'clear-shared-rig',
+    rule: 'Removes only the declaration; clearing an absent declaration is a no-op.',
+  },
+  {
+    command: 'close-loop',
+    rule: 'clipId must name an existing clip (unknown-clip) whose working-document loop flag is enabled (clip-not-looping), so an earlier update-clip in the batch counts; already-closed and empty looping clips are no-ops.',
+  },
 ]
 
 /** Canonical order of the shared `$defs` vocabulary in the published schema. */
@@ -686,6 +789,7 @@ export const SHARED_SCHEMA_DEF_NAMES = [
   'color',
   'imagePoint',
   'facePoint',
+  'rigNamespace',
 ] as const
 
 /** Map a `$ref`-style field kind to its shared `$defs` name. */
@@ -700,6 +804,7 @@ const REF_KIND_TO_DEF: Partial<Record<EditFieldSchemaKind, string>> = {
   color: 'color',
   imagePoint: 'imagePoint',
   facePoint: 'facePoint',
+  rigNamespace: 'rigNamespace',
 }
 
 function refSchema(defName: string): Record<string, unknown> {
@@ -816,6 +921,13 @@ function sharedDefSchema(name: string): Record<string, unknown> {
           x: { type: 'number', minimum: 0, maximum: 1 },
           y: { type: 'number', minimum: 0, maximum: 1 },
         },
+      }
+    case 'rigNamespace':
+      return {
+        type: 'string',
+        pattern: RIG_NAMESPACE_PATTERN_SOURCE,
+        description:
+          'Shared Rig export namespace: lowercase ASCII letters, digits and underscores, starting with a letter. Runtime validation uses the editor shared-rig name helper.',
       }
     default:
       throw new Error(`unknown shared schema def "${name}"`)
@@ -950,7 +1062,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 19) and the shared defs
+ * envelope plus one `$defs` entry per command (all 23) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

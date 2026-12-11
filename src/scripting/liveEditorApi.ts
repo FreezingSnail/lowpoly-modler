@@ -75,6 +75,7 @@ import {
   type PrimitiveKind,
 } from '../editor/primitives'
 import {
+  closeLoop,
   createClip,
   deleteClip,
   deleteKey,
@@ -84,6 +85,11 @@ import {
   setClipLoop,
   setKey,
 } from '../editor/animationEdits'
+import {
+  captureSharedRig,
+  clearSharedRig,
+  sharedRigDefinitionsEqual,
+} from '../editor/sharedRig'
 import {
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
@@ -189,6 +195,7 @@ interface MutableAffected {
   groupIds: Set<string>
   clipIds: Set<string>
   textureIds: Set<string>
+  sharedRigChanged: boolean
 }
 
 /**
@@ -212,6 +219,10 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'delete-key',
   'make-face-paintable',
   'draw-face-shape',
+  'set-group-pivot',
+  'capture-shared-rig',
+  'clear-shared-rig',
+  'close-loop',
 ])
 
 function issue(
@@ -661,7 +672,10 @@ function inspectFacePaint(
 
 type AffectedKind = 'part' | 'face' | 'group' | 'clip' | 'texture'
 
-const AFFECTED_SET_BY_KIND: Record<AffectedKind, keyof MutableAffected> = {
+const AFFECTED_SET_BY_KIND: Record<
+  AffectedKind,
+  'partIds' | 'faceIds' | 'groupIds' | 'clipIds' | 'textureIds'
+> = {
   part: 'partIds',
   face: 'faceIds',
   group: 'groupIds',
@@ -692,7 +706,27 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   if (affected.textureIds.length > 0) {
     result.textureIds = affected.textureIds
   }
+  if (affected.sharedRigChanged) {
+    result.sharedRigChanged = true
+  }
   return result
+}
+
+/**
+ * Whether the stored Shared Rig declaration differs between two snapshots.
+ * Live edits that merely make a declaration stale do not count: only a
+ * committed capture, replacement or removal changes the stored definition.
+ */
+function sharedRigChangedBetween(
+  before: ProjectDocument,
+  after: ProjectDocument,
+): boolean {
+  const previous = before.sharedRig
+  const next = after.sharedRig
+  if (previous === undefined || next === undefined) {
+    return previous !== next
+  }
+  return !sharedRigDefinitionsEqual(previous, next)
 }
 
 /** Resolve an optional parent group reference, or fail at its command field. */
@@ -1333,6 +1367,103 @@ function applySetPivot(
   }
 
   recordAffected(affected, 'part', part.id)
+  return next
+}
+
+/**
+ * Move one group's saved pivot while preserving its resting world pose.
+ *
+ * The editor's `setNodePivot` helper compensates the parent-local position
+ * so the group subtree stays unchanged. An identical pivot is a no-op. A
+ * group with authored keys is rejected because the stored keys describe
+ * motion around the old hinge. The group lock policy applies through any
+ * locked descendant part, exactly as for `transform-group`.
+ */
+function applySetGroupPivot(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-group-pivot' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const group = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (group === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  requireUnlocked(
+    nodeLockedBlock(working, group.id, viewState),
+    commandPath,
+    index,
+    'groupId',
+  )
+
+  let next: ProjectDocument
+  try {
+    next = setNodePivot(working, command.groupId, command.pivot)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('keyed')) {
+      fail(
+        issue(
+          'keyed-target',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('not representable')) {
+      fail(
+        issue(
+          'pivot-not-representable',
+          `${commandPath}.pivot`,
+          index,
+          'pivot',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown node')) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `unknown group "${command.groupId}"`,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to move the group pivot',
+      ),
+    )
+  }
+
+  if (next === working) {
+    return working
+  }
+
+  recordAffected(affected, 'group', group.id)
   return next
 }
 
@@ -2245,6 +2376,176 @@ function applyDeleteKey(
   return next
 }
 
+/**
+ * Capture the project Shared Rig through the editor's capture operation.
+ *
+ * The editor operation derives binding names and rest poses, treats an
+ * identical recapture as a no-op, and requires explicit replacement intent
+ * plus a distinct namespace to supersede a differing declaration. The
+ * planner maps those outcomes onto the indexed rig issue codes. Whether
+ * the committed declaration changed is reported once per batch by
+ * comparing the stored declaration before and after planning, so this
+ * command records no affected ids of its own.
+ */
+function applyCaptureSharedRig(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'capture-shared-rig' }>,
+  index: number,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  let next: ProjectDocument
+  try {
+    next = captureSharedRig(
+      working,
+      command.rootGroupId,
+      command.exportNamespace,
+      command.replace === undefined ? undefined : { replace: command.replace },
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('invalid export namespace')) {
+      fail(
+        issue(
+          'invalid-rig-namespace',
+          `${commandPath}.exportNamespace`,
+          index,
+          'exportNamespace',
+          message,
+        ),
+      )
+    }
+    if (
+      message.includes('is a part') ||
+      message.includes('is not top-level')
+    ) {
+      fail(
+        issue(
+          'invalid-rig-root',
+          `${commandPath}.rootGroupId`,
+          index,
+          'rootGroupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown root group')) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.rootGroupId`,
+          index,
+          'rootGroupId',
+          `unknown group "${command.rootGroupId}"`,
+        ),
+      )
+    }
+    if (message.includes('needs a distinct export namespace')) {
+      fail(
+        issue(
+          'invalid-rig-namespace',
+          `${commandPath}.exportNamespace`,
+          index,
+          'exportNamespace',
+          message,
+        ),
+      )
+    }
+    if (message.includes('already declares')) {
+      fail(
+        issue(
+          'shared-rig-exists',
+          `${commandPath}.replace`,
+          index,
+          'replace',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to capture the shared rig',
+      ),
+    )
+  }
+
+  return next
+}
+
+/**
+ * Remove the Shared Rig declaration through the editor's clear operation.
+ * Clearing an absent declaration returns the working document unchanged.
+ */
+function applyClearSharedRig(working: ProjectDocument): ProjectDocument {
+  return clearSharedRig(working)
+}
+
+/**
+ * Close every open loop seam in a looping clip through the editor's
+ * loop-closing operation. Animation authoring bypasses the part lock
+ * policy, matching `set-key`. Already-closed and empty looping clips
+ * return the working document unchanged.
+ */
+function applyCloseLoop(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'close-loop' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  if (!clip.loop) {
+    fail(
+      issue(
+        'clip-not-looping',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `clip "${clip.id}" does not loop`,
+      ),
+    )
+  }
+
+  let next: ProjectDocument
+  try {
+    next = closeLoop(working, clip.id)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    fail(
+      issue(
+        'edit-failed',
+        commandPath,
+        index,
+        'type',
+        message || 'failed to close the clip loop',
+      ),
+    )
+  }
+
+  if (next === working) {
+    return working
+  }
+
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
 /** Plan the entire resulting document without touching the session. */
 function planBatch(
   document: ProjectDocument,
@@ -2258,6 +2559,7 @@ function planBatch(
     groupIds: new Set<string>(),
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
+    sharedRigChanged: false,
   }
 
   let working = document
@@ -2320,8 +2622,25 @@ function planBatch(
       case 'draw-face-shape':
         working = applyDrawFaceShape(working, command, index, viewState, affected)
         return
+      case 'set-group-pivot':
+        working = applySetGroupPivot(working, command, index, viewState, affected)
+        return
+      case 'capture-shared-rig':
+        working = applyCaptureSharedRig(working, command, index)
+        return
+      case 'clear-shared-rig':
+        working = applyClearSharedRig(working)
+        return
+      case 'close-loop':
+        working = applyCloseLoop(working, command, index, affected)
+        return
     }
   })
+
+  // The declaration flag is a net before/after comparison: a capture
+  // undone by a later clear in the same batch, or a live edit that only
+  // makes the stored declaration stale, leaves it identical.
+  affected.sharedRigChanged = sharedRigChangedBetween(document, working)
 
   return {
     document: working,
@@ -2331,6 +2650,7 @@ function planBatch(
       groupIds: [...affected.groupIds],
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
+      sharedRigChanged: affected.sharedRigChanged,
     },
   }
 }

@@ -47,10 +47,14 @@ typed request or throws `EditBatchValidationError`.
   finite `Math.hypot` norm greater than `1e-8`.
 - A colour is exactly four integer channels in `0..255`.
 - A point is exactly `{ x, y }`.
+- A Shared Rig export namespace matches `/^[a-z][a-z0-9_]*$/` (lowercase ASCII
+  letters, digits and underscores, starting with a letter), the same grammar
+  the editor uses; anything else is `invalid-rig-namespace`. The optional
+  `replace` flag on `capture-shared-rig` must be a boolean when present.
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these nineteen command names.
+`type` is the required discriminant. V1 accepts these twenty-three command names.
 
 ### `add-part`
 
@@ -298,6 +302,76 @@ existing keys first. A compensation that would produce a non-finite transform
 is rejected as `pivot-not-representable` on `pivot`. The result reports the
 part in `partIds`.
 
+### `set-group-pivot`
+
+Move one group's saved pivot, expressed in the group's local space, while
+preserving its resting world pose — the same compensation as `set-pivot`, for
+groups. An identical pivot is a no-op.
+
+```json
+{
+  "type": "set-group-pivot",
+  "groupId": "group-arm",
+  "pivot": { "x": 0.25, "y": 0.5, "z": -0.25 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` | Exact stored id of an existing group. Unknown is `unknown-group`; a part id is rejected as `unknown-group` on `groupId`. |
+| `pivot` | Required node-local `{ x, y, z }` vector with finite components. |
+
+A group with authored animation keys is rejected as `keyed-target` on
+`groupId`; send `set-group-pivot` before the first `set-key` for that group in
+a mixed batch. A locked descendant part rejects the edit as `part-locked` on
+`groupId`, matching the group lock policy used by `transform-group`. A
+compensation that would produce a non-finite transform is
+`pivot-not-representable` on `pivot`. The result reports the group in
+`groupIds`.
+
+### `capture-shared-rig`
+
+Capture an existing top-level group and its current nested groups as the
+project's single Shared Rig declaration, using the same binding-name and
+rest-layout rules as the editor's Create Shared Rig action. Mesh parts below
+the groups are attachments, not controls. Repeating the capture with the same
+root and namespace over an identical layout is a no-op. If the live layout has
+changed since the stored declaration, capture a revised layout only with
+explicit replacement intent and a different namespace.
+
+```json
+{
+  "type": "capture-shared-rig",
+  "rootGroupId": "group-body",
+  "exportNamespace": "car",
+  "replace": true
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `rootGroupId` | Exact stored id of an existing top-level group. Unknown is `unknown-group`; a part id or a nested group is `invalid-rig-root`. |
+| `exportNamespace` | Required namespace matching `/^[a-z][a-z0-9_]*$/`. Anything else, and replacing under the existing namespace, is `invalid-rig-namespace`. |
+| `replace` | Optional boolean replacement intent. A non-boolean value is `invalid-replace`. Replacing a differing declaration without `replace: true` is `shared-rig-exists` on `replace`. |
+
+Replacement still requires a distinct `exportNamespace` even with
+`replace: true`; the revised layout then supersedes the old declaration in the
+same batch. A successful batch whose stored declaration differs from the
+declaration before the batch reports `affected.sharedRigChanged: true`; an
+identical recapture is a no-op and omits the flag. Changing a live control
+after capture can make the declaration stale without changing its stored
+definition — that alone does not set the flag.
+
+### `clear-shared-rig`
+
+Remove the Shared Rig declaration. Pivot groups, meshes and clips stay in the
+editable project. Clearing an absent declaration is a no-op. A batch that
+actually removes a declaration reports `affected.sharedRigChanged: true`.
+
+```json
+{ "type": "clear-shared-rig" }
+```
+
 ### `delete-part`
 
 Remove one mesh part. Groups are rejected; use the human editor for group
@@ -469,6 +543,25 @@ final key and retain the clip.
   "frame": 12
 }
 ```
+
+### `close-loop`
+
+Copy every open track's resolved frame-zero pose to the clip's end frame,
+through the same loop-closing operation as the editor. A track with no
+frame-zero key starts from the node's rest pose; a missing end key holds the
+final authored pose. Already-closed tracks are left intact, and a closed or
+empty looping clip is a no-op. Enable looping first with `update-clip` in the
+same batch when needed.
+
+```json
+{ "type": "close-loop", "clipId": "clip-drive" }
+```
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Exact stored id of an existing looping clip. Unknown is `unknown-clip`; a clip with loop disabled is `clip-not-looping` on `clipId`. |
+
+The result reports the clip in `clipIds` when a seam actually changed.
 
 ### `make-face-paintable`
 
@@ -679,6 +772,9 @@ To paint a new primitive, split allocation from the mixed batch:
 | Parent group | exact stored group id or `null` | `unknown-group`, `invalid-parent` |
 | Group transform | at least one of position, rotation, scale | `invalid-transform` |
 | Pivot vector | exact `{ x, y, z }` with finite components | `invalid-transform` |
+| Rig root group | existing top-level group | `unknown-group`, `invalid-rig-root` |
+| Rig export namespace | `/^[a-z][a-z0-9_]*$/` | `invalid-rig-namespace` |
+| Rig replacement flag | JSON boolean when present | `invalid-replace` |
 | Shape kind | `line`, `rectangle`, `filled-rectangle` or `filled-ellipse` | `invalid-shape` |
 | Shape space | `image` or `face` | `invalid-coordinate-space` |
 | Image endpoint | nonnegative safe integer inside the texture | `invalid-pixel-coordinate` |
@@ -719,15 +815,16 @@ Example: the second command has an unknown field `speed`.
 `missing-field`, `unknown-field`, `invalid-id`, `invalid-name`, `invalid-frame`,
 `invalid-loop`, `invalid-clip-update`, `invalid-part-update`,
 `invalid-transform`, `invalid-color`, `invalid-shape`,
-`invalid-coordinate-space`, `invalid-pixel-coordinate`, plus the envelope and
-legacy command codes above.
+`invalid-coordinate-space`, `invalid-pixel-coordinate`, `invalid-rig-namespace`,
+`invalid-replace`, plus the envelope and legacy command codes above.
 
 ### Part planning codes
 
 - `unknown-part` on `partId` for `set-part`, `set-pivot`, `delete-part`,
   `duplicate-part` and the transform commands.
 - `keyed-target` on `partId` for `set-pivot` when the part already has authored
-  keys.
+  keys, and on `groupId` for `set-group-pivot` when the group already has
+  authored keys.
 - `pivot-not-representable` on `pivot` when the compensated transform is
   non-finite.
 - `duplicate-id` on `newPartId` when a duplicate reuses an existing part or
@@ -745,10 +842,20 @@ legacy command codes above.
 - `reparent-shear` on `parentGroupId`.
 - `keyed-subtree` on `nodeId`.
 
+### Rig planning codes
+
+- `invalid-rig-root` on `rootGroupId` when `capture-shared-rig` names a part
+  or a group that is not top-level; `unknown-group` when the id is absent.
+- `shared-rig-exists` on `replace` when a differing declaration already exists
+  and `replace: true` was not supplied.
+- `invalid-rig-namespace` on `exportNamespace` when replacement reuses the
+  existing namespace (the schema-level grammar check uses the same code).
+
 ### Animation planning codes
 
 - `duplicate-clip` on `clipId` for `create-clip`.
 - `unknown-clip` on `clipId`.
+- `clip-not-looping` on `clipId` for `close-loop` on a clip with loop disabled.
 - `unknown-node` on `nodeId`.
 - `frame-out-of-range` on `frame`, `fromFrame` or `toFrame`.
 - `missing-key` on `frame` or `fromFrame`.
@@ -801,10 +908,16 @@ texture reference and `paintable` flag. Full `faces` rows include
   unchanged.
 
 `affected` always keeps `partIds` and `faceIds`. `groupIds` is present only when
-a group was created, transformed, or gained or lost a child. `clipIds` is
+a group was created, transformed, had its pivot moved, or gained or lost a
+child. `clipIds` is
 present only when a clip or key changed, including tracks removed by
-`delete-part`. `textureIds` is present only when allocation, pixels, ownership or
+`delete-part` and loop seams closed by `close-loop`. `textureIds` is present only when allocation, pixels, ownership or
 texture records changed through paint, `delete-part` or `duplicate-part`.
+`sharedRigChanged: true` is present only when the batch changed or removed the
+stored Shared Rig declaration; it is omitted when the declaration is identical
+before and after, including an identical recapture, a capture cancelled by a
+later `clear-shared-rig` in the same batch, and edits that only make the
+declaration stale.
 Legacy `fill-face` continues to report its face, through which the texture can
 be found. IDs are unique and listed in first-effective-command order. A step that is reverted
 later in a committed mixed batch may still appear, because affected ids are
@@ -819,7 +932,8 @@ per-command touches, not a diff of the final document.
 - A successful changed batch commits the whole candidate with exactly one
   `session.apply` and advances the revision once.
 - A successful no-op or fully reverted batch returns the same revision with
-  empty `partIds`/`faceIds` and neither optional affected array.
+  empty `partIds`/`faceIds` and no optional affected arrays or
+  `sharedRigChanged` flag.
 - Base and detailed reads use the committed snapshot at the returned revision,
   even while a drag or stroke previews another document.
 

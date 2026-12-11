@@ -272,7 +272,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all nineteen commands with canonical kinds and limits', () => {
+  it('documents all twenty-three commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -293,6 +293,10 @@ describe('MCP scene tool schema', () => {
       'deleteKey',
       'makeFacePaintable',
       'drawFaceShape',
+      'setGroupPivot',
+      'captureSharedRig',
+      'clearSharedRig',
+      'closeLoop',
     ])
 
     const definitions = schemaDefinitions()
@@ -539,6 +543,57 @@ describe('MCP scene tool schema', () => {
     expect(object(object(variants[1].properties).space).const).toBe('face')
     expect(variants[1].required).toContain('space')
 
+    const setGroupPivot = object(definitions.setGroupPivot)
+    expect(setGroupPivot.required).toEqual(['type', 'groupId', 'pivot'])
+    expect(object(object(setGroupPivot.properties).type).const).toBe(
+      'set-group-pivot',
+    )
+    expect(object(object(setGroupPivot.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(setGroupPivot.properties).pivot).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(setGroupPivot.description).toContain('keyed-target')
+
+    const captureSharedRig = object(definitions.captureSharedRig)
+    expect(captureSharedRig.required).toEqual([
+      'type',
+      'rootGroupId',
+      'exportNamespace',
+    ])
+    expect(object(object(captureSharedRig.properties).type).const).toBe(
+      'capture-shared-rig',
+    )
+    expect(object(object(captureSharedRig.properties).rootGroupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(
+      object(object(captureSharedRig.properties).exportNamespace).$ref,
+    ).toBe('#/$defs/rigNamespace')
+    expect(object(object(captureSharedRig.properties).replace).type).toBe(
+      'boolean',
+    )
+    expect(captureSharedRig.required).not.toContain('replace')
+    expect(captureSharedRig.description).toContain('shared-rig-exists')
+    const rigNamespace = object(definitions.rigNamespace)
+    expect(rigNamespace.pattern).toBe('^[a-z][a-z0-9_]*$')
+
+    const clearSharedRig = object(definitions.clearSharedRig)
+    expect(clearSharedRig.required).toEqual(['type'])
+    expect(object(object(clearSharedRig.properties).type).const).toBe(
+      'clear-shared-rig',
+    )
+    expect(Object.keys(object(clearSharedRig.properties))).toEqual(['type'])
+
+    const closeLoop = object(definitions.closeLoop)
+    expect(closeLoop.required).toEqual(['type', 'clipId'])
+    expect(object(object(closeLoop.properties).type).const).toBe('close-loop')
+    expect(object(object(closeLoop.properties).clipId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(closeLoop.description).toContain('clip-not-looping')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -574,6 +629,9 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'capture-shared-rig',
+      'clear-shared-rig',
+      'close-loop',
       'create-clip',
       'create-group',
       'delete-clip',
@@ -586,6 +644,7 @@ describe('MCP scene tool schema', () => {
       'move-key',
       'reparent-node',
       'resize-part',
+      'set-group-pivot',
       'set-key',
       'set-part',
       'set-pivot',

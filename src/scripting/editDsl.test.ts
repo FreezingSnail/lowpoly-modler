@@ -480,6 +480,155 @@ describe('edit DSL set-pivot command', () => {
   })
 })
 
+describe('edit DSL group pivot, shared rig and loop closure commands', () => {
+  function batch(command: unknown): unknown {
+    return { dslVersion: 1, baseRevision: 0, commands: [command] }
+  }
+
+  it('accepts exact stored group and clip ids with finite pivots', () => {
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-group-pivot',
+          groupId: 'group with space',
+          pivot: { x: 0, y: 0.5, z: -0.25 },
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(batch({ type: 'close-loop', clipId: 'clip-loop' })),
+    ).toEqual([])
+    expect(
+      validateEditBatch(batch({ type: 'clear-shared-rig' })),
+    ).toEqual([])
+  })
+
+  it('requires group, pivot and clip ids', () => {
+    expect(
+      codes(batch({ type: 'set-group-pivot', pivot: { x: 0, y: 0, z: 0 } })),
+    ).toContain('missing-field')
+    expect(
+      codes(batch({ type: 'set-group-pivot', groupId: 'group-a' })),
+    ).toContain('missing-field')
+    expect(codes(batch({ type: 'close-loop' }))).toContain('missing-field')
+    expect(codes(batch({ type: 'close-loop', clipId: '   ' }))).toContain(
+      'invalid-id',
+    )
+  })
+
+  it('rejects malformed pivots and unknown fields on the new commands', () => {
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'set-group-pivot',
+          groupId: 'group-a',
+          pivot: { x: 0, y: Number.NaN, z: 0 },
+        }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({ code: 'invalid-transform', field: 'pivot' }),
+    )
+    expect(
+      validateEditBatch(
+        batch({ type: 'clear-shared-rig', rootGroupId: 'group-a' }),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-field',
+        path: 'commands[0].rootGroupId',
+        field: 'rootGroupId',
+      }),
+    )
+  })
+
+  it('accepts a valid shared-rig namespace with optional boolean replace', () => {
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car_2',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateEditBatch(
+        batch({
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+          replace: false,
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('requires a root group id and namespace for capture', () => {
+    expect(
+      codes(batch({ type: 'capture-shared-rig', exportNamespace: 'car' })),
+    ).toContain('missing-field')
+    expect(
+      codes(
+        batch({ type: 'capture-shared-rig', rootGroupId: 'group-body' }),
+      ),
+    ).toContain('missing-field')
+    expect(
+      codes(
+        batch({
+          type: 'capture-shared-rig',
+          rootGroupId: '  ',
+          exportNamespace: 'car',
+        }),
+      ),
+    ).toContain('invalid-id')
+  })
+
+  it('rejects invalid namespaces on exportNamespace with the editor grammar', () => {
+    for (const exportNamespace of ['Car', '2car', 'car-rig', 'car rig', '', 7]) {
+      expect(
+        validateEditBatch(
+          batch({
+            type: 'capture-shared-rig',
+            rootGroupId: 'group-body',
+            exportNamespace,
+          }),
+        ),
+        String(exportNamespace),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-rig-namespace',
+          path: 'commands[0].exportNamespace',
+          commandIndex: 0,
+          field: 'exportNamespace',
+        }),
+      )
+    }
+  })
+
+  it('keeps replace an explicit boolean', () => {
+    for (const replace of ['yes', 1, null]) {
+      expect(
+        validateEditBatch(
+          batch({
+            type: 'capture-shared-rig',
+            rootGroupId: 'group-body',
+            exportNamespace: 'car',
+            replace,
+          }),
+        ),
+        String(replace),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-replace',
+          path: 'commands[0].replace',
+          commandIndex: 0,
+          field: 'replace',
+        }),
+      )
+    }
+  })
+})
+
 describe('edit DSL delete-part and duplicate-part commands', () => {
   function batch(command: unknown): unknown {
     return { dslVersion: 1, baseRevision: 0, commands: [command] }

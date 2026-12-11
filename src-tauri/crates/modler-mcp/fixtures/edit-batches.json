@@ -304,6 +304,34 @@
       }
     },
     {
+      "name": "shared-rig-and-loop-closure-shapes",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Capture a rig and close the loop",
+        "commands": [
+          {
+            "type": "set-group-pivot",
+            "groupId": "group-arm",
+            "pivot": { "x": 0, "y": 0.25, "z": 0 }
+          },
+          {
+            "type": "capture-shared-rig",
+            "rootGroupId": "group-body",
+            "exportNamespace": "car",
+            "replace": true
+          },
+          {
+            "type": "clear-shared-rig"
+          },
+          {
+            "type": "close-loop",
+            "clipId": "clip-idle"
+          }
+        ]
+      }
+    },
+    {
       "name": "paint-command-shapes",
       "batch": {
         "dslVersion": 1,
@@ -885,6 +913,37 @@
         "commands": [
           {
             "type": "delete-part"
+          }
+        ]
+      }
+    },
+    {
+      "name": "capture-shared-rig-invalid-namespace",
+      "expectedCodes": ["invalid-rig-namespace"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "capture-shared-rig",
+            "rootGroupId": "group-body",
+            "exportNamespace": "Car Rig"
+          }
+        ]
+      }
+    },
+    {
+      "name": "capture-shared-rig-invalid-replace",
+      "expectedCodes": ["invalid-replace"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "capture-shared-rig",
+            "rootGroupId": "group-body",
+            "exportNamespace": "car",
+            "replace": "yes"
           }
         ]
       }

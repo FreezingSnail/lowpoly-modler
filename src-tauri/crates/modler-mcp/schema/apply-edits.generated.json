@@ -19,7 +19,11 @@
     "move-key",
     "delete-key",
     "make-face-paintable",
-    "draw-face-shape"
+    "draw-face-shape",
+    "set-group-pivot",
+    "capture-shared-rig",
+    "clear-shared-rig",
+    "close-loop"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -111,6 +115,18 @@
             },
             {
               "$ref": "#/$defs/drawFaceShape"
+            },
+            {
+              "$ref": "#/$defs/setGroupPivot"
+            },
+            {
+              "$ref": "#/$defs/captureSharedRig"
+            },
+            {
+              "$ref": "#/$defs/clearSharedRig"
+            },
+            {
+              "$ref": "#/$defs/closeLoop"
             }
           ]
         }
@@ -301,6 +317,11 @@
             "maximum": 1
           }
         }
+      },
+      "rigNamespace": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$",
+        "description": "Shared Rig export namespace: lowercase ASCII letters, digits and underscores, starting with a letter. Runtime validation uses the editor shared-rig name helper."
       },
       "addPart": {
         "type": "object",
@@ -960,6 +981,82 @@
             }
           }
         ]
+      },
+      "setGroupPivot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId",
+          "pivot"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-group-pivot"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "pivot": {
+            "$ref": "#/$defs/vec3"
+          }
+        },
+        "description": "Moves a group's node-local pivot while preserving its resting world pose. Send set-group-pivot before set-key; a keyed group rejects the change with keyed-target, a locked group or locked descendant with part-locked, and an identical pivot is a no-op."
+      },
+      "captureSharedRig": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "rootGroupId",
+          "exportNamespace"
+        ],
+        "properties": {
+          "type": {
+            "const": "capture-shared-rig"
+          },
+          "rootGroupId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "exportNamespace": {
+            "$ref": "#/$defs/rigNamespace"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Explicit replacement intent for an existing differing declaration. Replacing also requires a distinct exportNamespace."
+          }
+        },
+        "description": "Captures an existing top-level group and its current nested groups as the project Shared Rig. Repeating the same root and namespace over an identical layout is a no-op. A differing existing declaration rejects with shared-rig-exists unless replace is true, and replacement with the existing namespace rejects with invalid-rig-namespace."
+      },
+      "clearSharedRig": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "clear-shared-rig"
+          }
+        },
+        "description": "Removes the Shared Rig declaration only. Pivot groups, meshes and clips stay in the editable project; clearing an absent declaration is a no-op."
+      },
+      "closeLoop": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "clipId"
+        ],
+        "properties": {
+          "type": {
+            "const": "close-loop"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip."
       }
     }
   }

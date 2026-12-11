@@ -16,8 +16,11 @@ import {
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES as EDITOR_ROUND_SEGMENTS,
 } from '../editor/primitives'
+import { SHARED_RIG_NAME_PATTERN } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  CAPTURE_SHARED_RIG_DECLARATION,
+  CLOSE_LOOP_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
   EDIT_BATCH_ENVELOPE_DECLARATION,
   EDIT_BATCH_RUNTIME_ONLY_RULES,
@@ -26,8 +29,10 @@ import {
   MIN_RESIZE_FACTOR,
   PRIMITIVE_KIND_VALUES,
   RESIZE_PART_DECLARATION,
+  RIG_NAMESPACE_PATTERN_SOURCE,
   ROUND_PRIMITIVE_KIND_VALUES,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
+  SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
   TRANSFORM_PART_DECLARATION,
@@ -154,7 +159,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 19 defs', () => {
+  it('is the full published apply schema, envelope and all 23 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -178,7 +183,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 10 shared defs + 19 command defs, in declaration order after the shared set.
+    // 11 shared defs + 23 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -190,6 +195,7 @@ describe('generated MCP apply_edits schema', () => {
       'color',
       'imagePoint',
       'facePoint',
+      'rigNamespace',
       ...EDIT_COMMAND_DECLARATIONS.map((decl) => decl.schemaName),
     ])
   })
@@ -215,6 +221,10 @@ describe('generated MCP apply_edits schema', () => {
       'delete-key',
       'make-face-paintable',
       'draw-face-shape',
+      'set-group-pivot',
+      'capture-shared-rig',
+      'clear-shared-rig',
+      'close-loop',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -222,6 +232,12 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(DRAW_FACE_SHAPE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(ADD_PART_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_KEY_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_GROUP_PIVOT_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CAPTURE_SHARED_RIG_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CLOSE_LOOP_DECLARATION)
+    // The dependency-free rig namespace pattern stays pinned to the
+    // editor's shared-rig name grammar.
+    expect(RIG_NAMESPACE_PATTERN_SOURCE).toBe(SHARED_RIG_NAME_PATTERN.source)
     // The dependency-free declaration copy of the primitive kinds stays
     // pinned to the editor's canonical list.
     expect([...PRIMITIVE_KIND_VALUES]).toEqual([...PRIMITIVE_KINDS])
@@ -366,11 +382,24 @@ describe('generated MCP apply_edits schema', () => {
           color: [0, 0, 0, 255],
           space: 'face',
         },
+        {
+          type: 'set-group-pivot',
+          groupId: 'group-sign',
+          pivot: { x: 0, y: 0.25, z: 0 },
+        },
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-sign',
+          exportNamespace: 'sign_rig',
+          replace: true,
+        },
+        { type: 'clear-shared-rig' },
+        { type: 'close-loop', clipId: 'clip-wave' },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 19
+    // The generated catalog describes the same batch: the demo covers all 23
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

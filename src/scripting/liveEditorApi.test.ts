@@ -4604,6 +4604,793 @@ describe('live editor api set-pivot planner', () => {
   })
 })
 
+describe('live editor api group pivot, shared rig and loop closure planner', () => {
+  const quarterTurn = {
+    x: 0,
+    y: 0,
+    z: Math.SQRT1_2,
+    w: Math.SQRT1_2,
+  }
+  const halfTurnY = { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }
+  const identityRotation = { x: 0, y: 0, z: 0, w: 1 }
+
+  function rigStart(): ProjectDocument {
+    const body = createGroup({
+      id: 'group-body',
+      name: 'Body',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+    })
+    const arm = createGroup({
+      id: 'group-arm',
+      name: 'Arm',
+      parentGroupId: body.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0, y: 1, z: 0 },
+        pivot: { x: 0.1, y: 0, z: 0 },
+      },
+    })
+    const part = createPart({
+      id: 'part-weight',
+      name: 'Weight',
+      parentGroupId: arm.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0.25, z: 0 },
+      },
+      mesh: {
+        vertices: [
+          { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'v1', position: { x: 0.4, y: 0.1, z: -0.2 } },
+          { id: 'v2', position: { x: -0.15, y: 0.3, z: 0.25 } },
+        ],
+        faces: [],
+      },
+    })
+    return createProject({ groups: [body, arm], parts: [part] })
+  }
+
+  function issuesOf(result: ReturnType<ReturnType<typeof createLiveEditorApi>['execute']>) {
+    return result.ok ? [] : result.issues
+  }
+
+  it('creates nested groups, pivots one, captures the rig, keys it and closes the loop in one batch', () => {
+    const start = createProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const armRest = { x: 0.25, y: 1.5, z: -0.25 }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Build and animate the rig',
+      commands: [
+        {
+          type: 'create-group',
+          groupId: 'group-body',
+          name: 'Body',
+          position: { x: 1, y: 0, z: 0 },
+          rotation: quarterTurn,
+          scale: { x: 2, y: 1, z: 1 },
+        },
+        {
+          type: 'create-group',
+          groupId: 'group-arm',
+          name: 'Arm',
+          parentGroupId: 'group-body',
+          position: { x: 0, y: 1, z: 0 },
+        },
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0.5, y: 0, z: 0 },
+          name: 'Weight',
+          parentGroupId: 'group-arm',
+        },
+        {
+          type: 'set-group-pivot',
+          groupId: 'group-arm',
+          pivot: { x: 0.25, y: 0.5, z: -0.25 },
+        },
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+        {
+          type: 'create-clip',
+          clipId: 'clip-drive',
+          name: 'Drive',
+          endFrame: 24,
+          loop: true,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-drive',
+          nodeId: 'group-arm',
+          frame: 0,
+          position: armRest,
+          rotation: identityRotation,
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-drive',
+          nodeId: 'group-arm',
+          frame: 12,
+          position: armRest,
+          rotation: halfTurnY,
+        },
+        { type: 'close-loop', clipId: 'clip-drive' },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: {
+        partIds: ['part-box-r0-2'],
+        faceIds: [],
+        groupIds: ['group-body', 'group-arm'],
+        clipIds: ['clip-drive'],
+        sharedRigChanged: true,
+      },
+      label: 'Build and animate the rig',
+    })
+    expect(session.revision).toBe(1)
+
+    const document = session.document
+    expect(document.sharedRig?.exportNamespace).toBe('car')
+    expect(document.sharedRig?.rootGroupId).toBe('group-body')
+    expect(
+      document.sharedRig?.controls.map((control) => control.groupId),
+    ).toEqual(['group-body', 'group-arm'])
+    expect(
+      document.sharedRig?.controls.map((control) => control.bindingName),
+    ).toEqual(['body', 'arm'])
+    const capturedArm = document.sharedRig?.controls[1]
+    expect(capturedArm?.rest.position).toEqual(armRest)
+    expect(capturedArm?.rest.pivot).toEqual({ x: 0.25, y: 0.5, z: -0.25 })
+
+    const keys = document.clips[0].tracks[0].keys
+    expect(keys.map((key) => key.frame)).toEqual([0, 12, 24])
+    expect(keys[2].position).toEqual(armRest)
+    expect(keys[2].rotation).toEqual(identityRotation)
+    expect(keys[2].scale).toEqual({ x: 1, y: 1, z: 1 })
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('moves a nested group pivot preserving world placement and treats an identical pivot as a no-op', () => {
+    const start = rigStart()
+    const arm = start.groups[1]
+    const rotatedStart: ProjectDocument = {
+      ...start,
+      groups: [
+        {
+          ...start.groups[0],
+          rotation: quarterTurn,
+          scale: { x: 1.5, y: 0.75, z: 2 },
+        },
+        {
+          ...arm,
+          rotation: halfTurnY,
+          scale: { x: 0.5, y: 1.25, z: 0.8 },
+        },
+      ],
+    }
+    const session = new EditorSession(rotatedStart)
+    const api = createLiveEditorApi({ session })
+    const nextPivot = { x: 0.6, y: 0.35, z: -0.45 }
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'set-group-pivot', groupId: 'group-arm', pivot: nextPivot },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], groupIds: ['group-arm'] },
+      label: null,
+    })
+    const moved = session.document.groups.find(
+      (group) => group.id === 'group-arm',
+    )
+    expect(moved?.pivot).toEqual(nextPivot)
+    expect(moved?.rotation).toEqual(halfTurnY)
+    expect(moved?.scale).toEqual({ x: 0.5, y: 1.25, z: 0.8 })
+    expectWorldClose(rotatedStart, session.document, 'group-arm')
+    expectWorldClose(rotatedStart, session.document, 'part-weight')
+
+    const noopSession = new EditorSession(rotatedStart)
+    const noopApi = createLiveEditorApi({ session: noopSession })
+    const noop = noopApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-group-pivot',
+          groupId: 'group-arm',
+          pivot: { ...arm.pivot },
+        },
+      ],
+    })
+    expect(noop).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(noopSession.document).toBe(rotatedStart)
+    expect(noopSession.canUndo).toBe(false)
+  })
+
+  it('rejects keyed, unknown and wrong-kind group pivots with structured issues', () => {
+    const start = rigStart()
+    const keyedStart: ProjectDocument = {
+      ...start,
+      clips: [
+        {
+          id: 'clip-test',
+          name: 'Test',
+          endFrame: 24,
+          loop: false,
+          tracks: [
+            {
+              nodeId: 'group-arm',
+              keys: [
+                {
+                  frame: 0,
+                  position: { x: 0, y: 1, z: 0 },
+                  rotation: identityRotation,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const session = new EditorSession(keyedStart)
+    const api = createLiveEditorApi({ session })
+
+    const keyed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-group-pivot',
+          groupId: 'group-arm',
+          pivot: { x: 0.2, y: 0.3, z: 0.4 },
+        },
+      ],
+    })
+    expect(issuesOf(keyed)).toContainEqual(
+      expect.objectContaining({
+        code: 'keyed-target',
+        path: 'commands[0].groupId',
+        commandIndex: 0,
+        field: 'groupId',
+      }),
+    )
+    expect(session.document).toBe(keyedStart)
+    expect(session.canUndo).toBe(false)
+
+    for (const groupId of ['group-missing', 'part-weight']) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'set-group-pivot',
+            groupId,
+            pivot: { x: 0, y: 0, z: 0 },
+          },
+        ],
+      })
+      expect(issuesOf(result)).toContainEqual(
+        expect.objectContaining({
+          code: 'unknown-group',
+          path: 'commands[0].groupId',
+          field: 'groupId',
+        }),
+      )
+    }
+    expect(session.document).toBe(keyedStart)
+  })
+
+  it('rejects a group pivot when a descendant part is locked', () => {
+    const start = rigStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () =>
+        createPartViewState({ lockedPartIds: ['part-weight'] }),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-group-pivot',
+          groupId: 'group-arm',
+          pivot: { x: 0.2, y: 0.3, z: 0.4 },
+        },
+      ],
+    })
+
+    expect(issuesOf(result)).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].groupId',
+        commandIndex: 0,
+        field: 'groupId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('captures, no-ops, replaces explicitly and clears the shared rig', () => {
+    const start = rigStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const captured = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+      ],
+    })
+    expect(captured).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], sharedRigChanged: true },
+      label: null,
+    })
+
+    const recaptured = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+      ],
+    })
+    expect(recaptured).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document.sharedRig?.exportNamespace).toBe('car')
+
+    // Moving a live control makes the declaration stale without changing
+    // its stored definition, so the flag stays omitted.
+    const moved = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-arm',
+          position: { x: 0, y: 2, z: 0 },
+        },
+      ],
+    })
+    expect(moved).toEqual({
+      ok: true,
+      revision: 2,
+      affected: { partIds: [], faceIds: [], groupIds: ['group-arm'] },
+      label: null,
+    })
+
+    const implicit = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+      ],
+    })
+    expect(issuesOf(implicit)).toContainEqual(
+      expect.objectContaining({
+        code: 'shared-rig-exists',
+        path: 'commands[0].replace',
+        commandIndex: 0,
+        field: 'replace',
+      }),
+    )
+    expect(session.revision).toBe(2)
+    expect(session.document.sharedRig?.exportNamespace).toBe('car')
+
+    const sameNamespace = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+          replace: true,
+        },
+      ],
+    })
+    expect(issuesOf(sameNamespace)).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-rig-namespace',
+        path: 'commands[0].exportNamespace',
+        commandIndex: 0,
+        field: 'exportNamespace',
+      }),
+    )
+    expect(session.revision).toBe(2)
+
+    const replaced = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car_v2',
+          replace: true,
+        },
+      ],
+    })
+    expect(replaced).toEqual({
+      ok: true,
+      revision: 3,
+      affected: { partIds: [], faceIds: [], sharedRigChanged: true },
+      label: null,
+    })
+    expect(session.document.sharedRig?.exportNamespace).toBe('car_v2')
+    expect(session.document.sharedRig?.controls[1].rest.position).toEqual({
+      x: 0,
+      y: 2,
+      z: 0,
+    })
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [{ type: 'clear-shared-rig' }],
+    })
+    expect(cleared).toEqual({
+      ok: true,
+      revision: 4,
+      affected: { partIds: [], faceIds: [], sharedRigChanged: true },
+      label: null,
+    })
+    expect(session.document.sharedRig).toBeUndefined()
+    expect(session.document.groups).toHaveLength(2)
+    expect(session.document.parts).toHaveLength(1)
+
+    const clearedAgain = api.execute({
+      dslVersion: 1,
+      baseRevision: 4,
+      commands: [{ type: 'clear-shared-rig' }],
+    })
+    expect(clearedAgain).toEqual({
+      ok: true,
+      revision: 4,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+  })
+
+  it('rejects nested, part and unknown rig roots', () => {
+    const start = rigStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    for (const [rootGroupId, code] of [
+      ['group-arm', 'invalid-rig-root'],
+      ['part-weight', 'invalid-rig-root'],
+      ['group-missing', 'unknown-group'],
+    ] as const) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'capture-shared-rig',
+            rootGroupId,
+            exportNamespace: 'car',
+          },
+        ],
+      })
+      expect(issuesOf(result), rootGroupId).toContainEqual(
+        expect.objectContaining({
+          code,
+          path: 'commands[0].rootGroupId',
+          commandIndex: 0,
+          field: 'rootGroupId',
+        }),
+      )
+    }
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('omits sharedRigChanged when a changed batch leaves the declaration identical', () => {
+    const start = rigStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(
+      api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'capture-shared-rig',
+            rootGroupId: 'group-body',
+            exportNamespace: 'car',
+          },
+        ],
+      }).ok,
+    ).toBe(true)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+        { type: 'set-part', partId: 'part-weight', name: 'Heavy' },
+      ],
+    })
+    expect(result).toEqual({
+      ok: true,
+      revision: 2,
+      affected: { partIds: ['part-weight'], faceIds: [] },
+      label: null,
+    })
+  })
+
+  it('closes open loop seams only for looping clips and no-ops when closed', () => {
+    const start: ProjectDocument = {
+      ...rigStart(),
+      clips: [
+        {
+          id: 'clip-wave',
+          name: 'Wave',
+          endFrame: 24,
+          loop: false,
+          tracks: [
+            {
+              nodeId: 'group-arm',
+              keys: [
+                {
+                  frame: 0,
+                  position: { x: 0, y: 1, z: 0 },
+                  rotation: identityRotation,
+                },
+                {
+                  frame: 12,
+                  position: { x: 0, y: 1, z: 0 },
+                  rotation: halfTurnY,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const oneShot = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'close-loop', clipId: 'clip-wave' }],
+    })
+    expect(issuesOf(oneShot)).toContainEqual(
+      expect.objectContaining({
+        code: 'clip-not-looping',
+        path: 'commands[0].clipId',
+        commandIndex: 0,
+        field: 'clipId',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'close-loop', clipId: 'clip-missing' }],
+    })
+    expect(issuesOf(unknown)).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-clip',
+        path: 'commands[0].clipId',
+        field: 'clipId',
+      }),
+    )
+    expect(session.document).toBe(start)
+
+    const closed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'update-clip',
+          clipId: 'clip-wave',
+          loop: true,
+        },
+        { type: 'close-loop', clipId: 'clip-wave' },
+      ],
+    })
+    expect(closed).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], clipIds: ['clip-wave'] },
+      label: null,
+    })
+    const keys = session.document.clips[0].tracks[0].keys
+    expect(keys.map((key) => key.frame)).toEqual([0, 12, 24])
+    expect(keys[2].position).toEqual({ x: 0, y: 1, z: 0 })
+    expect(keys[2].rotation).toEqual(identityRotation)
+    expect(keys[2].scale).toEqual({ x: 1, y: 1, z: 1 })
+
+    const before = session.document
+    const again = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'close-loop', clipId: 'clip-wave' }],
+    })
+    expect(again).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(before)
+  })
+
+  it('treats an empty looping clip as a close-loop no-op', () => {
+    const start: ProjectDocument = {
+      ...rigStart(),
+      clips: [
+        {
+          id: 'clip-empty',
+          name: 'Empty',
+          endFrame: 24,
+          loop: true,
+          tracks: [],
+        },
+      ],
+    }
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'close-loop', clipId: 'clip-empty' }],
+    })
+    expect(result).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rolls back earlier commands on a late failure and rejects stale revisions', () => {
+    const start = rigStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const failed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'create-group',
+          groupId: 'group-new',
+          name: 'New',
+        },
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+        { type: 'close-loop', clipId: 'clip-missing' },
+      ],
+    })
+    expect(issuesOf(failed)).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-clip',
+        path: 'commands[2].clipId',
+        commandIndex: 2,
+        field: 'clipId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document.sharedRig).toBeUndefined()
+
+    const stale = api.execute({
+      dslVersion: 1,
+      baseRevision: 99,
+      commands: [{ type: 'clear-shared-rig' }],
+    })
+    expect(stale).toEqual({
+      ok: false,
+      code: 'stale-revision',
+      revision: 0,
+      issues: [],
+    })
+    expect(session.document).toBe(start)
+
+    // Capturing and clearing in one batch nets to no declaration change.
+    const netted = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'capture-shared-rig',
+          rootGroupId: 'group-body',
+          exportNamespace: 'car',
+        },
+        { type: 'clear-shared-rig' },
+      ],
+    })
+    expect(netted).toEqual({
+      ok: true,
+      revision: 0,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    // Pre-existing payloads without the new commands keep working.
+    const legacy = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-group',
+          groupId: 'group-arm',
+          position: { x: 0, y: 3, z: 0 },
+        },
+      ],
+    })
+    expect(legacy).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: [], faceIds: [], groupIds: ['group-arm'] },
+      label: null,
+    })
+  })
+})
+
 describe('live editor api part copy and delete planner', () => {
   function atlasSource(): {
     start: ProjectDocument
