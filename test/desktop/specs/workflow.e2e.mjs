@@ -468,6 +468,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       await screenshot('07-reopened')
 
       await clickButton('Export GLB')
+      await $('[data-glb-export-confirm]').click()
       await waitFor(async () => (await appSnapshot()).status.includes('Exported'), { label: 'export status' })
       expect(existsSync(GLB_PATH)).toBe(true)
       const glb = parseGlb(readFileSync(GLB_PATH))
@@ -529,6 +530,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       await screenshot('10-save-negative')
 
       await clickButton('Export GLB')
+      await $('[data-glb-export-confirm]').click()
       await sleep(500)
       const afterExport = await appSnapshot()
       if (MODE === 'cancel') {

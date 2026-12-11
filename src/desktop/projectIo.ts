@@ -9,6 +9,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { ProjectDocument } from '../editor/document'
 import { exportProjectGlb } from '../export/exportGlb'
+import type { ExportProjectGlbOptions } from '../export/sharedRigExport'
 import {
   encodeProjectFile,
   openProjectFile,
@@ -70,12 +71,23 @@ export async function saveProjectFileDesktop(
   return savedName === null ? null : { ...encoded, filename: savedName }
 }
 
-/** Export GLB bytes and let the native save dialog write them. */
+/**
+ * Export GLB bytes and let the native save dialog write them.
+ *
+ * `options` selects one of the three GLB shapes (bundled default, model
+ * only, or an animation library with `clipIds`) and is forwarded unchanged
+ * to the shared exporter — the same validation and bytes as the browser
+ * download path in `ui/exportFile.ts`. The exporter runs before the native
+ * dialog opens, so a rejected export never prompts for a destination.
+ * Cancelling the dialog returns `null`; exporter and native write failures
+ * propagate with their messages intact.
+ */
 export async function exportProjectGlbFileDesktop(
   project: ProjectDocument,
+  options: ExportProjectGlbOptions = {},
 ): Promise<ExportedGlbFile | null> {
-  const bytes = await exportProjectGlb(project)
-  const filename = glbFileName(project.name)
+  const bytes = await exportProjectGlb(project, options)
+  const filename = glbFileName(project.name, options.mode)
 
   let savedName: string | null
   try {

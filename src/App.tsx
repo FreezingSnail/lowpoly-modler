@@ -273,6 +273,11 @@ import AgentSessionPanel from './ui/AgentSessionPanel'
 import TurntableDialog, {
   type TurntableDialogSnapshot,
 } from './ui/TurntableDialog'
+import GlbExportDialog, {
+  type GlbExportDialogSnapshot,
+  type GlbExportOutcome,
+} from './ui/GlbExportDialog'
+import type { ExportProjectGlbOptions } from './export/sharedRigExport'
 import DirtyProjectDialog from './ui/DirtyProjectDialog'
 import {
   downloadSpriteSheetPng,
@@ -578,6 +583,8 @@ export default function App() {
   const [fileError, setFileError] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [glbExportSnapshot, setGlbExportSnapshot] =
+    useState<GlbExportDialogSnapshot | null>(null)
   const [turntableOpen, setTurntableOpen] = useState(false)
   const [turntableSnapshot, setTurntableSnapshot] =
     useState<TurntableDialogSnapshot | null>(null)
@@ -679,6 +686,7 @@ export default function App() {
   const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
   const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
+  const exportGlbButtonRef = useRef<HTMLButtonElement>(null)
   const closeTurntableDialog = useCallback((): void => {
     // Invalidate the closing operation so a late export callback from it cannot
     // publish status or close a dialog reopened for the same project.
@@ -687,6 +695,12 @@ export default function App() {
     setTurntableSnapshot(null)
     requestAnimationFrame(() => {
       exportSpriteButtonRef.current?.focus()
+    })
+  }, [])
+  const closeGlbExportDialog = useCallback((): void => {
+    setGlbExportSnapshot(null)
+    requestAnimationFrame(() => {
+      exportGlbButtonRef.current?.focus()
     })
   }, [])
   const liveSelectionRef = useRef<LiveEditorSelection>({
@@ -777,6 +791,18 @@ export default function App() {
       closeTurntableDialog()
     }
   }, [document, turntableOpen, turntableSnapshot, closeTurntableDialog])
+
+  // Same frozen-snapshot rule for the GLB choices dialog: any committed
+  // change (scripting edit or project replacement) closes it rather than
+  // exporting a snapshot the user is no longer looking at.
+  useEffect(() => {
+    if (
+      glbExportSnapshot !== null &&
+      glbExportSnapshot.document !== document
+    ) {
+      closeGlbExportDialog()
+    }
+  }, [document, glbExportSnapshot, closeGlbExportDialog])
 
   useEffect(() => {
     animationWorkspace.setActive(editorMode === 'animate')
@@ -3671,38 +3697,65 @@ export default function App() {
     }
   }
 
-  const handleExportGlb = async (): Promise<void> => {
+  /**
+   * Open the GLB choices dialog on the committed document snapshot. The
+   * snapshot is frozen here; staged viewport poses live outside the
+   * document (see the animation workspace overrides) and never enter it.
+   */
+  const handleOpenGlbExport = (): void => {
     setExportError(null)
     if (session.isEditing || paintStrokeRef.current !== null) {
       setStatus('Finish the current edit before exporting')
       return
     }
+    setGlbExportSnapshot({
+      document: session.document,
+      generation: projectLifecycle.generation,
+    })
+  }
 
+  /**
+   * Run one confirmed GLB export against the dialog's frozen snapshot.
+   * Browser and desktop share the exporter and validation; only the save
+   * sink differs (download vs. native dialog). A dismissed desktop save
+   * resolves as `cancelled` with no status change, preserving the previous
+   * one-click behavior; failures set the export error and rethrow so the
+   * dialog can show the message inline while staying open.
+   */
+  const runGlbExport = async (
+    snapshot: GlbExportDialogSnapshot,
+    options: ExportProjectGlbOptions,
+  ): Promise<GlbExportOutcome> => {
+    if (snapshot.generation !== projectLifecycle.generation) {
+      return { status: 'cancelled' }
+    }
     const generation = projectLifecycle.generation
     setExporting(true)
     try {
       const exported = desktopRuntime
-        ? await exportProjectGlbFileDesktop(session.document)
-        : await exportProjectGlbFile(session.document)
+        ? await exportProjectGlbFileDesktop(snapshot.document, options)
+        : await exportProjectGlbFile(snapshot.document, options)
       if (
         !isProjectGenerationCurrent(projectLifecycle.generation, generation)
       ) {
-        return
+        return { status: 'cancelled' }
       }
       if (exported === null) {
-        return
+        return { status: 'cancelled' }
       }
       setStatus(`Exported ${exported.filename}`)
+      return { status: 'exported', filename: exported.filename }
     } catch (error) {
       if (
         !isProjectGenerationCurrent(projectLifecycle.generation, generation)
       ) {
-        return
+        return { status: 'cancelled' }
       }
       setExportError(
         error instanceof Error ? error.message : 'Could not export GLB',
       )
       setStatus('Export failed · project preserved')
+      throw error
     } finally {
       // A replacement can finish while this export is in flight. Only the
       // originating generation may clear the busy state; a newer export on the
@@ -3805,6 +3858,7 @@ export default function App() {
     // project; a late save/export callback is also generation-gated.
     setExportError(null)
     setExporting(false)
+    setGlbExportSnapshot(null)
     // A dirty confirmation scoped to the replaced project is over: its
     // dependent save, if any, completes as `stale` in the lifecycle.
     setDirtyReplacement(null)
@@ -5541,9 +5595,12 @@ export default function App() {
               Save
             </button>
             <button
+              ref={exportGlbButtonRef}
               type="button"
               data-project-export=""
-              onClick={handleExportGlb}
+              aria-haspopup="dialog"
+              title="Choose Model + Animations, Model Only, or an Animation Library"
+              onClick={handleOpenGlbExport}
               disabled={exporting}
             >
               Export GLB
@@ -7187,6 +7244,19 @@ export default function App() {
           savePng={(bytes) =>
             handleSaveTurntablePng(turntableSnapshot.document.name, bytes)
           }
+        />
+      )}
+
+      {glbExportSnapshot !== null && (
+        <GlbExportDialog
+          snapshot={glbExportSnapshot}
+          onClose={closeGlbExportDialog}
+          onStatus={(message) => {
+            if (projectLifecycle.generation === glbExportSnapshot.generation) {
+              setStatus(message)
+            }
+          }}
+          onExport={(options) => runGlbExport(glbExportSnapshot, options)}
         />
       )}
     </div>

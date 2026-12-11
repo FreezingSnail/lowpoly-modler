@@ -130,6 +130,81 @@ describe('exportProjectGlbFileDesktop', () => {
       'Could not write the selected file: denied',
     )
   })
+
+  it('forwards the default bundled options to the shared exporter', async () => {
+    invokeMock.mockResolvedValue('Crate project.glb')
+
+    await exportProjectGlbFileDesktop(project)
+
+    expect(exportMock).toHaveBeenCalledWith(project, {})
+  })
+
+  it('forwards model-only options and suggests the -model filename', async () => {
+    invokeMock.mockResolvedValue('Crate project-model.glb')
+
+    const exported = await exportProjectGlbFileDesktop(project, {
+      mode: 'model-only',
+    })
+
+    expect(exportMock).toHaveBeenCalledWith(project, { mode: 'model-only' })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_glb_file',
+      expect.objectContaining({ suggestedName: 'Crate project-model.glb' }),
+    )
+    expect(exported?.filename).toBe('Crate project-model.glb')
+    expect(exported?.bytes.byteLength).toBe(8)
+  })
+
+  it('forwards a library selection and suggests the -animations filename', async () => {
+    invokeMock.mockResolvedValue('Crate project-animations.glb')
+
+    const exported = await exportProjectGlbFileDesktop(project, {
+      mode: 'animation-library',
+      clipIds: ['clip-drive'],
+    })
+
+    expect(exportMock).toHaveBeenCalledWith(project, {
+      mode: 'animation-library',
+      clipIds: ['clip-drive'],
+    })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_glb_file',
+      expect.objectContaining({
+        suggestedName: 'Crate project-animations.glb',
+      }),
+    )
+    expect(exported?.filename).toBe('Crate project-animations.glb')
+  })
+
+  it('keeps a cancelled library save as null without reporting success', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      exportProjectGlbFileDesktop(project, {
+        mode: 'animation-library',
+        clipIds: ['clip-drive'],
+      }),
+    ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_glb_file',
+      expect.objectContaining({
+        suggestedName: 'Crate project-animations.glb',
+      }),
+    )
+  })
+
+  it('propagates an exporter rejection before opening the save dialog', async () => {
+    exportMock.mockRejectedValueOnce(
+      new Error(
+        'Shared rig "car" no longer matches the live hierarchy: Control "front_left_wheel" rest position changed',
+      ),
+    )
+
+    await expect(
+      exportProjectGlbFileDesktop(project, { mode: 'model-only' }),
+    ).rejects.toThrow(/front_left_wheel/)
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('saveSpriteSheetPngDesktop', () => {
