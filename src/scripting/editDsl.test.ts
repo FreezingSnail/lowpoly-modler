@@ -2065,10 +2065,14 @@ describe('edit DSL draw-face-shape command', () => {
 })
 
 describe('edit DSL inspection query validation', () => {
-  it('accepts the four strict query shapes and cursors', () => {
+  it('accepts the five strict query shapes and cursors', () => {
     const queries = [
       { kind: 'clips' },
       { kind: 'clips', cursor: { revision: 0, offset: 1 } },
+      { kind: 'clips', includeLibraryEligibility: true },
+      { kind: 'clips', includeLibraryEligibility: false },
+      { kind: 'shared-rig' },
+      { kind: 'shared-rig', cursor: { revision: 7, offset: 64 } },
       { kind: 'keys', clipId: 'clip with space' },
       {
         kind: 'keys',
@@ -2106,6 +2110,11 @@ describe('edit DSL inspection query validation', () => {
       { kind: 'intersections', nodeIds: 'part-a' },
       { kind: 'intersections', nodeIds: ['part-a', '  '] },
       { kind: 'intersections', nodeIds: [3] },
+      { kind: 'shared-rig', clipId: 'clip-a' },
+      { kind: 'shared-rig', includeLibraryEligibility: true },
+      { kind: 'clips', includeLibraryEligibility: 'yes' },
+      { kind: 'clips', includeLibraryEligibility: null },
+      { kind: 'clips', includeLibraryEligibility: 1 },
     ]) {
       const issues = validateInspectionQuery(query)
       expect(issues.length).toBeGreaterThan(0)

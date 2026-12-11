@@ -394,6 +394,10 @@ object:
 { "query": { "kind": "intersections", "nodeIds": ["part-wheel"] } }
 ```
 
+```json
+{ "query": { "kind": "shared-rig" } }
+```
+
 A clips page returns:
 
 ```json
@@ -425,8 +429,20 @@ A clips page returns:
 ```
 
 `loopClosed` is `null` for a non-loop clip; `loopMismatches` names each open
-track and which pose channels differ. A keys page returns authored rows in
-stored track order, then ascending frame.
+track and which pose channels differ. Add `"includeLibraryEligibility": true`
+to a clips query to carry a per-clip `libraryEligibility` field
+(`{ eligible: true }` or `{ eligible: false, reason, nodeId? }`, with reasons
+`empty-clip`, `shared-rig-required`, `shared-rig-changed` and
+`unregistered-target` in that precedence) computed with the same checks as
+animation-library export; omit it (or set it `false`) to keep the legacy clip
+row shape. A shared-rig page returns `{ kind, revision, rig, items,
+nextCursor }`: `rig` is `null` with no items when the project declares no
+Shared Rig, otherwise `{ rootGroupId, exportNamespace, controlCount, status }`
+with `status` `compatible` or `changed`, and each item carries the stored
+`groupId`, `parentGroupId`, `bindingName`, the canonical GLB carrier `path`,
+the recorded rest transform and pivot, and rest-layout `diagnostics` for a
+missing control, changed parent or changed rest field. A keys page returns
+authored rows in stored track order, then ascending frame.
 Each row carries the effective absolute pose `position`, `rotation` and
 `scale`; an omitted authored scale reports the node's rest scale. A face-paint
 page returns the face's owning part and either `texture: null` or
@@ -618,7 +634,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the four query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. `export_scene` accepts only `baseRevision`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the five query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. `export_scene` accepts only `baseRevision`. |
 | `empty-scene` | `render_scene` or `export_scene` found no visible geometry at the pinned revision. | Add or show a part, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
 | `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |

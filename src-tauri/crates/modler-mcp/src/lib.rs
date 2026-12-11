@@ -760,6 +760,65 @@ mod tests {
     }
 
     #[test]
+    fn embedded_schema_advertises_shared_rig_and_library_eligibility_queries() {
+        let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let inspect = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == INSPECT_SCENE)
+            .expect("published catalog must advertise inspect_scene");
+        let schema = &inspect["inputSchema"];
+        assert!(schema["description"]
+            .as_str()
+            .unwrap()
+            .contains("includeLibraryEligibility"));
+        let one_of = schema["properties"]["query"]["oneOf"].as_array().unwrap();
+        let refs: Vec<_> = one_of
+            .iter()
+            .map(|entry| entry["$ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                "#/$defs/clipsQuery",
+                "#/$defs/keysQuery",
+                "#/$defs/facePaintQuery",
+                "#/$defs/intersectionsQuery",
+                "#/$defs/sharedRigQuery",
+            ]
+        );
+        let defs = &schema["$defs"];
+        let shared_rig = &defs["sharedRigQuery"];
+        assert_eq!(shared_rig["properties"]["kind"]["const"], "shared-rig");
+        assert_eq!(shared_rig["additionalProperties"], false);
+        assert_eq!(
+            shared_rig["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            shared_rig["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        let clips = &defs["clipsQuery"];
+        assert_eq!(clips["required"].as_array().unwrap(), &vec![json!("kind")]);
+        assert_eq!(
+            clips["properties"]["includeLibraryEligibility"]["type"],
+            "boolean"
+        );
+
+        // Tool discovery serves the same schema through tool_catalog().
+        let (_, tools) = tool_catalog();
+        let discovered = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == INSPECT_SCENE)
+            .expect("tool discovery must advertise inspect_scene");
+        let discovered_schema =
+            Value::Object((*discovered.input_schema).clone());
+        assert_eq!(discovered_schema, *schema);
+    }
+
+    #[test]
     fn generated_apply_schema_matches_advertised_schema() {
         let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
         assert_eq!(
@@ -1059,6 +1118,34 @@ mod tests {
             *transport.query.lock().unwrap(),
             Some(Some(Value::Object(query)))
         );
+    }
+
+    #[tokio::test]
+    async fn inspect_forwards_shared_rig_and_eligibility_queries_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for query in [
+            json!({
+                "kind": "shared-rig",
+                "cursor": { "revision": 7, "offset": 64 }
+            }),
+            json!({
+                "kind": "clips",
+                "includeLibraryEligibility": true
+            }),
+        ] {
+            let arguments = Map::from_iter([(
+                "query".to_owned(),
+                query.clone(),
+            )]);
+            let result = server.inspect_value(arguments).await;
+            assert_eq!(result.is_error, Some(false));
+            assert_eq!(
+                *transport.query.lock().unwrap(),
+                Some(Some(query))
+            );
+        }
     }
 
     #[tokio::test]

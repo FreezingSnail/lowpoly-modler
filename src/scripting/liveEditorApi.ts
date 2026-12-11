@@ -31,11 +31,14 @@ import type {
   SceneInspectionFace,
   SceneInspectionKey,
   SceneInspectionNode,
+  SceneInspectionLibraryEligibility,
   SceneInspectionQuery,
   SceneInspectionQueryResult,
   SceneInspectionSelection,
+  SceneInspectionSharedRigControl,
   SceneInspectionTexture,
   SceneInspectionTextureKind,
+  SharedRigInspectionResult,
 } from './editDsl'
 import {
   InspectionError,
@@ -88,8 +91,20 @@ import {
 import {
   captureSharedRig,
   clearSharedRig,
+  evaluateSharedRigCompatibility,
   sharedRigDefinitionsEqual,
+  validateSharedRigDefinition,
+  type SharedRigControl,
+  type SharedRigDiagnostic,
 } from '../editor/sharedRig'
+import {
+  evaluateSharedRigClipEligibility,
+  sharedRigContainerName,
+  sharedRigControlPaths,
+  sharedRigContentsName,
+  sharedRigPivotName,
+  type SharedRigControlExportPath,
+} from '../export/sharedRigExport'
 import {
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
@@ -502,12 +517,29 @@ function pageOffset(
   return offset
 }
 
+/** Map the shared exporter eligibility onto the inspection wire shape. */
+function inspectionLibraryEligibility(
+  document: ProjectDocument,
+  clip: ProjectDocument['clips'][number],
+): SceneInspectionLibraryEligibility {
+  const eligibility = evaluateSharedRigClipEligibility(document, clip)
+  if (eligibility.eligible) {
+    return { eligible: true }
+  }
+  return {
+    eligible: false,
+    reason: eligibility.reason!,
+    ...(eligibility.nodeId !== undefined ? { nodeId: eligibility.nodeId } : {}),
+  }
+}
+
 /** Stored clip page. Clip ordering is the document order. */
 function inspectClips(
   document: ProjectDocument,
   revision: number,
-  cursor: SceneInspectionCursor | undefined,
+  query: Extract<SceneInspectionQuery, { kind: 'clips' }>,
 ): ClipsInspectionResult {
+  const cursor = query.cursor
   requireCursorRevision(cursor, revision)
   const offset = pageOffset(cursor, document.clips.length)
   const page = document.clips.slice(
@@ -516,7 +548,7 @@ function inspectClips(
   )
   const items: SceneInspectionClip[] = page.map((clip) => {
     const closure = clip.loop ? evaluateLoopClosure(document, clip) : null
-    return {
+    const row: SceneInspectionClip = {
       clipId: clip.id,
       name: clip.name,
       endFrame: clip.endFrame,
@@ -531,6 +563,10 @@ function inspectClips(
         scale: mismatch.scale,
       })),
     }
+    if (query.includeLibraryEligibility === true) {
+      row.libraryEligibility = inspectionLibraryEligibility(document, clip)
+    }
+    return row
   })
   const nextOffset = offset + items.length
 
@@ -541,6 +577,175 @@ function inspectClips(
     items,
     nextCursor:
       nextOffset < document.clips.length
+        ? { revision, offset: nextOffset }
+        : null,
+  }
+}
+
+/** Deep-copy one rest-layout diagnostic onto the inspection wire shape. */
+function inspectionSharedRigDiagnostic(
+  diagnostic: SharedRigDiagnostic,
+): SharedRigDiagnostic {
+  const cloneValue = (
+    value: SharedRigDiagnostic['expected'],
+  ): SharedRigDiagnostic['expected'] => {
+    if (value === null || value === undefined || typeof value === 'string') {
+      return value
+    }
+    return 'w' in value ? cloneQuaternion(value) : cloneVec3(value)
+  }
+  const result: SharedRigDiagnostic = {
+    kind: diagnostic.kind,
+    bindingName: diagnostic.bindingName,
+    groupId: diagnostic.groupId,
+    message: diagnostic.message,
+  }
+  if (diagnostic.field !== undefined) {
+    result.field = diagnostic.field
+  }
+  if ('expected' in diagnostic) {
+    result.expected = cloneValue(diagnostic.expected)
+  }
+  if ('actual' in diagnostic) {
+    result.actual = cloneValue(diagnostic.actual)
+  }
+  return result
+}
+
+/**
+ * Fallback carrier paths for a structurally invalid declaration whose parent
+ * chain cycles, so inspection can still report `changed` instead of throwing
+ * the exporter's cycle error. Valid declarations always use
+ * {@link sharedRigControlPaths}.
+ */
+function fallbackSharedRigPaths(
+  definition: NonNullable<ProjectDocument['sharedRig']>,
+): SharedRigControlExportPath[] {
+  const byGroupId = new Map(
+    definition.controls.map((control) => [control.groupId, control] as const),
+  )
+  const containerName = sharedRigContainerName(definition)
+  return definition.controls.map((control) => {
+    const chain: SharedRigControl[] = []
+    const seen = new Set<string>()
+    let current: SharedRigControl | undefined = control
+    while (current !== undefined && !seen.has(current.groupId)) {
+      seen.add(current.groupId)
+      chain.unshift(current)
+      current =
+        current.parentGroupId === null
+          ? undefined
+          : byGroupId.get(current.parentGroupId)
+    }
+    const segments = [containerName]
+    chain.forEach((ancestor, index) => {
+      segments.push(sharedRigPivotName(ancestor))
+      if (index < chain.length - 1) {
+        segments.push(sharedRigContentsName(ancestor))
+      }
+    })
+    return {
+      groupId: control.groupId,
+      bindingName: control.bindingName,
+      parentGroupId: control.parentGroupId,
+      containerName,
+      pivotName: sharedRigPivotName(control),
+      contentsName: sharedRigContentsName(control),
+      path: segments.join('/'),
+      rest: {
+        position: cloneVec3(control.rest.position),
+        rotation: cloneQuaternion(control.rest.rotation),
+        scale: cloneVec3(control.rest.scale),
+        pivot: cloneVec3(control.rest.pivot),
+      },
+    }
+  })
+}
+
+/**
+ * Declared Shared Rig page: readiness, canonical carrier paths, recorded rest
+ * poses and per-control diagnostics, all derived from the same helpers as the
+ * exporter. Controls are paged in captured tree order.
+ */
+function inspectSharedRig(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'shared-rig' }>,
+): SharedRigInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+
+  const definition = document.sharedRig
+  if (definition === undefined) {
+    pageOffset(query.cursor, 0)
+    return {
+      kind: 'shared-rig',
+      revision,
+      rig: null,
+      items: [],
+      nextCursor: null,
+    }
+  }
+
+  const compatibility = evaluateSharedRigCompatibility(document)!
+  const structurallyValid =
+    validateSharedRigDefinition(definition).length === 0
+  const status =
+    structurallyValid && compatibility.status === 'compatible'
+      ? 'compatible'
+      : 'changed'
+
+  let paths: SharedRigControlExportPath[]
+  try {
+    paths = sharedRigControlPaths(definition)
+  } catch {
+    paths = fallbackSharedRigPaths(definition)
+  }
+  const pathByGroupId = new Map(
+    paths.map((entry) => [entry.groupId, entry] as const),
+  )
+
+  const diagnosticsByGroupId = new Map<string, SharedRigDiagnostic[]>()
+  for (const diagnostic of compatibility.diagnostics) {
+    const rows = diagnosticsByGroupId.get(diagnostic.groupId) ?? []
+    rows.push(inspectionSharedRigDiagnostic(diagnostic))
+    diagnosticsByGroupId.set(diagnostic.groupId, rows)
+  }
+
+  const offset = pageOffset(query.cursor, definition.controls.length)
+  const page = definition.controls.slice(
+    offset,
+    offset + MAX_INSPECTION_PAGE_ROWS,
+  )
+  const items: SceneInspectionSharedRigControl[] = page.map((control) => {
+    const entry = pathByGroupId.get(control.groupId)!
+    return {
+      groupId: control.groupId,
+      parentGroupId: control.parentGroupId,
+      bindingName: control.bindingName,
+      path: entry.path,
+      rest: {
+        position: cloneVec3(control.rest.position),
+        rotation: cloneQuaternion(control.rest.rotation),
+        scale: cloneVec3(control.rest.scale),
+        pivot: cloneVec3(control.rest.pivot),
+      },
+      diagnostics: diagnosticsByGroupId.get(control.groupId) ?? [],
+    }
+  })
+  const nextOffset = offset + items.length
+
+  return {
+    kind: 'shared-rig',
+    revision,
+    rig: {
+      rootGroupId: definition.rootGroupId,
+      exportNamespace: definition.exportNamespace,
+      controlCount: definition.controls.length,
+      status,
+    },
+    items,
+    nextCursor:
+      nextOffset < definition.controls.length
         ? { revision, offset: nextOffset }
         : null,
   }
@@ -2710,13 +2915,15 @@ export function createLiveEditorApi(
 
       switch (query.kind) {
         case 'clips':
-          return inspectClips(document, revision, query.cursor)
+          return inspectClips(document, revision, query)
         case 'keys':
           return inspectKeys(document, revision, query)
         case 'face-paint':
           return inspectFacePaint(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
+        case 'shared-rig':
+          return inspectSharedRig(document, revision, query)
       }
     },
 

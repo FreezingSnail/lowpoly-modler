@@ -47,6 +47,13 @@ import {
   type SceneInspectionQueryResult,
 } from './editDsl'
 import type { AnimationClip } from '../editor/animationTypes'
+import { captureSharedRig } from '../editor/sharedRig'
+import {
+  evaluateSharedRigClipEligibility,
+  sharedRigControlPaths,
+  validateAnimationLibraryClipSelection,
+} from '../export/sharedRigExport'
+import type { SharedRigInspectionResult } from './editDsl'
 
 // Delegate to the real allocator by default so tests can inject one unexpected
 // failure without replacing allocation behavior elsewhere.
@@ -1191,6 +1198,512 @@ describe('live editor api detail inspection', () => {
     )
     expect(error.message).toBe('invalid inspection query')
     expect(error.message).not.toContain(hugeField.slice(0, 32))
+  })
+})
+
+describe('live editor api shared-rig inspection and clip eligibility', () => {
+  /** Two-control rig document; ids vary so variants keep independent ids. */
+  function rigProject(prefix: string): ProjectDocument {
+    const body = createGroup({
+      id: `${prefix}-body`,
+      name: 'Body',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 0, z: 0 },
+      },
+    })
+    const arm = createGroup({
+      id: `${prefix}-arm`,
+      name: 'Arm',
+      parentGroupId: body.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0, y: 1, z: 0 },
+        pivot: { x: 0.1, y: 0, z: 0 },
+      },
+    })
+    const part = createPrimitivePart({
+      id: `${prefix}-weight`,
+      name: `${prefix} Weight`,
+      kind: 'box',
+      parentGroupId: arm.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0.5, y: 0, z: 0 },
+      },
+    })
+    return createProject({ groups: [body, arm], parts: [part] })
+  }
+
+  function capturedRigProject(prefix = 'g'): ProjectDocument {
+    return captureSharedRig(rigProject(prefix), `${prefix}-body`, 'car')
+  }
+
+  function sharedRigPage(
+    api: ReturnType<typeof createLiveEditorApi>,
+    cursor?: { revision: number; offset: number },
+  ): SharedRigInspectionResult {
+    return detail<SharedRigInspectionResult>(
+      api.inspectDetails(
+        cursor === undefined
+          ? { kind: 'shared-rig' }
+          : { kind: 'shared-rig', cursor },
+      ),
+    )
+  }
+
+  it('reports an undeclared rig and rejects its cursors', () => {
+    const api = createLiveEditorApi({
+      session: new EditorSession(createProject({})),
+    })
+
+    expect(sharedRigPage(api)).toEqual({
+      kind: 'shared-rig',
+      revision: 0,
+      rig: null,
+      items: [],
+      nextCursor: null,
+    })
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'shared-rig',
+          cursor: { revision: 9, offset: 1 },
+        }),
+      'stale-revision',
+    )
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'shared-rig',
+          cursor: { revision: 0, offset: 1 },
+        }),
+      'invalid-arguments',
+    )
+  })
+
+  it('reports a compatible rig with canonical carrier paths and recorded rest', () => {
+    const document = capturedRigProject()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const page = sharedRigPage(api)
+    const exporterPaths = sharedRigControlPaths(document.sharedRig!)
+
+    expect(page).toMatchObject({
+      kind: 'shared-rig',
+      revision: 0,
+      rig: {
+        rootGroupId: 'g-body',
+        exportNamespace: 'car',
+        controlCount: 2,
+        status: 'compatible',
+      },
+      nextCursor: null,
+    })
+    expect(page.items.map((item) => item.path)).toEqual([
+      'car_Rig/body_Pivot',
+      'car_Rig/body_Pivot/body_Contents/arm_Pivot',
+    ])
+    expect(page.items.map((item) => item.path)).toEqual(
+      exporterPaths.map((entry) => entry.path),
+    )
+    expect(page.items[0]).toEqual({
+      groupId: 'g-body',
+      parentGroupId: null,
+      bindingName: 'body',
+      path: 'car_Rig/body_Pivot',
+      rest: {
+        position: { x: 1, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      diagnostics: [],
+    })
+    expect(page.items[1]).toMatchObject({
+      groupId: 'g-arm',
+      parentGroupId: 'g-body',
+      bindingName: 'arm',
+      rest: {
+        position: { x: 0, y: 1, z: 0 },
+        pivot: { x: 0.1, y: 0, z: 0 },
+      },
+      diagnostics: [],
+    })
+
+    page.items[1].rest.position.x = 99
+    expect(document.sharedRig?.controls[1].rest.position.x).toBe(0)
+  })
+
+  it('names the same carrier paths on a second mesh variant with different ids', () => {
+    const first = capturedRigProject('a')
+    const second = capturedRigProject('b')
+    const firstPage = sharedRigPage(
+      createLiveEditorApi({ session: new EditorSession(first) }),
+    )
+    const secondPage = sharedRigPage(
+      createLiveEditorApi({ session: new EditorSession(second) }),
+    )
+
+    expect(secondPage.items.map((item) => item.path)).toEqual(
+      firstPage.items.map((item) => item.path),
+    )
+    expect(secondPage.items.map((item) => item.bindingName)).toEqual(
+      firstPage.items.map((item) => item.bindingName),
+    )
+    expect(secondPage.items.map((item) => item.rest)).toEqual(
+      firstPage.items.map((item) => item.rest),
+    )
+    expect(secondPage.items.map((item) => item.groupId)).toEqual([
+      'b-body',
+      'b-arm',
+    ])
+    expect(secondPage.rig).toEqual({
+      rootGroupId: 'b-body',
+      exportNamespace: 'car',
+      controlCount: 2,
+      status: 'compatible',
+    })
+  })
+
+  it('reports a moved control as a changed rest field', () => {
+    const session = new EditorSession(capturedRigProject())
+    const api = createLiveEditorApi({ session })
+    session.apply((document) => ({
+      ...document,
+      groups: document.groups.map((group) =>
+        group.id === 'g-arm'
+          ? { ...group, position: { x: 0, y: 2, z: 0 } }
+          : group,
+      ),
+    }))
+
+    const page = sharedRigPage(api)
+    expect(page.rig?.status).toBe('changed')
+    expect(page.items[0].diagnostics).toEqual([])
+    expect(page.items[1].diagnostics).toEqual([
+      {
+        kind: 'changed-rest',
+        bindingName: 'arm',
+        groupId: 'g-arm',
+        field: 'position',
+        expected: { x: 0, y: 1, z: 0 },
+        actual: { x: 0, y: 2, z: 0 },
+        message: 'Control "arm" rest position changed',
+      },
+    ])
+  })
+
+  it('reports a missing control and a changed parent', () => {
+    const missingSession = new EditorSession(capturedRigProject())
+    const missingApi = createLiveEditorApi({ session: missingSession })
+    missingSession.apply((document) => ({
+      ...document,
+      groups: document.groups.filter((group) => group.id !== 'g-arm'),
+      parts: document.parts.map((part) =>
+        part.id === 'g-weight' ? { ...part, parentGroupId: 'g-body' } : part,
+      ),
+    }))
+    const missing = sharedRigPage(missingApi)
+    expect(missing.rig?.status).toBe('changed')
+    expect(missing.items[1].diagnostics).toEqual([
+      {
+        kind: 'missing-control',
+        bindingName: 'arm',
+        groupId: 'g-arm',
+        message: 'Control "arm" is missing from the project',
+      },
+    ])
+
+    const reparentedSession = new EditorSession(capturedRigProject())
+    const reparentedApi = createLiveEditorApi({
+      session: reparentedSession,
+    })
+    reparentedSession.apply((document) => ({
+      ...document,
+      groups: document.groups.map((group) =>
+        group.id === 'g-arm' ? { ...group, parentGroupId: null } : group,
+      ),
+    }))
+    const reparented = sharedRigPage(reparentedApi)
+    expect(reparented.rig?.status).toBe('changed')
+    expect(reparented.items[1].diagnostics).toEqual([
+      {
+        kind: 'changed-parent',
+        bindingName: 'arm',
+        groupId: 'g-arm',
+        expected: 'g-body',
+        actual: null,
+        message: 'Control "arm" was reparented',
+      },
+    ])
+  })
+
+  it('pages 65 controls at 64 rows and rejects out-of-range and stale cursors', () => {
+    const groups = [
+      createGroup({
+        id: 'root',
+        name: 'Root',
+        transform: createIdentityTransform(),
+      }),
+      ...Array.from({ length: 64 }, (_, index) =>
+        createGroup({
+          id: `child-${index}`,
+          name: `Child ${index}`,
+          parentGroupId: 'root',
+          transform: createIdentityTransform(),
+        }),
+      ),
+    ]
+    const document = captureSharedRig(
+      createProject({ groups }),
+      'root',
+      'rig',
+    )
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+
+    const first = sharedRigPage(api)
+    expect(first.rig).toEqual({
+      rootGroupId: 'root',
+      exportNamespace: 'rig',
+      controlCount: 65,
+      status: 'compatible',
+    })
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(first.items[0].bindingName).toBe('root')
+    expect(first.nextCursor).toEqual({
+      revision: 0,
+      offset: MAX_INSPECTION_PAGE_ROWS,
+    })
+
+    const second = sharedRigPage(api, first.nextCursor!)
+    expect(second.items).toHaveLength(1)
+    expect(second.items[0]).toMatchObject({
+      bindingName: 'child_63',
+      path: 'rig_Rig/root_Pivot/root_Contents/child_63_Pivot',
+    })
+    expect(second.nextCursor).toBeNull()
+
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'shared-rig',
+          cursor: { revision: 0, offset: 65 },
+        }),
+      'invalid-arguments',
+    )
+
+    session.apply((doc) => ({ ...doc, name: 'Renamed' }))
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'shared-rig', cursor: first.nextCursor! }),
+      'stale-revision',
+    )
+    expect(session.undo()).toBe(true)
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'shared-rig', cursor: first.nextCursor! }),
+      'stale-revision',
+    )
+
+    const exact = createLiveEditorApi({
+      session: new EditorSession({
+        ...document,
+        sharedRig: {
+          ...document.sharedRig!,
+          controls: document.sharedRig!.controls.slice(0, 64),
+        },
+      }),
+    })
+    const exactPage = sharedRigPage(exact)
+    expect(exactPage.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(exactPage.nextCursor).toBeNull()
+  })
+
+  function eligibilityDocument(
+    clips: AnimationClip[],
+    captured: boolean,
+  ): ProjectDocument {
+    const base = captured ? capturedRigProject() : rigProject('g')
+    return { ...base, clips }
+  }
+
+  function eligibilityRows(
+    api: ReturnType<typeof createLiveEditorApi>,
+  ): ClipsInspectionResult {
+    return detail<ClipsInspectionResult>(
+      api.inspectDetails({ kind: 'clips', includeLibraryEligibility: true }),
+    )
+  }
+
+  it('keeps the legacy clip row shape when eligibility is not requested', () => {
+    const document = eligibilityDocument(
+      [makeClip('clip-drive', [['g-arm', [0]]])],
+      true,
+    )
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    for (const query of [
+      { kind: 'clips' as const },
+      { kind: 'clips' as const, includeLibraryEligibility: false },
+    ]) {
+      const page = detail<ClipsInspectionResult>(api.inspectDetails(query))
+      expect(page.items).toEqual([
+        {
+          clipId: 'clip-drive',
+          name: 'Clip clip-drive',
+          endFrame: 1000,
+          loop: false,
+          trackCount: 1,
+          loopClosed: null,
+          loopMismatches: [],
+        },
+      ])
+      expect('libraryEligibility' in page.items[0]).toBe(false)
+    }
+  })
+
+  it('agrees with the library exporter on every eligibility reason', () => {
+    const clips = [
+      makeClip('clip-empty'),
+      makeClip('clip-drive', [['g-arm', [0]]]),
+      makeClip('clip-part', [['g-weight', [0]]]),
+      makeClip('clip-mixed', [
+        ['g-arm', [0]],
+        ['g-weight', [0]],
+      ]),
+    ]
+    const document = eligibilityDocument(clips, true)
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    const rows = eligibilityRows(api).items
+    expect(rows.map((row) => row.libraryEligibility)).toEqual([
+      { eligible: false, reason: 'empty-clip' },
+      { eligible: true },
+      { eligible: false, reason: 'unregistered-target', nodeId: 'g-weight' },
+      { eligible: false, reason: 'unregistered-target', nodeId: 'g-weight' },
+    ])
+
+    for (const clip of clips) {
+      const expected = evaluateSharedRigClipEligibility(document, clip)
+      const row = rows.find((candidate) => candidate.clipId === clip.id)!
+      if (expected.eligible) {
+        expect(row.libraryEligibility).toEqual({ eligible: true })
+        expect(
+          validateAnimationLibraryClipSelection(document, [clip.id]).map(
+            (selected) => selected.id,
+          ),
+        ).toEqual([clip.id])
+      } else {
+        expect(row.libraryEligibility).toEqual({
+          eligible: false,
+          reason: expected.reason,
+          ...(expected.nodeId !== undefined ? { nodeId: expected.nodeId } : {}),
+        })
+        expect(() =>
+          validateAnimationLibraryClipSelection(document, [clip.id]),
+        ).toThrow()
+      }
+    }
+    expect('nodeId' in rows[0].libraryEligibility!).toBe(false)
+    expect('reason' in rows[1].libraryEligibility!).toBe(false)
+  })
+
+  it('applies empty-clip before shared-rig-required without a rig', () => {
+    const document = eligibilityDocument(
+      [
+        makeClip('clip-empty'),
+        makeClip('clip-drive', [['g-arm', [0]]]),
+      ],
+      false,
+    )
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    expect(eligibilityRows(api).items.map((row) => row.libraryEligibility)).toEqual([
+      { eligible: false, reason: 'empty-clip' },
+      { eligible: false, reason: 'shared-rig-required' },
+    ])
+    for (const clip of document.clips) {
+      expect(evaluateSharedRigClipEligibility(document, clip).eligible).toBe(
+        false,
+      )
+      expect(() =>
+        validateAnimationLibraryClipSelection(document, [clip.id]),
+      ).toThrow()
+    }
+  })
+
+  it('reports shared-rig-changed ahead of unregistered targets', () => {
+    const document = eligibilityDocument(
+      [makeClip('clip-part', [['g-weight', [0]]])],
+      true,
+    )
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+    session.apply((doc) => ({
+      ...doc,
+      groups: doc.groups.map((group) =>
+        group.id === 'g-arm'
+          ? { ...group, position: { x: 9, y: 1, z: 0 } }
+          : group,
+      ),
+    }))
+
+    const changed = session.document
+    expect(eligibilityRows(api).items[0].libraryEligibility).toEqual({
+      eligible: false,
+      reason: 'shared-rig-changed',
+    })
+    expect(
+      evaluateSharedRigClipEligibility(changed, changed.clips[0]).reason,
+    ).toBe('shared-rig-changed')
+    expect(() =>
+      validateAnimationLibraryClipSelection(changed, ['clip-part']),
+    ).toThrow(/shared rig/)
+  })
+
+  it('carries eligibility across clip pages when opted in', () => {
+    const clips = Array.from({ length: 65 }, (_, index) =>
+      makeClip(`clip-${index}`),
+    )
+    const document = eligibilityDocument(clips, true)
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    const first = eligibilityRows(api)
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(first.items[0].libraryEligibility).toEqual({
+      eligible: false,
+      reason: 'empty-clip',
+    })
+    const second = detail<ClipsInspectionResult>(
+      api.inspectDetails({
+        kind: 'clips',
+        includeLibraryEligibility: true,
+        cursor: first.nextCursor!,
+      }),
+    )
+    expect(second.items.map((row) => row.clipId)).toEqual(['clip-64'])
+    expect(second.items[0].libraryEligibility).toEqual({
+      eligible: false,
+      reason: 'empty-clip',
+    })
+    expect(second.nextCursor).toBeNull()
+  })
+
+  it('rejects malformed shared-rig and eligibility queries before reading data', () => {
+    const api = createLiveEditorApi({
+      session: new EditorSession(capturedRigProject()),
+    })
+    for (const query of [
+      { kind: 'shared-rig', cursor: { revision: 0, offset: 0 } },
+      { kind: 'shared-rig', clipId: 'clip-a' },
+      { kind: 'clips', includeLibraryEligibility: 'yes' },
+    ]) {
+      expectInspectionError(
+        () => api.inspectDetails(query),
+        'invalid-arguments',
+      )
+    }
   })
 })
 

@@ -939,17 +939,22 @@ per-command touches, not a diff of the final document.
 
 ## Read queries
 
-Detail reads use the four strict query objects below. Their field rules,
+Detail reads use the five strict query objects below. Their field rules,
 pagination and result schemas are documented in
 [live-editor-api.md](./live-editor-api.md#detail-inspection) and are forwarded
 unchanged by the desktop MCP tool. A `clips` row reports `loopClosed` and
 `loopMismatches` so an agent can detect an open loop seam and which track
-channels differ without sampling the clip itself.
+channels differ without sampling the clip itself. A `clips` query may also set
+`"includeLibraryEligibility": true` to add per-clip animation-library
+eligibility (absent or `false` keeps the legacy row shape), and a `shared-rig`
+query reports the declared rig's readiness, canonical carrier paths and
+rest-layout diagnostics.
 
-- `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m } }`
+- `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
 - `{ "kind": "face-paint", "faceId": "..." }`
 - `{ "kind": "intersections", "nodeIds"?: ["..."], "cursor"?: { ... } }`
+- `{ "kind": "shared-rig", "cursor"?: { ... } }`
 
 `intersections` reports unique world-space part pairs whose exact transformed
 mesh-vertex AABBs overlap. The narrow phase distinguishes confirmed triangle

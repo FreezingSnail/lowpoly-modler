@@ -12,6 +12,25 @@
       }
     },
     {
+      "name": "clips-with-library-eligibility",
+      "query": { "kind": "clips", "includeLibraryEligibility": true }
+    },
+    {
+      "name": "clips-without-library-eligibility",
+      "query": { "kind": "clips", "includeLibraryEligibility": false }
+    },
+    {
+      "name": "shared-rig-first-page",
+      "query": { "kind": "shared-rig" }
+    },
+    {
+      "name": "shared-rig-next-page",
+      "query": {
+        "kind": "shared-rig",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
       "name": "keys-for-one-clip",
       "query": { "kind": "keys", "clipId": "clip-idle" }
     },
@@ -103,6 +122,24 @@
       "name": "intersections-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "intersections", "faceId": "face-a" }
+    },
+    {
+      "name": "clips-eligibility-not-boolean",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "clips", "includeLibraryEligibility": "yes" }
+    },
+    {
+      "name": "shared-rig-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shared-rig", "clipId": "clip-a" }
+    },
+    {
+      "name": "shared-rig-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "shared-rig",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
     }
   ]
 }

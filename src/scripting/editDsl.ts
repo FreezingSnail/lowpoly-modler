@@ -46,6 +46,10 @@ import type {
   RoundPrimitiveSegments,
 } from '../editor/primitives'
 import { isValidSharedRigName } from '../editor/sharedRig'
+import type {
+  SharedRigDiagnostic,
+  SharedRigRestPose,
+} from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
   CAPTURE_SHARED_RIG_DECLARATION,
@@ -646,6 +650,27 @@ export interface SceneInspectionClipLoopMismatch {
   scale: boolean
 }
 
+/** Why a clip cannot travel in an animation library, in precedence order. */
+export type SceneInspectionLibraryEligibilityReason =
+  | 'empty-clip'
+  | 'shared-rig-required'
+  | 'shared-rig-changed'
+  | 'unregistered-target'
+
+/**
+ * Animation-library eligibility for one clip, computed with the same helper
+ * as the library export. Present on a clip row only when the clips query
+ * opted in with `includeLibraryEligibility`.
+ */
+export type SceneInspectionLibraryEligibility =
+  | { eligible: true }
+  | {
+      eligible: false
+      reason: SceneInspectionLibraryEligibilityReason
+      /** First target node that is not a registered rig control. */
+      nodeId?: string
+    }
+
 /** One clip row returned by a clips inspection query. */
 export interface SceneInspectionClip {
   clipId: string
@@ -661,6 +686,38 @@ export interface SceneInspectionClip {
   loopClosed: boolean | null
   /** Tracks whose loop seam differs, naming the position/rotation/scale cause. */
   loopMismatches: SceneInspectionClipLoopMismatch[]
+  /**
+   * Animation-library eligibility, present only when the query set
+   * `includeLibraryEligibility: true`. Omitted for legacy requests.
+   */
+  libraryEligibility?: SceneInspectionLibraryEligibility
+}
+
+/** Readiness summary of the declared Shared Rig, or part of a shared-rig page. */
+export interface SceneInspectionSharedRig {
+  rootGroupId: string
+  exportNamespace: string
+  controlCount: number
+  status: 'compatible' | 'changed'
+}
+
+/** One recorded Shared Rig control with its canonical export carrier path. */
+export interface SceneInspectionSharedRigControl {
+  /** Stored group id of the control in the editable hierarchy. */
+  groupId: string
+  /** Recorded parent control id, or null for the root control. */
+  parentGroupId: string | null
+  bindingName: string
+  /**
+   * Canonical GLB carrier path, for example
+   * `car_Rig/body_Pivot/body_Contents/arm_Pivot`. Godot resolves it relative
+   * to its mixer root.
+   */
+  path: string
+  /** Recorded rest transform and pivot captured at declaration time. */
+  rest: SharedRigRestPose
+  /** Rest-layout diagnostics for this control; empty when it still matches. */
+  diagnostics: SharedRigDiagnostic[]
 }
 
 /** One authored key row returned by a keys inspection query. */
@@ -709,6 +766,12 @@ export interface SceneInspectionBounds {
 export interface ClipsInspectionQuery {
   kind: 'clips'
   cursor?: SceneInspectionCursor
+  /**
+   * When true, each clip row carries `libraryEligibility` computed with the
+   * same helper as the animation-library export. Absent or false preserves
+   * the legacy clip row shape.
+   */
+  includeLibraryEligibility?: boolean
 }
 
 /** List authored keys for one clip with an optional next-page cursor. */
@@ -732,6 +795,12 @@ export interface FacePaintInspectionQuery {
  * to check every part against every other part. `cursor` pages the ordered,
  * unique pair rows.
  */
+/** Read the declared Shared Rig: readiness, carrier paths and diagnostics. */
+export interface SharedRigInspectionQuery {
+  kind: 'shared-rig'
+  cursor?: SceneInspectionCursor
+}
+
 export interface IntersectionsInspectionQuery {
   kind: 'intersections'
   /** Exact stored part ids to scope; omit to include every part. */
@@ -745,6 +814,7 @@ export type SceneInspectionQuery =
   | KeysInspectionQuery
   | FacePaintInspectionQuery
   | IntersectionsInspectionQuery
+  | SharedRigInspectionQuery
 
 /** Result of a clips inspection query. */
 export interface ClipsInspectionResult {
@@ -800,6 +870,15 @@ export interface SceneInspectionIntersection {
   penetration: SceneInspectionPenetration | null
 }
 
+/** Result of a shared-rig inspection query. `rig` is null when undeclared. */
+export interface SharedRigInspectionResult {
+  kind: 'shared-rig'
+  revision: ProjectRevision
+  rig: SceneInspectionSharedRig | null
+  items: SceneInspectionSharedRigControl[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** Result of an intersections inspection query. */
 export interface IntersectionsInspectionResult {
   kind: 'intersections'
@@ -814,6 +893,7 @@ export type SceneInspectionQueryResult =
   | KeysInspectionResult
   | FacePaintInspectionResult
   | IntersectionsInspectionResult
+  | SharedRigInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
@@ -2935,6 +3015,35 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
 
   switch (value.kind) {
     case 'clips': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor', 'includeLibraryEligibility'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      if (
+        'includeLibraryEligibility' in value &&
+        typeof value.includeLibraryEligibility !== 'boolean'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'includeLibraryEligibility',
+            'includeLibraryEligibility',
+            'expected a boolean',
+          ),
+        )
+      }
+      return issues
+    }
+    case 'shared-rig': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'cursor'].includes(field)) {
           issues.push(

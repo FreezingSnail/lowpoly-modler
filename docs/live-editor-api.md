@@ -51,14 +51,15 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The four strict query
+`inspectDetails(query)` returns one committed page. The five strict query
 objects are:
 
 ```ts
-{ kind: 'clips', cursor?: { revision: number, offset: number } }
+{ kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
+{ kind: 'shared-rig', cursor?: { revision: number, offset: number } }
 ```
 
 `clipId`, `faceId` and each `nodeIds` entry are exact nonblank stored ids. They
@@ -97,6 +98,14 @@ fields are inert for non-loop clips: `loopClosed` is `null` and
 `loopMismatches` is empty. Repair by setting a matching end key, using the
 editor's Close Loop action, or sending a `close-loop` edit command; inspection
 and export never rewrite the clip.
+
+Set `includeLibraryEligibility: true` to add a per-clip `libraryEligibility`
+field, computed with the same checks as animation-library export:
+`{ eligible: true }`, or `{ eligible: false, reason, nodeId? }` where `reason`
+is `empty-clip`, `shared-rig-required`, `shared-rig-changed` or
+`unregistered-target` in that precedence and `nodeId` names the first target
+that is not a registered Shared Rig control. When the flag is absent or
+`false`, clip rows keep the legacy shape above with no eligibility field.
 
 ### keys
 
@@ -194,9 +203,55 @@ Narrow-phase comparisons use an absolute epsilon. Very large or very small
 scenes may need a scale-relative tolerance in a later revision. The query is
 read-only and never changes revision, selection, viewport or Undo history.
 
+### shared-rig
+
+```json
+{
+  "kind": "shared-rig",
+  "revision": 7,
+  "rig": {
+    "rootGroupId": "group-body",
+    "exportNamespace": "car",
+    "controlCount": 2,
+    "status": "compatible"
+  },
+  "items": [
+    {
+      "groupId": "group-body",
+      "parentGroupId": null,
+      "bindingName": "body",
+      "path": "car_Rig/body_Pivot",
+      "rest": {
+        "position": { "x": 1, "y": 0, "z": 0 },
+        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+        "scale": { "x": 1, "y": 1, "z": 1 },
+        "pivot": { "x": 0, "y": 0, "z": 0 }
+      },
+      "diagnostics": []
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+When the project declares no Shared Rig, `rig` is `null` with an empty item
+list and a `null` cursor. Otherwise `rig.status` is `compatible` when every
+recorded control still matches the live pivot hierarchy, or `changed` when
+one does not. Controls are returned in captured tree order, up to 64 per
+page. Each row carries the stored `groupId`, `parentGroupId` and
+`bindingName`, the canonical GLB carrier `path` (for example
+`car_Rig/body_Pivot/body_Contents/arm_Pivot`, resolved by importers against
+their mixer root), the recorded rest transform and `pivot`, and per-control
+`diagnostics`: `missing-control`, `changed-parent`, or `changed-rest` with
+the differing `field` and expected/actual values. Paths and diagnostics are
+derived from the same helpers as export, so model variants that only change
+mesh attachments or display labels report the same paths and bindings. The
+query is read-only.
+
 ### Pagination
 
-Clip, key and intersection pair pages contain at most 64 rows. Omit `cursor`
+Clip, key, intersection pair and shared-rig control pages contain at most 64
+rows. Omit `cursor`
 to start at offset zero. A cursor is exactly:
 
 ```json

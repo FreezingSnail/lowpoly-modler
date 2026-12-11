@@ -221,16 +221,36 @@ describe('MCP scene tool schema', () => {
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
       '#/$defs/intersectionsQuery',
+      '#/$defs/sharedRigQuery',
     ])
+    expect(inspect.inputSchema.description).toContain('shared-rig')
+    expect(inspect.description).toContain('Shared Rig')
 
     const definitions = object(inspect.inputSchema.$defs)
     expect(object(definitions.clipsQuery).required).toEqual(['kind'])
+    expect(
+      object(object(definitions.clipsQuery).properties)
+        .includeLibraryEligibility,
+    ).toMatchObject({ type: 'boolean' })
     expect(object(definitions.keysQuery).required).toEqual(['kind', 'clipId'])
     expect(object(definitions.facePaintQuery).required).toEqual([
       'kind',
       'faceId',
     ])
     expect(object(definitions.intersectionsQuery).required).toEqual(['kind'])
+    const sharedRigQuery = object(definitions.sharedRigQuery)
+    expect(sharedRigQuery.required).toEqual(['kind'])
+    expect(sharedRigQuery.additionalProperties).toBe(false)
+    expect(object(object(sharedRigQuery.properties).kind).const).toBe(
+      'shared-rig',
+    )
+    expect(object(object(sharedRigQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(sharedRigQuery.properties))).toEqual([
+      'kind',
+      'cursor',
+    ])
     expect(
       object(object(definitions.intersectionsQuery).properties).nodeIds,
     ).toMatchObject({
