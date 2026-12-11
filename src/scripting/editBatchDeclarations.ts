@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 30 commands (migrated in
+ * command-field metadata of all 31 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -133,6 +133,39 @@ export const BEVEL_EDGE_SEGMENT_VALUES = [1, 2, 3] as const
 export const MIN_KEY_FRAME = 0
 export const MIN_END_FRAME = 1
 export const MAX_FRAME = Number.MAX_SAFE_INTEGER
+
+/**
+ * Shared procedural-expansion budgets, established by `linear-array`
+ * (lowpoly-modler-1p3.5) for reuse by the radial-array, mirror-group and
+ * scatter commands that follow. These cap document growth per command and
+ * per batch; they are deliberately larger than the 64-row / 4,000-byte
+ * inspection page caps, which bound read responses, not writes.
+ *
+ * - Steps per command (256): one declarative command replaces hundreds of
+ *   repetitive copies while its affected-id list stays bounded (at most
+ *   256 new parts and {@link MAX_EXPANSION_FACES_PER_COMMAND} faces). The
+ *   80-tile demo row fits with more than 3x headroom.
+ * - Faces per command (4,096): a box or grid tile stays far below this;
+ *   a high-segment sphere copied 256 times would not, so face-heavy
+ *   sources get fewer copies per command.
+ * - Generated parts per batch (512) and faces per batch (8,192): exactly
+ *   two maximal commands fit, so accumulation across the 64-command
+ *   envelope (expansion commands plus ordinary add/duplicate commands,
+ *   which count toward the same totals) cannot grow the document without
+ *   bound in one undo step.
+ * - Work per batch (32,768): generated parts + faces + vertices. This
+ *   catches vertex-heavy, face-light copies (many isolated vertices)
+ *   that the part and face caps alone would miss. 512 box copies cost
+ *   512 * 15 = 7,680 work units, comfortably inside.
+ */
+export const MAX_EXPANSION_STEPS_PER_COMMAND = 256
+export const MAX_EXPANSION_FACES_PER_COMMAND = 4096
+export const MAX_GENERATED_PARTS_PER_BATCH = 512
+export const MAX_GENERATED_FACES_PER_BATCH = 8192
+export const MAX_EXPANSION_WORK_PER_BATCH = 32768
+
+/** Smallest accepted `count` for an expansion command. */
+export const MIN_EXPANSION_STEPS = 1
 
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
@@ -855,12 +888,55 @@ export const WELD_PARTS_DECLARATION: EditCommandDeclaration = {
     'Fuses closed sibling solids into the destination through the cancellable Weld worker (desktop MCP asynchronous apply_edits path only). The rebuilt exterior is flat and single-sided; compatible paint transfers directly and mixed surfaces are baked. Unsupported solids, disconnected exteriors and paint allocation failures discard the whole batch.',
 }
 
+/** `linear-array`: bounded declarative repetition of one part along an offset. */
+export const LINEAR_ARRAY_DECLARATION: EditCommandDeclaration = {
+  type: 'linear-array',
+  schemaName: 'linearArray',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'linear-array' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'offset',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Parent-local { x, y, z } offset added once per step. Step k sits at the source position plus k times offset. A zero offset stacks copies on the source.',
+    },
+    {
+      name: 'count',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_EXPANSION_STEPS,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+      description:
+        'Total steps in the array, at most 256. With includeSource true (the default) step 0 is the existing source and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source is not counted.',
+    },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Step k is created with id `${idPrefix}-${k}` (for example prefix "row", step 2 -> "row-2"). The prefix itself is not created; any generated-id collision rejects the batch.',
+    },
+    {
+      name: 'includeSource',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Whether step 0 is the existing source part. Defaults to true: the source keeps its id and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted.',
+    },
+  ],
+  description:
+    'Creates a bounded row of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) at parent-local positions source + k*offset for steps k>=1, parented exactly like the source and named `${source name} ${k}`. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step.',
+}
+
 /**
- * All 30 command declarations in published `oneOf` order (the order the
+ * All 31 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
- * commands, then the lowpoly-modler-mgu.4 worker-backed Weld command).
+ * commands, then the lowpoly-modler-mgu.4 worker-backed Weld command,
+ * then the lowpoly-modler-1p3.5 bounded linear-array expansion command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -894,6 +970,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   TRANSFORM_PARTS_DECLARATION,
   GROUP_PARTS_DECLARATION,
   WELD_PARTS_DECLARATION,
+  LINEAR_ARRAY_DECLARATION,
 ]
 
 /**
@@ -1045,6 +1122,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'weld-parts',
     rule: 'partIds must be a unique sibling list of at least two stored part ids (invalid-part-ids; unknown-part or a group id at the offending index) and destinationId must be one of them (invalid-destination). Locked members reject with part-locked and hidden members with part-hidden on partIds[i]; non-siblings reject with not-siblings and directly keyed members with keyed-target. Unsupported solids, disconnected or contact-only exteriors and surface-mapping failures reject with ineligible-weld, bake allocation failures with paint-allocation-failed, worker/kernel failures with weld-failed, aborts with weld-cancelled and deadline/worker-timeout expiry with weld-timeout; every failure discards the whole batch. Weld runs only on the asynchronous desktop path: the synchronous execute API rejects it with weld-async-required. The rebuilt exterior is flat and single-sided; destination id, transform, pivot and parent are preserved and the other inputs are consumed.',
+  },
+  {
+    command: 'linear-array',
+    rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics: a source created earlier in the batch counts, a source deleted earlier does not). A locked source or a locked ancestor group rejects with part-locked on partId. count must be a safe integer in 1..256 (invalid-count) and includeSource, when present, a boolean (invalid-source-inclusion); offset is a strict finite vec3 (invalid-transform) and a stepped position that overflows to non-finite rejects with invalid-transform on offset. Generated ids `${idPrefix}-${step}` must be unused across parts and groups in the working document (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh part/vertex/face/texture ids, independent atlas regions and paint, no animation tracks), keep the source parent, rotation, scale and pivot, sit at source position + step*offset (parent-local), and are named `${source name} ${step}`. Before any copy is created the command preflights the shared expansion budgets: faces copied by this command against MAX_EXPANSION_FACES_PER_COMMAND, and generated parts/faces/work (parts+faces+vertices) summed with every earlier command in the batch (ordinary add/duplicate commands included) against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on count and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
   },
 ]
 
@@ -1348,7 +1429,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 30) and the shared defs
+ * envelope plus one `$defs` entry per command (all 31) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

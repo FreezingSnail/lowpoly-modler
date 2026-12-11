@@ -39,6 +39,10 @@
  * - `weld-parts` fuses closed sibling solids into an explicit destination
  *   through the cancellable Weld worker. It runs only on the asynchronous
  *   desktop execution path; the synchronous API rejects it.
+ * - `linear-array` declaratively repeats one part along a parent-local
+ *   offset with deterministic `${idPrefix}-${step}` ids, duplicate-part
+ *   copy semantics, and shared generation budgets preflighted across the
+ *   whole batch before anything is created.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -83,14 +87,21 @@ import {
   EDIT_DSL_VERSION,
   FILL_FACE_DECLARATION,
   GROUP_PARTS_DECLARATION,
+  LINEAR_ARRAY_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
+  MAX_GENERATED_FACES_PER_BATCH,
+  MAX_EXPANSION_FACES_PER_COMMAND,
+  MAX_EXPANSION_STEPS_PER_COMMAND,
+  MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
+  MIN_EXPANSION_STEPS,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
   MOVE_KEY_DECLARATION,
@@ -128,9 +139,15 @@ export {
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
+  MAX_GENERATED_FACES_PER_BATCH,
+  MAX_EXPANSION_FACES_PER_COMMAND,
+  MAX_EXPANSION_STEPS_PER_COMMAND,
+  MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
+  MIN_EXPANSION_STEPS,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
 }
@@ -190,6 +207,18 @@ export const MAX_CHANGE_JOURNAL_ENTRIES = 128
  * oldest-first and may bind before {@link MAX_CHANGE_JOURNAL_ENTRIES}.
  */
 export const MAX_CHANGE_JOURNAL_BYTES = 256 * 1024
+
+/**
+ * Shared procedural-expansion budgets ({@link MAX_EXPANSION_STEPS_PER_COMMAND},
+ * {@link MAX_EXPANSION_FACES_PER_COMMAND},
+ * {@link MAX_GENERATED_PARTS_PER_BATCH},
+ * {@link MAX_GENERATED_FACES_PER_BATCH},
+ * {@link MAX_EXPANSION_WORK_PER_BATCH}), declared in
+ * `editBatchDeclarations.ts` beside the other envelope limits and
+ * re-exported above. `linear-array` established them; the radial-array,
+ * mirror-group and scatter expansion commands reuse the same constants
+ * and preflight path. See the rationale on the declarations companion.
+ */
 
 /**
  * Per-entry UTF-8 byte budget for one committed change. A single commit
@@ -733,6 +762,59 @@ export interface WeldPartsCommand {
   destinationId: string
 }
 
+/**
+ * Repeat one part along a parent-local offset as independent editable copies.
+ *
+ * Steps are numbered from the source: step `k` sits at the source position
+ * plus `k * offset` (parent-local, since copies keep the source parent).
+ * `count` is the total number of steps. With `includeSource` true (the
+ * default) step 0 is the existing source part — it keeps its id and is not
+ * recreated — and steps `1..count-1` are new copies, so `count: 1` creates
+ * nothing. With `includeSource: false` the source is not counted and steps
+ * `1..count` are new copies. A zero offset is legal and stacks the copies
+ * exactly on the source position.
+ *
+ * Each step `k >= 1` gets the deterministic stable id `${idPrefix}-${k}`;
+ * the prefix itself is never created, and any collision with an existing
+ * part or group (including ids created earlier in the batch) rejects the
+ * whole batch with `duplicate-id` on `idPrefix`. Copies are named
+ * `${source name} ${k}` and inherit the source parent, rotation, scale and
+ * pivot. Copy and texture behaviour matches `duplicate-part` exactly:
+ * fresh part, vertex, face and texture ids, independent atlas regions with
+ * the source pixels carried over, and no animation tracks.
+ *
+ * Generation is bounded by the shared expansion budgets declared in
+ * `editBatchDeclarations.ts` (steps and faces per command; generated
+ * parts, faces and parts+faces+vertices work per batch, summed with
+ * ordinary commands). The planner preflights the full command before
+ * creating any copy; over-budget input rejects with
+ * `expansion-budget-exceeded` on `count` and publishes nothing. The whole
+ * array commits as one undo step.
+ */
+export interface LinearArrayCommand {
+  type: 'linear-array'
+  /** Exact stored id of an existing part (or one created earlier in the batch). */
+  partId: string
+  /** Parent-local offset added once per step; finite components, zero allowed. */
+  offset: Vec3
+  /**
+   * Total steps including the source step when `includeSource` is true:
+   * a safe integer in the inclusive range
+   * MIN_EXPANSION_STEPS..MAX_EXPANSION_STEPS_PER_COMMAND (1..256).
+   */
+  count: number
+  /**
+   * Stable id base for generated copies: step `k` is `${idPrefix}-${k}`.
+   * The generated id must fit the 128-character stable-id limit.
+   */
+  idPrefix: string
+  /**
+   * Whether step 0 is the existing source. Defaults to true; false copies
+   * start at step 1 and `count` counts only the new copies.
+   */
+  includeSource?: boolean
+}
+
 /** Discriminated union of every accepted V1 command. */
 export type EditCommand =
   | AddPartCommand
@@ -765,6 +847,7 @@ export type EditCommand =
   | TransformPartsCommand
   | GroupPartsCommand
   | WeldPartsCommand
+  | LinearArrayCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1740,6 +1823,9 @@ export type EditDslIssueCode =
   | 'weld-cancelled'
   | 'weld-timeout'
   | 'weld-async-required'
+  | 'invalid-count'
+  | 'invalid-source-inclusion'
+  | 'expansion-budget-exceeded'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -1847,6 +1933,9 @@ const GROUP_PARTS_FIELDS = GROUP_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const WELD_PARTS_FIELDS = WELD_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const LINEAR_ARRAY_FIELDS = LINEAR_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 
@@ -3952,6 +4041,131 @@ function validateWeldParts(
   }
 }
 
+function validateLinearArray(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, LINEAR_ARRAY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('offset' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.offset`,
+        commandIndex,
+        'offset',
+        'missing offset',
+      ),
+    )
+  } else {
+    validateStrictVec3(
+      command.offset,
+      `${path}.offset`,
+      commandIndex,
+      'offset',
+      issues,
+    )
+  }
+
+  let validCount: number | null = null
+  if (!('count' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        'missing count',
+      ),
+    )
+  } else if (
+    typeof command.count !== 'number' ||
+    !Number.isSafeInteger(command.count) ||
+    command.count < MIN_EXPANSION_STEPS ||
+    command.count > MAX_EXPANSION_STEPS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        `expected a safe integer count in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+      ),
+    )
+  } else {
+    validCount = command.count
+  }
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  let includeSource: boolean | null = null
+  if ('includeSource' in command) {
+    if (typeof command.includeSource !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-source-inclusion',
+          `${path}.includeSource`,
+          commandIndex,
+          'includeSource',
+          'expected a boolean includeSource',
+        ),
+      )
+    } else {
+      includeSource = command.includeSource
+    }
+  }
+
+  // Generated ids are `${idPrefix}-${step}` capped at the stable-id length.
+  // The default (and an explicit true) starts copies at step 1, so the
+  // largest generated step is count-1; false reaches step count. Count 1
+  // with the source included generates no ids and needs no headroom.
+  const prefix = command.idPrefix
+  if (
+    validCount !== null &&
+    typeof prefix === 'string' &&
+    prefix.length <= MAX_STABLE_ID_LENGTH &&
+    (!('includeSource' in command) || typeof command.includeSource === 'boolean')
+  ) {
+    const maxStep = includeSource === false ? validCount : validCount - 1
+    if (
+      maxStep >= 1 &&
+      prefix.length + 1 + String(maxStep).length > MAX_STABLE_ID_LENGTH
+    ) {
+      issues.push(
+        issue(
+          'invalid-id',
+          `${path}.idPrefix`,
+          commandIndex,
+          'idPrefix',
+          `generated ids such as "${prefix}-${maxStep}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -4070,6 +4284,9 @@ function validateCommand(
       return
     case 'weld-parts':
       validateWeldParts(value, path, index, issues)
+      return
+    case 'linear-array':
+      validateLinearArray(value, path, index, issues)
       return
     default:
       issues.push(

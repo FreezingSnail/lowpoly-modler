@@ -787,6 +787,35 @@ deadline expiry are `weld-cancelled` / `weld-timeout`. The result reports
 destination and consumed parts, source parent, new faces and vertices, and
 changed textures.
 
+### Linear array command
+
+`linear-array` expands one part into a bounded row of independent copies
+inside the existing planner: step `k` lands at the source position plus
+`k * offset` (parent-local, since copies keep the source parent), with the
+source rotation, scale and pivot, the name `${source name} ${k}`, and the
+deterministic id `${idPrefix}-${k}`. `count` (1–256) is the total step
+count; `includeSource` defaults to true, making step 0 the existing source
+(`count: 1` is then a no-op), and false creates steps `1..count` instead.
+Copies reuse `duplicatePart` unchanged — fresh part/vertex/face/texture
+ids, independent atlas regions with the source pixels carried over, no
+animation tracks — so they stay editable and export like hand-made
+duplicates. The applier resolves the source against the working candidate
+(created-earlier sources count, deleted-earlier sources are
+`unknown-part`), rejects a locked source or ancestor group with
+`part-locked`, rejects any generated-id collision with `duplicate-id` on
+`idPrefix`, and preflights the shared expansion budgets
+(`MAX_EXPANSION_STEPS_PER_COMMAND`, `MAX_EXPANSION_FACES_PER_COMMAND`,
+`MAX_GENERATED_PARTS_PER_BATCH`, `MAX_GENERATED_FACES_PER_BATCH`,
+`MAX_EXPANSION_WORK_PER_BATCH`) summed across the batch before creating a
+single copy; the planner also accounts every command's generated
+parts/faces/vertices into the same ledger, so ordinary commands count
+toward the batch caps. A rejection discards the candidate whole —
+document, revision and undo history untouched — and a successful array
+commits as one undo step through both `execute` and `executeAsync`. The
+result reports the created parts and faces in step order plus changed
+textures; the compact result and the changes journal pick the row up
+automatically from the committed diff.
+
 ### Paint commands
 
 `make-face-paintable` resolves the globally unique face and allocates one

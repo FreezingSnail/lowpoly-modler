@@ -468,6 +468,23 @@
           }
         ]
       }
+    },
+    {
+      "name": "linear-array-row",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Row of tiles",
+        "commands": [
+          {
+            "type": "linear-array",
+            "partId": "part-tile",
+            "offset": { "x": 1.5, "y": 0, "z": 0 },
+            "count": 80,
+            "idPrefix": "tile-row"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1181,6 +1198,23 @@
             "partIds": ["part-seat-base", "part-seat-back"],
             "groupId": "group-seat",
             "name": "  "
+          }
+        ]
+      }
+    },
+    {
+      "name": "linear-array-count-over-cap",
+      "expectedCodes": ["invalid-count"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "linear-array",
+            "partId": "part-tile",
+            "offset": { "x": 1.5, "y": 0, "z": 0 },
+            "count": 257,
+            "idPrefix": "tile-row"
           }
         ]
       }

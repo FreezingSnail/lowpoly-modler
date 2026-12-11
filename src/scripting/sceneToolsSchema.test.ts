@@ -17,6 +17,7 @@ import {
   MAX_CHANGE_JOURNAL_BYTES,
   MAX_CHANGE_JOURNAL_ENTRIES,
   MAX_CHANGES_PAGE_BYTES,
+  MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
@@ -451,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty commands with canonical kinds and limits', () => {
+  it('documents all thirty-one commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -483,6 +484,7 @@ describe('MCP scene tool schema', () => {
       'transformParts',
       'groupParts',
       'weldParts',
+      'linearArray',
     ])
 
     const definitions = schemaDefinitions()
@@ -878,6 +880,36 @@ describe('MCP scene tool schema', () => {
     expect(object(object(weldParts.properties).partIds).minItems).toBe(1)
     expect(weldParts.description).toContain('single-sided')
 
+    const linearArray = object(definitions.linearArray)
+    expect(linearArray.required).toEqual([
+      'type',
+      'partId',
+      'offset',
+      'count',
+      'idPrefix',
+    ])
+    expect(object(object(linearArray.properties).type).const).toBe(
+      'linear-array',
+    )
+    expect(object(object(linearArray.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(linearArray.properties).offset).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(linearArray.properties).idPrefix).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(linearArray.properties).count)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+    })
+    expect(object(object(linearArray.properties).includeSource).type).toBe(
+      'boolean',
+    )
+    expect(linearArray.description).toContain('expansion-budget-exceeded')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -927,6 +959,7 @@ describe('MCP scene tool schema', () => {
       'duplicate-part',
       'fill-face',
       'group-parts',
+      'linear-array',
       'make-face-paintable',
       'move-key',
       'reparent-node',

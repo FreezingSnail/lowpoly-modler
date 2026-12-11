@@ -340,6 +340,9 @@
                 },
                 {
                   "$ref": "#/$defs/weldParts"
+                },
+                {
+                  "$ref": "#/$defs/linearArray"
                 }
               ]
             }
@@ -1519,6 +1522,44 @@
               }
             },
             "description": "Fuses closed sibling solids into the destination through the cancellable Weld worker (desktop MCP asynchronous apply_edits path only). The rebuilt exterior is flat and single-sided; compatible paint transfers directly and mixed surfaces are baked. Unsupported solids, disconnected exteriors and paint allocation failures discard the whole batch."
+          },
+          "linearArray": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "offset",
+              "count",
+              "idPrefix"
+            ],
+            "properties": {
+              "type": {
+                "const": "linear-array"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "description": "Parent-local { x, y, z } offset added once per step. Step k sits at the source position plus k times offset. A zero offset stacks copies on the source."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "description": "Total steps in the array, at most 256. With includeSource true (the default) step 0 is the existing source and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source is not counted."
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId",
+                "description": "Caller-supplied stable id base. Step k is created with id `${idPrefix}-${k}` (for example prefix \"row\", step 2 -> \"row-2\"). The prefix itself is not created; any generated-id collision rejects the batch."
+              },
+              "includeSource": {
+                "type": "boolean",
+                "description": "Whether step 0 is the existing source part. Defaults to true: the source keeps its id and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted."
+              }
+            },
+            "description": "Creates a bounded row of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) at parent-local positions source + k*offset for steps k>=1, parented exactly like the source and named `${source name} ${k}`. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step."
           }
         }
       }

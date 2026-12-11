@@ -67,6 +67,10 @@ import {
   MAX_CHANGES_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
+  MAX_GENERATED_FACES_PER_BATCH,
+  MAX_EXPANSION_FACES_PER_COMMAND,
+  MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
@@ -327,6 +331,18 @@ interface MutableAffected {
   textureIds: Set<string>
   vertexIds: Set<string>
   sharedRigChanged: boolean
+  /**
+   * Gross generated totals across the commands planned so far in this
+   * batch (new part/face/vertex ids per command, summed). Expansion
+   * commands preflight against these before creating anything, and the
+   * planner rechecks the shared batch caps after every command so
+   * ordinary commands count toward the same budget.
+   */
+  expansion: {
+    generatedParts: number
+    generatedFaces: number
+    generatedVertices: number
+  }
 }
 
 /**
@@ -361,6 +377,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'transform-parts',
   'group-parts',
   'weld-parts',
+  'linear-array',
 ])
 
 function issue(
@@ -3062,6 +3079,249 @@ function applyDuplicatePart(
   return result.document
 }
 
+/**
+ * Expand one part into a bounded row of independent copies along a
+ * parent-local offset. Copies follow `duplicate-part` semantics exactly
+ * (fresh part/vertex/face/texture ids, independent atlas regions, no
+ * animation tracks, source parent/rotation/scale/pivot) at
+ * `source position + step * offset`, named `${source name} ${step}` with
+ * deterministic ids `${idPrefix}-${step}`.
+ *
+ * Everything is preflighted against the working document before the
+ * first copy is created: source existence (sequential semantics — a
+ * source deleted earlier in the batch is unknown, one created earlier
+ * counts), locks on the source and its ancestor groups, generated-id
+ * collisions, finite stepped positions, and the shared expansion
+ * budgets (faces per command, plus generated parts/faces/work summed
+ * with earlier commands in the batch). Any failure throws before a
+ * copy exists in the candidate, and the candidate itself is discarded
+ * whole, so the committed document, revision and undo history are
+ * untouched.
+ */
+function applyLinearArray(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'linear-array' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some(
+      (group) => group.id === command.partId,
+    )
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+
+  // Unlike duplicate-part (which deliberately reads locked geometry into
+  // fresh ids), expansion is gated on the source chain: a locked source
+  // or a locked ancestor group rejects the command. Lock entries are
+  // keyed by part id in the session view state; the ancestor walk also
+  // honours a host that records a group id as locked.
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const ancestorSeen = new Set<string>()
+  let ancestorId = part.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `ancestor group "${ancestorId}" is locked`,
+        ),
+      )
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)
+        ?.parentGroupId ?? null
+  }
+
+  const includeSource = command.includeSource !== false
+  const steps: number[] = []
+  for (
+    let step = 1;
+    step <= (includeSource ? command.count - 1 : command.count);
+    step += 1
+  ) {
+    steps.push(step)
+  }
+
+  const generatedIds = steps.map((step) => `${command.idPrefix}-${step}`)
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (const generatedId of generatedIds) {
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+  }
+
+  const positions = new Map<number, Vec3>()
+  for (const step of steps) {
+    const position = {
+      x: part.position.x + step * command.offset.x,
+      y: part.position.y + step * command.offset.y,
+      z: part.position.z + step * command.offset.z,
+    }
+    if (
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y) ||
+      !Number.isFinite(position.z)
+    ) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.offset`,
+          index,
+          'offset',
+          `stepped position for step ${step} is not finite`,
+        ),
+      )
+    }
+    positions.set(step, position)
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.count`,
+        index,
+        'count',
+        message,
+      ),
+    )
+  const copies = steps.length
+  if (copies > 0) {
+    const generatedFaces = copies * part.mesh.faces.length
+    const generatedVertices = copies * part.mesh.vertices.length
+    const generatedWork = copies + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `linear-array would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + copies
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const initialWorking = working
+  for (const step of steps) {
+    const generatedId = `${command.idPrefix}-${step}`
+    let result: ReturnType<typeof duplicatePart>
+    try {
+      result = duplicatePart(working, part.id, {
+        id: generatedId,
+        name: `${part.name} ${step}`,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            `could not allocate a paint region for the copy "${generatedId}"`,
+          ),
+        )
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('already exists')) {
+        fail(
+          issue(
+            'duplicate-id',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'copy-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message || 'failed to copy the part for the linear array',
+        ),
+      )
+    }
+
+    const position = positions.get(step)!
+    working = {
+      ...result.document,
+      parts: result.document.parts.map((candidate) =>
+        candidate.id === generatedId
+          ? { ...candidate, position }
+          : candidate,
+      ),
+    }
+
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === generatedId,
+    )!
+    recordAffected(affected, 'part', generatedId)
+    for (const face of copy.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+
+  recordTextureChanges(initialWorking, working, affected)
+  recordClipChanges(initialWorking, working, affected)
+  return working
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -5107,6 +5367,85 @@ function applyPlannedCommand(
           'weld-parts requires the asynchronous desktop execution path',
         ),
       )
+    case 'linear-array':
+      return applyLinearArray(working, command, index, viewState, affected)
+  }
+}
+
+/**
+ * Add one planned command's gross generated totals (new part, face and
+ * vertex ids) to the batch expansion ledger and recheck the shared
+ * batch caps. Expansion commands preflight before creating anything;
+ * this post-command accounting is the backstop that makes ordinary
+ * commands (add-part, duplicate-part, modeling and Weld output) count
+ * toward the same batch budget. A breach throws and the whole planned
+ * candidate is discarded, so nothing is published.
+ */
+function accountGeneratedExpansion(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  command: EditCommand,
+  index: number,
+  affected: MutableAffected,
+): void {
+  if (before === after) {
+    return
+  }
+  const beforePartIds = new Set(before.parts.map((part) => part.id))
+  const beforeFaceIds = new Set<string>()
+  const beforeVertexIds = new Set<string>()
+  for (const part of before.parts) {
+    for (const face of part.mesh.faces) {
+      beforeFaceIds.add(face.id)
+    }
+    for (const vertex of part.mesh.vertices) {
+      beforeVertexIds.add(vertex.id)
+    }
+  }
+  let generatedParts = 0
+  let generatedFaces = 0
+  let generatedVertices = 0
+  for (const part of after.parts) {
+    if (!beforePartIds.has(part.id)) {
+      generatedParts += 1
+    }
+    for (const face of part.mesh.faces) {
+      if (!beforeFaceIds.has(face.id)) {
+        generatedFaces += 1
+      }
+    }
+    for (const vertex of part.mesh.vertices) {
+      if (!beforeVertexIds.has(vertex.id)) {
+        generatedVertices += 1
+      }
+    }
+  }
+  affected.expansion.generatedParts += generatedParts
+  affected.expansion.generatedFaces += generatedFaces
+  affected.expansion.generatedVertices += generatedVertices
+
+  const totals = affected.expansion
+  const work =
+    totals.generatedParts + totals.generatedFaces + totals.generatedVertices
+  const exceeded =
+    totals.generatedParts > MAX_GENERATED_PARTS_PER_BATCH
+      ? `batch generated ${totals.generatedParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+      : totals.generatedFaces > MAX_GENERATED_FACES_PER_BATCH
+        ? `batch generated ${totals.generatedFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+        : work > MAX_EXPANSION_WORK_PER_BATCH
+          ? `batch generated ${work} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+          : null
+  if (exceeded !== null) {
+    const field = command.type === 'linear-array' ? 'count' : 'type'
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `commands[${index}].${field}`,
+        index,
+        field,
+        exceeded,
+      ),
+    )
   }
 }
 
@@ -5119,6 +5458,7 @@ function newMutableAffected(): MutableAffected {
     textureIds: new Set<string>(),
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
+    expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
   }
 }
 
@@ -5155,6 +5495,7 @@ function planBatch(
   const affected = newMutableAffected()
   let working = document
   commands.forEach((command, index) => {
+    const before = working
     working = applyPlannedCommand(
       working,
       command,
@@ -5163,6 +5504,7 @@ function planBatch(
       viewState,
       affected,
     )
+    accountGeneratedExpansion(before, working, command, index, affected)
   })
   return finishPlannedBatch(document, working, affected)
 }
@@ -5186,6 +5528,7 @@ async function planBatchAsync(
   let working = document
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index]
+    const before = working
     if (command.type === 'weld-parts') {
       working = await applyWeldParts(
         working,
@@ -5207,6 +5550,7 @@ async function planBatchAsync(
         affected,
       )
     }
+    accountGeneratedExpansion(before, working, command, index, affected)
   }
   return finishPlannedBatch(document, working, affected)
 }

@@ -461,6 +461,35 @@ and issue codes.
 }
 ```
 
+### Linear arrays
+
+`linear-array` replaces a run of repetitive `duplicate-part` commands with
+one declarative command in the same `apply_edits` batch. Step `k` sits at
+the source position plus `k * offset` (parent-local). `count` is the total
+number of steps: by default step 0 is the existing source and steps
+`1..count-1` are new copies, so `count: 80` builds a row of 80 tiles (the
+source plus 79 copies) at ids `tile-row-1` … `tile-row-79`. Set
+`includeSource: false` to create steps `1..count` instead. Copies are
+independent editable parts with fresh ids, fresh paint regions and no
+animation tracks, parented exactly like the source, and the whole row
+commits — and undoes — as one step. Generation is preflighted against
+shared budgets (at most 256 steps and 4,096 generated faces per command;
+512 generated parts, 8,192 faces and 32,768 parts+faces+vertices work per
+batch, ordinary commands included): over-budget input fails with
+`expansion-budget-exceeded` before anything changes. Prefer
+`includeCompactResult: true` for large rows so the reply carries exact
+counts with bounded id lists instead of every generated face id.
+
+```json
+{
+  "type": "linear-array",
+  "partId": "part-tile",
+  "offset": { "x": 1.5, "y": 0, "z": 0 },
+  "count": 80,
+  "idPrefix": "tile-row"
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face
