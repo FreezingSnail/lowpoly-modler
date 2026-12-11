@@ -37,7 +37,8 @@
     "scatter-parts",
     "create-arc",
     "lathe-profile",
-    "sweep-profile"
+    "sweep-profile",
+    "recolor-faces"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -187,6 +188,9 @@
             },
             {
               "$ref": "#/$defs/sweepProfile"
+            },
+            {
+              "$ref": "#/$defs/recolorFaces"
             }
           ]
         }
@@ -1851,6 +1855,90 @@
           }
         },
         "description": "Creates one editable swept part: a 2D cross-section polygon swept along a bounded 3D polyline path as a single part with stable deterministic ids derived from the generated part id (`part-sweep-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Frames are deterministic parallel-transport frames (no Frenet frames): a ring tangent is its single segment direction at open ends or the normalized bisector of adjacent segment directions inside; the initial normal comes from the least-aligned world axis (X, Y, Z tie order) projected perpendicular to the first tangent; binormal = normal x tangent; each later frame is the shortest-arc rotation between successive tangents applied to the previous normal, re-orthonormalized against the new tangent. Closed paths distribute the end-of-loop transport mismatch (twist about the first tangent) linearly, frame i rotated by (i/n) of the mismatch, so the wrap band connects continuously with a welded seam. One ring per path point is shared between adjacent bands. Band winding faces outward for a counter-clockwise section (positive signed area in (x, y), binormal = normal x tangent) and flips for clockwise sections; open capped ends are single coplanar ngon faces (start normal -tangent, end +tangent for CCW). Face count: one quad per (path segment, section edge) — path points when closed — plus 2 cap ngons for an open capped sweep; vertex count: path points times section points. Position/rotation/scale follow add-part exactly; path and section coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on path and leaves the document unchanged. The whole sweep is one undo step."
+      },
+      "recolorFaces": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "selector",
+          "color"
+        ],
+        "properties": {
+          "type": {
+            "const": "recolor-faces"
+          },
+          "selector": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "includeDescendants": {
+                "type": "boolean"
+              },
+              "faceIndexRange": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
+              },
+              "orientation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "axis",
+                  "sign"
+                ],
+                "properties": {
+                  "axis": {
+                    "enum": [
+                      "x",
+                      "y",
+                      "z"
+                    ]
+                  },
+                  "sign": {
+                    "enum": [
+                      "positive",
+                      "negative"
+                    ]
+                  }
+                }
+              }
+            },
+            "description": "Bounded face selection: either an explicit faceIds list (1..4096 stored ids, no duplicates) XOR scope/filter fields — groupId or partId (mutually exclusive), includeDescendants (group scope only, default false), faceIndexRange {start, end?} (inclusive per-part mesh-order indices), orientation {axis, sign} (dominant local-normal axis). All provided scoped criteria AND-intersect; an empty selector object selects every face. Unknown fields inside the selector reject."
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "description": "Recolours every selected face in one atomic command with fill-face/set-part per-face semantics: solid faces take the colour as baseColor; mapped faces are filled exactly like fill-face (texels inside the face UV polygon clipped to its slot, baseColor untouched; no slot is ever allocated). Resolution is bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown explicit faces (unknown-face), unknown scopes (unknown-group/unknown-part) and any locked matched part (part-locked) reject the whole batch untouched. An empty scope match is a successful no-op. The whole recolor is one undo step."
       }
     }
   }

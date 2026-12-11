@@ -70,6 +70,12 @@
  *   Frenet frames), a linearly distributed closure-twist correction and
  *   explicit end caps; duplicate points, 175°+ reversals and invalid
  *   sections reject before anything is created.
+ * - `recolor-faces` recolours every face matched by a reusable bounded
+ *   `FaceSelector` (explicit ids XOR group/part scope with optional
+ *   descendants, per-part face-index range and local-orientation
+ *   criteria) in one atomic command, applying exact `fill-face`
+ *   semantics to mapped faces and `set-part` solid semantics to
+ *   unmapped faces.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -109,6 +115,10 @@ import {
   CUT_FACE_MIN_FRACTION,
   CREATE_ARC_DECLARATION,
   CREATE_CLIP_DECLARATION,
+  FACE_ORIENTATION_SIGN_VALUES,
+  MAX_FACE_SELECTOR_IDS,
+  MAX_RECOLORED_FACES_PER_COMMAND,
+  RECOLOR_FACES_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
   MAX_LATHE_PROFILE_POINTS,
@@ -190,6 +200,7 @@ export {
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   EDIT_DSL_VERSION,
+  FACE_ORIENTATION_SIGN_VALUES,
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
@@ -199,12 +210,14 @@ export {
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
+  MAX_FACE_SELECTOR_IDS,
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RADIAL_SWEEP_DEGREES,
+  MAX_RECOLORED_FACES_PER_COMMAND,
   MAX_RESIZE_FACTOR,
   MAX_SCATTER_ATTEMPTS_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COPY,
@@ -1240,6 +1253,74 @@ export interface SweepProfileCommand {
   smoothShading?: boolean
 }
 
+/** Inclusive per-part mesh-order face index range for a {@link FaceSelector}. */
+export interface FaceIndexRange {
+  /** First included face index (0-based, per part). */
+  start: number
+  /** Last included face index (inclusive); omitted means through the last face. */
+  end?: number
+}
+
+/** Local-orientation criterion for a {@link FaceSelector}. */
+export interface FaceOrientationSelector {
+  /** Axis the face's local normal must dominate. */
+  axis: 'x' | 'y' | 'z'
+  /** Required sign of the dominant normal component. */
+  sign: 'positive' | 'negative'
+}
+
+/**
+ * Reusable bounded face selection, shared by `recolor-faces` (and later
+ * bulk paint/material commands). Exactly one form is used:
+ *
+ * - Explicit: `faceIds` alone (1..MAX_FACE_SELECTOR_IDS stored ids, no
+ *   duplicates). Any scope/filter field beside it rejects.
+ * - Scoped: any subset of the remaining fields, AND-intersected. At most
+ *   one of `groupId`/`partId` (group scope is direct children unless
+ *   `includeDescendants` is true, mirroring scoped inspection queries);
+ *   `faceIndexRange` filters per-part mesh-order indices (inclusive,
+ *   clamped to existing faces); `orientation` keeps faces whose LOCAL
+ *   (part-space, pre-transform) Newell normal's dominant axis (largest
+ *   absolute component; ties keep the earliest x/y/z axis) is `axis`
+ *   with component sign `sign` — degenerate faces with no normal never
+ *   match. An empty selector object selects every face in the document.
+ *
+ * Resolution order is stable: explicit list order verbatim; scoped
+ * matches in document part order, then mesh face order.
+ */
+export interface FaceSelector {
+  /** Explicit stored face ids; mutually exclusive with every scope field. */
+  faceIds?: string[]
+  /** Group scope (an existing group id); mutually exclusive with `partId`. */
+  groupId?: string
+  /** Part scope (an existing part id); mutually exclusive with `groupId`. */
+  partId?: string
+  /** Group scopes only: fold in descendant groups. Defaults to false. */
+  includeDescendants?: boolean
+  /** Inclusive per-part mesh-order index range. */
+  faceIndexRange?: FaceIndexRange
+  /** Dominant local-normal axis/sign criterion. */
+  orientation?: FaceOrientationSelector
+}
+
+/**
+ * Recolour many faces atomically with existing per-face paint semantics:
+ * solid (unmapped) faces take `color` as their `baseColor` exactly as
+ * `set-part` recolours them, and mapped faces are filled exactly as
+ * `fill-face` fills them (texel centres inside the face UV polygon,
+ * clipped to the face's slot; `baseColor` untouched; no paint region is
+ * ever allocated). At most MAX_RECOLORED_FACES_PER_COMMAND faces may
+ * match. Unknown explicit faces/scopes and any locked matched part
+ * reject the whole batch untouched; an empty match is a no-op.
+ */
+export interface RecolorFacesCommand {
+  type: 'recolor-faces'
+  /** Bounded selector naming the faces to recolour. */
+  selector: FaceSelector
+  /** Integer sRGB paint colour with alpha, each channel 0-255. */
+  color: Rgba
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1303,6 +1384,7 @@ export type EditCommand =
   | CreateArcCommand
   | LatheProfileCommand
   | SweepProfileCommand
+  | RecolorFacesCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2309,6 +2391,8 @@ export type EditDslIssueCode =
   | 'self-intersecting-sweep-section'
   | 'invalid-sweep-closure'
   | 'invalid-sweep-caps'
+  | 'invalid-face-selector'
+  | 'face-selector-too-large'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2439,6 +2523,19 @@ const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
 const SWEEP_PROFILE_FIELDS = SWEEP_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const RECOLOR_FACES_FIELDS = RECOLOR_FACES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const FACE_SELECTOR_FIELDS = [
+  'faceIds',
+  'groupId',
+  'partId',
+  'includeDescendants',
+  'faceIndexRange',
+  'orientation',
+] as const
+const FACE_INDEX_RANGE_FIELDS = ['start', 'end'] as const
+const FACE_ORIENTATION_FIELDS = ['axis', 'sign'] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -5733,6 +5830,246 @@ function validateSweepProfile(
   }
 }
 
+/** One malformed `FaceSelector` shape problem (never document-aware). */
+function faceSelectorIssue(
+  path: string,
+  commandIndex: number,
+  field: string,
+  message: string,
+): EditDslIssue {
+  return issue('invalid-face-selector', path, commandIndex, field, message)
+}
+
+function validateFaceIndexRange(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      faceSelectorIssue(path, commandIndex, 'faceIndexRange', 'expected a { start, end? } faceIndexRange object'),
+    )
+    return
+  }
+  validateKnownFields(value, FACE_INDEX_RANGE_FIELDS, path, commandIndex, issues)
+
+  const readIndex = (field: 'start' | 'end'): number | null => {
+    if (!(field in value)) {
+      if (field === 'start') {
+        issues.push(
+          issue('missing-field', `${path}.start`, commandIndex, 'start', 'missing faceIndexRange.start'),
+        )
+      }
+      return null
+    }
+    const entry = value[field]
+    if (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0) {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected faceIndexRange.${field} to be a nonnegative safe integer`,
+        ),
+      )
+      return null
+    }
+    return entry
+  }
+
+  const start = readIndex('start')
+  const end = readIndex('end')
+  if (start !== null && end !== null && end < start) {
+    issues.push(
+      faceSelectorIssue(
+        `${path}.end`,
+        commandIndex,
+        'end',
+        'expected faceIndexRange.end to be at least faceIndexRange.start',
+      ),
+    )
+  }
+}
+
+function validateFaceOrientation(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      faceSelectorIssue(path, commandIndex, 'orientation', 'expected an { axis, sign } orientation object'),
+    )
+    return
+  }
+  validateKnownFields(value, FACE_ORIENTATION_FIELDS, path, commandIndex, issues)
+
+  if (!('axis' in value)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing orientation.axis'),
+    )
+  } else if (!(EDIT_AXIS_VALUES as readonly unknown[]).includes(value.axis)) {
+    issues.push(
+      faceSelectorIssue(`${path}.axis`, commandIndex, 'axis', 'expected orientation.axis to be x, y or z'),
+    )
+  }
+
+  if (!('sign' in value)) {
+    issues.push(
+      issue('missing-field', `${path}.sign`, commandIndex, 'sign', 'missing orientation.sign'),
+    )
+  } else if (!(FACE_ORIENTATION_SIGN_VALUES as readonly unknown[]).includes(value.sign)) {
+    issues.push(
+      faceSelectorIssue(
+        `${path}.sign`,
+        commandIndex,
+        'sign',
+        'expected orientation.sign to be positive or negative',
+      ),
+    )
+  }
+}
+
+function validateFaceSelector(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      faceSelectorIssue(path, commandIndex, 'selector', 'expected a face selector object'),
+    )
+    return
+  }
+  validateKnownFields(value, FACE_SELECTOR_FIELDS, path, commandIndex, issues)
+
+  const hasExplicit = 'faceIds' in value
+  const scopeFields = FACE_SELECTOR_FIELDS.filter((field) => field !== 'faceIds' && field in value)
+
+  if (hasExplicit) {
+    const faceIds = value.faceIds
+    if (!Array.isArray(faceIds)) {
+      issues.push(
+        faceSelectorIssue(`${path}.faceIds`, commandIndex, 'faceIds', 'expected an array of stored face id strings'),
+      )
+    } else if (faceIds.length === 0) {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          'expected a nonempty faceIds list, or omit faceIds for a scoped selector',
+        ),
+      )
+    } else if (faceIds.length > MAX_FACE_SELECTOR_IDS) {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          `expected at most ${MAX_FACE_SELECTOR_IDS} face ids, received ${faceIds.length}`,
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      faceIds.forEach((faceId, entryIndex) => {
+        validateReferenceId(faceId, `${path}.faceIds[${entryIndex}]`, commandIndex, 'faceIds', issues)
+        if (typeof faceId === 'string') {
+          if (seen.has(faceId)) {
+            issues.push(
+              faceSelectorIssue(
+                `${path}.faceIds[${entryIndex}]`,
+                commandIndex,
+                'faceIds',
+                `duplicate face id "${faceId}"`,
+              ),
+            )
+          }
+          seen.add(faceId)
+        }
+      })
+    }
+    if (scopeFields.length > 0) {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          'explicit faceIds and scoped selector fields are mutually exclusive',
+        ),
+      )
+    }
+    // Still shape-check any scope fields so one pass reports every problem.
+  }
+
+  if ('groupId' in value) {
+    validateReferenceId(value.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+  if ('partId' in value) {
+    validateReferenceId(value.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+  if ('groupId' in value && 'partId' in value) {
+    issues.push(
+      faceSelectorIssue(`${path}.partId`, commandIndex, 'partId', 'groupId and partId scopes are mutually exclusive'),
+    )
+  }
+  if ('includeDescendants' in value) {
+    if (typeof value.includeDescendants !== 'boolean') {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!('groupId' in value)) {
+      issues.push(
+        faceSelectorIssue(
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+  if ('faceIndexRange' in value) {
+    validateFaceIndexRange(value.faceIndexRange, `${path}.faceIndexRange`, commandIndex, issues)
+  }
+  if ('orientation' in value) {
+    validateFaceOrientation(value.orientation, `${path}.orientation`, commandIndex, issues)
+  }
+}
+
+function validateRecolorFaces(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, RECOLOR_FACES_FIELDS, path, commandIndex, issues)
+
+  if (!('selector' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.selector`, commandIndex, 'selector', 'missing selector'),
+    )
+  } else {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  }
+
+  if (!('color' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.color`, commandIndex, 'color', 'missing color'),
+    )
+  } else {
+    validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -5872,6 +6209,9 @@ function validateCommand(
       return
     case 'sweep-profile':
       validateSweepProfile(value, path, index, issues)
+      return
+    case 'recolor-faces':
+      validateRecolorFaces(value, path, index, issues)
       return
     default:
       issues.push(

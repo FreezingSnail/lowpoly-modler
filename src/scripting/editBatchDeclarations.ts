@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 37 commands (migrated in
+ * command-field metadata of all 38 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -248,6 +248,19 @@ export const MIN_SWEEP_SECTION_POINTS = 3
 export const MAX_SWEEP_SECTION_POINTS = 32
 export const MAX_SWEEP_BEND_DEGREES = 175
 
+/**
+ * `recolor-faces` selector caps (lowpoly-modler-1p3.12). The explicit
+ * `faceIds` list cap bounds one selector's wire size; the matched cap
+ * bounds how many faces one command may recolor after resolution
+ * (explicit or scoped), preflighted before any face is painted. Both
+ * are 4,096 so a maximal explicit list can match the cap exactly.
+ */
+export const MAX_FACE_SELECTOR_IDS = 4096
+export const MAX_RECOLORED_FACES_PER_COMMAND = 4096
+
+/** Orientation signs accepted by a face selector's `orientation` criterion. */
+export const FACE_ORIENTATION_SIGN_VALUES = ['positive', 'negative'] as const
+
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
 /** Field schema kinds shared by runtime metadata and JSON Schema output. */
@@ -261,6 +274,7 @@ export type EditFieldSchemaKind =
   | 'latheProfilePointList'
   | 'sweepPathPointList'
   | 'sweepSectionPointList'
+  | 'faceSelector'
   | 'scalarRange'
   | 'positiveScale'
   | 'quaternion'
@@ -1346,8 +1360,27 @@ export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable swept part: a 2D cross-section polygon swept along a bounded 3D polyline path as a single part with stable deterministic ids derived from the generated part id (`part-sweep-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Frames are deterministic parallel-transport frames (no Frenet frames): a ring tangent is its single segment direction at open ends or the normalized bisector of adjacent segment directions inside; the initial normal comes from the least-aligned world axis (X, Y, Z tie order) projected perpendicular to the first tangent; binormal = normal x tangent; each later frame is the shortest-arc rotation between successive tangents applied to the previous normal, re-orthonormalized against the new tangent. Closed paths distribute the end-of-loop transport mismatch (twist about the first tangent) linearly, frame i rotated by (i/n) of the mismatch, so the wrap band connects continuously with a welded seam. One ring per path point is shared between adjacent bands. Band winding faces outward for a counter-clockwise section (positive signed area in (x, y), binormal = normal x tangent) and flips for clockwise sections; open capped ends are single coplanar ngon faces (start normal -tangent, end +tangent for CCW). Face count: one quad per (path segment, section edge) — path points when closed — plus 2 cap ngons for an open capped sweep; vertex count: path points times section points. Position/rotation/scale follow add-part exactly; path and section coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on path and leaves the document unchanged. The whole sweep is one undo step.',
 }
 
+/** `recolor-faces`: reusable bounded face selector plus one solid colour. */
+export const RECOLOR_FACES_DECLARATION: EditCommandDeclaration = {
+  type: 'recolor-faces',
+  schemaName: 'recolorFaces',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'recolor-faces' },
+    {
+      name: 'selector',
+      required: true,
+      kind: 'faceSelector',
+      description:
+        'Bounded face selection: either an explicit faceIds list (1..4096 stored ids, no duplicates) XOR scope/filter fields — groupId or partId (mutually exclusive), includeDescendants (group scope only, default false), faceIndexRange {start, end?} (inclusive per-part mesh-order indices), orientation {axis, sign} (dominant local-normal axis). All provided scoped criteria AND-intersect; an empty selector object selects every face. Unknown fields inside the selector reject.',
+    },
+    { name: 'color', required: true, kind: 'color' },
+  ],
+  description:
+    'Recolours every selected face in one atomic command with fill-face/set-part per-face semantics: solid faces take the colour as baseColor; mapped faces are filled exactly like fill-face (texels inside the face UV polygon clipped to its slot, baseColor untouched; no slot is ever allocated). Resolution is bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown explicit faces (unknown-face), unknown scopes (unknown-group/unknown-part) and any locked matched part (part-locked) reject the whole batch untouched. An empty scope match is a successful no-op. The whole recolor is one undo step.',
+}
+
 /**
- * All 37 command declarations in published `oneOf` order (the order the
+ * All 38 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1358,7 +1391,8 @@ export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
  * then the lowpoly-modler-1p3.8 seeded scatter-parts command, then the
  * lowpoly-modler-1p3.9 tubular create-arc command, then the
  * lowpoly-modler-1p3.10 lathe-profile command, then the
- * lowpoly-modler-1p3.11 sweep-profile command).
+ * lowpoly-modler-1p3.11 sweep-profile command, then the
+ * lowpoly-modler-1p3.12 bounded-selector recolor-faces command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1399,6 +1433,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CREATE_ARC_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
+  RECOLOR_FACES_DECLARATION,
 ]
 
 /**
@@ -1578,6 +1613,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'sweep-profile',
     rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). path is a required flat list of 2..64 {x, y, z} points (3..64 when closed) and section a required flat list of 3..32 {x, y} points (exact records of finite numbers): malformed points and non-finite coordinates reject with invalid-sweep-path on path[i].<axis> / invalid-sweep-section on section[i].<axis> (or on path/section for shape/count problems); duplicate consecutive path points (zero-length segments, including a closed path repeating its first point at the end) reject with degenerate-sweep-path; a direction change of 175 degrees or more at any path point rejects with reversed-sweep-path; duplicate consecutive section points (including last == first) or a zero signed-area section reject with degenerate-sweep-section; a self-intersecting section polygon rejects with self-intersecting-sweep-section. closed, when present, must be a boolean defaulting to false (invalid-sweep-closure); caps, when present, a boolean defaulting to true (invalid-sweep-caps), ignored when closed; smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: deterministic parallel-transport frames (ring tangent = end segment direction or interior bisector; initial normal from the least-aligned world axis X/Y/Z projected perpendicular to the first tangent; binormal = normal x tangent; shortest-arc transport between successive tangents, re-orthonormalized; closed loops distribute the transport mismatch twist linearly as (i/n) of the mismatch about each tangent so the welded wrap band connects continuously); one ring per path point shared between adjacent bands; CCW sections (positive signed area) face outward with positive capped volume, CW flips facing; open capped ends are single coplanar ngon faces. The part id is generated exactly as add-part (`part-sweep-r{baseRevision}-{index}`, collision-suffixed deterministically) and vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (one quad per path segment (per path point when closed) times section edges, plus 2 cap ngons for an open capped sweep) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on path and publishes nothing.',
+  },
+  {
+    command: 'recolor-faces',
+    rule: 'selector is an exact record: explicit faceIds (nonempty, duplicate-free, at most MAX_FACE_SELECTOR_IDS stored ids; invalid-face-selector, invalid-id per entry) XOR scope/filter fields — groupId and partId are mutually exclusive (invalid-face-selector on selector.partId), includeDescendants requires a groupId and a boolean value (invalid-face-selector), faceIndexRange is an exact {start, end?} record of safe-integer indices with start <= end (invalid-face-selector; missing start is missing-field), orientation is an exact {axis: x|y|z, sign: positive|negative} record (invalid-face-selector; missing axis/sign is missing-field); unknown fields at any selector level reject with unknown-field. Resolution against the working document, in stable order (explicit list order verbatim; scopes in document part/mesh order): unknown explicit face ids reject with unknown-face on selector.faceIds[i], unknown group/part scopes with unknown-group/unknown-part (a part id as groupId is unknown-group and vice versa), ranges clamp to existing faces, and orientation matches the dominant axis (largest absolute component, ties keep the earliest x/y/z axis) of the LOCAL Newell face normal with the requested sign — degenerate faces with no normal never match an orientation criterion. More than MAX_RECOLORED_FACES_PER_COMMAND matched faces rejects with face-selector-too-large on selector before anything is painted. Per-face semantics are exactly fill-face (mapped: fill the UV polygon clipped to its slot, baseColor untouched, never allocate) and set-part (solid: set baseColor, stay unmapped); any matched face on a locked part rejects with part-locked on selector. An empty match is a successful no-op; already-colored faces record no affected ids.',
   },
 ]
 
@@ -1797,6 +1836,43 @@ function sweepSectionPointListSchema(): Record<string, unknown> {
   }
 }
 
+/** Bounded face-selector schema used by the `recolor-faces` selector field. */
+function faceSelectorSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      faceIds: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_FACE_SELECTOR_IDS,
+        items: refSchema('referenceId'),
+      },
+      groupId: refSchema('referenceId'),
+      partId: refSchema('referenceId'),
+      includeDescendants: { type: 'boolean' },
+      faceIndexRange: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['start'],
+        properties: {
+          start: { type: 'integer', minimum: 0, maximum: MAX_SAFE_INTEGER },
+          end: { type: 'integer', minimum: 0, maximum: MAX_SAFE_INTEGER },
+        },
+      },
+      orientation: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['axis', 'sign'],
+        properties: {
+          axis: { enum: [...EDIT_AXIS_VALUES] },
+          sign: { enum: [...FACE_ORIENTATION_SIGN_VALUES] },
+        },
+      },
+    },
+  }
+}
+
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
 function scalarRangeSchema(): Record<string, unknown> {
   return {
@@ -1854,6 +1930,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'scalarRange':
         schema = scalarRangeSchema()
+        break
+      case 'faceSelector':
+        schema = faceSelectorSchema()
         break
       case 'nullableReferenceId':
         schema = {
@@ -1975,7 +2054,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 37) and the shared defs
+ * envelope plus one `$defs` entry per command (all 38) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

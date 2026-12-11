@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 37 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 38 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -989,7 +989,8 @@ mod tests {
                 "scatter-parts",
                 "create-arc",
                 "lathe-profile",
-                "sweep-profile"
+                "sweep-profile",
+                "recolor-faces"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1005,13 +1006,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 37 command defs.
+        // envelope and all 38 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 48);
+        assert_eq!(generated_defs.len(), 49);
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(
@@ -1349,6 +1350,33 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("seam"));
+
+        let recolor_faces = &generated_defs["recolorFaces"];
+        assert_eq!(
+            recolor_faces["properties"]["type"]["const"],
+            json!("recolor-faces")
+        );
+        assert_eq!(
+            recolor_faces["required"].as_array().unwrap(),
+            &vec![json!("type"), json!("selector"), json!("color")]
+        );
+        assert_eq!(
+            recolor_faces["properties"]["color"]["$ref"],
+            json!("#/$defs/color")
+        );
+        let selector = &recolor_faces["properties"]["selector"];
+        assert_eq!(selector["type"], json!("object"));
+        assert_eq!(selector["additionalProperties"], json!(false));
+        assert_eq!(selector["properties"]["faceIds"]["minItems"], json!(1));
+        assert_eq!(selector["properties"]["faceIds"]["maxItems"], json!(4096));
+        assert!(recolor_faces["description"]
+            .as_str()
+            .unwrap()
+            .contains("face-selector-too-large"));
+        assert!(recolor_faces["description"]
+            .as_str()
+            .unwrap()
+            .contains("fill-face"));
 
         // Tool discovery advertises the same schema through the embedded catalog.
         let (_, tools) = tool_catalog();

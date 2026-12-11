@@ -725,6 +725,40 @@ primitive.
 }
 ```
 
+### Bulk face recoloring
+
+`recolor-faces` applies one palette to many faces in a single atomic
+command through a reusable bounded `FaceSelector` — explicit `faceIds`
+XOR a scope (`groupId`/`partId`, with `includeDescendants` for group
+scopes) AND-intersected with an optional per-part `faceIndexRange` and
+a local-orientation criterion (`{axis, sign}` over the dominant axis
+of each face's part-local Newell normal; degenerate faces never match
+orientation). Per-face semantics are exactly the existing commands:
+solid faces take the colour as `baseColor` (the `set-part` rule, still
+unmapped) and mapped faces are filled exactly like `fill-face`
+(slot-clipped UV-polygon texels, `baseColor` untouched, never an
+allocation — run `make-face-paintable` first for solid faces that need
+slots). Matches are capped at 4,096 faces
+(`face-selector-too-large`); unknown explicit faces/scopes
+(`unknown-face`/`unknown-group`/`unknown-part` on `selector…`) and any
+locked matched part (`part-locked` on `selector`) reject the whole
+batch untouched, while an empty match is a successful no-op. The
+recolor is one undo step, and the compact result plus changes journal
+reconcile from the committed diff as usual (paint changes include the
+recolored solid faces by base colour and mapped faces by texture).
+
+```json
+{
+  "type": "recolor-faces",
+  "selector": {
+    "groupId": "g-band",
+    "includeDescendants": true,
+    "orientation": { "axis": "y", "sign": "positive" }
+  },
+  "color": [200, 100, 50, 255]
+}
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

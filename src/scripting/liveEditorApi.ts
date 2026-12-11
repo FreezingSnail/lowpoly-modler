@@ -28,6 +28,7 @@ import type {
   EditDslIssue,
   EditDslIssueCode,
   FacePaintInspectionResult,
+  FaceSelector,
   FacesInspectionResult,
   InspectionErrorCode,
   KeysInspectionResult,
@@ -73,6 +74,7 @@ import {
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
+  MAX_RECOLORED_FACES_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COPY,
   MAX_SCATTER_ROTATION_DEGREES,
@@ -130,6 +132,7 @@ import {
 import { createPartWorldMatrix } from '../scene/sceneMath'
 import { resizeEdgeLength } from '../editor/editCorners'
 import { setFaceSmoothShading } from '../editor/faceShading'
+import { faceNormal } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
 import {
@@ -400,6 +403,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-arc',
   'lathe-profile',
   'sweep-profile',
+  'recolor-faces',
 ])
 
 function issue(
@@ -4652,15 +4656,18 @@ function requireMappedFaceTexture(
   faceId: string,
   commandPath: string,
   index: number,
+  report?: { path: string; field: string },
 ): { face: MappedFace; textureIndex: number } {
+  const reportPath = report?.path ?? `${commandPath}.faceId`
+  const reportField = report?.field ?? 'faceId'
   const located = locateFace(working, faceId)
   if (located === null) {
     fail(
       issue(
         'unknown-face',
-        `${commandPath}.faceId`,
+        reportPath,
         index,
-        'faceId',
+        reportField,
         `unknown face "${faceId}"`,
       ),
     )
@@ -4671,9 +4678,9 @@ function requireMappedFaceTexture(
     fail(
       issue(
         'unmapped-face',
-        `${commandPath}.faceId`,
+        reportPath,
         index,
-        'faceId',
+        reportField,
         `face "${faceId}" is solid and has no texture mapping. Send ${JSON.stringify(
           { type: 'make-face-paintable', faceId },
         )} first, then retry the fill or draw.`,
@@ -4685,9 +4692,9 @@ function requireMappedFaceTexture(
     fail(
       issue(
         'invalid-paint-region',
-        `${commandPath}.faceId`,
+        reportPath,
         index,
-        'faceId',
+        reportField,
         `face "${faceId}" has an invalid paint region`,
       ),
     )
@@ -4700,9 +4707,9 @@ function requireMappedFaceTexture(
     fail(
       issue(
         'missing-texture',
-        `${commandPath}.faceId`,
+        reportPath,
         index,
-        'faceId',
+        reportField,
         `face "${faceId}" references missing texture "${face.textureId}"`,
       ),
     )
@@ -4733,22 +4740,311 @@ function applyFillFace(
     index,
     'faceId',
   )
-  const texture = working.textures[textureIndex]
-  const painted = paintFacePixels(texture, face, command.color)
+  const painted = paintMappedFaceInDocument(
+    working,
+    face,
+    textureIndex,
+    command.color,
+  )
   if (!painted.changed) {
     return working
   }
 
   recordAffected(affected, 'face', face.id)
+  return painted.document
+}
 
-  return {
-    ...working,
-    textures: working.textures.map((candidate, candidateIndex) =>
-      candidateIndex === textureIndex
-        ? { ...candidate, pixels: painted.pixels }
-        : candidate,
-    ),
+/**
+ * The one mapped-face fill shared by `fill-face` and `recolor-faces`:
+ * paint the texels inside the face's UV polygon clipped to its slot
+ * (see `paintFacePixels`), replacing only that texture's record. The
+ * face record itself (baseColor, slot, UVs) is never touched, and an
+ * unchanged fill returns the original document.
+ */
+function paintMappedFaceInDocument(
+  working: ProjectDocument,
+  face: MappedFace,
+  textureIndex: number,
+  color: Rgba,
+): { document: ProjectDocument; changed: boolean } {
+  const texture = working.textures[textureIndex]
+  const painted = paintFacePixels(texture, face, color)
+  if (!painted.changed) {
+    return { document: working, changed: false }
   }
+  return {
+    document: {
+      ...working,
+      textures: working.textures.map((candidate, candidateIndex) =>
+        candidateIndex === textureIndex
+          ? { ...candidate, pixels: painted.pixels }
+          : candidate,
+      ),
+    },
+    changed: true,
+  }
+}
+
+/** One face matched by {@link resolveFaceSelector}, in stable match order. */
+export interface ResolvedFaceSelectorFace {
+  partIndex: number
+  partId: string
+  faceIndex: number
+  faceId: string
+}
+
+/**
+ * Whether a face's LOCAL normal matches an orientation criterion: the
+ * dominant axis is the largest absolute component (ties keep the
+ * earliest x/y/z axis attaining the maximum) and its sign must match.
+ * A null normal (degenerate/incomplete face) never matches.
+ */
+function orientationMatches(
+  normal: Vec3 | null,
+  orientation: NonNullable<FaceSelector['orientation']>,
+): boolean {
+  if (normal === null) return false
+  let dominant: 'x' | 'y' | 'z' = 'x'
+  let dominantMagnitude = Math.abs(normal.x)
+  for (const axis of ['y', 'z'] as const) {
+    const magnitude = Math.abs(normal[axis])
+    if (magnitude > dominantMagnitude) {
+      dominant = axis
+      dominantMagnitude = magnitude
+    }
+  }
+  if (dominant !== orientation.axis) return false
+  return orientation.sign === 'positive'
+    ? normal[orientation.axis] > 0
+    : normal[orientation.axis] < 0
+}
+
+/**
+ * Resolve a {@link FaceSelector} against `document` without mutating it.
+ * Explicit selectors keep list order; scoped selectors walk parts in
+ * document order and faces in mesh order, AND-intersecting scope,
+ * face-index range and local orientation. Unknown explicit faces and
+ * unknown group/part scopes fail with the indexed issue at `commandPath`
+ * (the planner's atomic discard then leaves the document untouched).
+ */
+export function resolveFaceSelector(
+  document: ProjectDocument,
+  selector: FaceSelector,
+  commandPath: string,
+  index: number,
+): ResolvedFaceSelectorFace[] {
+  if (selector.faceIds !== undefined) {
+    return selector.faceIds.map((faceId, entryIndex) => {
+      const located = locateFace(document, faceId)
+      if (located === null) {
+        fail(
+          issue(
+            'unknown-face',
+            `${commandPath}.selector.faceIds[${entryIndex}]`,
+            index,
+            'selector',
+            `unknown face "${faceId}"`,
+          ),
+        )
+      }
+      return {
+        partIndex: located.partIndex,
+        partId: document.parts[located.partIndex].id,
+        faceIndex: document.parts[located.partIndex].mesh.faces.findIndex(
+          (candidate) => candidate.id === faceId,
+        ),
+        faceId,
+      }
+    })
+  }
+
+  let parts: PartRecord[]
+  if (selector.partId !== undefined) {
+    const part = document.parts.find((candidate) => candidate.id === selector.partId)
+    if (part === undefined) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.selector.partId`,
+          index,
+          'selector',
+          `unknown part "${selector.partId}"`,
+        ),
+      )
+    }
+    parts = [part]
+  } else if (selector.groupId !== undefined) {
+    const group = document.groups.find((candidate) => candidate.id === selector.groupId)
+    if (group === undefined) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.selector.groupId`,
+          index,
+          'selector',
+          `unknown group "${selector.groupId}"`,
+        ),
+      )
+    }
+    if (selector.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, selector.groupId)
+      parts = document.parts.filter(
+        (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+      )
+    } else {
+      parts = document.parts.filter((part) => part.parentGroupId === selector.groupId)
+    }
+  } else {
+    parts = document.parts
+  }
+
+  const range = selector.faceIndexRange
+  const orientation = selector.orientation
+  const resolved: ResolvedFaceSelectorFace[] = []
+  for (const part of parts) {
+    const partIndex = document.parts.indexOf(part)
+    // Vertex lookup is built only when an orientation criterion needs it.
+    const vertexById = orientation
+      ? new Map(part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const))
+      : null
+    part.mesh.faces.forEach((face, faceIndex) => {
+      if (range !== undefined) {
+        if (faceIndex < range.start) return
+        if (range.end !== undefined && faceIndex > range.end) return
+      }
+      if (orientation !== undefined && vertexById !== null) {
+        const corners: Vec3[] = []
+        for (const vertexId of face.vertexIds) {
+          const position = vertexById.get(vertexId)
+          if (position === undefined) return
+          corners.push(position)
+        }
+        if (!orientationMatches(faceNormal(corners), orientation)) return
+      }
+      resolved.push({ partIndex, partId: part.id, faceIndex, faceId: face.id })
+    })
+  }
+  return resolved
+}
+
+/**
+ * `recolor-faces`: recolour every selector-matched face in one command.
+ * Resolution, the matched-face cap, locks and mapped-face validity are
+ * all preflighted before anything is painted, and the planner discards
+ * the whole candidate on any failure. Per face the semantics are
+ * exactly the existing commands: unmapped faces take `color` as
+ * `baseColor` (the `set-part` rule, staying unmapped) and mapped faces
+ * are filled by the shared `fill-face` core (slot-clipped texels,
+ * `baseColor` untouched, never an allocation). Already-colored faces
+ * are skipped without recording affected ids, so an empty match (or a
+ * fully matching palette) is a no-op.
+ */
+function applyRecolorFaces(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'recolor-faces' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const resolved = resolveFaceSelector(working, command.selector, commandPath, index)
+
+  if (resolved.length > MAX_RECOLORED_FACES_PER_COMMAND) {
+    fail(
+      issue(
+        'face-selector-too-large',
+        `${commandPath}.selector`,
+        index,
+        'selector',
+        `selector matched ${resolved.length} faces, exceeding the cap of ${MAX_RECOLORED_FACES_PER_COMMAND}`,
+      ),
+    )
+  }
+
+  // Preflight locks and mapped-face validity for every match before any
+  // paint is planned, so a late failure can never leave a partial recolor.
+  for (const match of resolved) {
+    requireUnlocked(
+      faceLockedBlock(working, match.faceId, viewState),
+      commandPath,
+      index,
+      'selector',
+    )
+    const face = working.parts[match.partIndex].mesh.faces[match.faceIndex]
+    if (face.textureId !== null) {
+      requireMappedFaceTexture(working, match.faceId, commandPath, index, {
+        path: `${commandPath}.selector`,
+        field: 'selector',
+      })
+    }
+  }
+
+  const changedFaceIds = new Set<string>()
+  const changedTextureIds: string[] = []
+  let current = working
+
+  // Mapped faces first, in match order, through the shared fill core.
+  // Face records are not touched, so resolved indices stay valid.
+  for (const match of resolved) {
+    const face = current.parts[match.partIndex].mesh.faces[match.faceIndex]
+    if (face.textureId === null) continue
+    const textureIndex = current.textures.findIndex(
+      (texture) => texture.id === face.textureId,
+    )
+    const painted = paintMappedFaceInDocument(
+      current,
+      face as MappedFace,
+      textureIndex,
+      command.color,
+    )
+    if (painted.changed) {
+      current = painted.document
+      changedFaceIds.add(match.faceId)
+      const textureId = current.textures[textureIndex].id
+      if (!changedTextureIds.includes(textureId)) changedTextureIds.push(textureId)
+    }
+  }
+
+  // Solid faces grouped by part so each part's face list is rebuilt once.
+  const solidByPart = new Map<number, Set<number>>()
+  for (const match of resolved) {
+    const face = current.parts[match.partIndex].mesh.faces[match.faceIndex]
+    if (face.textureId !== null || rgbaEqual(face.baseColor, command.color)) continue
+    const targets = solidByPart.get(match.partIndex) ?? new Set<number>()
+    targets.add(match.faceIndex)
+    solidByPart.set(match.partIndex, targets)
+  }
+  if (solidByPart.size > 0) {
+    current = {
+      ...current,
+      parts: current.parts.map((part, partIndex) => {
+        const targets = solidByPart.get(partIndex)
+        if (targets === undefined) return part
+        return {
+          ...part,
+          mesh: {
+            ...part.mesh,
+            faces: part.mesh.faces.map((face, faceIndex) => {
+              if (!targets.has(faceIndex)) return face
+              changedFaceIds.add(face.id)
+              return { ...face, baseColor: cloneRgba(command.color) }
+            }),
+          },
+        }
+      }),
+    }
+  }
+
+  // Affected ids are recorded in stable match order.
+  for (const match of resolved) {
+    if (changedFaceIds.has(match.faceId)) {
+      recordAffected(affected, 'face', match.faceId)
+    }
+  }
+  for (const textureId of changedTextureIds) {
+    recordAffected(affected, 'texture', textureId)
+  }
+  return current
 }
 
 /**
@@ -6676,6 +6972,8 @@ function applyPlannedCommand(
       return applyCreateLathe(working, command, index, baseRevision, affected)
     case 'sweep-profile':
       return applyCreateSweep(working, command, index, baseRevision, affected)
+    case 'recolor-faces':
+      return applyRecolorFaces(working, command, index, viewState, affected)
   }
 }
 

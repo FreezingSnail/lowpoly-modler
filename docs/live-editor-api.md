@@ -1029,6 +1029,25 @@ normal page-overflow behaviour. The slot starts from the face base colour. An
 already mapped face is a no-op. A following fill or shape in the same batch
 uses the candidate mapping.
 
+`recolor-faces` resolves its reusable `FaceSelector` through the exported
+pure helper `resolveFaceSelector(document, selector, commandPath, index)`
+in `liveEditorApi.ts` — explicit lists keep their order, scoped matches
+walk document part order then mesh face order, and unknown faces/scopes
+fail with the indexed planning issue without mutating the document. The
+applier preflights the 4,096-face matched cap, every matched face's lock
+(`faceLockedBlock`, reported as `part-locked` on `selector`) and every
+mapped face's texture validity (the shared `requireMappedFaceTexture`
+checks, also reported on `selector`) before painting, then plans per
+face through the same core as the single-face commands: solid faces get
+the new `baseColor` in one rebuilt face list per part (the `set-part`
+rule), mapped faces go through `paintMappedFaceInDocument`, the fill
+core shared with `applyFillFace` (no allocation, ever). Faces already
+carrying the target colour record no affected ids, so an empty match is
+a whole-batch no-op. Affected face ids are recorded in match order plus
+each mutated texture id; the compact result and changes journal pick
+the recolor up from the committed diff. Both `execute` and
+`executeAsync` plan it through the shared `applyPlannedCommand` path.
+
 `draw-face-shape` rasterizes a line, one-texel rectangle outline, filled
 rectangle or filled ellipse with the same mapped-face and texture checks as
 fill. Image-space endpoints must be nonnegative safe-integer texels inside the

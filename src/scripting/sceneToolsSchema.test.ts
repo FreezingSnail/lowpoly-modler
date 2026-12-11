@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all thirty-seven commands with canonical kinds and limits', () => {
+  it('documents all thirty-eight commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -491,6 +491,7 @@ describe('MCP scene tool schema', () => {
       'createArc',
       'latheProfile',
       'sweepProfile',
+      'recolorFaces',
     ])
 
     const definitions = schemaDefinitions()
@@ -1112,6 +1113,22 @@ describe('MCP scene tool schema', () => {
     expect(sweepProfile.description).toContain('parallel-transport')
     expect(sweepProfile.description).toContain('seam')
 
+    const recolorFaces = object(definitions.recolorFaces)
+    expect(recolorFaces.required).toEqual(['type', 'selector', 'color'])
+    expect(object(object(recolorFaces.properties).type).const).toBe('recolor-faces')
+    expect(object(object(recolorFaces.properties).color).$ref).toBe('#/$defs/color')
+    const selector = object(object(recolorFaces.properties).selector)
+    expect(selector.type).toBe('object')
+    expect(selector.additionalProperties).toBe(false)
+    const selectorProps = object(selector.properties)
+    expect(object(selectorProps.faceIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 4096,
+    })
+    expect(recolorFaces.description).toContain('face-selector-too-large')
+    expect(recolorFaces.description).toContain('fill-face')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1168,6 +1185,7 @@ describe('MCP scene tool schema', () => {
       'mirror-group',
       'move-key',
       'radial-array',
+      'recolor-faces',
       'reparent-node',
       'resize-part',
       'scatter-parts',

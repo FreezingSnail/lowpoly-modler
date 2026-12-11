@@ -621,6 +621,39 @@
           }
         ]
       }
+    },
+    {
+      "name": "recolor-faces-band-by-orientation",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Recolor the top band across grouped parts",
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": {
+              "groupId": "g-band",
+              "includeDescendants": true,
+              "orientation": { "axis": "y", "sign": "positive" }
+            },
+            "color": [200, 100, 50, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-explicit-ids",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": { "faceIds": ["part-a-face-top", "part-b-face-front"] },
+            "color": [1, 2, 3, 255]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1631,6 +1664,84 @@
               { "x": 3, "y": 0 },
               { "x": 0, "y": 1 }
             ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-explicit-and-scope-combo",
+      "expectedCodes": ["invalid-face-selector"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": {
+              "faceIds": ["part-a-face-top"],
+              "groupId": "g-band"
+            },
+            "color": [200, 100, 50, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-empty-explicit-list",
+      "expectedCodes": ["invalid-face-selector"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": { "faceIds": [] },
+            "color": [200, 100, 50, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-bad-orientation-axis",
+      "expectedCodes": ["invalid-face-selector"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": { "orientation": { "axis": "w", "sign": "positive" } },
+            "color": [200, 100, 50, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-bad-orientation-sign",
+      "expectedCodes": ["invalid-face-selector"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": { "orientation": { "axis": "y", "sign": "up" } },
+            "color": [200, 100, 50, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "recolor-faces-descendants-without-group",
+      "expectedCodes": ["invalid-face-selector"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "recolor-faces",
+            "selector": { "partId": "part-a", "includeDescendants": true },
+            "color": [200, 100, 50, 255]
           }
         ]
       }

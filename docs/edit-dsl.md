@@ -1375,6 +1375,67 @@ hard caps bound one sweep to 2,050 faces, so only the batch caps bind.)
 The sweep commits as one undo step; its band and cap faces are ordinary
 editable faces for `make-face-paintable` + `fill-face` painting.
 
+### `recolor-faces`
+
+Recolour many faces atomically through one reusable bounded
+`FaceSelector`. The command applies exactly the existing per-face paint
+semantics to every matched face, in stable match order: an unmapped
+(solid) face takes `color` as its `baseColor` exactly as `set-part`
+recolours unmapped faces (it stays unmapped), and a mapped face is
+filled exactly as `fill-face` fills it — texel centres inside the
+face's UV polygon, clipped to its atlas slot, `baseColor` untouched,
+and never a new paint allocation (`make-face-paintable` first if a
+solid face needs a slot). One command is one undo step through both
+`execute` and `executeAsync`; later bulk commands reuse the same
+selector type.
+
+```json
+{
+  "type": "recolor-faces",
+  "selector": {
+    "groupId": "g-band",
+    "includeDescendants": true,
+    "faceIndexRange": { "start": 0, "end": 3 },
+    "orientation": { "axis": "y", "sign": "positive" }
+  },
+  "color": [200, 100, 50, 255]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `selector` | Required exact-record `FaceSelector` (below). Unknown fields at any level are `unknown-field`; shape problems are `invalid-face-selector` (or `missing-field` / `invalid-id` where noted). |
+| `color` | `[r, g, b, a]` paint colour, each channel an integer in `0`–`255`. |
+
+**Selector forms (exactly one).** Either `faceIds` alone, or any subset
+of the scope/filter fields; mixing them rejects with
+`invalid-face-selector` on `selector.faceIds`. All provided scoped
+criteria AND-intersect.
+
+| Selector field | Contract |
+| --- | --- |
+| `faceIds` | Explicit form: 1–4,096 exact stored face ids, duplicate-free (duplicates, empty lists and over-cap lists are `invalid-face-selector`; blank/non-string entries are `invalid-id`). Resolution keeps list order. An unknown id at apply time rejects the whole batch with `unknown-face` on `selector.faceIds[i]`. |
+| `groupId` / `partId` | Scope form: at most one may be present (both is `invalid-face-selector` on `selector.partId`). Unknown scopes reject with `unknown-group` / `unknown-part` on the selector field (a part id as `groupId` is `unknown-group` and vice versa). Scoped matches walk document part order, then mesh face order. |
+| `includeDescendants` | Group scopes only (presence without `groupId` is `invalid-face-selector`, mirroring scoped inspection queries); default `false` (direct children only). |
+| `faceIndexRange` | Exact `{ start, end? }` record of nonnegative safe-integer per-part mesh-order indices, inclusive, with `end >= start` when present. Missing `start` is `missing-field`. Ranges clamp to existing faces, so a range past the last face simply matches nothing. |
+| `orientation` | Exact `{ axis, sign }` record: `axis` is `x`/`y`/`z`, `sign` is `positive`/`negative` (bad values are `invalid-face-selector`; missing members are `missing-field`). Matches faces whose LOCAL (part-space, pre-transform) Newell normal has `axis` as its dominant component — the largest absolute component, ties keeping the earliest x/y/z axis — with that component's sign. Degenerate faces (no normal) never match an orientation criterion. |
+
+An empty selector object `{}` selects every face in the document. At
+most 4,096 faces may match one command (`MAX_RECOLORED_FACES_PER_COMMAND`,
+preflighted before any paint): over-cap rejects with
+`face-selector-too-large` on `selector` and publishes nothing. If any
+matched face sits on a locked part (the owning part's lock, per the
+shared edit policy), the whole command rejects with `part-locked` on
+`selector`. A malformed mapped face (missing texture/invalid region)
+rejects on `selector` with the same codes `fill-face` uses. An empty
+scope match — and faces already carrying the target colour — are
+successful no-ops: no affected face ids, no revision bump when nothing
+else changed. Affected ids record every actually recolored face (in
+match order) plus each mutated texture id. Recoloring never changes a
+neighbouring face beyond `fill-face`'s own slot clipping: texels
+outside a matched face's UV polygon/slot keep their exact bytes, and
+unmatched faces keep their records.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -1653,8 +1714,8 @@ Example: the second command has an unknown field `speed`.
 `invalid-bevel-width`, `invalid-face-ids`, `invalid-cut-direction`,
 `invalid-cut-fraction`, `invalid-part-ids`, `invalid-count`,
 `invalid-source-inclusion`, `invalid-sweep`, `invalid-phase`,
-`invalid-rotation-alignment`, plus the envelope and legacy
-command codes above.
+`invalid-rotation-alignment`, `invalid-face-selector`, plus the envelope
+and legacy command codes above.
 
 ### Part planning codes
 
@@ -1711,6 +1772,16 @@ command codes above.
 - `paint-allocation-failed` on `faceId`.
 - `invalid-pixel-coordinate` on `start`/`end` when an image-space component is
   outside the texture.
+- `invalid-face-selector` on `selector...` for malformed `recolor-faces`
+  selector shapes (explicit+scope combos, both group and part scopes,
+  `includeDescendants` without a group, empty/duplicate/over-cap explicit
+  lists, bad ranges and bad orientation axis/sign values).
+- `face-selector-too-large` on `selector` when a `recolor-faces` selector
+  matches more than 4,096 faces.
+- `unknown-face` / `unknown-group` / `unknown-part` on `selector...` when a
+  `recolor-faces` selector names ids that do not exist in the working
+  document, and `part-locked` on `selector` when any matched face's owning
+  part is locked.
 
 ### Modeling planning codes
 

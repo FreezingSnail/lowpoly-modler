@@ -49,6 +49,8 @@ import {
   CUT_FACE_MIN_FRACTION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
+  RECOLOR_FACES_DECLARATION,
+  MAX_FACE_SELECTOR_IDS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
   MAX_SWEEP_SECTION_POINTS,
@@ -212,7 +214,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 37 defs', () => {
+  it('is the full published apply schema, envelope and all 38 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -236,7 +238,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 37 command defs, in declaration order after the shared set.
+    // 11 shared defs + 38 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -292,6 +294,7 @@ describe('generated MCP apply_edits schema', () => {
       'create-arc',
       'lathe-profile',
       'sweep-profile',
+      'recolor-faces',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -316,6 +319,38 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_ARC_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(LATHE_PROFILE_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SWEEP_PROFILE_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(RECOLOR_FACES_DECLARATION)
+    const recolorSchema = object(generatedDefs().recolorFaces, 'recolorFaces')
+    expect(recolorSchema.required).toEqual(['type', 'selector', 'color'])
+    expect(object(object(recolorSchema.properties).type).const).toBe('recolor-faces')
+    expect(object(object(recolorSchema.properties).color).$ref).toBe('#/$defs/color')
+    const selectorSchema = object(object(recolorSchema.properties).selector, 'selector')
+    expect(selectorSchema.type).toBe('object')
+    expect(selectorSchema.additionalProperties).toBe(false)
+    const selectorProps = object(selectorSchema.properties, 'selector.properties')
+    expect(object(selectorProps.faceIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_FACE_SELECTOR_IDS,
+    })
+    expect(object(selectorProps.faceIds).items).toMatchObject({ $ref: '#/$defs/referenceId' })
+    expect(object(selectorProps.includeDescendants)).toMatchObject({ type: 'boolean' })
+    const rangeSchema = object(selectorProps.faceIndexRange, 'faceIndexRange')
+    expect(rangeSchema.required).toEqual(['start'])
+    expect(rangeSchema.additionalProperties).toBe(false)
+    expect(object(object(rangeSchema.properties).start)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+    })
+    const orientationSchema = object(selectorProps.orientation, 'orientation')
+    expect(orientationSchema.required).toEqual(['axis', 'sign'])
+    expect(object(object(orientationSchema.properties).axis).enum).toEqual(['x', 'y', 'z'])
+    expect(object(object(orientationSchema.properties).sign).enum).toEqual([
+      'positive',
+      'negative',
+    ])
+    expect(recolorSchema.description).toContain('face-selector-too-large')
+    expect(recolorSchema.description).toContain('fill-face')
     expect(MAX_SWEEP_PATH_POINTS).toBe(EDITOR_MAX_SWEEP_PATH_POINTS)
     expect(MAX_SWEEP_SECTION_POINTS).toBe(EDITOR_MAX_SWEEP_SECTION_POINTS)
     expect(MIN_SWEEP_PATH_POINTS).toBe(EDITOR_MIN_SWEEP_PATH_POINTS)
@@ -728,11 +763,21 @@ describe('generated MCP apply_edits schema', () => {
           caps: true,
           smoothShading: true,
         },
+        {
+          type: 'recolor-faces',
+          selector: {
+            groupId: 'g-demo',
+            includeDescendants: true,
+            faceIndexRange: { start: 0, end: 3 },
+            orientation: { axis: 'y', sign: 'positive' },
+          },
+          color: [200, 100, 50, 255],
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 37
+    // The generated catalog describes the same batch: the demo covers all 38
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
