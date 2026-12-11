@@ -271,7 +271,8 @@ The four original commands keep their contracts.
 Builds one part with the existing `createPrimitivePart` helper. The command
 supplies the primitive kind and an explicit local position, with optional
 rotation and scale. Optional `segments` (8, 16 or 32, default 8) refines
-`cylinder`, `tube` and `sphere` only. Optional `name`, `baseColor` and `parentGroupId` use the
+`cylinder`, `tube` and `sphere` only, and optional `smoothShading: true`
+tags those primitives' curved faces smooth (caps and rims flat). Optional `name`, `baseColor` and `parentGroupId` use the
 same rules as `set-part` and `create-group`: a supplied name replaces the
 primitive title, one solid RGBA base colour initializes every new unmapped
 face without allocating a texture, and an existing parent group receives the
@@ -294,7 +295,9 @@ is `unknown-primitive`, malformed position, rotation or scale fields are
 `invalid-transform`, and an unknown or wrong-kind parent fails at
 `parentGroupId` as `unknown-group` or `invalid-parent` with the batch rolled
 back. An unsupported `segments` value, or `segments` on a non-round primitive,
-is `invalid-segments` with the batch rolled back.
+is `invalid-segments` with the batch rolled back. A non-boolean
+`smoothShading`, or `smoothShading` on a non-round primitive, is
+`invalid-smooth-shading` with the batch rolled back.
 
 ### `transform-part`
 

@@ -1072,6 +1072,46 @@ describe('edit DSL add-part command', () => {
     }
   })
 
+  it('accepts smoothShading booleans for cylinder, tube and sphere only', () => {
+    for (const primitive of ['cylinder', 'tube', 'sphere']) {
+      for (const smoothShading of [true, false]) {
+        expect(
+          validateEditBatch(addBatch({ primitive, smoothShading })),
+        ).toEqual([])
+      }
+    }
+    for (const primitive of PRIMITIVE_KINDS) {
+      if (primitive === 'cylinder' || primitive === 'tube' || primitive === 'sphere') {
+        continue
+      }
+      expect(
+        validateEditBatch(addBatch({ primitive, smoothShading: true })),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-smooth-shading',
+          path: 'commands[0].smoothShading',
+          commandIndex: 0,
+          field: 'smoothShading',
+        }),
+      )
+    }
+  })
+
+  it('rejects non-boolean smoothShading with invalid-smooth-shading', () => {
+    for (const smoothShading of ['yes', 1, null, {}, []]) {
+      expect(
+        validateEditBatch(addBatch({ primitive: 'tube', smoothShading })),
+      ).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-smooth-shading',
+          path: 'commands[0].smoothShading',
+          commandIndex: 0,
+          field: 'smoothShading',
+        }),
+      )
+    }
+  })
+
   it('rejects unknown add-part fields', () => {
     expect(validateEditBatch(addBatch({ speed: 2 }))).toContainEqual(
       expect.objectContaining({

@@ -27,7 +27,7 @@ textures/<texture-id>.png
 ```
 
 - `format` is always `"lowpoly-project"`.
-- `formatVersion` is `1`, `2`, or `3`.
+- `formatVersion` is `1`, `2`, `3`, or `4`.
   - Version 1 is the original slot-texture archive. It has no clip list;
     readers open it with `clips: []`.
   - Version 2 adds explicit imported-texture records and animation clips.
@@ -37,6 +37,15 @@ textures/<texture-id>.png
     requires a `clips` array, which may be empty. A project is written as
     version 3 only when at least one key carries `scale`; otherwise the writer
     keeps the older version so existing projects stay byte-compatible.
+  - Version 4 adds optional authored face settings (`smoothShading: true` and
+    `twoSided: true` on face records, omission meaning flat/single-sided) and
+    otherwise carries the same clip and texture fields as version 3. Version 4
+    requires a `clips` array, which may be empty. A project is written as
+    version 4 only when at least one face carries an authored setting;
+    otherwise the writer keeps the older version so existing projects stay
+    byte-compatible. Older readers reject version 4 explicitly rather than
+    silently dropping those settings, and versions 1–3 are read without tags
+    (authored settings in an older version are rejected).
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -99,6 +108,10 @@ A part adds `mesh`:
   store a separate triangle list.
 - `baseColor` is sRGB RGBA with integer channels `0..255`. It is the fallback
   colour and the colour used by a solid face.
+- Version 4 faces may also carry `smoothShading: true` (smooth corner-normal
+  blending across qualifying shared edges; omission means flat) and
+  `twoSided: true` (explicit two-sided intent; omission means the existing
+  one-face-part rule). No other values are valid for either field.
 
 ### Solid and mapped faces
 

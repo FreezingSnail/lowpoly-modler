@@ -394,11 +394,11 @@ describe('decodeProjectArchive', () => {
     )
 
     const unsupported = createArchive(document, (entries, manifest) => {
-      manifest.formatVersion = 4 as unknown as ProjectManifest['formatVersion']
+      manifest.formatVersion = 5 as unknown as ProjectManifest['formatVersion']
       entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
     })
     const versionError = expectArchiveError(unsupported, 'invalid-manifest')
-    expect(versionError.message).toContain('unsupported formatVersion 4')
+    expect(versionError.message).toContain('unsupported formatVersion 5')
   })
 
   it('rejects a missing referenced PNG', () => {
@@ -651,6 +651,28 @@ describe('animation clip archives', () => {
       y: 0.5,
       z: 1.5,
     })
+  })
+
+  it('writes version 4 and round-trips authored face settings with pixels', () => {
+    const document = createFixtureDocument()
+    document.parts[0].mesh.faces[0].smoothShading = true
+    document.parts[0].mesh.faces[0].twoSided = true
+    document.parts[0].mesh.faces[1].twoSided = true
+
+    const archive = encodeProjectArchive(document)
+    const entries = unzipSync(archive)
+    const manifest = JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+    expect(manifest.formatVersion).toBe(4)
+    expect(manifest.clips).toEqual([])
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded).toEqual(document)
+    expect(decoded.parts[0].mesh.faces[0].smoothShading).toBe(true)
+    expect(decoded.parts[0].mesh.faces[0].twoSided).toBe(true)
+    expect(decoded.parts[0].mesh.faces[1].twoSided).toBe(true)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
   })
 
   it('writes version 1 for still-only projects', () => {

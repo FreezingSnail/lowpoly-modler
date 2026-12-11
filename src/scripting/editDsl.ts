@@ -151,7 +151,8 @@ export interface FillFaceCommand {
  * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`. The optional
  * `name`, `baseColor` and `parentGroupId` create a named, solid-colour part
  * inside an existing group without a follow-up command. Optional `segments`
- * (8, 16 or 32, default 8) refines cylinder, tube and sphere only.
+ * (8, 16 or 32, default 8) refines cylinder, tube and sphere only, and
+ * optional `smoothShading` tags their curved faces smooth (caps/rims flat).
  */
 export interface AddPartCommand {
   type: 'add-part'
@@ -172,6 +173,12 @@ export interface AddPartCommand {
    * 32. Any other value, or any other primitive, is `invalid-segments`.
    */
   segments?: RoundPrimitiveSegments
+  /**
+   * Smooth-shading opt-in for cylinder, tube and sphere only: walls and
+   * the sphere surface smooth, caps and rims flat. Any non-boolean value,
+   * or any other primitive, is `invalid-smooth-shading`.
+   */
+  smoothShading?: boolean
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
 }
@@ -802,6 +809,7 @@ export type EditDslIssueCode =
   | 'invalid-factor'
   | 'invalid-segments'
   | 'invalid-color'
+  | 'invalid-smooth-shading'
   | 'invalid-transform'
   | 'invalid-name'
   | 'invalid-frame'
@@ -1605,6 +1613,38 @@ function validateAddPart(
           commandIndex,
           'segments',
           `segments is only supported for ${ROUND_PRIMITIVE_KIND_VALUES.join(', ')} primitives`,
+        ),
+      )
+    }
+  }
+
+  if ('smoothShading' in command) {
+    if (typeof command.smoothShading !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-smooth-shading',
+          `${path}.smoothShading`,
+          commandIndex,
+          'smoothShading',
+          'expected a boolean smoothShading value',
+        ),
+      )
+    } else if (
+      typeof command.primitive === 'string' &&
+      (PRIMITIVE_KIND_VALUES as readonly string[]).includes(
+        command.primitive,
+      ) &&
+      !(ROUND_PRIMITIVE_KIND_VALUES as readonly string[]).includes(
+        command.primitive,
+      )
+    ) {
+      issues.push(
+        issue(
+          'invalid-smooth-shading',
+          `${path}.smoothShading`,
+          commandIndex,
+          'smoothShading',
+          `smoothShading is only supported for ${ROUND_PRIMITIVE_KIND_VALUES.join(', ')} primitives`,
         ),
       )
     }

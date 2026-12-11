@@ -61,7 +61,9 @@ face id from it with the existing `createPrimitivePart` helper. Optional
 for every unmapped face and an existing parent group in the same command.
 Optional `segments` selects 8, 16 or 32 radial segments for `cylinder`,
 `tube` and `sphere` only (a 32-sided tube keeps its bore open); omitting it
-keeps the original eight-sided default geometry exactly.
+keeps the original eight-sided default geometry exactly. Optional
+`smoothShading: true` tags those primitives' curved faces smooth (cylinder
+caps and tube rims stay flat); omitting it keeps flat shading.
 
 ```json
 {
@@ -85,6 +87,7 @@ keeps the original eight-sided default geometry exactly.
 | `name` | Optional display name using the same nonblank, 120-code-point rule as `set-part`. Defaults to a title of the primitive kind. |
 | `baseColor` | Optional `[r, g, b, a]` base colour, each channel an integer in `0`-`255`. Every new face starts solid. Defaults to the primitive's existing grey. |
 | `segments` | Optional radial segment preset for `cylinder`, `tube` and `sphere`: one of `8`, `16`, `32`. Defaults to `8` (the original geometry) when omitted. Any other value, or any other primitive, is `invalid-segments` at `segments` and rolls back the batch. |
+| `smoothShading` | Optional boolean smooth-shading opt-in for `cylinder`, `tube` and `sphere`: curved faces smooth, caps/rims flat. Defaults to flat when omitted. A non-boolean value, or any other primitive, is `invalid-smooth-shading` at `smoothShading` and rolls back the batch. |
 | `parentGroupId` | Optional exact stored group id; `null` or omitted means the scene root. An unknown id is `unknown-group`; a part id is `invalid-parent`. |
 
 Position, rotation and scale are parent-local. The parent lookup matches

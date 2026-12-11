@@ -1,7 +1,15 @@
 import { Vector3, type Vector2 } from 'three'
 import { allocateUv } from '../paint/allocateUv'
 import { copyJoinedFacePaint } from '../paint/joinFacePaint'
-import type { Face, PartRecord, ProjectDocument, SolidFace, Vec3 } from './document'
+import {
+  agreedAuthoredFaceFlags,
+  authoredFaceFlags,
+  type Face,
+  type PartRecord,
+  type ProjectDocument,
+  type SolidFace,
+  type Vec3,
+} from './document'
 import { faceNormal, faceProjection, turn } from './faceGeometry'
 
 const DISTANCE_EPSILON = 1e-6
@@ -141,6 +149,11 @@ export function planJoinedFace(
     throw new Error('Select two or more faces on the same part')
   }
 
+  // Authored shading/sidedness must agree across a merge: explicit Join
+  // Faces surfaces this error, while Simplify and Auto-Join on Pull catch
+  // it and skip the merge. When they agree, the joined face keeps them.
+  agreedAuthoredFaceFlags(selected)
+
   const positions = new Map(part.mesh.vertices.map(({ id, position }) =>
     [id, new Vector3(position.x, position.y, position.z)],
   ))
@@ -236,6 +249,7 @@ export function joinFaces(
     id: anchor.id,
     vertexIds: plan.vertexIds,
     baseColor: anchor.baseColor,
+    ...authoredFaceFlags(anchor),
     textureId: null,
     slot: null,
     uvs: null,

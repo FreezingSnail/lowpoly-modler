@@ -2282,6 +2282,64 @@ describe('live editor api empty-scene creation', () => {
     },
   )
 
+  it('creates a smooth-shaded tube from add-part smoothShading', () => {
+    const session = new EditorSession(emptyProject())
+    const api = createLiveEditorApi({ session })
+
+    const created = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'tube',
+          position: { x: 0, y: 0.5, z: 0 },
+          segments: 32,
+          smoothShading: true,
+          name: 'Pipe',
+        },
+      ],
+    })
+    expect(created).toMatchObject({ ok: true, revision: 1 })
+    const part = findPart(session.document, 'part-tube-r0-0')
+    const smooth = part.mesh.faces.filter((face) => face.smoothShading === true)
+    expect(smooth).toHaveLength(64)
+    expect(
+      smooth.every(
+        (face) =>
+          face.id.includes('-face-outer-side-') ||
+          face.id.includes('-face-inner-side-'),
+      ),
+    ).toBe(true)
+    for (const rim of part.mesh.faces.filter((face) => face.id.includes('-cap-'))) {
+      expect('smoothShading' in rim).toBe(false)
+    }
+
+    // A non-round pairing rolls the whole batch back.
+    const rejected = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0.5, z: 0 },
+          smoothShading: true,
+        },
+      ],
+    })
+    expect(rejected).toMatchObject({ ok: false, revision: 1 })
+    if (!rejected.ok) {
+      expect(rejected.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-smooth-shading',
+          path: 'commands[0].smoothShading',
+        }),
+      )
+    }
+    expect(session.document.parts).toHaveLength(1)
+  })
+
   it('creates and paints a 32-sided tube with an open bore', () => {
     const start = emptyProject()
     const session = new EditorSession(start)

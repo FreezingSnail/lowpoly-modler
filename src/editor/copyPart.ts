@@ -38,7 +38,7 @@ import type {
   Uv,
   Vec3,
 } from './document'
-import { isImportedTexture } from './document'
+import { authoredFaceFlags, isImportedTexture } from './document'
 import type { DocumentEdit } from './session'
 import {
   allocateUv,
@@ -268,6 +268,7 @@ function mappedFaceWith(
     id: face.id,
     vertexIds,
     baseColor: copyRgba(face.baseColor),
+    ...authoredFaceFlags(face),
     textureId,
     slot: face.slot,
     uvs,
@@ -284,6 +285,7 @@ function copyFaceForDuplicate(
       id: face.id,
       vertexIds,
       baseColor: copyRgba(face.baseColor),
+      ...authoredFaceFlags(face),
       textureId: null,
       slot: null,
       uvs: null,
@@ -309,6 +311,7 @@ function copyFaceForMirror(
       id: face.id,
       vertexIds,
       baseColor: copyRgba(face.baseColor),
+      ...authoredFaceFlags(face),
       textureId: null,
       slot: null,
       uvs: null,
@@ -572,6 +575,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
             ? mappedVertexIds
             : mappedVertexIds.reverse(),
         baseColor: copyRgba(face.baseColor),
+        ...authoredFaceFlags(face),
         textureId: null,
         slot: null,
         uvs: null,

@@ -156,7 +156,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 4 as unknown as ProjectManifest['formatVersion']
+    unknownVersion.formatVersion = 5 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(
@@ -777,5 +777,142 @@ describe('animation clips', () => {
     ).toThrow(ProjectManifestValidationError)
     expect(open).toEqual(animatedDocument())
     expect(validateProjectDocument(open)).toEqual([])
+  })
+})
+
+describe('authored face settings (format version 4)', () => {
+  function taggedDocument(): ProjectDocument {
+    const document = createRoundTripDocument()
+    document.parts[0].mesh.faces[0].smoothShading = true
+    document.parts[0].mesh.faces[0].twoSided = true
+    document.parts[0].mesh.faces[1].smoothShading = true
+    return document
+  }
+
+  it('writes version 4 only when a face carries an authored setting', () => {
+    expect(serializeProjectManifest(createRoundTripDocument()).formatVersion).toBe(1)
+
+    const document = taggedDocument()
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(4)
+    expect(manifest.clips).toEqual([])
+    expect(manifest.parts[0].mesh.faces[0]).toMatchObject({
+      smoothShading: true,
+      twoSided: true,
+    })
+    expect(manifest.parts[0].mesh.faces[1]).toMatchObject({
+      smoothShading: true,
+    })
+    expect(manifest.parts[0].mesh.faces[1]).not.toHaveProperty('twoSided')
+    expect(JSON.parse(JSON.stringify(manifest))).toEqual(manifest)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+  })
+
+  it('round-trips version 4 with both tags, keyed scale, and an imported texture', () => {
+    const document = animatedDocument()
+    document.clips[0].tracks[1].keys[0].scale = { x: 2, y: 3, z: 0.5 }
+    document.textures[0] = {
+      ...document.textures[0],
+      kind: 'imported',
+      source: {
+        name: 'sign.png',
+        uri: null,
+        mimeType: 'image/png',
+        width: 2,
+        height: 2,
+        wrap: 'clamp',
+      },
+    }
+    document.parts[0].mesh.faces[0].smoothShading = true
+    document.parts[0].mesh.faces[0].twoSided = true
+
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(4)
+    expect(manifest.clips).toEqual(document.clips)
+    expect(manifest.textures[0].kind).toBe('imported')
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed).toEqual(document)
+    expect(parsed.parts[0].mesh.faces[0].smoothShading).toBe(true)
+    expect(parsed.parts[0].mesh.faces[0].twoSided).toBe(true)
+    expect(parsed.clips[0].tracks[1].keys[0].scale).toEqual({ x: 2, y: 3, z: 0.5 })
+  })
+
+  it('reads versions 1-3 without tags and keeps faces flat', () => {
+    const v1 = parseProjectManifest(validManifest(), () => signPixels())
+    expect(v1.parts[0].mesh.faces.every((face) => !('smoothShading' in face))).toBe(true)
+
+    const v2 = parseProjectManifest(animatedManifest(), () => signPixels())
+    expect(v2.parts[0].mesh.faces.every((face) => !('smoothShading' in face))).toBe(true)
+
+    const scaled = animatedDocument()
+    scaled.clips[0].tracks[1].keys[0].scale = { x: 2, y: 3, z: 0.5 }
+    const v3Manifest = serializeProjectManifest(scaled)
+    expect(v3Manifest.formatVersion).toBe(3)
+    const v3 = parseProjectManifest(v3Manifest, () => signPixels())
+    expect(v3.parts[0].mesh.faces.every((face) => !('twoSided' in face))).toBe(true)
+    expect(v3.clips[0].tracks[1].keys[0].scale).toEqual({ x: 2, y: 3, z: 0.5 })
+  })
+
+  it('rejects authored settings in versions below 4', () => {
+    const scaled = animatedDocument()
+    scaled.clips[0].tracks[1].keys[0].scale = { x: 2, y: 3, z: 0.5 }
+    const manifest = serializeProjectManifest(scaled)
+    expect(manifest.formatVersion).toBe(3)
+    manifest.parts[0].mesh.faces[0].smoothShading = true
+
+    expect(validateProjectManifest(manifest)).toContainEqual(
+      expect.objectContaining({
+        path: 'parts[0].mesh.faces[0].smoothShading',
+      }),
+    )
+    expect(() => parseProjectManifest(manifest, () => signPixels())).toThrow(
+      ProjectManifestValidationError,
+    )
+  })
+
+  it('rejects non-true authored values in manifests and documents', () => {
+    const manifest = serializeProjectManifest(taggedDocument())
+    const bad = JSON.parse(JSON.stringify(manifest)) as ProjectManifest
+    ;(bad.parts[0].mesh.faces[0] as { smoothShading: unknown }).smoothShading = false
+    ;(bad.parts[0].mesh.faces[1] as { twoSided: unknown }).twoSided = 'yes'
+    const issues = validateProjectManifest(bad)
+    expect(issues).toContainEqual(
+      expect.objectContaining({ path: 'parts[0].mesh.faces[0].smoothShading' }),
+    )
+    expect(issues).toContainEqual(
+      expect.objectContaining({ path: 'parts[0].mesh.faces[1].twoSided' }),
+    )
+
+    const document = taggedDocument()
+    ;(document.parts[0].mesh.faces[0] as { smoothShading: unknown }).smoothShading = false
+    expect(validateProjectDocument(document)).toContainEqual(
+      expect.objectContaining({
+        path: 'parts[0].mesh.faces[0].smoothShading',
+      }),
+    )
+    expect(() => serializeProjectManifest(document)).toThrow(
+      ProjectDocumentValidationError,
+    )
+  })
+
+  it('requires explicit clips for version 4', () => {
+    const manifest = serializeProjectManifest(taggedDocument()) as unknown as Record<
+      string,
+      unknown
+    >
+    delete manifest.clips
+    expect(validateProjectManifest(manifest)).toContainEqual({
+      path: 'clips',
+      message: 'expected a clips array for formatVersion 4',
+    })
   })
 })

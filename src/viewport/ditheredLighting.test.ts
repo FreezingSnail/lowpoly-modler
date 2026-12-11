@@ -89,6 +89,30 @@ describe('solid-face dither fallback', () => {
   })
 })
 
+describe('geometric-normal dither plane', () => {
+  it('lights from corner normals but dithers solids from the geometric normal', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'solid',
+      color: new THREE.Color(1, 1, 1),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    expect(material.vertexShader).toContain('attribute vec3 geometricNormal')
+    expect(material.vertexShader).toContain('vObjectGeometricNormal = geometricNormal')
+    expect(material.vertexShader).toContain('vViewNormal = normalize(normalMatrix * normal)')
+    // The solid fallback (non-USE_MAP branch) reads the geometric varying.
+    const solidBranch = material.fragmentShader.split('#else')[1] ?? ''
+    expect(solidBranch).toContain('vObjectGeometricNormal')
+    expect(solidBranch).toContain('geometricObjectNormal = vObjectNormal')
+    // Lambert shading reads the interpolated lighting normal, not the
+    // geometric one.
+    expect(material.fragmentShader).toContain('dot(surfaceNormal, viewLightDirection)')
+    expect(material.fragmentShader).toContain('vec3 surfaceNormal = normalize(vViewNormal)')
+  })
+})
+
 describe('shade bands', () => {
   it('keeps the darkest and brightest bands at the ramp ends', () => {
     expect(quantizeShadeBand(0, 0.25)).toBe(0)

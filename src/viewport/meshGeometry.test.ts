@@ -15,11 +15,14 @@ import {
   createBoxMesh,
   createCylinderMesh,
   createPlaneMesh,
+  createTubeMesh,
 } from '../editor/primitives'
+import { setFaceSmoothShading } from '../editor/faceShading'
 import {
   createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
+  isTwoSidedFace,
   pickPart,
   type DerivedPartGeometry,
 } from './meshGeometry'
@@ -358,5 +361,187 @@ describe('derivePartGeometry', () => {
     expect(hit).not.toBeNull()
     expect(hit!.faceId).toBe('part-cylinder-face-top-cap')
     expect(hit!.localPoint.y).toBeCloseTo(0.5)
+  })
+})
+
+describe('derivePartGeometry smooth shading', () => {
+  function tubePart(smooth: boolean): PartRecord {
+    return createPart({
+      id: 'part-tube',
+      name: 'Tube',
+      mesh: createTubeMesh({
+        idPrefix: 'part-tube',
+        segments: 32,
+        ...(smooth ? { smoothShading: true } : {}),
+      }),
+    })
+  }
+
+  function attributeArray(
+    derived: DerivedPartGeometry,
+    name: string,
+  ): number[] {
+    const attribute = derived.geometry.getAttribute(name)
+    expect(attribute).toBeDefined()
+    return [...attribute.array]
+  }
+
+  it('emits corner lighting normals plus a separate geometric normal', () => {
+    const derived = derivePartGeometry(tubePart(true))
+    const normals = derived.geometry.getAttribute('normal')
+    const geometric = derived.geometry.getAttribute('geometricNormal')
+    expect(geometric).toBeDefined()
+    expect(geometric.count).toBe(normals.count)
+
+    for (const triangle of derived.triangles) {
+      for (let corner = 0; corner < 3; corner += 1) {
+        const vertex = triangle.triangleIndex * 3 + corner
+        const lighting = {
+          x: normals.getX(vertex),
+          y: normals.getY(vertex),
+          z: normals.getZ(vertex),
+        }
+        const flat = {
+          x: geometric.getX(vertex),
+          y: geometric.getY(vertex),
+          z: geometric.getZ(vertex),
+        }
+        expectVec3Close(lighting, triangle.cornerNormals[corner])
+        expectVec3Close(flat, triangle.geometricNormal)
+        // Unit length everywhere, flat or smooth.
+        expect(Math.hypot(lighting.x, lighting.y, lighting.z)).toBeCloseTo(1, 5)
+      }
+    }
+
+    // Outer wall triangle corners differ within a face (smooth), while a
+    // rim cap repeats its geometric normal at every corner (flat).
+    const wallSpan = derived.faceSpans.find(
+      (span) => span.faceId === 'part-tube-face-outer-side-0',
+    )!
+    expect(wallSpan.smoothShading).toBe(true)
+    const wallVertex = wallSpan.start * 3
+    const wallNormals = [0, 1, 2].map((corner) => ({
+      x: normals.getX(wallVertex + corner),
+      y: normals.getY(wallVertex + corner),
+      z: normals.getZ(wallVertex + corner),
+    }))
+    expect(
+      wallNormals.some(
+        (normal) =>
+          Math.abs(normal.x - wallNormals[0].x) > 1e-4 ||
+          Math.abs(normal.z - wallNormals[0].z) > 1e-4,
+      ),
+    ).toBe(true)
+
+    const capSpan = derived.faceSpans.find(
+      (span) => span.faceId === 'part-tube-face-top-cap-0',
+    )!
+    expect(capSpan.smoothShading).toBe(false)
+    for (let vertex = capSpan.start * 3; vertex < (capSpan.start + capSpan.count) * 3; vertex += 1) {
+      expect(normals.getX(vertex)).toBeCloseTo(geometric.getX(vertex))
+      expect(normals.getY(vertex)).toBeCloseTo(1)
+      expect(normals.getZ(vertex)).toBeCloseTo(geometric.getZ(vertex))
+    }
+  })
+
+  it('keeps positions, UVs, order and hits identical across a shading toggle', () => {
+    const flatPart = tubePart(false)
+    const flat = derivePartGeometry(flatPart)
+    const document = createProject({
+      id: 'project',
+      name: 'Project',
+      parts: [flatPart],
+    })
+    const smoothDocument = setFaceSmoothShading(
+      document,
+      'part-tube',
+      flatPart.mesh.faces.map((face) => face.id),
+      true,
+    )
+    const smoothPart = smoothDocument.parts[0]
+    const smooth = derivePartGeometry(smoothPart)
+
+    expect(attributeArray(smooth, 'position')).toEqual(
+      attributeArray(flat, 'position'),
+    )
+    expect(attributeArray(smooth, 'uv')).toEqual(attributeArray(flat, 'uv'))
+    expect(smooth.triangles).toHaveLength(flat.triangles.length)
+    expect(smooth.triangles.map((t) => [t.faceId, t.cornerIndices])).toEqual(
+      flat.triangles.map((t) => [t.faceId, t.cornerIndices]),
+    )
+    expect(smooth.faceSpans.map((s) => [s.faceId, s.start, s.count])).toEqual(
+      flat.faceSpans.map((s) => [s.faceId, s.start, s.count]),
+    )
+    // Geometric normals do not move with the toggle; lighting normals do.
+    expect(attributeArray(smooth, 'geometricNormal')).toEqual(
+      attributeArray(flat, 'geometricNormal'),
+    )
+    expect(attributeArray(smooth, 'normal')).not.toEqual(
+      attributeArray(flat, 'normal'),
+    )
+
+    const raycast = (geometry: DerivedPartGeometry) =>
+      raycastPart(
+        geometry,
+        new THREE.Matrix4(),
+        new THREE.Vector3(5, 0, 0.2),
+        new THREE.Vector3(-1, 0, 0),
+      )
+    const flatHit = raycast(flat)
+    const smoothHit = raycast(smooth)
+    expect(smoothHit?.faceId).toBe(flatHit?.faceId)
+    expect(smoothHit?.triangleIndex).toBe(flatHit?.triangleIndex)
+    expect(smoothHit?.localPoint.x).toBeCloseTo(flatHit!.localPoint.x)
+  })
+
+  it('splits materials by effective sidedness within one part', () => {
+    const source = createTubeMesh({ idPrefix: 'part-tube', segments: 8 })
+    const part = createPart({
+      id: 'part-tube',
+      name: 'Tube',
+      mesh: {
+        vertices: source.vertices,
+        faces: source.faces.map((face) =>
+          face.id === 'part-tube-face-outer-side-0'
+            ? { ...face, twoSided: true as const }
+            : face,
+        ),
+      },
+    })
+    const derived = derivePartGeometry(part)
+    const twoSidedSpan = derived.faceSpans.find(
+      (span) => span.faceId === 'part-tube-face-outer-side-0',
+    )!
+    const plainSpan = derived.faceSpans.find(
+      (span) => span.faceId === 'part-tube-face-outer-side-1',
+    )!
+    expect(twoSidedSpan.twoSided).toBe(true)
+    expect(plainSpan.twoSided).toBe(false)
+    expect(twoSidedSpan.materialKey).not.toBe(plainSpan.materialKey)
+    expect(twoSidedSpan.materialKey).toContain(':two-sided')
+    const info = derived.materials.find(
+      (material) => material.key === twoSidedSpan.materialKey,
+    )!
+    expect(info.twoSided).toBe(true)
+    expect(
+      derived.materials.find((material) => material.key === plainSpan.materialKey)
+        ?.twoSided,
+    ).toBe(false)
+    expect(
+      isTwoSidedFace(
+        part.mesh,
+        part.mesh.faces.find((face) => face.id === 'part-tube-face-outer-side-0')!,
+      ),
+    ).toBe(true)
+
+    // The legacy one-face rule still applies without any explicit flag.
+    const plane = createPart({
+      id: 'part-plane',
+      name: 'Plane',
+      mesh: createPlaneMesh({ idPrefix: 'part-plane' }),
+    })
+    const planeDerived = derivePartGeometry(plane)
+    expect(planeDerived.faceSpans[0].twoSided).toBe(true)
+    expect(planeDerived.materials[0].twoSided).toBe(true)
   })
 })

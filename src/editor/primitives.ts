@@ -72,6 +72,18 @@ export function isRoundPrimitiveSegments(
   )
 }
 
+function resolveSmoothShading(options: PrimitiveMeshOptions): boolean {
+  if (options.smoothShading === undefined) {
+    return false
+  }
+  if (typeof options.smoothShading !== 'boolean') {
+    throw new Error(
+      `smoothShading must be a boolean; got ${JSON.stringify(options.smoothShading)}`,
+    )
+  }
+  return options.smoothShading
+}
+
 function resolveRoundSegments(options: PrimitiveMeshOptions): number {
   const segments = options.segments ?? DEFAULT_ROUND_PRIMITIVE_SEGMENTS
   if (!isRoundPrimitiveSegments(segments)) {
@@ -113,6 +125,13 @@ export interface PrimitiveMeshOptions {
    * Omission means 8, preserving the original default geometry exactly.
    */
   segments?: RoundPrimitiveSegments
+  /**
+   * Smooth-shading opt-in for cylinder, tube and sphere only. When true,
+   * cylinder walls, tube inner/outer walls, and the whole sphere surface
+   * are tagged smooth; cylinder caps and tube rims stay flat. Omission
+   * (or false) preserves the original flat shading exactly.
+   */
+  smoothShading?: boolean
 }
 
 export interface CreatePrimitivePartOptions {
@@ -123,6 +142,8 @@ export interface CreatePrimitivePartOptions {
   baseColor?: Rgba
   /** Radial segments for cylinder, tube and sphere only; defaults to 8. */
   segments?: RoundPrimitiveSegments
+  /** Smooth-shading opt-in for cylinder, tube and sphere only; defaults to flat. */
+  smoothShading?: boolean
   /** Override the default placement that rests the part on the ground grid. */
   transform?: Transform
 }
@@ -135,6 +156,7 @@ function makeFace(
   id: string,
   vertexIds: string[],
   baseColor: Rgba,
+  smooth = false,
 ): SolidFace {
   return {
     id,
@@ -143,6 +165,7 @@ function makeFace(
     textureId: null,
     slot: null,
     uvs: null,
+    ...(smooth ? { smoothShading: true as const } : {}),
   }
 }
 
@@ -381,6 +404,7 @@ export function createPlaneMesh(options: PrimitiveMeshOptions): Mesh {
 export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
   const segments = resolveRoundSegments(options)
+  const smooth = resolveSmoothShading(options)
 
   const bottomIds: string[] = []
   const topIds: string[] = []
@@ -412,6 +436,7 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
         `${idPrefix}-face-side-${index}`,
         [bottomIds[index], bottomIds[next], topIds[next], topIds[index]],
         baseColor,
+        smooth,
       ),
     )
   }
@@ -432,6 +457,7 @@ export function createCylinderMesh(options: PrimitiveMeshOptions): Mesh {
 export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
   const segments = resolveRoundSegments(options)
+  const smooth = resolveSmoothShading(options)
 
   const outerBottomIds: string[] = []
   const outerTopIds: string[] = []
@@ -492,6 +518,7 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
           outerTopIds[index],
         ],
         baseColor,
+        smooth,
       ),
       makeFace(
         `${idPrefix}-face-inner-side-${index}`,
@@ -502,6 +529,7 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
           innerBottomIds[next],
         ],
         baseColor,
+        smooth,
       ),
       makeFace(
         `${idPrefix}-face-bottom-cap-${index}`,
@@ -539,6 +567,7 @@ export function createTubeMesh(options: PrimitiveMeshOptions): Mesh {
 export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
   const segments = resolveRoundSegments(options)
+  const smooth = resolveSmoothShading(options)
   const topPoleId = `${idPrefix}-vertex-top-pole`
   const bottomPoleId = `${idPrefix}-vertex-bottom-pole`
   const ringCount = segments / 2 - 1
@@ -581,6 +610,7 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
         `${idPrefix}-face-top-${index}`,
         [topPoleId, upperRing[index], upperRing[next]],
         baseColor,
+        smooth,
       ),
     )
     faces.push(
@@ -588,6 +618,7 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
         `${idPrefix}-face-bottom-${index}`,
         [bottomPoleId, lowerRing[next], lowerRing[index]],
         baseColor,
+        smooth,
       ),
     )
   }
@@ -603,6 +634,7 @@ export function createSphereMesh(options: PrimitiveMeshOptions): Mesh {
           `${idPrefix}-face-band-${band}-${index}`,
           [lower[index], lower[next], upper[next], upper[index]],
           baseColor,
+          smooth,
         ),
       )
     }
@@ -742,6 +774,18 @@ export function createPrimitiveMesh(
   kind: PrimitiveKind,
   options: PrimitiveMeshOptions,
 ): Mesh {
+  if (options.smoothShading !== undefined) {
+    if (typeof options.smoothShading !== 'boolean') {
+      throw new Error(
+        `smoothShading must be a boolean; got ${JSON.stringify(options.smoothShading)}`,
+      )
+    }
+    if (!isRoundPrimitiveKind(kind)) {
+      throw new Error(
+        `smoothShading is only supported for cylinder, tube and sphere primitives; got kind ${JSON.stringify(kind)}`,
+      )
+    }
+  }
   if (options.segments !== undefined) {
     if (!isRoundPrimitiveKind(kind)) {
       throw new Error(
@@ -799,6 +843,7 @@ export function createPrimitivePart(
     idPrefix: options.id,
     baseColor: options.baseColor,
     segments: options.segments,
+    smoothShading: options.smoothShading,
   })
 
   return createPart({

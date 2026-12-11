@@ -1084,4 +1084,166 @@ describe('exportProjectGlb', () => {
     expect(nodeLocalMatrix(json.nodes[bodyIndex])[12]).toBeCloseTo(4)
     expect(nodeLocalMatrix(json.nodes[headIndex])[13]).toBeCloseTo(1)
   })
+
+  it('exports smooth 32-tube corner normals with crisp rims and no viewport-only attribute', async () => {
+    const tube = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+      segments: 32,
+      smoothShading: true,
+    })
+    const start = createProject({
+      id: 'project-smooth-tube',
+      name: 'Smooth tube',
+      parts: [tube],
+    })
+    const mapped = allocateUv(
+      start,
+      tube.id,
+      tube.mesh.faces.map((face) => face.id),
+    ).document
+    expect(
+      mapped.parts[0].mesh.faces.filter((face) => face.smoothShading === true),
+    ).toHaveLength(64)
+
+    // Export-scene materials must not re-impose native flat shading, and
+    // the viewport-only geometricNormal attribute must not reach GLB.
+    const built = createExportScene(mapped)
+    try {
+      const mesh = built.scene.children[0] as import('three').Mesh
+      expect(mesh.geometry.getAttribute('geometricNormal')).toBeUndefined()
+      const materials = mesh.material as import('three').MeshStandardMaterial[]
+      for (const material of materials) {
+        expect(material.flatShading).toBe(false)
+      }
+    } finally {
+      built.dispose()
+    }
+
+    const buffer = await exportProjectGlb(mapped)
+    const { json, bin } = parseGlb(buffer)
+    const node = json.nodes.find(
+      (candidate: Record<string, any>) => candidate.name === 'Tube',
+    )
+    expect(node).toBeDefined()
+    const primitives = json.meshes[node!.mesh].primitives as Record<
+      string,
+      any
+    >[]
+
+    const wallNormalByPosition = new Map<string, number[]>()
+    let wallTriangles = 0
+    let rimTriangles = 0
+    for (const primitive of primitives) {
+      expect(Object.keys(primitive.attributes).sort()).toEqual([
+        'NORMAL',
+        'POSITION',
+        'TEXCOORD_0',
+      ])
+      const arrays = primitiveTriangles(json, bin, primitive)
+      for (let index = 0; index < arrays.positions.length; index += 3) {
+        const trianglePositions = arrays.positions.slice(index, index + 3)
+        const triangleNormals = arrays.normals.slice(index, index + 3)
+        const heights = trianglePositions.map((point) => point[1])
+        const isRim = heights.every((y) => Math.abs(y - heights[0]) < 1e-6)
+        if (isRim) {
+          rimTriangles += 1
+          for (const normal of triangleNormals) {
+            expect(Math.abs(normal[1])).toBeCloseTo(1, 5)
+          }
+          continue
+        }
+        wallTriangles += 1
+        const outer = Math.hypot(trianglePositions[0][0], trianglePositions[0][2]) > 0.44
+        for (let corner = 0; corner < 3; corner += 1) {
+          const position = trianglePositions[corner]
+          const normal = triangleNormals[corner]
+          expect(normal[1]).toBeCloseTo(0, 5)
+          expect(Math.hypot(...normal)).toBeCloseTo(1, 5)
+          const radial = [position[0], 0, position[2]]
+          const radialLength = Math.hypot(radial[0], radial[2])
+          const radialDot =
+            (normal[0] * radial[0] + normal[2] * radial[2]) / radialLength
+          if (outer) {
+            expect(radialDot).toBeGreaterThan(0.9)
+          } else {
+            expect(radialDot).toBeLessThan(-0.9)
+          }
+          const key = position.map((value) => value.toFixed(4)).join(',')
+          const previous = wallNormalByPosition.get(key)
+          if (previous !== undefined) {
+            // Adjacent walls (and fan corners) agree at a shared vertex.
+            expect(Math.abs(previous[0] - normal[0])).toBeLessThan(1e-4)
+            expect(Math.abs(previous[2] - normal[2])).toBeLessThan(1e-4)
+          } else {
+            wallNormalByPosition.set(key, normal)
+          }
+        }
+        // Within a smooth wall triangle, corner normals are not all the
+        // flat face normal repeated.
+        const first = triangleNormals[0]
+        const varies = triangleNormals.some(
+          (normal) =>
+            Math.abs(normal[0] - first[0]) > 1e-4 ||
+            Math.abs(normal[2] - first[2]) > 1e-4,
+        )
+        expect(varies).toBe(true)
+      }
+    }
+    expect(wallTriangles).toBe(128)
+    expect(rimTriangles).toBe(128)
+  })
+
+  it('exports explicit two-sided faces double-sided while neighbours stay front-sided', async () => {
+    const base = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+    })
+    const tube = {
+      ...base,
+      mesh: {
+        ...base.mesh,
+        faces: base.mesh.faces.map((face) =>
+          face.id === 'part-tube-face-outer-side-0'
+            ? { ...face, twoSided: true as const }
+            : face,
+        ),
+      },
+    }
+    const document = createProject({
+      id: 'project-mixed-sided',
+      name: 'Mixed sidedness',
+      parts: [tube],
+    })
+    const buffer = await exportProjectGlb(document)
+    const { json, bin } = parseGlb(buffer)
+    const node = json.nodes.find(
+      (candidate: Record<string, any>) => candidate.name === 'Tube',
+    )
+    const primitives = json.meshes[node!.mesh].primitives as Record<
+      string,
+      any
+    >[]
+
+    const doubleSided = primitives.filter(
+      (primitive) => json.materials[primitive.material].doubleSided === true,
+    )
+    const frontSided = primitives.filter(
+      (primitive) => json.materials[primitive.material].doubleSided !== true,
+    )
+    expect(doubleSided).toHaveLength(1)
+    expect(frontSided.length).toBeGreaterThan(0)
+    expect(
+      json.materials[doubleSided[0].material].name,
+    ).toContain(':two-sided')
+
+    const arrays = primitiveTriangles(json, bin, doubleSided[0])
+    // Exactly the two triangles of outer-side-0, at the outer radius.
+    expect(arrays.positions).toHaveLength(6)
+    for (const point of arrays.positions) {
+      expect(Math.hypot(point[0], point[2])).toBeCloseTo(0.5, 5)
+    }
+  })
 })

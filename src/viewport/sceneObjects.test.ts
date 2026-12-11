@@ -10,7 +10,12 @@ import {
   type PartRecord,
   type TextureRecord,
 } from '../editor/document'
-import { createBoxMesh, createPlaneMesh } from '../editor/primitives'
+import {
+  createBoxMesh,
+  createPlaneMesh,
+  createTubeMesh,
+} from '../editor/primitives'
+import { setFaceSmoothShading } from '../editor/faceShading'
 import { EditorSession } from '../editor/session'
 import { appendImportedModel, importModelFiles } from '../import/modelImport'
 import type { GltfImportFile } from '../import/gltfImport'
@@ -507,6 +512,104 @@ describe('DocumentScene', () => {
       },
     }
     expect(partRenderKey(recoloured)).not.toBe(partRenderKey(box))
+  })
+
+  it('changes the render key when authored face flags change, and only then', () => {
+    const tube = createPart({
+      id: 'part-tube',
+      name: 'Tube',
+      mesh: createTubeMesh({ idPrefix: 'part-tube', segments: 32 }),
+    })
+    const document = createProject({ parts: [tube] })
+    const smooth = setFaceSmoothShading(
+      document,
+      'part-tube',
+      ['part-tube-face-outer-side-0'],
+      true,
+    ).parts[0]
+    expect(partRenderKey(smooth)).not.toBe(partRenderKey(tube))
+
+    const twoSided: PartRecord = {
+      ...tube,
+      mesh: {
+        ...tube.mesh,
+        faces: tube.mesh.faces.map((face) =>
+          face.id === 'part-tube-face-outer-side-0'
+            ? { ...face, twoSided: true as const }
+            : face,
+        ),
+      },
+    }
+    expect(partRenderKey(twoSided)).not.toBe(partRenderKey(tube))
+
+    // A transform-only copy of the smoothed part keeps the same key.
+    const movedSmooth: PartRecord = {
+      ...smooth,
+      name: 'Moved',
+      position: { x: 3, y: 0, z: 0 },
+      mesh: { ...smooth.mesh },
+    }
+    expect(partRenderKey(movedSmooth)).toBe(partRenderKey(smooth))
+
+    // The DocumentScene rebuilds (and disposes) the cached object on a
+    // shading toggle, but reuses it for a pure transform change.
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const first = scene.getPartObject('part-tube')!
+      const geometryDispose = vi.spyOn(first.derived.geometry, 'dispose')
+      scene.sync(
+        createProject({
+          parts: [smooth],
+        }),
+      )
+      const second = scene.getPartObject('part-tube')!
+      expect(second).not.toBe(first)
+      expect(geometryDispose).toHaveBeenCalledTimes(1)
+      const secondDispose = vi.spyOn(second.derived.geometry, 'dispose')
+      scene.sync(
+        createProject({
+          parts: [movedSmooth],
+        }),
+      )
+      expect(scene.getPartObject('part-tube')).toBe(second)
+      expect(secondDispose).not.toHaveBeenCalled()
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('applies explicit two-sidedness per material, not per part', () => {
+    const source = createTubeMesh({ idPrefix: 'part-tube', segments: 8 })
+    const part = createPart({
+      id: 'part-tube',
+      name: 'Tube',
+      mesh: {
+        vertices: source.vertices,
+        faces: source.faces.map((face) =>
+          face.id === 'part-tube-face-outer-side-0'
+            ? { ...face, twoSided: true as const }
+            : face,
+        ),
+      },
+    })
+    const object = createPartObject(part)
+    const span = object.derived.faceSpans.find(
+      (candidate) => candidate.faceId === 'part-tube-face-outer-side-0',
+    )!
+    const plainSpan = object.derived.faceSpans.find(
+      (candidate) => candidate.faceId === 'part-tube-face-outer-side-1',
+    )!
+    const materialIndex = object.derived.materials.findIndex(
+      (info) => info.key === span.materialKey,
+    )
+    const plainIndex = object.derived.materials.findIndex(
+      (info) => info.key === plainSpan.materialKey,
+    )
+    expect(materialIndex).not.toBe(plainIndex)
+    expect(object.materials[materialIndex].side).toBe(THREE.DoubleSide)
+    expect(object.materials[plainIndex].side).toBe(THREE.FrontSide)
+    object.dispose()
   })
 
   it('reuses a mapped part across a same-size paint stroke', () => {

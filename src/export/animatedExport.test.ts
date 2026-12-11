@@ -12,7 +12,7 @@ import {
   type ProjectDocument,
   type Rgba,
 } from '../editor/document'
-import { createBoxMesh } from '../editor/primitives'
+import { createBoxMesh, createPrimitivePart } from '../editor/primitives'
 import { AnimationWorkspaceController } from '../ui/animationWorkspace'
 import { EditorSession } from '../editor/session'
 import { createLiveEditorApi } from '../scripting/liveEditorApi'
@@ -1289,6 +1289,99 @@ describe('animated GLB adapter', () => {
         },
       ]),
     ).toThrow(/strictly increase/)
+  })
+
+  it('exports the same smooth corner normals through the animated path', async () => {
+    const tube = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+      segments: 32,
+      smoothShading: true,
+    })
+    const document = createProject({
+      id: 'project-animated-smooth',
+      name: 'Animated smooth tube',
+      parts: [tube],
+    })
+    const clip: AnimatedClip = {
+      name: 'Spin',
+      tracks: [
+        {
+          nodeId: 'part-tube',
+          keys: [
+            {
+              time: 0,
+              position: tube.position,
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              time: 1,
+              position: tube.position,
+              rotation: { x: 0, y: 0.70710678, z: 0, w: 0.70710678 },
+            },
+          ],
+        },
+      ],
+    }
+
+    const built = createAnimatedExportScene(document, [clip])
+    try {
+      const meshes = meshesUnder(built.scene)
+      expect(meshes).toHaveLength(1)
+      const mesh = meshes[0]
+      expect(mesh.geometry.getAttribute('geometricNormal')).toBeUndefined()
+      const materials = mesh.material as THREE.MeshStandardMaterial[]
+      expect(materials.length).toBeGreaterThan(0)
+      for (const material of materials) {
+        expect(material.flatShading).toBe(false)
+      }
+      const normals = mesh.geometry.getAttribute('normal')
+      const positions = mesh.geometry.getAttribute('position')
+      let sawSmoothWallTriangle = false
+      let sawFlatRimVertex = false
+      for (let vertex = 0; vertex < normals.count; vertex += 1) {
+        const y = positions.getY(vertex)
+        if (Math.abs(y) > 0.49 && Math.abs(normals.getY(vertex)) > 0.99) {
+          // Rim corners share the vertex rows with wall corners; a rim
+          // triangle is identified below by its constant height.
+          sawFlatRimVertex = true
+        }
+        if (vertex % 3 === 2) {
+          const base = vertex - 2
+          const heights = [0, 1, 2].map((corner) => positions.getY(base + corner))
+          const isRim = heights.every((height) => Math.abs(height - heights[0]) < 1e-6)
+          if (!isRim) {
+            const first = {
+              x: normals.getX(base),
+              z: normals.getZ(base),
+            }
+            const varies = [1, 2].some(
+              (corner) =>
+                Math.abs(normals.getX(base + corner) - first.x) > 1e-4 ||
+                Math.abs(normals.getZ(base + corner) - first.z) > 1e-4,
+            )
+            expect(normals.getY(base)).toBeCloseTo(0, 5)
+            if (varies) {
+              sawSmoothWallTriangle = true
+            }
+          } else {
+            expect(Math.abs(normals.getY(base))).toBeCloseTo(1, 5)
+          }
+        }
+      }
+      expect(sawSmoothWallTriangle).toBe(true)
+      expect(sawFlatRimVertex).toBe(true)
+    } finally {
+      built.dispose()
+    }
+
+    const buffer = await exportProjectGlbAnimated(document, [clip])
+    const text = new TextDecoder('utf-8').decode(
+      new Uint8Array(buffer).subarray(20),
+    )
+    expect(text).toContain('"animations"')
+    expect(text).not.toContain('geometricNormal')
   })
 })
 

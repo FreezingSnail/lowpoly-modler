@@ -434,6 +434,10 @@
                 ],
                 "description": "Radial segments for cylinder/tube/sphere only: 8, 16 or 32. Defaults to 8 when omitted; any other value or primitive pairing is invalid-segments at runtime."
               },
+              "smoothShading": {
+                "type": "boolean",
+                "description": "Smooth-shading opt-in for cylinder/tube/sphere only (walls and sphere surface; caps and rims stay flat). Defaults to flat when omitted; a non-boolean value or other primitive pairing is invalid-smooth-shading at runtime."
+              },
               "parentGroupId": {
                 "oneOf": [
                   {

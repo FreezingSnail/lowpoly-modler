@@ -10,6 +10,8 @@
 import {
   DEFAULT_TEXTURE_PAGE_SIZE,
   ProjectDocumentValidationError,
+  authoredFaceFlags,
+  hasAuthoredFaceFlags,
   validateProjectDocument,
   type Face,
   type GroupRecord,
@@ -37,14 +39,18 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * Newest archive version this codec can write. Version 1 is the original
  * slot-texture archive. Version 2 adds explicit imported texture records and
  * animation clips. Version 3 adds optional keyed local scale on animation
- * poses; older readers can still open versions 1 and 2.
+ * poses. Version 4 adds optional authored face settings (`smoothShading`,
+ * `twoSided`); it carries the same clip and texture fields as version 3.
+ * The writer keeps the existing version selection otherwise, so untagged
+ * projects stay byte-compatible and older readers reject version 4
+ * explicitly instead of silently dropping those settings.
  */
-export const PROJECT_FORMAT_VERSION = 3
+export const PROJECT_FORMAT_VERSION = 4
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3
+export type ProjectFormatVersion = 1 | 2 | 3 | 4
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -248,6 +254,7 @@ function validateFaceShape(
   value: unknown,
   path: string,
   issues: ValidationIssue[],
+  formatVersion?: ProjectFormatVersion,
 ): void {
   if (!isRecord(value)) {
     pushIssue(issues, path, 'expected a face object')
@@ -274,6 +281,25 @@ function validateFaceShape(
   })
 
   validateRgbaShape(value.baseColor, `${path}.baseColor`, issues)
+
+  for (const flag of ['smoothShading', 'twoSided'] as const) {
+    if (value[flag] === undefined) {
+      continue
+    }
+    if (value[flag] !== true) {
+      pushIssue(
+        issues,
+        `${path}.${flag}`,
+        'expected true when present; omit the field to leave it unset',
+      )
+    } else if (formatVersion !== undefined && formatVersion < 4) {
+      pushIssue(
+        issues,
+        `${path}.${flag}`,
+        `authored face settings require formatVersion 4, received ${formatVersion}`,
+      )
+    }
+  }
 
   if (value.textureId === null) {
     if (value.slot !== null) {
@@ -317,6 +343,7 @@ function validateMeshShape(
   value: unknown,
   path: string,
   issues: ValidationIssue[],
+  formatVersion?: ProjectFormatVersion,
 ): void {
   if (!isRecord(value)) {
     pushIssue(issues, path, 'expected a mesh object with vertices and faces')
@@ -343,7 +370,7 @@ function validateMeshShape(
   })
 
   faces.forEach((face, index) => {
-    validateFaceShape(face, `${path}.faces[${index}]`, issues)
+    validateFaceShape(face, `${path}.faces[${index}]`, issues, formatVersion)
   })
 }
 
@@ -525,11 +552,12 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
   }
 
   const formatVersion = value.formatVersion
-  if (
-    formatVersion !== 1 &&
-    formatVersion !== 2 &&
-    formatVersion !== PROJECT_FORMAT_VERSION
-  ) {
+  const knownFormatVersion =
+    formatVersion === 1 ||
+    formatVersion === 2 ||
+    formatVersion === 3 ||
+    formatVersion === PROJECT_FORMAT_VERSION
+  if (!knownFormatVersion) {
     pushIssue(
       issues,
       'formatVersion',
@@ -594,12 +622,22 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     const path = `parts[${index}]`
     validateNodeShape(part, path, issues)
     if (isRecord(part)) {
-      validateMeshShape(part.mesh, `${path}.mesh`, issues)
+      validateMeshShape(
+        part.mesh,
+        `${path}.mesh`,
+        issues,
+        knownFormatVersion ? formatVersion : undefined,
+      )
       if (isNonEmptyString(part.id)) {
         nodeIds.add(part.id)
       }
     } else {
-      validateMeshShape(undefined, `${path}.mesh`, issues)
+      validateMeshShape(
+        undefined,
+        `${path}.mesh`,
+        issues,
+        knownFormatVersion ? formatVersion : undefined,
+      )
     }
   })
 
@@ -617,7 +655,11 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         )
       }
     })
-  } else if (formatVersion === 2 || formatVersion === PROJECT_FORMAT_VERSION) {
+  } else if (
+    formatVersion === 2 ||
+    formatVersion === 3 ||
+    formatVersion === PROJECT_FORMAT_VERSION
+  ) {
     if (!Array.isArray(value.clips)) {
       pushIssue(
         issues,
@@ -662,6 +704,7 @@ function cloneFace(face: Face): Face {
     id: face.id,
     vertexIds: [...face.vertexIds],
     baseColor: [...face.baseColor] as Rgba,
+    ...authoredFaceFlags(face),
   }
 
   if (face.textureId === null) {
@@ -714,14 +757,16 @@ export function serializeProjectManifest(
     ),
   )
 
-  const formatVersion: ProjectFormatVersion = hasKeyedScale
-    ? 3
-    : document.clips.length > 0 ||
-        document.textures.some((texture) => texture.kind !== undefined) ||
-        (document.textureSize !== undefined &&
-          !isDefaultTextureSize(document.textureSize))
-      ? 2
-      : 1
+  const formatVersion: ProjectFormatVersion = hasAuthoredFaceFlags(document)
+    ? 4
+    : hasKeyedScale
+      ? 3
+      : document.clips.length > 0 ||
+          document.textures.some((texture) => texture.kind !== undefined) ||
+          (document.textureSize !== undefined &&
+            !isDefaultTextureSize(document.textureSize))
+        ? 2
+        : 1
 
   return {
     format: PROJECT_FORMAT,

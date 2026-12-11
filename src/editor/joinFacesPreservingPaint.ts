@@ -12,13 +12,14 @@
  */
 
 import { Vector3 } from 'three'
-import type {
-  MappedFace,
-  PartRecord,
-  ProjectDocument,
-  SolidFace,
-  Uv,
-  Vec3,
+import {
+  authoredFaceFlags,
+  type MappedFace,
+  type PartRecord,
+  type ProjectDocument,
+  type SolidFace,
+  type Uv,
+  type Vec3,
 } from './document'
 import { faceNormal, faceProjection } from './faceGeometry'
 import { applyJoinedFace, planJoinedFace } from './joinFaces'
@@ -211,6 +212,7 @@ export function joinSolidFaces(
     id: anchor.id,
     vertexIds: plan.vertexIds,
     baseColor: color,
+    ...authoredFaceFlags(anchor),
     textureId: null,
     slot: null,
     uvs: null,
@@ -238,6 +240,7 @@ export function joinAffineMappedFaces(
     id: anchor.id,
     vertexIds: plan.vertexIds,
     baseColor: anchor.baseColor,
+    ...authoredFaceFlags(anchor),
     textureId: options.textureId,
     slot: options.slot,
     uvs: plan.vertexIds.map((id) =>

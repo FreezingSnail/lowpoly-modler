@@ -30,11 +30,12 @@
  * Join Parts and Join Faces keep their existing actions untouched.
  */
 
-import type {
-  Mesh,
-  PartRecord,
-  ProjectDocument,
-  TextureRecord,
+import {
+  hasAuthoredFaceFlags,
+  type Mesh,
+  type PartRecord,
+  type ProjectDocument,
+  type TextureRecord,
 } from './document'
 import { editableBlockReason, type PartViewState } from './editability'
 import { directlyKeyedPartIds } from './joinParts'
@@ -143,6 +144,12 @@ export interface WeldPartsActionResult {
   solidCount: number
   /** Faces transferred with a direct texture mapping (0 unless applied). */
   textureCount: number
+  /**
+   * Whether any source face carried authored smooth/two-sided settings.
+   * The rebuilt exterior always starts flat and single-sided, and the
+   * applied status line calls that reset out when this is true.
+   */
+  authoredFaceSettingsReset: boolean
 }
 
 /** Cancellable handle for an in-flight Weld. `promise` never rejects. */
@@ -328,6 +335,9 @@ export function startWeldPartsAction(
   const beforeFaceCount = snapshot.parts
     .filter((part) => partIds.includes(part.id))
     .reduce((count, part) => count + part.mesh.faces.length, 0)
+  const authoredFaceSettingsReset = hasAuthoredFaceFlags({
+    parts: snapshot.parts.filter((part) => partIds.includes(part.id)),
+  })
 
   const base = {
     operationId,
@@ -337,6 +347,7 @@ export function startWeldPartsAction(
     bakedCount: 0,
     solidCount: 0,
     textureCount: 0,
+    authoredFaceSettingsReset,
   }
 
   let settled = false
@@ -551,8 +562,11 @@ export function startWeldPartsAction(
         status:
           `Welded ${partIds.length} parts into ${
             destination?.name ?? 'the destination'
-          } · ${beforeFaceCount} → ${baked.mesh.faces.length} faces · ` +
-          'Cmd/Ctrl+Z to undo',
+          } · ${beforeFaceCount} → ${baked.mesh.faces.length} faces` +
+          (authoredFaceSettingsReset
+            ? ' · authored smooth/two-sided settings reset to flat on the rebuilt exterior'
+            : '') +
+          ' · Cmd/Ctrl+Z to undo',
         afterFaceCount: baked.mesh.faces.length,
         consumedPartIds,
         bakedCount: baked.bakedCount,

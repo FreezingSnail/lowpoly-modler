@@ -26,6 +26,7 @@
  */
 
 import {
+  authoredFaceFlags,
   isImportedTexture,
   type Face,
   type MappedFace,
@@ -677,6 +678,7 @@ export function allocateUv(
       id: projection.face.id,
       vertexIds: [...projection.face.vertexIds],
       baseColor: projection.face.baseColor,
+      ...authoredFaceFlags(projection.face),
       textureId: state.record.id,
       slot: state.pageIndex * capacity + localSlot,
       uvs,

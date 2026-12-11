@@ -62,6 +62,94 @@ interface FaceBase {
   vertexIds: string[]
   /** Solid colour shown where no texture is mapped. */
   baseColor: Rgba
+  /**
+   * Authored smooth-shading opt-in. Only `true` is ever stored; omission
+   * means the face lights with its single geometric normal (flat). Corner
+   * normals blend across qualifying mesh edges only between faces that
+   * both carry this tag (see `faceShading.ts`).
+   */
+  smoothShading?: true
+  /**
+   * Authored two-sided intent, needed by panel cuts on multi-face parts.
+   * Only `true` is ever stored; omission means the face follows the
+   * existing part-level rule (see {@link isEffectivelyTwoSided}).
+   */
+  twoSided?: true
+}
+
+/** Authored face settings carried on a face record, both optional. */
+export interface AuthoredFaceFlags {
+  smoothShading?: true
+  twoSided?: true
+}
+
+/** Whether a face opted into smooth shading. Omission means flat. */
+export function isFaceSmoothShading(face: Pick<Face, 'smoothShading'>): boolean {
+  return face.smoothShading === true
+}
+
+/** Whether a face carries explicit two-sided intent. */
+export function isFaceTwoSided(face: Pick<Face, 'twoSided'>): boolean {
+  return face.twoSided === true
+}
+
+/**
+ * Effective sidedness: explicit two-sided intent, or the legacy rule that
+ * a one-face part (plane, flame card) renders from either side.
+ */
+export function isEffectivelyTwoSided(
+  face: Face,
+  mesh: Pick<Mesh, 'faces'>,
+): boolean {
+  return face.twoSided === true || mesh.faces.length === 1
+}
+
+/** The authored flags present on `face`, ready to spread onto a rebuilt record. */
+export function authoredFaceFlags(face: Face): AuthoredFaceFlags {
+  return {
+    ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
+    ...(face.twoSided === true ? { twoSided: true as const } : {}),
+  }
+}
+
+/** Whether any face in the document carries an authored face setting. */
+export function hasAuthoredFaceFlags(document: {
+  parts: readonly Pick<PartRecord, 'mesh'>[]
+}): boolean {
+  return document.parts.some((part) =>
+    part.mesh.faces.some(
+      (face) => face.smoothShading !== undefined || face.twoSided !== undefined,
+    ),
+  )
+}
+
+/**
+ * The authored flags shared by every face in a merge, for operations that
+ * replace several faces with one (Join Faces, Simplify, Auto-Join on Pull).
+ * Throws when the sources disagree, so explicit joins can surface the
+ * reason and automatic paths can skip the merge instead of silently
+ * dropping one side's intent.
+ */
+export function agreedAuthoredFaceFlags(
+  faces: readonly Face[],
+): AuthoredFaceFlags {
+  const first = faces[0]
+  if (first === undefined) {
+    return {}
+  }
+  const expected = authoredFaceFlags(first)
+  for (const face of faces.slice(1)) {
+    const flags = authoredFaceFlags(face)
+    if (
+      flags.smoothShading !== expected.smoothShading ||
+      flags.twoSided !== expected.twoSided
+    ) {
+      throw new Error(
+        'Faces have different authored shading or sidedness · settle Smooth/Flat Shading before merging them',
+      )
+    }
+  }
+  return expected
 }
 
 /** A face drawn with its base colour only. */
@@ -551,6 +639,21 @@ function validateMesh(
     })
 
     validateRgba(face.baseColor, `${facePath}.baseColor`, issues)
+
+    if (face.smoothShading !== undefined && face.smoothShading !== true) {
+      pushIssue(
+        issues,
+        `${facePath}.smoothShading`,
+        'expected true when present; omit the field for flat shading',
+      )
+    }
+    if (face.twoSided !== undefined && face.twoSided !== true) {
+      pushIssue(
+        issues,
+        `${facePath}.twoSided`,
+        'expected true when present; omit the field for single-sided rendering',
+      )
+    }
 
     if (face.textureId === null) {
       if (face.slot !== null) {

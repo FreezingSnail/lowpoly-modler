@@ -10,7 +10,9 @@
  * moves with the model through orbit, zoom and pan.
  *
  * Solid faces have no image grid, so they use a stable local-space fallback
- * projected onto the face's dominant normal axis. It is independent of the
+ * projected onto the face's dominant geometric-normal axis (the separate
+ * `geometricNormal` attribute, never the lighting corner normal, so smooth
+ * shading cannot wobble the dither plane). It is independent of the
  * camera and display density.
  *
  * The brightest band is exactly the authored colour. When the toggle is off
@@ -111,9 +113,10 @@ export interface SolidDitherPosition {
 }
 
 /**
- * Threshold cell for a solid face in local space. The face's dominant normal
- * axis chooses two stable coordinates, so the pattern stays on the surface as
- * the camera orbits and moves with part transforms.
+ * Threshold cell for a solid face in local space. The face's dominant
+ * geometric-normal axis chooses two stable coordinates, so the pattern
+ * stays on the surface as the camera orbits and moves with part transforms.
+ * Callers pass the geometric face normal, not a smooth lighting normal.
  */
 export function solidDitherCell(
   position: SolidDitherPosition,
@@ -191,16 +194,20 @@ uniform float uVertexSnapEnabled;
 uniform float uVertexSnapAspect;
 uniform float uVertexSnapGridLines;
 
+attribute vec3 geometricNormal;
+
 varying vec2 vUv;
 varying vec3 vViewNormal;
 varying vec3 vObjectPosition;
 varying vec3 vObjectNormal;
+varying vec3 vObjectGeometricNormal;
 
 void main() {
   vUv = uv;
   vViewNormal = normalize(normalMatrix * normal);
   vObjectPosition = position;
   vObjectNormal = normal;
+  vObjectGeometricNormal = geometricNormal;
 
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
   vec4 clipPosition = projectionMatrix * viewPosition;
@@ -229,6 +236,7 @@ varying vec2 vUv;
 varying vec3 vViewNormal;
 varying vec3 vObjectPosition;
 varying vec3 vObjectNormal;
+varying vec3 vObjectGeometricNormal;
 
 /**
  * 4x4 ordered thresholds, matching BAYER_4X4 in ditheredLighting.ts.
@@ -268,7 +276,11 @@ void main() {
     vec2 clampedUv = clamp(vUv, 0.0, 1.0);
     ditherCell = min(floor(clampedUv * uTextureSize), uTextureSize - 1.0);
   #else
-    vec3 objectNormal = abs(normalize(vObjectNormal));
+    vec3 geometricObjectNormal = vObjectGeometricNormal;
+    if (dot(geometricObjectNormal, geometricObjectNormal) < 1e-6) {
+      geometricObjectNormal = vObjectNormal;
+    }
+    vec3 objectNormal = abs(normalize(geometricObjectNormal));
     vec2 faceCoord;
     if (objectNormal.x >= objectNormal.y && objectNormal.x >= objectNormal.z) {
       faceCoord = vObjectPosition.zy;

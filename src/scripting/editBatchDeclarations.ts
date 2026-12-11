@@ -287,6 +287,13 @@ export const ADD_PART_DECLARATION: EditCommandDeclaration = {
       description:
         'Radial segments for cylinder/tube/sphere only: 8, 16 or 32. Defaults to 8 when omitted; any other value or primitive pairing is invalid-segments at runtime.',
     },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Smooth-shading opt-in for cylinder/tube/sphere only (walls and sphere surface; caps and rims stay flat). Defaults to flat when omitted; a non-boolean value or other primitive pairing is invalid-smooth-shading at runtime.',
+    },
     OPTIONAL_PARENT_GROUP_ID,
   ],
 }
@@ -591,7 +598,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'add-part',
-    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value; segments, when present, must be 8, 16 or 32 and pairs only with cylinder/tube/sphere (invalid-segments) — the schema enum cannot express the pairing.',
+    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value; segments, when present, must be 8, 16 or 32 and pairs only with cylinder/tube/sphere (invalid-segments); smoothShading, when present, must be a boolean and pairs only with cylinder/tube/sphere (invalid-smooth-shading) — the schema cannot express either pairing.',
   },
   {
     command: 'transform-part',

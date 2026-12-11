@@ -25,6 +25,7 @@
  */
 
 import {
+  authoredFaceFlags,
   type Face,
   type MappedFace,
   type PartRecord,
@@ -901,6 +902,7 @@ export function packTextureSheet(
               id: face.id,
               vertexIds: [...face.vertexIds],
               baseColor: face.baseColor,
+              ...authoredFaceFlags(face),
               textureId: sheetTextureId,
               slot: faceSlot,
               uvs,
@@ -926,6 +928,7 @@ export function packTextureSheet(
             id: face.id,
             vertexIds: [...face.vertexIds],
             baseColor: face.baseColor,
+            ...authoredFaceFlags(face),
             textureId: sheetTextureId,
             slot: faceSlot,
             uvs,

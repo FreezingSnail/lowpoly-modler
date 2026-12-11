@@ -8,7 +8,8 @@
  * the saved pivot, so the exported hierarchy matches the rendered arrangement.
  *
  * Geometry comes from the viewport triangle derivation so positions, winding
- * and flat face normals stay identical. UVs are rewritten to glTF image-space
+ * and per-corner (smooth or flat) normals stay identical; the viewport-only
+ * geometric-normal attribute is not serialized. UVs are rewritten to glTF image-space
  * coordinates (upper-left origin) instead of the viewport's lower-left Three.js
  * coordinates. Texture pixels stay in document row order and the DataTexture's
  * `flipY` is off, which makes the embedded PNG top-row-first with matching
@@ -31,7 +32,6 @@ import type {
 import {
   createNodeLocalMatrix,
   derivePartGeometry,
-  isSingleFacePart,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
@@ -119,12 +119,15 @@ function createExportMaterial(
         )
       : new THREE.Color(1, 1, 1)
 
+  // No native flat shading: the shared derivation already emits per-corner
+  // normals (flat faces repeat their geometric normal), and the exporter
+  // must light from those supplied normals in both static and animated GLB.
   const material = new THREE.MeshStandardMaterial({
     color,
     map: texture,
     roughness: 1,
     metalness: 0,
-    flatShading: true,
+    flatShading: false,
   })
   material.name = info.key
 
@@ -187,17 +190,20 @@ function createPartMesh(
   options: CreatePartMeshOptions = {},
 ): THREE.Mesh {
   const derived = derivePartGeometry(part)
+  // The geometric-normal attribute is a viewport-only dither/plane input;
+  // GLB carries just the lighting corner normals in `normal`.
+  derived.geometry.deleteAttribute('geometricNormal')
   writeDocumentUvs(part, derived)
 
-  const materials = derived.materials.map((info) =>
-    createExportMaterial(info, textureFor),
-  )
-  // Match the viewport: one-face cards stay visible from either side.
-  if (isSingleFacePart(part)) {
-    for (const material of materials) {
+  const materials = derived.materials.map((info) => {
+    const material = createExportMaterial(info, textureFor)
+    // Match the viewport per material: effective two-sided faces (explicit
+    // flag or the legacy one-face card rule) stay visible from either side.
+    if (info.twoSided) {
       material.side = THREE.DoubleSide
     }
-  }
+    return material
+  })
   const materialIndexByKey = new Map(
     derived.materials.map((info, index) => [info.key, index]),
   )

@@ -623,7 +623,106 @@ describe('round primitive segment presets', () => {
     expect(part.mesh.faces).toHaveLength(128)
     expect(triangleCount(part.mesh)).toBe(256)
   })
+
+  it('tags only curved round-primitive faces smooth when opted in', () => {
+    const cylinder = createCylinderMesh({
+      idPrefix: 'c',
+      segments: 32,
+      smoothShading: true,
+    })
+    expect(
+      cylinder.faces.filter((face) => face.smoothShading === true),
+    ).toHaveLength(32)
+    expect(
+      cylinder.faces
+        .filter((face) => face.smoothShading === true)
+        .every((face) => face.id.includes('-face-side-')),
+    ).toBe(true)
+    for (const cap of cylinder.faces.filter((face) => face.id.includes('-cap'))) {
+      expect('smoothShading' in cap).toBe(false)
+    }
+
+    const tube = createTubeMesh({
+      idPrefix: 't',
+      segments: 32,
+      smoothShading: true,
+    })
+    const smoothTube = tube.faces.filter((face) => face.smoothShading === true)
+    expect(smoothTube).toHaveLength(64)
+    expect(
+      smoothTube.every(
+        (face) =>
+          face.id.includes('-face-outer-side-') ||
+          face.id.includes('-face-inner-side-'),
+      ),
+    ).toBe(true)
+    for (const rim of tube.faces.filter((face) => face.id.includes('-cap-'))) {
+      expect('smoothShading' in rim).toBe(false)
+    }
+
+    const sphere = createSphereMesh({
+      idPrefix: 's',
+      segments: 16,
+      smoothShading: true,
+    })
+    expect(sphere.faces.every((face) => face.smoothShading === true)).toBe(true)
+
+    // Omission and explicit false both reproduce the original flat meshes
+    // exactly, key for key.
+    expect(createTubeMesh({ idPrefix: 't', segments: 32 })).toEqual(
+      createTubeMesh({ idPrefix: 't', segments: 32, smoothShading: false }),
+    )
+    expect(createTubeMesh({ idPrefix: 't', segments: 32 })).toEqual(tubeSmoothedOff(tube))
+  })
+
+  it('rejects smoothShading for non-round primitives and bad types', () => {
+    for (const kind of PRIMITIVE_KINDS) {
+      if (isRoundPrimitiveKind(kind)) continue
+      expect(() =>
+        createPrimitiveMesh(kind, { idPrefix: 'x', smoothShading: true }),
+      ).toThrow(/only supported for cylinder, tube and sphere/)
+      expect(() =>
+        createPrimitivePart({
+          id: 'part-x',
+          name: 'X',
+          kind,
+          smoothShading: true,
+        }),
+      ).toThrow(/only supported for cylinder, tube and sphere/)
+    }
+    expect(() =>
+      createTubeMesh({
+        idPrefix: 'x',
+        smoothShading: 'yes' as unknown as boolean,
+      }),
+    ).toThrow(/must be a boolean/)
+  })
+
+  it('carries smoothShading through createPrimitivePart', () => {
+    const part = createPrimitivePart({
+      id: 'part-tube',
+      name: 'Tube',
+      kind: 'tube',
+      segments: 32,
+      smoothShading: true,
+    })
+    expect(
+      part.mesh.faces.filter((face) => face.smoothShading === true),
+    ).toHaveLength(64)
+    expect(validateProjectDocument(createProject({ parts: [part] }))).toEqual([])
+  })
 })
+
+function tubeSmoothedOff(mesh: Mesh): Mesh {
+  return {
+    vertices: mesh.vertices,
+    faces: mesh.faces.map((face) => {
+      const { smoothShading: _dropped, ...rest } = face
+      void _dropped
+      return rest
+    }),
+  }
+}
 
 describe('createPrimitivePart', () => {
   it('inserts every primitive into a valid document on the ground grid', () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canHoverShapeFace,
   edgeLengthControlState,
+  faceShadingControlState,
   formatEdgeLengthValue,
   insetFaceControlState,
   parseEdgeLengthValue,
@@ -166,6 +167,52 @@ describe('Edge Length control', () => {
     expect(parseEdgeLengthValue('Infinity')).toBeNull()
     expect(formatEdgeLengthValue(2)).toBe('2')
     expect(formatEdgeLengthValue(0.5)).toBe('0.5')
+  })
+})
+
+describe('face shading control', () => {
+  const base = {
+    pointEditing: false,
+    partLocked: false,
+    hasPart: true,
+    hasFaceSelection: true,
+    hasFaces: true,
+  }
+
+  it('enables face-scope shading in Faces mode', () => {
+    const control = faceShadingControlState(base)
+    expect(control.visible).toBe(true)
+    expect(control.disabled).toBe(false)
+    expect(control.wholePartScope).toBe(false)
+  })
+
+  it('labels whole-part scope when no faces are selected', () => {
+    const control = faceShadingControlState({
+      ...base,
+      hasFaceSelection: false,
+    })
+    expect(control.wholePartScope).toBe(true)
+    expect(control.disabled).toBe(false)
+    expect(control.hint).toContain('whole part')
+  })
+
+  it('hides in Edit Points and disables when locked, editing, or scopeless', () => {
+    expect(
+      faceShadingControlState({ ...base, pointEditing: true }).visible,
+    ).toBe(false)
+    expect(faceShadingControlState({ ...base, partLocked: true })).toMatchObject({
+      visible: true,
+      disabled: true,
+    })
+    expect(
+      faceShadingControlState({ ...base, partLocked: true }).hint,
+    ).toContain('Locked part')
+    expect(faceShadingControlState({ ...base, isEditing: true }).disabled).toBe(true)
+    expect(faceShadingControlState({ ...base, hasPart: false })).toMatchObject({
+      disabled: true,
+      wholePartScope: false,
+    })
+    expect(faceShadingControlState({ ...base, hasFaces: false }).disabled).toBe(true)
   })
 })
 

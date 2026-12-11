@@ -58,6 +58,10 @@ import {
 } from './editor/editCorners'
 import { runEdgeLengthAction } from './editor/edgeLengthAction'
 import {
+  resolveFaceShadingScope,
+  setFaceSmoothShadingEdit,
+} from './editor/faceShading'
+import {
   pullFaceWithUvsAndAutoJoin,
   type PullFaceWithUvResult,
 } from './editor/pullFaceUv'
@@ -89,6 +93,7 @@ import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
   edgeLengthControlState,
+  faceShadingControlState,
   insetFaceControlState,
   parseEdgeLengthValue,
 } from './viewport/shapeSelection'
@@ -517,6 +522,7 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
+  const [addSmoothShading, setAddSmoothShading] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [status, setStatus] = useState<string | null>(null)
@@ -1098,6 +1104,14 @@ export default function App() {
     pointEditing: shapePointEditing,
     partLocked: selectedPartLocked,
   })
+  const faceShadingControl = faceShadingControlState({
+    pointEditing: shapePointEditing,
+    partLocked: selectedPartLocked,
+    isEditing: session.isEditing,
+    hasPart: primaryPart !== null,
+    hasFaceSelection: effectiveFaceIds.length > 0,
+    hasFaces: (primaryPart?.mesh.faces.length ?? 0) > 0,
+  })
   const edgeLengthProbe =
     shapePointEditing && primaryPartId !== null
       ? probeSelectedEdgeLength(document, primaryPartId, effectiveCornerIds)
@@ -1163,6 +1177,8 @@ export default function App() {
         name: nextPartName(document.parts, label),
         kind,
         segments: isRoundPrimitiveKind(kind) ? addSegments : undefined,
+        smoothShading:
+          isRoundPrimitiveKind(kind) && addSmoothShading ? true : undefined,
       })
       const slot = nextPartSlot(document.parts.length)
       const part = {
@@ -2138,6 +2154,39 @@ export default function App() {
     }
 
     setStatus(result.status)
+  }
+
+  const handleFaceShading = (smooth: boolean): void => {
+    applyAction(() => {
+      if (session.isEditing) {
+        return
+      }
+      if (primaryPartId === null || primaryPart === null) {
+        setStatus('Select a part to change shading')
+        return
+      }
+      if (!primaryPartEditable) {
+        setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to change shading')
+        return
+      }
+      const faceIds = resolveFaceShadingScope(primaryPart, effectiveFaceIds)
+      if (faceIds.length === 0) {
+        setStatus('This part has no faces to shade')
+        return
+      }
+      const applied = session.apply(
+        setFaceSmoothShadingEdit(primaryPartId, faceIds, smooth),
+      )
+      const scopeLabel =
+        effectiveFaceIds.length > 0
+          ? `${faceIds.length} face${faceIds.length === 1 ? '' : 's'}`
+          : 'whole part'
+      setStatus(
+        applied
+          ? `${smooth ? 'Smooth' : 'Flat'} shading on ${scopeLabel} · Cmd/Ctrl+Z to undo`
+          : 'Shading unchanged',
+      )
+    })
   }
 
   const handlePaintStart = (sample: StrokeSample): number | undefined => {
@@ -5600,6 +5649,17 @@ export default function App() {
                       ))}
                     </div>
                   </div>
+                  <div className="add-menu-segments">
+                    <button
+                      type="button"
+                      className="add-menu-segment"
+                      aria-pressed={addSmoothShading}
+                      data-add-smooth-shading=""
+                      onClick={() => setAddSmoothShading((current) => !current)}
+                    >
+                      Smooth shading
+                    </button>
+                  </div>
                   {primitiveOptions.map((option) => (
                     <button
                       key={option.kind}
@@ -5806,6 +5866,30 @@ export default function App() {
                 >
                   Auto-Join on Pull
                 </button>
+                {faceShadingControl.visible && (
+                  <>
+                    <button
+                      type="button"
+                      data-smooth-shading=""
+                      aria-label="Smooth Shading"
+                      title={faceShadingControl.hint}
+                      disabled={faceShadingControl.disabled}
+                      onClick={() => handleFaceShading(true)}
+                    >
+                      Smooth Shading
+                    </button>
+                    <button
+                      type="button"
+                      data-flat-shading=""
+                      aria-label="Flat Shading"
+                      title={faceShadingControl.hint}
+                      disabled={faceShadingControl.disabled}
+                      onClick={() => handleFaceShading(false)}
+                    >
+                      Flat Shading
+                    </button>
+                  </>
+                )}
                 {insetControl.visible && (
                   <button
                     type="button"
@@ -5899,6 +5983,11 @@ export default function App() {
                     {edgeLengthControl.hint}
                   </span>
                 </div>
+              )}
+              {faceShadingControl.visible && faceShadingControl.wholePartScope && (
+                <p className="shape-dock-hint" data-face-shading-scope="">
+                  Smooth/Flat Shading applies to the whole part
+                </p>
               )}
               <p className="shape-dock-hint">
                 {shapePointEditing

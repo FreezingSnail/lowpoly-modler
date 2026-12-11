@@ -1,10 +1,16 @@
 /**
  * Derive renderer geometry from the editable document.
  *
- * The document stores ordered face loops. This module triangulates each face,
- * produces one flat normal per face, and
- * keeps a per-triangle record that maps a raycast hit back to the exact part
- * and editable face. Rendering and picking use the same triangle buffers.
+ * The document stores ordered face loops. This module triangulates each
+ * face, derives per-corner lighting normals (a flat face repeats its
+ * geometric normal; smooth-tagged fans blend across qualifying edges),
+ * keeps a separate per-face geometric normal for dither-plane and Shape
+ * plane work, and keeps a per-triangle record that maps a raycast hit back
+ * to the exact part and editable face. Rendering, picking, and GLB export
+ * all share this derivation, so positions, triangle order, UVs, and hit
+ * records are identical whether shading is flat or smooth. GLB serializes
+ * only the lighting `normal` attribute; the extra `geometricNormal`
+ * attribute is viewport-only.
  *
  * Texture coordinates in the document are upper-left image coordinates. The
  * Three.js boundary flips `v` once, here, so every consumer sees Three.js
@@ -14,12 +20,15 @@
 import * as THREE from 'three'
 import type {
   Face,
+  Mesh,
   PartRecord,
   Rgba,
   Uv,
   Vec3,
 } from '../editor/document'
-import { faceNormal, triangulateFace } from '../editor/faceGeometry'
+import { isEffectivelyTwoSided } from '../editor/document'
+import { triangulateFace } from '../editor/faceGeometry'
+import { computeFaceNormals } from '../editor/faceShading'
 
 /**
  * Shared transform composition lives in scene math (used by editor and
@@ -51,6 +60,10 @@ export interface DerivedTriangle {
   positions: readonly [Vec3, Vec3, Vec3]
   /** Upper-left image-space UVs, or null for an untextured face. */
   imageUvs: readonly [Uv, Uv, Uv] | null
+  /** The parent face's geometric (Newell) normal, for plane/dither work. */
+  geometricNormal: Vec3
+  /** Lighting normals at the emitted corners, parallel to `cornerIndices`. */
+  cornerNormals: readonly [Vec3, Vec3, Vec3]
 }
 
 /** One face's contiguous run of triangles in the derived geometry. */
@@ -64,6 +77,10 @@ export interface DerivedFaceSpan {
   baseColor: Rgba
   textureId: string | null
   slot: number | null
+  /** Effective sidedness (explicit flag or the legacy one-face rule). */
+  twoSided: boolean
+  /** Whether the face opted into smooth shading. */
+  smoothShading: boolean
 }
 
 /** Material key shared by every face with the same appearance. */
@@ -72,6 +89,11 @@ export interface DerivedMaterialInfo {
   baseColor: Rgba
   textureId: string | null
   slot: number | null
+  /**
+   * Effective sidedness. Faces sharing a texture or colour still split
+   * into separate materials when their sidedness differs.
+   */
+  twoSided: boolean
 }
 
 export interface DerivedPartGeometry {
@@ -109,24 +131,34 @@ function toVec3(value: THREE.Vector3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
 }
 
-function materialKeyForFace(face: Face): string {
-  if (face.textureId === null) {
-    return `solid:${face.baseColor.join(',')}`
-  }
-  return `texture:${face.textureId}`
+function materialKeyForFace(face: Face, mesh: Mesh): string {
+  const base =
+    face.textureId === null
+      ? `solid:${face.baseColor.join(',')}`
+      : `texture:${face.textureId}`
+  return isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
+}
+
+/** Effective two-sidedness of one face (explicit flag or one-face rule). */
+export function isTwoSidedFace(mesh: Mesh, face: Face): boolean {
+  return isEffectivelyTwoSided(face, mesh)
 }
 
 /**
- * Each triangle emits three non-indexed vertices so flat normals and
- * per-corner UVs stay explicit.
+ * Each triangle emits three non-indexed vertices so per-corner normals and
+ * UVs stay explicit. The `normal` attribute carries lighting (corner)
+ * normals for the viewport and GLB; `geometricNormal` repeats the parent
+ * face's geometric normal per corner for the solid-dither plane.
  */
 export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
   const positionsById = new Map(
     part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
   )
+  const faceNormals = computeFaceNormals(part.mesh)
 
   const positions: number[] = []
   const normals: number[] = []
+  const geometricNormals: number[] = []
   const uvs: number[] = []
   const triangles: DerivedTriangle[] = []
   const faceSpans: DerivedFaceSpan[] = []
@@ -149,18 +181,21 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
       continue
     }
 
-    const normal = faceNormal(corners, 1e-12)
-    if (normal === null) {
+    const normal = faceNormals.geometricByFaceId.get(face.id)
+    const cornerNormals = faceNormals.cornerByFaceId.get(face.id)
+    if (normal === undefined || cornerNormals === undefined) {
       continue
     }
 
-    const materialKey = materialKeyForFace(face)
+    const twoSided = isEffectivelyTwoSided(face, part.mesh)
+    const materialKey = materialKeyForFace(face, part.mesh)
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
         key: materialKey,
         baseColor: face.baseColor,
         textureId: face.textureId,
         slot: face.slot,
+        twoSided,
       })
     }
 
@@ -180,10 +215,16 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
               v: faceUvs[corner].v,
             })) as [Uv, Uv, Uv])
 
+      const triangleCornerNormals = cornerIndices.map(
+        (corner) => cornerNormals[corner],
+      ) as [Vec3, Vec3, Vec3]
+
       for (const corner of cornerIndices) {
         const position = corners[corner]
         positions.push(position.x, position.y, position.z)
-        normals.push(normal.x, normal.y, normal.z)
+        const cornerNormal = cornerNormals[corner]
+        normals.push(cornerNormal.x, cornerNormal.y, cornerNormal.z)
+        geometricNormals.push(normal.x, normal.y, normal.z)
 
         if (faceUvs === null) {
           uvs.push(0, 0)
@@ -201,6 +242,8 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
         cornerIndices,
         positions: trianglePositions,
         imageUvs: triangleUvs,
+        geometricNormal: normal,
+        cornerNormals: triangleCornerNormals,
       })
     }
 
@@ -213,6 +256,8 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
         baseColor: face.baseColor,
         textureId: face.textureId,
         slot: face.slot,
+        twoSided,
+        smoothShading: face.smoothShading === true,
       })
     }
   }
@@ -223,6 +268,10 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
     new THREE.Float32BufferAttribute(positions, 3),
   )
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geometry.setAttribute(
+    'geometricNormal',
+    new THREE.Float32BufferAttribute(geometricNormals, 3),
+  )
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
   geometry.computeBoundingBox()
   geometry.computeBoundingSphere()
@@ -293,8 +342,9 @@ export function readPartHit(
 
 /**
  * Single-face cards (planes, flame quads) render two-sided so they stay
- * visible when viewed from behind. Renderer and GLB exporter both derive this
- * from the face count, so the rule cannot drift between them.
+ * visible when viewed from behind. Renderer and GLB exporter both derive
+ * effective sidedness from {@link isTwoSidedFace} (this legacy rule plus
+ * the explicit per-face flag), so the rule cannot drift between them.
  */
 export function isSingleFacePart(part: Pick<PartRecord, 'mesh'>): boolean {
   return part.mesh.faces.length === 1

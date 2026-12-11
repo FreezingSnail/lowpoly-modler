@@ -12,12 +12,13 @@
  * when a shared atlas page cannot be reflowed safely.
  */
 
-import type {
-  Face,
-  MappedFace,
-  PartRecord,
-  ProjectDocument,
-  TextureRecord,
+import {
+  authoredFaceFlags,
+  type Face,
+  type MappedFace,
+  type PartRecord,
+  type ProjectDocument,
+  type TextureRecord,
 } from '../editor/document'
 import {
   PAINT_SLOT_SIZE,
@@ -263,6 +264,7 @@ function rebuildAtlas(
       id: entry.face.id,
       vertexIds: [...entry.face.vertexIds],
       baseColor: entry.face.baseColor,
+      ...authoredFaceFlags(entry.face),
       textureId: destination.id,
       slot: pageIndex * capacity + localSlot,
       uvs: translateSlotUvs(

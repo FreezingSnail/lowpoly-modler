@@ -227,6 +227,7 @@ describe('runWeldPartsAction camper weld', () => {
     expect(result.textureCount).toBe(1)
     expect(result.status).toContain('Saddle')
     expect(result.status).toContain('12 → 10 faces')
+    expect(result.authoredFaceSettingsReset).toBe(false)
     expect(session.revision).toBe(revision + 1)
 
     const welded = session.document
@@ -270,6 +271,24 @@ describe('runWeldPartsAction camper weld', () => {
       [...start.textures.find((t) => t.id === CAMPER_TEXTURE_ID)!.pixels],
     )
     expect(welded.clips).toBe(start.clips)
+  })
+
+  it('resets authored face settings explicitly on the rebuilt exterior', async () => {
+    const start = createCamperWeldDocument()
+    start.parts[0].mesh.faces[0].smoothShading = true
+    start.parts[1].mesh.faces[0].twoSided = true
+    const session = new EditorSession(start)
+
+    const result = await runWeldPartsAction(weldInput(session))
+
+    expect(result.applied).toBe(true)
+    expect(result.authoredFaceSettingsReset).toBe(true)
+    expect(result.status).toContain('reset to flat')
+    const destination = session.document.parts[0]
+    for (const face of destination.mesh.faces) {
+      expect('smoothShading' in face).toBe(false)
+      expect('twoSided' in face).toBe(false)
+    }
   })
 
   it('keeps destination identity when the seat back is the destination', async () => {

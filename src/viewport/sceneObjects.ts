@@ -26,7 +26,6 @@ import {
 } from './vertexSnap'
 import {
   derivePartGeometry,
-  isSingleFacePart,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from './meshGeometry'
@@ -68,7 +67,8 @@ const renderKeyByMesh = new WeakMap<Mesh, string>()
 /**
  * Structural fingerprint of everything `derivePartGeometry` and material
  * creation read from a part's mesh: vertex ids/positions, face loops,
- * base colours, texture bindings/slots and UVs (face count included, so the
+ * base colours, texture bindings/slots, UVs, and authored face flags
+ * (smooth shading and explicit two-sidedness; face count included, so the
  * single-face double-sided rule is covered). Part-record transforms, names
  * and parents are deliberately excluded — those are matrix/metadata-only.
  */
@@ -97,7 +97,8 @@ function computePartRenderKey(part: Pick<PartRecord, 'mesh'>): string {
         : face.uvs.map((uv) => `${uv.u},${uv.v}`).join('|')
     chunks.push(
       `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
-        `t:${face.textureId}s:${face.slot}uv:${uvs}`,
+        `t:${face.textureId}s:${face.slot}uv:${uvs}` +
+        `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}`,
     )
   }
   return chunks.join(';')
@@ -302,7 +303,7 @@ export function createPartObject(
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
     const material = createMaterial(info, textureFor, lighting, vertexSnap)
-    if (isSingleFacePart(part)) {
+    if (info.twoSided) {
       material.side = THREE.DoubleSide
     }
     materials.push(material)

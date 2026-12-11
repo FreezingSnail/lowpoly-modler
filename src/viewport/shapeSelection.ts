@@ -164,6 +164,57 @@ export function edgeLengthControlState(options: {
   }
 }
 
+/** Availability and scope label for the Shape dock Smooth/Flat Shading actions. */
+export interface FaceShadingControlState {
+  /** Shading actions live in Faces mode, never in Edit Points. */
+  visible: boolean
+  disabled: boolean
+  /** True when the actions will hit every face of the part (no face selection). */
+  wholePartScope: boolean
+  hint: string
+}
+
+/**
+ * Smooth/Flat Shading sit beside the other face actions. With a face
+ * selection they apply to it; with one part selected and no faces chosen
+ * they apply to the whole part and say so. Locked parts and active
+ * gestures disable them.
+ */
+export function faceShadingControlState(options: {
+  pointEditing: boolean
+  partLocked: boolean
+  isEditing?: boolean
+  hasPart: boolean
+  hasFaceSelection: boolean
+  hasFaces: boolean
+}): FaceShadingControlState {
+  const wholePartScope =
+    options.hasPart && !options.hasFaceSelection && options.hasFaces
+  const visible = !options.pointEditing
+  const disabled =
+    !options.hasPart ||
+    !options.hasFaces ||
+    options.partLocked ||
+    (options.isEditing ?? false)
+
+  let hint: string
+  if (options.partLocked) {
+    hint = 'Locked part · unlock it to change shading'
+  } else if (!options.hasPart) {
+    hint = 'Select a part to change shading'
+  } else if (!options.hasFaces) {
+    hint = 'This part has no faces to shade'
+  } else if (options.isEditing ?? false) {
+    hint = 'Finish the current edit before changing shading'
+  } else if (wholePartScope) {
+    hint = 'Applies to the whole part · select faces for a smaller scope'
+  } else {
+    hint = 'Smooth blends across shallow shared edges · Flat restores geometric normals'
+  }
+
+  return { visible, disabled, wholePartScope, hint }
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean
