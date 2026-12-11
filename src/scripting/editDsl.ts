@@ -787,6 +787,22 @@ export interface FacePaintInspectionQuery {
   faceId: string
 }
 
+/** Which topology row family a part-topology query returns. */
+export type PartTopologyElement = 'vertices' | 'edges' | 'faces'
+
+/**
+ * List one part's vertices, canonical edges or ordered face loops.
+ * `partId` and `element` select the row set; `cursor` pages it, so callers
+ * reuse the same part and element with the returned cursor.
+ */
+export interface PartTopologyInspectionQuery {
+  kind: 'part-topology'
+  /** Exact stored part id whose mesh is inspected. */
+  partId: string
+  element: PartTopologyElement
+  cursor?: SceneInspectionCursor
+}
+
 /**
  * Find world-space intersections between parts.
  *
@@ -815,6 +831,7 @@ export type SceneInspectionQuery =
   | FacePaintInspectionQuery
   | IntersectionsInspectionQuery
   | SharedRigInspectionQuery
+  | PartTopologyInspectionQuery
 
 /** Result of a clips inspection query. */
 export interface ClipsInspectionResult {
@@ -887,6 +904,72 @@ export interface IntersectionsInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** One vertex row: stable vertex id and part-local position, in mesh order. */
+export interface SceneInspectionVertex {
+  vertexId: string
+  position: Vec3
+}
+
+/**
+ * One canonical edge row from the shared mesh adjacency: the endpoint id
+ * pair sorted lexicographically, every incident face id in occurrence
+ * order, and the current part-local length between the endpoints.
+ */
+export interface SceneInspectionTopologyEdge {
+  vertexIds: [string, string]
+  faceIds: string[]
+  length: number
+}
+
+/**
+ * One face row: stable face id and its ordered vertex loop in mesh order,
+ * the authored smooth-shading and two-sided flags (false when the face
+ * omits them), and the effective sidedness under the part-level rule.
+ */
+export interface SceneInspectionTopologyFace {
+  faceId: string
+  vertexIds: string[]
+  smoothShading: boolean
+  twoSided: boolean
+  effectivelyTwoSided: boolean
+}
+
+/** Result of a part-topology vertices query. */
+export interface PartTopologyVerticesInspectionResult {
+  kind: 'part-topology'
+  revision: ProjectRevision
+  partId: string
+  element: 'vertices'
+  items: SceneInspectionVertex[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a part-topology edges query. */
+export interface PartTopologyEdgesInspectionResult {
+  kind: 'part-topology'
+  revision: ProjectRevision
+  partId: string
+  element: 'edges'
+  items: SceneInspectionTopologyEdge[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a part-topology faces query. */
+export interface PartTopologyFacesInspectionResult {
+  kind: 'part-topology'
+  revision: ProjectRevision
+  partId: string
+  element: 'faces'
+  items: SceneInspectionTopologyFace[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a part-topology inspection query, discriminated by `element`. */
+export type PartTopologyInspectionResult =
+  | PartTopologyVerticesInspectionResult
+  | PartTopologyEdgesInspectionResult
+  | PartTopologyFacesInspectionResult
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | ClipsInspectionResult
@@ -894,6 +977,7 @@ export type SceneInspectionQueryResult =
   | FacePaintInspectionResult
   | IntersectionsInspectionResult
   | SharedRigInspectionResult
+  | PartTopologyInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
@@ -901,6 +985,7 @@ export type InspectionErrorCode =
   | 'unknown-clip'
   | 'unknown-face'
   | 'unknown-node'
+  | 'unknown-part'
   | 'missing-texture'
   | 'stale-revision'
 
@@ -3140,6 +3225,47 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             )
           })
         }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'part-topology': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'partId', 'element', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('partId' in value)) {
+        issues.push(
+          inspectionQueryIssue('partId', 'partId', 'missing partId'),
+        )
+      } else {
+        validateInspectionReference(value.partId, 'partId', 'partId', issues)
+      }
+      if (!('element' in value)) {
+        issues.push(
+          inspectionQueryIssue('element', 'element', 'missing element'),
+        )
+      } else if (
+        value.element !== 'vertices' &&
+        value.element !== 'edges' &&
+        value.element !== 'faces'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'element',
+            'element',
+            'expected element "vertices", "edges" or "faces"',
+          ),
+        )
       }
       if ('cursor' in value) {
         validateInspectionCursor(value.cursor, 'cursor', issues)

@@ -37,13 +37,18 @@ import {
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './liveEditorApi'
+import { getMeshAdjacency } from '../editor/meshAdjacency'
 import {
   InspectionError,
   MAX_INSPECTION_PAGE_ROWS,
   type ClipsInspectionResult,
+  type FacePaintInspectionResult,
   type InspectionErrorCode,
   type IntersectionsInspectionResult,
   type KeysInspectionResult,
+  type PartTopologyEdgesInspectionResult,
+  type PartTopologyFacesInspectionResult,
+  type PartTopologyVerticesInspectionResult,
   type SceneInspectionQueryResult,
 } from './editDsl'
 import type { AnimationClip } from '../editor/animationTypes'
@@ -1198,6 +1203,416 @@ describe('live editor api detail inspection', () => {
     )
     expect(error.message).toBe('invalid inspection query')
     expect(error.message).not.toContain(hugeField.slice(0, 32))
+  })
+})
+
+describe('live editor api part-topology inspection', () => {
+  function topologyApi(document: ProjectDocument) {
+    const session = new EditorSession(document)
+    return { session, api: createLiveEditorApi({ session }) }
+  }
+
+  function stripDocument(): ProjectDocument {
+    const vertices: PartRecord['mesh']['vertices'] = [
+      ...Array.from({ length: 35 }, (_, index) => ({
+        id: `vertex-strip-bottom-${index}`,
+        position: { x: index, y: 0, z: 0 },
+      })),
+      ...Array.from({ length: 35 }, (_, index) => ({
+        id: `vertex-strip-top-${index}`,
+        position: { x: index, y: 1, z: 0 },
+      })),
+    ]
+    const faces: PartRecord['mesh']['faces'] = Array.from(
+      { length: 34 },
+      (_, index) => ({
+        id: `face-strip-${index}`,
+        vertexIds: [
+          `vertex-strip-bottom-${index}`,
+          `vertex-strip-bottom-${index + 1}`,
+          `vertex-strip-top-${index + 1}`,
+          `vertex-strip-top-${index}`,
+        ],
+        baseColor: [10, 20, 30, 255] as Rgba,
+        textureId: null,
+        slot: null,
+        uvs: null,
+      }),
+    )
+    const part = createPart({
+      id: 'part-strip',
+      name: 'Strip',
+      mesh: { vertices, faces },
+    })
+    return createProject({
+      id: 'project-strip',
+      name: 'Strip',
+      parts: [part],
+    })
+  }
+
+  it('discovers the painted wall quad vertices, edges and face in mesh order', () => {
+    const document = createSampleDocument()
+    const { api } = topologyApi(document)
+    const wall = findPart(document, 'part-wall')
+
+    const vertices = detail<PartTopologyVerticesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'vertices',
+      }),
+    )
+    expect(vertices).toEqual({
+      kind: 'part-topology',
+      revision: 0,
+      partId: 'part-wall',
+      element: 'vertices',
+      items: wall.mesh.vertices.map((vertex) => ({
+        vertexId: vertex.id,
+        position: vertex.position,
+      })),
+      nextCursor: null,
+    })
+
+    const edges = detail<PartTopologyEdgesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'edges',
+      }),
+    )
+    expect(edges.items).toEqual([
+      {
+        vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+        faceIds: ['face-wall-front'],
+        length: 2,
+      },
+      {
+        vertexIds: ['vertex-wall-1', 'vertex-wall-2'],
+        faceIds: ['face-wall-front'],
+        length: 2,
+      },
+      {
+        vertexIds: ['vertex-wall-2', 'vertex-wall-3'],
+        faceIds: ['face-wall-front'],
+        length: 2,
+      },
+      {
+        vertexIds: ['vertex-wall-0', 'vertex-wall-3'],
+        faceIds: ['face-wall-front'],
+        length: 2,
+      },
+    ])
+    expect(edges.items.map(({ vertexIds, faceIds }) => ({ vertexIds, faceIds }))).toEqual(
+      getMeshAdjacency(wall.mesh).edges.map((edge) => ({
+        vertexIds: [...edge.vertexIds],
+        faceIds: [...edge.faceIds],
+      })),
+    )
+
+    const faces = detail<PartTopologyFacesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'faces',
+      }),
+    )
+    expect(faces.items).toEqual([
+      {
+        faceId: 'face-wall-front',
+        vertexIds: [
+          'vertex-wall-0',
+          'vertex-wall-1',
+          'vertex-wall-2',
+          'vertex-wall-3',
+        ],
+        smoothShading: false,
+        twoSided: false,
+        // One-face parts render two-sided under the legacy rule.
+        effectivelyTwoSided: true,
+      },
+    ])
+
+    // The painted mapping for the discovered face still resolves.
+    expect(
+      detail<FacePaintInspectionResult>(
+        api.inspectDetails({ kind: 'face-paint', faceId: 'face-wall-front' }),
+      ).partId,
+    ).toBe('part-wall')
+  })
+
+  it('matches editor adjacency and authored face flags on a multi-face part', () => {
+    const box = createPrimitivePart({
+      id: 'part-box',
+      name: 'Box',
+      kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    const flagged: PartRecord = {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face, index) =>
+          index === 0
+            ? { ...face, smoothShading: true as const, twoSided: true as const }
+            : face,
+        ),
+      },
+    }
+    const document = createProject({
+      id: 'project-box',
+      name: 'Box',
+      parts: [flagged],
+    })
+    const { api } = topologyApi(document)
+
+    const edges = detail<PartTopologyEdgesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-box',
+        element: 'edges',
+      }),
+    )
+    const positionById = new Map(
+      flagged.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+    )
+    expect(edges.items).toEqual(
+      getMeshAdjacency(flagged.mesh).edges.map((edge) => {
+        const first = positionById.get(edge.vertexIds[0])!
+        const second = positionById.get(edge.vertexIds[1])!
+        return {
+          vertexIds: [...edge.vertexIds],
+          faceIds: [...edge.faceIds],
+          length: Math.hypot(
+            first.x - second.x,
+            first.y - second.y,
+            first.z - second.z,
+          ),
+        }
+      }),
+    )
+    expect(edges.items.some((edge) => edge.faceIds.length === 2)).toBe(true)
+
+    const faces = detail<PartTopologyFacesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-box',
+        element: 'faces',
+      }),
+    )
+    expect(faces.items.map((face) => face.vertexIds)).toEqual(
+      flagged.mesh.faces.map((face) => face.vertexIds),
+    )
+    expect(faces.items[0]).toEqual({
+      faceId: flagged.mesh.faces[0].id,
+      vertexIds: flagged.mesh.faces[0].vertexIds,
+      smoothShading: true,
+      twoSided: true,
+      effectivelyTwoSided: true,
+    })
+    expect(
+      faces.items.slice(1).every(
+        (face) =>
+          face.smoothShading === false &&
+          face.twoSided === false &&
+          face.effectivelyTwoSided === false,
+      ),
+    ).toBe(true)
+  })
+
+  it('pages vertices and edges at 64 rows and rejects offsets outside the set', () => {
+    const document = stripDocument()
+    const strip = findPart(document, 'part-strip')
+    const { api } = topologyApi(document)
+
+    const vertexPages: PartTopologyVerticesInspectionResult[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    do {
+      const page: PartTopologyVerticesInspectionResult =
+        detail<PartTopologyVerticesInspectionResult>(
+          api.inspectDetails({
+            kind: 'part-topology',
+            partId: 'part-strip',
+            element: 'vertices',
+            ...(cursor === undefined ? {} : { cursor }),
+          }),
+        )
+      vertexPages.push(page)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+    expect(vertexPages.map((page) => page.items.length)).toEqual([64, 6])
+    expect(vertexPages[0].nextCursor).toEqual({ revision: 0, offset: 64 })
+    expect(vertexPages.flatMap((page) => page.items)).toEqual(
+      strip.mesh.vertices.map((vertex) => ({
+        vertexId: vertex.id,
+        position: vertex.position,
+      })),
+    )
+
+    const adjacency = getMeshAdjacency(strip.mesh)
+    const edgePages: PartTopologyEdgesInspectionResult[] = []
+    cursor = undefined
+    do {
+      const page: PartTopologyEdgesInspectionResult =
+        detail<PartTopologyEdgesInspectionResult>(
+          api.inspectDetails({
+            kind: 'part-topology',
+            partId: 'part-strip',
+            element: 'edges',
+            ...(cursor === undefined ? {} : { cursor }),
+          }),
+        )
+      edgePages.push(page)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+    expect(edgePages[0].items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(edgePages.flatMap((page) => page.items).map((edge) => edge.vertexIds)).toEqual(
+      adjacency.edges.map((edge) => [...edge.vertexIds]),
+    )
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'part-topology',
+          partId: 'part-strip',
+          element: 'edges',
+          cursor: { revision: 0, offset: adjacency.edges.length },
+        }),
+      'invalid-arguments',
+    )
+
+    const empty = createPart({
+      id: 'part-empty',
+      name: 'Empty',
+      mesh: { vertices: [], faces: [] },
+    })
+    const emptyApi = topologyApi(
+      createProject({ id: 'project-empty', name: 'Empty', parts: [empty] }),
+    ).api
+    expect(
+      emptyApi.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-empty',
+        element: 'faces',
+      }),
+    ).toEqual({
+      kind: 'part-topology',
+      revision: 0,
+      partId: 'part-empty',
+      element: 'faces',
+      items: [],
+      nextCursor: null,
+    })
+  })
+
+  it('rejects stale cursors, unknown parts and malformed selectors', () => {
+    const document = createSampleDocument()
+    const { session, api } = topologyApi(document)
+
+    for (const partId of ['part-missing', 'group-building']) {
+      expectInspectionError(
+        () =>
+          api.inspectDetails({
+            kind: 'part-topology',
+            partId,
+            element: 'edges',
+          }),
+        'unknown-part',
+      )
+    }
+
+    for (const query of [
+      { kind: 'part-topology', element: 'edges' },
+      { kind: 'part-topology', partId: '   ', element: 'edges' },
+      { kind: 'part-topology', partId: 'part-wall' },
+      { kind: 'part-topology', partId: 'part-wall', element: 'corners' },
+      { kind: 'part-topology', partId: 'part-wall', element: 3 },
+      {
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'faces',
+        faceId: 'face-wall-front',
+      },
+      {
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'vertices',
+        cursor: { revision: 0, offset: 0 },
+      },
+    ]) {
+      expectInspectionError(
+        () => api.inspectDetails(query),
+        'invalid-arguments',
+      )
+    }
+
+    const first = detail<PartTopologyVerticesInspectionResult>(
+      api.inspectDetails({
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'vertices',
+      }),
+    )
+    session.apply((doc) => ({ ...doc, name: 'Renamed' }))
+    expectInspectionError(
+      () =>
+        api.inspectDetails({
+          kind: 'part-topology',
+          partId: 'part-wall',
+          element: 'vertices',
+          cursor: { revision: first.revision, offset: 1 },
+        }),
+      'stale-revision',
+    )
+  })
+
+  it('returns immutable pages that cannot mutate the committed mesh', () => {
+    const document = createSampleDocument()
+    const { session, api } = topologyApi(document)
+    const query = {
+      kind: 'part-topology',
+      partId: 'part-wall',
+    } as const
+
+    const vertices = detail<PartTopologyVerticesInspectionResult>(
+      api.inspectDetails({ ...query, element: 'vertices' }),
+    )
+    vertices.items[0].position.x = 999
+    const edges = detail<PartTopologyEdgesInspectionResult>(
+      api.inspectDetails({ ...query, element: 'edges' }),
+    )
+    edges.items[0].vertexIds[0] = 'vertex-hacked'
+    edges.items[0].faceIds.push('face-hacked')
+    edges.items[0].length = -1
+    const faces = detail<PartTopologyFacesInspectionResult>(
+      api.inspectDetails({ ...query, element: 'faces' }),
+    )
+    faces.items[0].vertexIds.push('vertex-hacked')
+
+    const wall = findPart(document, 'part-wall')
+    expect(wall.mesh.vertices[0].position).toEqual({ x: -1, y: 0, z: 0 })
+    expect(wall.mesh.faces[0].vertexIds).toHaveLength(4)
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(document)
+
+    const reread = detail<PartTopologyVerticesInspectionResult>(
+      api.inspectDetails({ ...query, element: 'vertices' }),
+    )
+    expect(reread.items[0].position).toEqual({ x: -1, y: 0, z: 0 })
+    expect(
+      detail<PartTopologyEdgesInspectionResult>(
+        api.inspectDetails({ ...query, element: 'edges' }),
+      ).items[0],
+    ).toEqual({
+      vertexIds: ['vertex-wall-0', 'vertex-wall-1'],
+      faceIds: ['face-wall-front'],
+      length: 2,
+    })
+    expect(
+      detail<PartTopologyFacesInspectionResult>(
+        api.inspectDetails({ ...query, element: 'faces' }),
+      ).items[0].vertexIds,
+    ).toHaveLength(4)
   })
 })
 

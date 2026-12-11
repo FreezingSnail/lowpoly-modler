@@ -398,6 +398,10 @@ object:
 { "query": { "kind": "shared-rig" } }
 ```
 
+```json
+{ "query": { "kind": "part-topology", "partId": "part-wall", "element": "edges" } }
+```
+
 A clips page returns:
 
 ```json
@@ -451,6 +455,14 @@ page returns the face's owning part and either `texture: null` or
 page returns unique `partIds` pairs in document order with `status`
 (`intersecting` or `aabb-only`), `triangleIntersections`, a representative
 world `point` or `null`, and a least-penetration `{ axis, depth }` candidate.
+A part-topology page returns `{ kind, revision, partId, element, items,
+nextCursor }` for one exact stored part: `vertices` rows carry
+`{ vertexId, position }` in mesh order (part-local positions), `edges` rows
+carry the canonical lexicographically sorted `vertexIds` pair, incident
+`faceIds` in adjacency occurrence order and the part-local `length`, and
+`faces` rows carry the ordered `vertexIds` loop with `smoothShading`,
+`twoSided` and `effectivelyTwoSided` flags. Reuse the same `partId` and
+`element` with each cursor; an unknown part id is `unknown-part`.
 
 ### Render a view
 
@@ -578,7 +590,8 @@ exporter failure also returns a stable structured error.
 
 Pages contain at most 64 rows. A cursor is exactly
 `{ "revision": n, "offset": m }` with safe integers and a positive offset.
-Reuse the same selector and clip id that produced it. A cursor from another
+Reuse the same selector, clip id (keys) or part id and element
+(part-topology) that produced it. A cursor from another
 revision is `stale-revision`. An offset outside the result set is
 `invalid-arguments`. An empty page is valid and returns `nextCursor: null`.
 
@@ -668,7 +681,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the five query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the six query objects with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
@@ -679,6 +692,7 @@ Common results:
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
+| `unknown-part` | A detail part-topology query names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |

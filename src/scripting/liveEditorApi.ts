@@ -38,6 +38,10 @@ import type {
   SceneInspectionSharedRigControl,
   SceneInspectionTexture,
   SceneInspectionTextureKind,
+  SceneInspectionTopologyEdge,
+  SceneInspectionTopologyFace,
+  SceneInspectionVertex,
+  PartTopologyInspectionResult,
   SharedRigInspectionResult,
 } from './editDsl'
 import {
@@ -57,7 +61,14 @@ import type {
   Transform,
   Vec3,
 } from '../editor/document'
-import { createGroup, isImportedTexture } from '../editor/document'
+import {
+  createGroup,
+  isEffectivelyTwoSided,
+  isFaceSmoothShading,
+  isFaceTwoSided,
+  isImportedTexture,
+} from '../editor/document'
+import { getMeshAdjacency } from '../editor/meshAdjacency'
 import { reparentNode, setNodePivot } from '../editor/rigEdits'
 import {
   EMPTY_PART_VIEW_STATE,
@@ -158,8 +169,9 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one clip, key or face-paint page at the committed revision. Invalid
-   * arguments and stale cursors throw a typed `InspectionError`.
+   * Read one clip, key, face-paint, intersections, shared-rig or
+   * part-topology page at the committed revision. Invalid arguments and
+   * stale cursors throw a typed `InspectionError`.
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
   /**
@@ -875,6 +887,107 @@ function inspectFacePaint(
             width: bounds.width,
             height: bounds.height,
           },
+  }
+}
+
+/**
+ * One part's topology page: vertices in mesh order, canonical edges from
+ * the shared mesh adjacency, or face loops with their authored shading and
+ * sidedness flags in mesh order. Rows are cloned so mutating a returned
+ * page cannot reach the committed mesh.
+ */
+function inspectPartTopology(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'part-topology' }>,
+): PartTopologyInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+
+  const part = document.parts.find((candidate) => candidate.id === query.partId)
+  if (part === undefined) {
+    failInspection('unknown-part', 'unknown part')
+  }
+
+  const mesh = part.mesh
+
+  if (query.element === 'vertices') {
+    const offset = pageOffset(query.cursor, mesh.vertices.length)
+    const items: SceneInspectionVertex[] = mesh.vertices
+      .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+      .map((vertex) => ({
+        vertexId: vertex.id,
+        position: cloneVec3(vertex.position),
+      }))
+    const nextOffset = offset + items.length
+    return {
+      kind: 'part-topology',
+      revision,
+      partId: part.id,
+      element: 'vertices',
+      items,
+      nextCursor:
+        nextOffset < mesh.vertices.length
+          ? { revision, offset: nextOffset }
+          : null,
+    }
+  }
+
+  if (query.element === 'edges') {
+    const adjacency = getMeshAdjacency(mesh)
+    const positionByVertexId = new Map(
+      mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+    )
+    const offset = pageOffset(query.cursor, adjacency.edges.length)
+    const items: SceneInspectionTopologyEdge[] = adjacency.edges
+      .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+      .map((edge) => {
+        const first = positionByVertexId.get(edge.vertexIds[0])!
+        const second = positionByVertexId.get(edge.vertexIds[1])!
+        return {
+          vertexIds: [edge.vertexIds[0], edge.vertexIds[1]],
+          faceIds: [...edge.faceIds],
+          length: Math.hypot(
+            first.x - second.x,
+            first.y - second.y,
+            first.z - second.z,
+          ),
+        }
+      })
+    const nextOffset = offset + items.length
+    return {
+      kind: 'part-topology',
+      revision,
+      partId: part.id,
+      element: 'edges',
+      items,
+      nextCursor:
+        nextOffset < adjacency.edges.length
+          ? { revision, offset: nextOffset }
+          : null,
+    }
+  }
+
+  const offset = pageOffset(query.cursor, mesh.faces.length)
+  const items: SceneInspectionTopologyFace[] = mesh.faces
+    .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+    .map((face) => ({
+      faceId: face.id,
+      vertexIds: [...face.vertexIds],
+      smoothShading: isFaceSmoothShading(face),
+      twoSided: isFaceTwoSided(face),
+      effectivelyTwoSided: isEffectivelyTwoSided(face, mesh),
+    }))
+  const nextOffset = offset + items.length
+  return {
+    kind: 'part-topology',
+    revision,
+    partId: part.id,
+    element: 'faces',
+    items,
+    nextCursor:
+      nextOffset < mesh.faces.length
+        ? { revision, offset: nextOffset }
+        : null,
   }
 }
 
@@ -2927,6 +3040,8 @@ export function createLiveEditorApi(
           return inspectIntersections(document, revision, query)
         case 'shared-rig':
           return inspectSharedRig(document, revision, query)
+        case 'part-topology':
+          return inspectPartTopology(document, revision, query)
       }
     },
 

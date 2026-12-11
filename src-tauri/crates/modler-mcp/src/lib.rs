@@ -761,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_schema_advertises_shared_rig_and_library_eligibility_queries() {
+    fn embedded_schema_advertises_shared_rig_library_eligibility_and_part_topology_queries() {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         let inspect = value["tools"]
             .as_array()
@@ -787,6 +787,7 @@ mod tests {
                 "#/$defs/facePaintQuery",
                 "#/$defs/intersectionsQuery",
                 "#/$defs/sharedRigQuery",
+                "#/$defs/partTopologyQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -806,6 +807,28 @@ mod tests {
         assert_eq!(
             clips["properties"]["includeLibraryEligibility"]["type"],
             "boolean"
+        );
+        let topology = &defs["partTopologyQuery"];
+        assert_eq!(
+            topology["properties"]["kind"]["const"],
+            "part-topology"
+        );
+        assert_eq!(topology["additionalProperties"], false);
+        assert_eq!(
+            topology["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("partId"), json!("element")]
+        );
+        assert_eq!(
+            topology["properties"]["partId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            topology["properties"]["element"]["enum"],
+            json!(["vertices", "edges", "faces"])
+        );
+        assert_eq!(
+            topology["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
         );
 
         // Tool discovery serves the same schema through tool_catalog().

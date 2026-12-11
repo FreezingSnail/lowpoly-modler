@@ -64,6 +64,27 @@
         "nodeIds": ["part-sign"],
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "part-topology-vertices",
+      "query": { "kind": "part-topology", "partId": "part-wall", "element": "vertices" }
+    },
+    {
+      "name": "part-topology-edges",
+      "query": { "kind": "part-topology", "partId": "part-wall", "element": "edges" }
+    },
+    {
+      "name": "part-topology-faces",
+      "query": { "kind": "part-topology", "partId": "part-wall", "element": "faces" }
+    },
+    {
+      "name": "part-topology-next-page",
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "edges",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -138,6 +159,46 @@
       "expectedCodes": ["invalid-arguments"],
       "query": {
         "kind": "shared-rig",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "part-topology-missing-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "part-topology", "element": "edges" }
+    },
+    {
+      "name": "part-topology-blank-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "part-topology", "partId": "   ", "element": "faces" }
+    },
+    {
+      "name": "part-topology-missing-element",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "part-topology", "partId": "part-wall" }
+    },
+    {
+      "name": "part-topology-unknown-element",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "part-topology", "partId": "part-wall", "element": "corners" }
+    },
+    {
+      "name": "part-topology-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "vertices",
+        "faceId": "face-wall-front"
+      }
+    },
+    {
+      "name": "part-topology-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "faces",
         "cursor": { "revision": 7, "offset": 0 }
       }
     }

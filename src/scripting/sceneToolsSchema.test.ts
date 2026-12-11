@@ -234,9 +234,12 @@ describe('MCP scene tool schema', () => {
       '#/$defs/facePaintQuery',
       '#/$defs/intersectionsQuery',
       '#/$defs/sharedRigQuery',
+      '#/$defs/partTopologyQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('Shared Rig')
+    expect(inspect.description).toContain('part-topology')
+    expect(inspect.inputSchema.description).toContain('part-topology')
 
     const definitions = object(inspect.inputSchema.$defs)
     expect(object(definitions.clipsQuery).required).toEqual(['kind'])
@@ -261,6 +264,29 @@ describe('MCP scene tool schema', () => {
     )
     expect(Object.keys(object(sharedRigQuery.properties))).toEqual([
       'kind',
+      'cursor',
+    ])
+    const partTopologyQuery = object(definitions.partTopologyQuery)
+    expect(partTopologyQuery.required).toEqual(['kind', 'partId', 'element'])
+    expect(partTopologyQuery.additionalProperties).toBe(false)
+    expect(object(object(partTopologyQuery.properties).kind).const).toBe(
+      'part-topology',
+    )
+    expect(object(object(partTopologyQuery.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(partTopologyQuery.properties).element).enum).toEqual([
+      'vertices',
+      'edges',
+      'faces',
+    ])
+    expect(object(object(partTopologyQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(partTopologyQuery.properties))).toEqual([
+      'kind',
+      'partId',
+      'element',
       'cursor',
     ])
     expect(

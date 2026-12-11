@@ -2065,7 +2065,7 @@ describe('edit DSL draw-face-shape command', () => {
 })
 
 describe('edit DSL inspection query validation', () => {
-  it('accepts the five strict query shapes and cursors', () => {
+  it('accepts the six strict query shapes and cursors', () => {
     const queries = [
       { kind: 'clips' },
       { kind: 'clips', cursor: { revision: 0, offset: 1 } },
@@ -2085,6 +2085,14 @@ describe('edit DSL inspection query validation', () => {
       {
         kind: 'intersections',
         nodeIds: [],
+        cursor: { revision: 7, offset: 64 },
+      },
+      { kind: 'part-topology', partId: 'part wall', element: 'vertices' },
+      { kind: 'part-topology', partId: 'part-wall', element: 'edges' },
+      {
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'faces',
         cursor: { revision: 7, offset: 64 },
       },
     ]
@@ -2112,6 +2120,22 @@ describe('edit DSL inspection query validation', () => {
       { kind: 'intersections', nodeIds: [3] },
       { kind: 'shared-rig', clipId: 'clip-a' },
       { kind: 'shared-rig', includeLibraryEligibility: true },
+      { kind: 'part-topology', element: 'edges' },
+      { kind: 'part-topology', partId: 'part-wall' },
+      { kind: 'part-topology', partId: 'part-wall', element: 'corners' },
+      { kind: 'part-topology', partId: 'part-wall', element: 3 },
+      {
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'faces',
+        faceId: 'face-a',
+      },
+      {
+        kind: 'part-topology',
+        partId: 'part-wall',
+        element: 'vertices',
+        cursor: { revision: 7, offset: 0 },
+      },
       { kind: 'clips', includeLibraryEligibility: 'yes' },
       { kind: 'clips', includeLibraryEligibility: null },
       { kind: 'clips', includeLibraryEligibility: 1 },
@@ -2127,6 +2151,8 @@ describe('edit DSL inspection query validation', () => {
   it('rejects blank references and malformed cursors', () => {
     const queries = [
       { kind: 'keys', clipId: '   ' },
+      { kind: 'part-topology', partId: '   ', element: 'edges' },
+      { kind: 'part-topology', partId: 9, element: 'faces' },
       { kind: 'face-paint', faceId: '  ' },
       { kind: 'clips', cursor: null },
       { kind: 'clips', cursor: {} },

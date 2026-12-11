@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The five strict query
+`inspectDetails(query)` returns one committed page. The six strict query
 objects are:
 
 ```ts
@@ -60,10 +60,11 @@ objects are:
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
+{ kind: 'part-topology', partId: string, element: 'vertices' | 'edges' | 'faces', cursor?: { revision: number, offset: number } }
 ```
 
-`clipId`, `faceId` and each `nodeIds` entry are exact nonblank stored ids. They
-are not trimmed.
+`clipId`, `faceId`, `partId` and each `nodeIds` entry are exact nonblank
+stored ids. They are not trimmed.
 
 ### clips
 
@@ -248,10 +249,38 @@ derived from the same helpers as export, so model variants that only change
 mesh attachments or display labels report the same paths and bindings. The
 query is read-only.
 
+### part-topology
+
+```json
+{ "query": { "kind": "part-topology", "partId": "part-wall", "element": "edges" } }
+```
+
+Returns one page of one exact part's topology at the committed revision.
+`element` selects the row family; reuse the same `partId` and `element`
+with each returned cursor. An unknown part id (including a group id) is
+`unknown-part`.
+
+- `vertices`: `{ vertexId, position }` rows in mesh order. `position` is
+  part-local.
+- `edges`: `{ vertexIds, faceIds, length }` rows in the editor's shared
+  mesh-adjacency order (`getMeshAdjacency`). `vertexIds` is the canonical
+  endpoint pair sorted lexicographically, `faceIds` lists every incident
+  face in occurrence order, and `length` is the current part-local distance
+  between the endpoints.
+- `faces`: `{ faceId, vertexIds, smoothShading, twoSided,
+  effectivelyTwoSided }` rows in mesh order. `vertexIds` is the ordered
+  face loop. `smoothShading` and `twoSided` are the authored flags
+  (`false` when the face omits them); `effectivelyTwoSided` also applies
+  the legacy one-face-part rule. Use the `face-paint` query for texture
+  mapping details.
+
+Returned rows are clones: mutating a page cannot change the committed
+mesh. The query is read-only.
+
 ### Pagination
 
-Clip, key, intersection pair and shared-rig control pages contain at most 64
-rows. Omit `cursor`
+Clip, key, intersection pair, shared-rig control and part-topology pages
+contain at most 64 rows. Omit `cursor`
 to start at offset zero. A cursor is exactly:
 
 ```json
@@ -259,8 +288,9 @@ to start at offset zero. A cursor is exactly:
 ```
 
 Both fields are safe integers. `offset` is positive. The cursor is a
-stateless offset, so the caller must reuse the same query selector and
-`clipId` that produced the earlier page. Return `nextCursor` for the next
+stateless offset, so the caller must reuse the same query selector,
+`clipId` (keys) or `partId` and `element` (part-topology) that produced
+the earlier page. Return `nextCursor` for the next
 offset, or `null` at the end. A valid empty clip or project returns an empty
 page with `nextCursor: null`.
 
@@ -272,7 +302,8 @@ page with `nextCursor: null`.
 
 Invalid arguments and lookup failures are typed direct-API failures:
 `invalid-arguments`, `unknown-clip`, `unknown-face`, `unknown-node`,
-`missing-texture`, and `stale-revision`. They throw `InspectionError` with a
+`unknown-part`, `missing-texture`, and `stale-revision`. They throw
+`InspectionError` with a
 stable `code`. Over the
 desktop MCP bridge they become `isError` results with a `{ code, message }`
 object. Detail replies never echo the raw query or an internal exception.
