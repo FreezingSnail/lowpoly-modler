@@ -502,9 +502,11 @@ and journal one `keyChanges` entry per changed target.
 `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose the
 editor's Shape-mode operations over MCP, `move-vertices` translates 1-256
 distinct vertices of one part by one shared part-local delta through the
-editor's corner-drag kernel, and `pull-face` extrudes one face along its
+editor's corner-drag kernel, `pull-face` extrudes one face along its
 outward normal while preserving the cap's paint (new sides arrive with
-allocated paint regions). Discover the exact part, vertex and
+allocated paint regions), and `inset-face` shrinks a face at the fixed
+editor scale while preserving its centre paint (centre id first in
+`affected.faceIds`, ready for a follow-up pull). Discover the exact part, vertex and
 face ids first with a `part-topology` detail query, then send one batch: the
 commands run in order on one candidate document and commit as one undo step.
 Locked parts reject with `part-locked` and hidden parts with `part-hidden`,

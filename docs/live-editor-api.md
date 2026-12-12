@@ -1060,11 +1060,11 @@ the active clip, scrub range and staged-pose preview valid after a batch.
 ### Discrete modeling commands
 
 `set-edge-length`, `set-face-shading`, `cut-face`, `bevel-edge`,
-`move-vertices` and `pull-face` plan
+`move-vertices`, `pull-face` and `inset-face` plan
 against the working candidate document with the same geometry functions the
 editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
-`bevelEdge`, `translateVertices`, `pullFaceWithUvs`), so commands run
-sequentially and a later
+`bevelEdge`, `translateVertices`, `pullFaceWithUvs`, `insetFaceWithPaint`),
+so commands run sequentially and a later
 command may name an id preserved by an earlier one. Targets are exact stored part, vertex and
 face ids, intended to be discovered through the `part-topology` detail
 query. Each command mirrors its editor action's gates: a locked part
@@ -1096,6 +1096,18 @@ exactly one undo step when it succeeds.
   geometry is `unsupported-geometry` and a side-allocation failure is
   `paint-allocation-failed`, either discarding the whole batch. It reports
   the part, cap and side faces, new cap `vertexIds` and touched textures.
+- `inset-face` shrinks one face at the fixed `INSET_FACE_SCALE` through
+  `insetFaceWithPaint` (the pure helper behind the Shape HUD action, with
+  no nested session transaction): the centre keeps the requested face id,
+  texture, slot and paint (UVs cropped by the same factor; unmapped faces
+  are remapped by allocation), borders get allocated slots sampled from
+  the original mapping, and outer corners stay for neighbours.
+  Non-convex/nonplanar/degenerate faces and unpreservable mappings
+  (legacy or imported textures, missing texture, UVs leaving the slot)
+  reject with `unsupported-geometry`; a full atlas or allocation failure
+  rejects with `paint-allocation-failed`, discarding the batch. It reports
+  the part, centre-then-border faces, centre `vertexIds` and touched
+  textures — the centre id feeds a later `pull-face` directly.
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.

@@ -821,6 +821,36 @@ and publishes nothing (no partially pulled geometry). A changed pull
 reports the part, the cap face id, the new side face ids, the new cap
 vertex ids, and any touched texture ids.
 
+### `inset-face`
+
+Inset one face at the editor's fixed scale (`INSET_FACE_SCALE`, 0.75),
+through the same paint-preserving `insetFaceWithPaint` kernel as the
+editor's Inset Face action. The centre keeps the requested face id: for a
+shared-atlas mapped face it keeps its texture, slot and paint with UVs
+cropped by the same factor, and each border quad receives its own
+allocated paint region sampled from the original mapping. An unmapped
+face is remapped by allocation. The original outer corners stay for
+neighbouring faces.
+
+```json
+{ "type": "inset-face", "partId": "part-wall", "faceId": "face-wall-front" }
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `faceId` | Exact stored id of a face on that part in the working document. Unknown is `unknown-face`; a face owned by another part rejects with a distinct message on `faceId`, and a face removed by an earlier command in the batch rejects as unknown. |
+
+Non-convex, nonplanar or degenerate faces, and mappings the helper cannot
+preserve (legacy per-part pages, imported textures, a missing texture, or
+UVs leaving their atlas slot) reject with `unsupported-geometry` on
+`faceId`. A full atlas or any allocation failure rejects with
+`paint-allocation-failed` on `faceId` and publishes nothing. A changed
+inset reports the part, `affected.faceIds` with the centre id first
+followed by the border ids in loop order, the centre vertex ids, and any
+touched texture ids — so the centre id can be consumed directly by a
+later `pull-face` revision.
+
 ### `set-face-shading`
 
 Set or clear the authored smooth-shading flag on faces of one part, through
@@ -2475,7 +2505,8 @@ texture records changed through paint, `delete-part`, `duplicate-part`,
 `bevel-edge` strip allocation or a `weld-parts` bake/ownership change.
 `vertexIds` is present only when a discrete
 modeling command edited or allocated vertices (`set-edge-length` endpoints,
-`move-vertices` moved vertices, `pull-face` cap vertices,
+`move-vertices` moved vertices, `pull-face` cap vertices, `inset-face`
+centre vertices,
 `cut-face` cut vertices, `bevel-edge` profile vertices, the rebuilt
 `weld-parts` exterior vertices), listed in
 first-effective-command order; retired bevel endpoints are omitted because

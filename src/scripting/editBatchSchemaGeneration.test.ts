@@ -62,6 +62,7 @@ import {
   MAX_MOVE_VERTICES,
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
+  INSET_FACE_DECLARATION,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -252,7 +253,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 53 command defs, in declaration order after the shared set.
+    // 11 shared defs + 54 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -324,6 +325,7 @@ describe('generated MCP apply_edits schema', () => {
       'set-primitive-segments',
       'move-vertices',
       'pull-face',
+      'inset-face',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -400,6 +402,20 @@ describe('generated MCP apply_edits schema', () => {
     expect(object(object(pullFaceSchema.properties).distance).type).toBe(
       'number',
     )
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(INSET_FACE_DECLARATION)
+    const insetFaceSchema = object(generatedDefs().insetFace, 'insetFace')
+    expect(insetFaceSchema.required).toEqual(['type', 'partId', 'faceId'])
+    expect(object(object(insetFaceSchema.properties).type).const).toBe(
+      'inset-face',
+    )
+    expect(object(object(insetFaceSchema.properties).faceId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(Object.keys(object(insetFaceSchema.properties)).sort()).toEqual([
+      'faceId',
+      'partId',
+      'type',
+    ])
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1046,11 +1062,16 @@ describe('generated MCP apply_edits schema', () => {
           faceId: 'face-wall-front',
           distance: 0.5,
         },
+        {
+          type: 'inset-face',
+          partId: 'part-wall',
+          faceId: 'face-wall-front',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 53
+    // The generated catalog describes the same batch: the demo covers all 54
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -53,7 +53,8 @@
     "simplify-parts",
     "set-primitive-segments",
     "move-vertices",
-    "pull-face"
+    "pull-face",
+    "inset-face"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -251,6 +252,9 @@
             },
             {
               "$ref": "#/$defs/pullFace"
+            },
+            {
+              "$ref": "#/$defs/insetFace"
             }
           ]
         }
@@ -2849,6 +2853,27 @@
           }
         },
         "description": "Pulls one face along its outward normal through the editor pullFaceWithUvs operation (explicit pull only, no neighbouring auto-join): the cap keeps its id, colour, texture, UVs and slot, each perimeter edge gains a new outward-wound side quad with its own allocated paint region, and the original corners stay for neighbouring faces. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Degenerate or otherwise ineligible geometry rejects with unsupported-geometry, and a side-paint allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed pull reports the part, the cap and new side face ids, the new cap vertex ids and any touched texture ids. One undo step."
+      },
+      "insetFace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "faceId"
+        ],
+        "properties": {
+          "type": {
+            "const": "inset-face"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Insets one face at the editor fixed INSET_FACE_SCALE (0.75) through the paint-preserving insetFaceWithPaint operation: the centre keeps the requested face id (and, for a shared-atlas mapped face, its texture, slot and paint with UVs cropped by the same factor), each perimeter edge gains a border quad with its own allocated paint region sampled from the original mapping, and the original outer corners stay for neighbouring faces. Unmapped faces are remapped by allocation. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Non-convex, nonplanar or degenerate faces and unsupported (legacy or imported) paint mappings reject with unsupported-geometry; a full atlas or allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed inset reports affected.faceIds with the centre id first, then the border ids in loop order, plus the centre vertex ids and any touched texture ids, so the centre id can be consumed directly by a later pull-face revision. One undo step."
       }
     }
   }

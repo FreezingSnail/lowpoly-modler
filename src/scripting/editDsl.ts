@@ -50,6 +50,9 @@
  * - `pull-face` extrudes one face along its outward normal through the
  *   editor's `pullFaceWithUvs` kernel (explicit pull only), preserving the
  *   cap's paint while allocating paint for the new side quads.
+ * - `inset-face` shrinks one face to its centre at the fixed editor scale
+ *   through `insetFaceWithPaint`, preserving the centre's paint and
+ *   reporting centre-then-border ids for follow-up commands.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -235,6 +238,7 @@ import {
   MOVE_KEY_DECLARATION,
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
+  INSET_FACE_DECLARATION,
   PRIMITIVE_KIND_VALUES,
   RADIAL_ARRAY_DECLARATION,
   REPARENT_NODE_DECLARATION,
@@ -1035,6 +1039,22 @@ export interface PullFaceCommand {
   faceId: string
   /** Finite nonzero (kernel-positive) distance along the outward normal. */
   distance: number
+}
+
+/**
+ * Inset one face to its centre at the fixed editor scale (0.75), preserving
+ * paint. Runs through the editor's `insetFaceWithPaint` operation: the
+ * centre keeps the requested face id (and its slot paint for shared-atlas
+ * faces, with UVs cropped by the same factor), each border quad receives
+ * its own allocated paint region, and the outer corners stay for
+ * neighbouring faces.
+ */
+export interface InsetFaceCommand {
+  type: 'inset-face'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Exact stored id of a face on that part. */
+  faceId: string
 }
 
 /**
@@ -1921,6 +1941,7 @@ export type EditCommand =
   | SetPrimitiveSegmentsCommand
   | MoveVerticesCommand
   | PullFaceCommand
+  | InsetFaceCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3565,6 +3586,9 @@ const MOVE_VERTICES_FIELDS = MOVE_VERTICES_DECLARATION.fields.map(
   (field) => field.name,
 )
 const PULL_FACE_FIELDS = PULL_FACE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const INSET_FACE_FIELDS = INSET_FACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -6203,6 +6227,18 @@ function validatePullFace(
   }
 }
 
+function validateInsetFace(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, INSET_FACE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+}
+
 function validateSetFaceShading(
   command: Record<string, unknown>,
   path: string,
@@ -8463,6 +8499,9 @@ function validateCommand(
       return
     case 'pull-face':
       validatePullFace(value, path, index, issues)
+      return
+    case 'inset-face':
+      validateInsetFace(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
