@@ -4336,7 +4336,7 @@
     {
       "name": "get_modeling_reference",
       "title": "Get offline modeling reference",
-      "description": "Serve checked-in modeling reference from the embedded generated schema without opening the editor and without editor IPC, so a disconnected client can discover the editing surface while Modler is closed. With topic=index it returns one bounded page of the compact command index (at most 32 rows and 16384 UTF-8 bytes per page): every supported apply_edits command exactly once, in canonical generated order, each with its name, category and one-line purpose, plus total, catalogVersion and a nextCursor (null on the last page). With topic=command and one canonical name it returns that command's detail within the same 16384 UTF-8 byte bound: name, category, one-line purpose, every schema variant with its required keys and property constraints (enum values, consts, patterns and descriptions carrying defaults), defaults extracted from the declarations, only the schema definitions those variants reference, and same-category related names. An unknown command name returns unknown-command with the nearest canonical suggestion (or none) and never echoes request text. The index cursor is opaque and bound to the catalog version and topic; a forged, edited or cross-topic cursor is rejected with invalid-arguments and a static restart message that never echoes request text. Invalid topics, extra fields and malformed cursors likewise return invalid-arguments without echoing arbitrary request text, and this tool never makes a recovery write. Read-only and idempotent; no revision is required or consulted.",
+      "description": "Serve checked-in modeling reference from the embedded generated schema without opening the editor and without editor IPC, so a disconnected client can discover the editing surface while Modler is closed. With topic=index it returns one bounded page of the compact command index (at most 32 rows and 16384 UTF-8 bytes per page): every supported apply_edits command exactly once, in canonical generated order, each with its name, category and one-line purpose, plus total, catalogVersion and a nextCursor (null on the last page). With topic=command and one canonical name it returns that command's detail within the same 16384 UTF-8 byte bound: name, category, one-line purpose, every schema variant with its required keys and property constraints (enum values, consts, patterns and descriptions carrying defaults), defaults extracted from the declarations, only the schema definitions those variants reference, and same-category related names. An unknown command name returns unknown-command with the nearest canonical suggestion (or none) and never echoes request text. With topic=primitives and no other argument it returns, within the same 16384 UTF-8 byte bound, the geometry and transform conventions (meters, +Y up, +Z front, XYZW quaternions, pivot default and semantics, 24 fps frame rate, upper-left UV origin with u right and v down, outward counter-clockwise winding) and one entry per primitive kind with native size, sample bounds derived from constructed native vertices, axis and orientation, face names, default radial segments where applicable, and UV orientation. The index cursor is opaque and bound to the catalog version and topic; a forged, edited or cross-topic cursor is rejected with invalid-arguments and a static restart message that never echoes request text. Invalid topics, extra fields and malformed cursors likewise return invalid-arguments without echoing arbitrary request text, and this tool never makes a recovery write. Read-only and idempotent; no revision is required or consulted.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4347,22 +4347,22 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/get-modeling-reference.json",
         "title": "GetModelingReferenceInput",
-        "description": "get_modeling_reference accepts exactly {topic} with topic \"index\", plus an optional opaque cursor echoed verbatim from an earlier index page's nextCursor, or exactly {topic, name} with topic \"command\" and one canonical command name. No other fields are accepted for either topic; invalid values are rejected with a static invalid-arguments message that never echoes request text.",
+        "description": "get_modeling_reference accepts exactly {topic} with topic \"index\", plus an optional opaque cursor echoed verbatim from an earlier index page's nextCursor; exactly {topic, name} with topic \"command\" and one canonical command name; or exactly {topic} with topic \"primitives\" and no other fields. No other fields are accepted for any topic; invalid values are rejected with a static invalid-arguments message that never echoes request text.",
         "type": "object",
         "additionalProperties": false,
         "required": ["topic"],
         "properties": {
           "topic": {
             "type": "string",
-            "enum": ["index", "command"],
-            "description": "Reference topic. index enumerates every supported editing command once with its category and one-line purpose. command describes one canonical command named by name."
+            "enum": ["index", "command", "primitives"],
+            "description": "Reference topic. index enumerates every supported editing command once with its category and one-line purpose. command describes one canonical command named by name. primitives publishes geometry and transform conventions: per-primitive native dimensions, axes, face names and UV orientation, plus project units, pivot, quaternion order and frame rate."
           },
           "cursor": { "$ref": "#/$defs/referenceCursor" },
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Canonical edit command name for topic=command, for example add-part or draw-face-shape. Required when topic is command and must be omitted when topic is index. Unknown names return the nearest canonical suggestion (or none) without echoing request text."
+            "description": "Canonical edit command name for topic=command, for example add-part or draw-face-shape. Required when topic is command and must be omitted otherwise. Unknown names return the nearest canonical suggestion (or none) without echoing request text."
           }
         },
         "$defs": {

@@ -167,7 +167,7 @@ describe('MCP scene tool schema', () => {
     expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name'])
     expect(object(properties.topic)).toMatchObject({
       type: 'string',
-      enum: ['index', 'command'],
+      enum: ['index', 'command', 'primitives'],
     })
     expect(object(properties.name)).toMatchObject({
       type: 'string',
@@ -186,6 +186,8 @@ describe('MCP scene tool schema', () => {
     expect(reference.description).toContain('never makes a recovery write')
     expect(reference.description).toContain('topic=command')
     expect(reference.description).toContain('nearest canonical suggestion')
+    expect(reference.description).toContain('topic=primitives')
+    expect(reference.description).toContain('24 fps')
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {

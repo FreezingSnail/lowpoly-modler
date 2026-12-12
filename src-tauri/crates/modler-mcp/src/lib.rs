@@ -87,12 +87,13 @@ pub const REFERENCE_CATALOG_VERSION: u64 = 1;
 
 const REFERENCE_TOPIC_INDEX: &str = "index";
 const REFERENCE_TOPIC_COMMAND: &str = "command";
+const REFERENCE_TOPIC_PRIMITIVES: &str = "primitives";
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
 const REFERENCE_NAME_MAX_LEN: usize = 128;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, or { topic: \"command\", name } with one canonical command name";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, or { topic: \"primitives\" } with no other fields";
 const REFERENCE_CURSOR_INVALID: &str =
     "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
 const REFERENCE_UNKNOWN_COMMAND: &str =
@@ -1118,6 +1119,335 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
     }))
 }
 
+fn reference_round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn reference_ring_position(index: usize, segments: usize, radius: f64, y: f64) -> [f64; 3] {
+    let angle = index as f64 / segments as f64 * std::f64::consts::TAU;
+    [angle.sin() * radius, y, angle.cos() * radius]
+}
+
+/// Constructed native vertices for one primitive kind at the default
+/// segment count, mirroring the canonical mesh builders in
+/// `src/editor/primitives.ts` (unit-sized local space, +Y up).
+fn reference_primitive_vertices(kind: &str) -> Vec<[f64; 3]> {
+    const SEGMENTS: usize = 8;
+    let unit_base: [[f64; 3]; 4] = [
+        [-0.5, -0.5, -0.5],
+        [0.5, -0.5, -0.5],
+        [0.5, -0.5, 0.5],
+        [-0.5, -0.5, 0.5],
+    ];
+    match kind {
+        "box" => vec![
+            [-0.5, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, -0.5, 0.5],
+            [-0.5, -0.5, 0.5],
+            [-0.5, 0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+        ],
+        "chamfered-box" => {
+            let mut vertices = Vec::new();
+            for sx in [-1.0, 1.0] {
+                for sy in [-1.0, 1.0] {
+                    for sz in [-1.0, 1.0] {
+                        for axis in 0..3 {
+                            let corner = [sx, sy, sz];
+                            let mut position = [0.0; 3];
+                            for component in 0..3 {
+                                position[component] = corner[component]
+                                    * if component == axis { 0.5 } else { 0.42 };
+                            }
+                            vertices.push(position);
+                        }
+                    }
+                }
+            }
+            vertices
+        }
+        "plane" => vec![
+            [-0.5, 0.0, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.5, 0.0, -0.5],
+            [-0.5, 0.0, -0.5],
+        ],
+        "cylinder" => (0..SEGMENTS)
+            .flat_map(|index| {
+                [
+                    reference_ring_position(index, SEGMENTS, 0.5, -0.5),
+                    reference_ring_position(index, SEGMENTS, 0.5, 0.5),
+                ]
+            })
+            .collect(),
+        "tube" => (0..SEGMENTS)
+            .flat_map(|index| {
+                [
+                    reference_ring_position(index, SEGMENTS, 0.5, -0.5),
+                    reference_ring_position(index, SEGMENTS, 0.5, 0.5),
+                    reference_ring_position(index, SEGMENTS, 0.38, -0.5),
+                    reference_ring_position(index, SEGMENTS, 0.38, 0.5),
+                ]
+            })
+            .collect(),
+        "sphere" => {
+            let ring_count = SEGMENTS / 2 - 1;
+            let mut vertices = vec![[0.0, 0.5, 0.0]];
+            for ring in 0..ring_count {
+                let latitude = if ring_count == 1 {
+                    0.0
+                } else {
+                    -std::f64::consts::FRAC_PI_4
+                        + ring as f64 * (std::f64::consts::FRAC_PI_2)
+                            / (ring_count - 1) as f64
+                };
+                let y = latitude.sin() * 0.5;
+                let radius = latitude.cos() * 0.5;
+                for index in 0..SEGMENTS {
+                    vertices.push(reference_ring_position(index, SEGMENTS, radius, y));
+                }
+            }
+            vertices.push([0.0, -0.5, 0.0]);
+            vertices
+        }
+        "wedge" => [unit_base.as_slice(), &[[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]][..]].concat(),
+        "pyramid" => [unit_base.as_slice(), &[[0.0, 0.5, 0.0]][..]].concat(),
+        "car-body" => {
+            let mut vertices = Vec::new();
+            for z in [-0.73, -0.5, 0.16, 0.73] {
+                vertices.push([-0.34, -0.32, z]);
+                vertices.push([0.34, -0.32, z]);
+                vertices.push([-0.4, 0.06, z]);
+                vertices.push([0.4, 0.06, z]);
+            }
+            vertices.push([-0.27, 0.35, -0.36]);
+            vertices.push([0.27, 0.35, -0.36]);
+            vertices.push([-0.27, 0.35, -0.055]);
+            vertices.push([0.27, 0.35, -0.055]);
+            vertices
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Face suffix names (after `-face-`) for one primitive kind at the
+/// default segment count, in builder order.
+fn reference_primitive_faces(kind: &str) -> Vec<String> {
+    const SEGMENTS: usize = 8;
+    let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    match kind {
+        "box" => owned(&["bottom", "top", "front", "back", "right", "left"]),
+        "chamfered-box" => {
+            let mut faces = owned(&["left", "right", "bottom", "top", "back", "front"]);
+            for pair in ["xy", "xz", "yz"] {
+                for sign_a in ['n', 'p'] {
+                    for sign_b in ['n', 'p'] {
+                        faces.push(format!("bevel-{pair}-{sign_a}{sign_b}"));
+                    }
+                }
+            }
+            for sx in ['n', 'p'] {
+                for sy in ['n', 'p'] {
+                    for sz in ['n', 'p'] {
+                        faces.push(format!("corner-{sx}{sy}{sz}"));
+                    }
+                }
+            }
+            faces
+        }
+        "plane" => owned(&["top"]),
+        "cylinder" => {
+            let mut faces = owned(&["bottom-cap", "top-cap"]);
+            faces.extend((0..SEGMENTS).map(|index| format!("side-{index}")));
+            faces
+        }
+        "tube" => (0..SEGMENTS)
+            .flat_map(|index| {
+                [
+                    format!("outer-side-{index}"),
+                    format!("inner-side-{index}"),
+                    format!("bottom-cap-{index}"),
+                    format!("top-cap-{index}"),
+                ]
+            })
+            .collect(),
+        "sphere" => {
+            let mut faces = Vec::new();
+            for index in 0..SEGMENTS {
+                faces.push(format!("top-{index}"));
+                faces.push(format!("bottom-{index}"));
+            }
+            for band in 0..(SEGMENTS / 2 - 2) {
+                for index in 0..SEGMENTS {
+                    faces.push(format!("band-{band}-{index}"));
+                }
+            }
+            faces
+        }
+        "wedge" => owned(&["bottom", "slope", "back", "left", "right"]),
+        "pyramid" => owned(&["bottom", "front", "back", "left", "right"]),
+        "car-body" => {
+            let mut faces = owned(&[
+                "front",
+                "rear",
+                "hood",
+                "trunk",
+                "roof",
+                "windshield",
+                "rear-window",
+                "left-window",
+                "right-window",
+            ]);
+            for section in ["rear", "middle", "front"] {
+                for part in ["bottom", "left", "right"] {
+                    faces.push(format!("{section}-{part}"));
+                }
+            }
+            faces
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn reference_primitive_axis_orientation(kind: &str) -> (Option<&'static str>, &'static str) {
+    match kind {
+        "box" => (
+            None,
+            "centred unit cube with faces on +/-X, +/-Y and +/-Z",
+        ),
+        "chamfered-box" => (
+            None,
+            "centred unit cube with bevelled edges; major faces on +/-X, +/-Y and +/-Z",
+        ),
+        "plane" => (
+            Some("Y"),
+            "single quad in the local XZ ground plane at y=0; face normal +Y",
+        ),
+        "cylinder" => (
+            Some("Y"),
+            "axis +Y: rings at y=-0.5 and y=+0.5, ring index 0 at +Z advancing toward +X",
+        ),
+        "tube" => (
+            Some("Y"),
+            "open bore along +Y: outer radius 0.5, inner radius 0.38, rings at y=+/-0.5",
+        ),
+        "sphere" => (Some("Y"), "single poles at y=+/-0.5 on the +Y axis"),
+        "wedge" => (
+            Some("Z"),
+            "triangular prism: slope face faces +Z, back face at z=-0.5, top edge along X",
+        ),
+        "pyramid" => (
+            Some("Y"),
+            "square base at y=-0.5 with a single apex at (0, 0.5, 0) on +Y",
+        ),
+        "car-body" => (
+            Some("Z"),
+            "+Z forward: length along Z, width along X, height along Y",
+        ),
+        _ => (None, "Applies the primitive."),
+    }
+}
+
+/// Serve `topic=primitives`: per-primitive native size, sample bounds
+/// derived from constructed native vertices, axis/orientation, face
+/// names and UV orientation, plus project transform conventions.
+/// Offline and bounded; invalid shapes never echo request text.
+fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value, Value> {
+    let invalid = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_INVALID_ARGUMENTS,
+        })
+    };
+    let keys_valid = arguments.len() == 1 && arguments.contains_key("topic");
+    let topic_valid = matches!(
+        arguments.get("topic"),
+        Some(Value::String(topic)) if topic == REFERENCE_TOPIC_PRIMITIVES
+    );
+    if !keys_valid || !topic_valid {
+        return Err(invalid());
+    }
+
+    let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
+        .expect("checked-in generated apply_edits schema must parse");
+    let kinds: Vec<String> = generated["inputSchema"]["$defs"]["addPart"]["properties"]
+        ["primitive"]["enum"]
+        .as_array()
+        .expect("generated schema must carry the primitive kinds")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+
+    let primitives: Vec<Value> = kinds
+        .iter()
+        .map(|kind| {
+            let vertices = reference_primitive_vertices(kind);
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            for vertex in &vertices {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(vertex[axis]);
+                    max[axis] = max[axis].max(vertex[axis]);
+                }
+            }
+            let min: Vec<f64> = min.iter().map(|value| reference_round6(*value)).collect();
+            let max: Vec<f64> = max.iter().map(|value| reference_round6(*value)).collect();
+            let faces = reference_primitive_faces(kind);
+            let (axis, orientation) = reference_primitive_axis_orientation(kind);
+            let round = matches!(kind.as_str(), "cylinder" | "tube" | "sphere");
+            json!({
+                "name": kind,
+                "nativeSize": {
+                    "x": reference_round6(max[0] - min[0]),
+                    "y": reference_round6(max[1] - min[1]),
+                    "z": reference_round6(max[2] - min[2]),
+                },
+                "sampleBounds": {
+                    "min": { "x": min[0], "y": min[1], "z": min[2] },
+                    "max": { "x": max[0], "y": max[1], "z": max[2] },
+                },
+                "axis": axis,
+                "orientation": orientation,
+                "faces": faces,
+                "faceCount": faces.len(),
+                "defaultSegments": if round { json!(8) } else { Value::Null },
+                "segmentValues": if round { json!([8, 16, 32]) } else { Value::Null },
+                "uvOrientation": {
+                    "origin": "upper-left",
+                    "u": "right",
+                    "v": "down",
+                    "initialMapping": "unmapped",
+                },
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "topic": REFERENCE_TOPIC_PRIMITIVES,
+        "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "conventions": {
+            "units": "meters",
+            "up": "+Y",
+            "front": "+Z",
+            "quaternionOrder": "XYZW",
+            "pivot": {
+                "default": { "x": 0, "y": 0, "z": 0 },
+                "semantics": "position is the pivot location in parent space; world transform is T(position) * R * S * T(-pivot)",
+            },
+            "frameRateFps": 24,
+            "uv": { "origin": "upper-left", "u": "right", "v": "down" },
+            "winding": "counter-clockwise as seen from outside the solid",
+        },
+        "primitives": primitives,
+        "total": primitives.len(),
+    }))
+}
+
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
@@ -1171,6 +1501,16 @@ impl SceneServer {
         );
         if is_command {
             return match modeling_reference_command(&arguments) {
+                Ok(value) => tool_result(value, false),
+                Err(error) => tool_result(error, true),
+            };
+        }
+        let is_primitives = matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_PRIMITIVES
+        );
+        if is_primitives {
+            return match modeling_reference_primitives(&arguments) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -2130,7 +2470,7 @@ mod tests {
         assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
         assert_eq!(
             schema["properties"]["topic"]["enum"],
-            json!(["index", "command"])
+            json!(["index", "command", "primitives"])
         );
         assert_eq!(schema["properties"]["name"]["type"], "string");
         assert_eq!(schema["properties"]["name"]["minLength"], json!(1));
@@ -4986,6 +5326,215 @@ mod tests {
                 !text_of(&result).contains("secret-token-xyz"),
                 "invalid-arguments errors must never echo arbitrary request text"
             );
+            assert!(!text_of(&result).contains("example-user"));
+        }
+    }
+
+    fn round6(value: f64) -> f64 {
+        (value * 1_000_000.0).round() / 1_000_000.0
+    }
+
+    /// Test-side transcription of the canonical primitive vertex layouts
+    /// (src/editor/primitives.ts), independent of the implementation.
+    fn expected_primitive_vertices(kind: &str) -> Vec<[f64; 3]> {
+        let ring = |index: usize, segments: usize, radius: f64, y: f64| {
+            let angle = index as f64 / segments as f64 * std::f64::consts::TAU;
+            [angle.sin() * radius, y, angle.cos() * radius]
+        };
+        let unit_base: [[f64; 3]; 4] = [
+            [-0.5, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, -0.5, 0.5],
+            [-0.5, -0.5, 0.5],
+        ];
+        match kind {
+            "plane" => vec![
+                [-0.5, 0.0, 0.5],
+                [0.5, 0.0, 0.5],
+                [0.5, 0.0, -0.5],
+                [-0.5, 0.0, -0.5],
+            ],
+            "cylinder" => (0..8)
+                .flat_map(|i| [ring(i, 8, 0.5, -0.5), ring(i, 8, 0.5, 0.5)])
+                .collect(),
+            "wedge" => [
+                unit_base.as_slice(),
+                &[[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]][..],
+            ]
+            .concat(),
+            "pyramid" => [unit_base.as_slice(), &[[0.0, 0.5, 0.0]][..]].concat(),
+            "car-body" => {
+                let mut vertices = Vec::new();
+                for z in [-0.73, -0.5, 0.16, 0.73] {
+                    vertices.push([-0.34, -0.32, z]);
+                    vertices.push([0.34, -0.32, z]);
+                    vertices.push([-0.4, 0.06, z]);
+                    vertices.push([0.4, 0.06, z]);
+                }
+                vertices.push([-0.27, 0.35, -0.36]);
+                vertices.push([0.27, 0.35, -0.36]);
+                vertices.push([-0.27, 0.35, -0.055]);
+                vertices.push([0.27, 0.35, -0.055]);
+                vertices
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+    }
+
+    fn expected_bounds(kind: &str) -> Value {
+        let vertices = expected_primitive_vertices(kind);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for vertex in &vertices {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(vertex[axis]);
+                max[axis] = max[axis].max(vertex[axis]);
+            }
+        }
+        json!({
+            "min": { "x": round6(min[0]), "y": round6(min[1]), "z": round6(min[2]) },
+            "max": { "x": round6(max[0]), "y": round6(max[1]), "z": round6(max[2]) },
+        })
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_primitives_matches_constructed_vertices() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let result = reference_command(&server, json!({ "topic": "primitives" })).await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result).clone();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["topic"], "primitives");
+        assert!(
+            compact_json(&value).len() <= 16 * 1024,
+            "primitives detail exceeds the 16 KiB bound"
+        );
+
+        let conventions = &value["conventions"];
+        assert_eq!(conventions["units"], "meters");
+        assert_eq!(conventions["up"], "+Y");
+        assert_eq!(conventions["front"], "+Z");
+        assert_eq!(conventions["quaternionOrder"], "XYZW");
+        assert_eq!(conventions["frameRateFps"], json!(24));
+        assert_eq!(
+            conventions["pivot"]["default"],
+            json!({ "x": 0, "y": 0, "z": 0 })
+        );
+        assert_eq!(conventions["uv"]["origin"], "upper-left");
+        assert_eq!(conventions["uv"]["u"], "right");
+        assert_eq!(conventions["uv"]["v"], "down");
+
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
+        let kinds: Vec<&str> = generated["inputSchema"]["$defs"]["addPart"]["properties"]
+            ["primitive"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        let primitives = value["primitives"].as_array().unwrap();
+        let names: Vec<&str> = primitives
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, kinds, "one entry per native primitive kind, in order");
+
+        for kind in ["cylinder", "wedge", "plane", "car-body", "pyramid"] {
+            let entry = primitives
+                .iter()
+                .find(|entry| entry["name"] == kind)
+                .expect("primitive entry present");
+            assert_eq!(
+                entry["sampleBounds"],
+                expected_bounds(kind),
+                "{kind} sample bounds must match constructed vertices"
+            );
+            let bounds = expected_bounds(kind);
+            let size = json!({
+                "x": round6(bounds["max"]["x"].as_f64().unwrap() - bounds["min"]["x"].as_f64().unwrap()),
+                "y": round6(bounds["max"]["y"].as_f64().unwrap() - bounds["min"]["y"].as_f64().unwrap()),
+                "z": round6(bounds["max"]["z"].as_f64().unwrap() - bounds["min"]["z"].as_f64().unwrap()),
+            });
+            assert_eq!(entry["nativeSize"], size, "{kind} native size");
+            assert_eq!(entry["uvOrientation"]["origin"], "upper-left");
+            assert_eq!(entry["uvOrientation"]["u"], "right");
+            assert_eq!(entry["uvOrientation"]["v"], "down");
+            assert_eq!(entry["uvOrientation"]["initialMapping"], "unmapped");
+            assert_eq!(
+                entry["faceCount"],
+                json!(entry["faces"].as_array().unwrap().len())
+            );
+        }
+
+        let faces_of = |kind: &str| -> Vec<String> {
+            primitives
+                .iter()
+                .find(|entry| entry["name"] == kind)
+                .unwrap()["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|face| face.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            faces_of("box"),
+            ["bottom", "top", "front", "back", "right", "left"]
+        );
+        assert_eq!(faces_of("plane"), ["top"]);
+        assert!(faces_of("wedge").contains(&"slope".to_owned()));
+        assert!(faces_of("pyramid").contains(&"front".to_owned()));
+        let car_faces = faces_of("car-body");
+        for face in ["front", "hood", "roof", "windshield", "rear-window", "front-bottom"] {
+            assert!(car_faces.contains(&face.to_owned()), "car-body face {face}");
+        }
+
+        // Cylinder axis + octagonal default, against constructed vertices.
+        let cylinder = primitives
+            .iter()
+            .find(|entry| entry["name"] == "cylinder")
+            .unwrap();
+        assert_eq!(cylinder["axis"], "Y");
+        assert_eq!(cylinder["defaultSegments"], json!(8));
+        assert_eq!(cylinder["segmentValues"], json!([8, 16, 32]));
+        let cylinder_faces = faces_of("cylinder");
+        let side_faces: Vec<&String> = cylinder_faces
+            .iter()
+            .filter(|face| face.starts_with("side-"))
+            .collect();
+        assert_eq!(side_faces.len(), 8, "octagonal default has eight side faces");
+        let ring_positions: std::collections::BTreeSet<(i64, i64)> =
+            expected_primitive_vertices("cylinder")
+                .iter()
+                .map(|vertex| {
+                    (
+                        (vertex[0] * 1_000_000.0).round() as i64,
+                        (vertex[2] * 1_000_000.0).round() as i64,
+                    )
+                })
+                .collect();
+        assert_eq!(ring_positions.len(), 8, "eight distinct ring positions");
+        let box_entry = primitives
+            .iter()
+            .find(|entry| entry["name"] == "box")
+            .unwrap();
+        assert_eq!(box_entry["defaultSegments"], Value::Null);
+        assert_eq!(box_entry["segmentValues"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_primitives_rejects_bad_arguments_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for arguments in [
+            json!({ "topic": "primitives", "name": "add-part" }),
+            json!({ "topic": "primitives", "cursor": "abc" }),
+            json!({ "topic": "primitives", "name": "/Users/example-user/secret-token-xyz" }),
+            json!({ "topic": "primitive" }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(!text_of(&result).contains("secret-token-xyz"));
             assert!(!text_of(&result).contains("example-user"));
         }
     }
