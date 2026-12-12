@@ -1194,3 +1194,102 @@ describe('spatial rows at an animation frame (N06)', () => {
 const MEASURED = {
   largeFacesPage: { structured: 3968, envelope: 8710 },
 } as const
+
+describe('cameras inspection page (R15)', () => {
+  function twoCameraProject(): ProjectDocument {
+    return createProject({
+      id: 'project-cameras',
+      name: 'Cameras',
+      cameras: [
+        {
+          id: 'camera-front',
+          name: 'Front',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+        {
+          id: 'camera-top',
+          name: 'Top orthographic',
+          position: { x: 0, y: 10, z: 0.001 },
+          target: { x: 0, y: 0, z: 0 },
+          up: { x: 0, y: 0, z: -1 },
+          projection: 'orthographic',
+          orthoHeight: 8,
+        },
+      ],
+    })
+  }
+
+  it('reads two saved poses with lens values and default flags', () => {
+    const api = createLiveEditorApi({ session: new EditorSession(twoCameraProject()) })
+    const page = api.inspectDetails({ kind: 'cameras' }) as unknown as {
+      kind: string
+      revision: number
+      items: Array<Record<string, unknown>>
+      nextCursor: unknown
+    }
+    expect(page.kind).toBe('cameras')
+    expect(page.revision).toBe(0)
+    expect(page.nextCursor).toBeNull()
+    expect(page.items).toEqual([
+      {
+        id: 'camera-front',
+        name: 'Front',
+        position: { x: 0, y: 2, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 50,
+        orthoHeight: null,
+        isDefault: false,
+      },
+      {
+        id: 'camera-top',
+        name: 'Top orthographic',
+        position: { x: 0, y: 10, z: 0.001 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 0, z: -1 },
+        projection: 'orthographic',
+        fovDegrees: null,
+        orthoHeight: 8,
+        isDefault: false,
+      },
+    ])
+  })
+
+  it('returns an empty page (not an error) for a fresh project', () => {
+    const api = createLiveEditorApi({
+      session: new EditorSession(createProject({ id: 'project-fresh', name: 'Fresh' })),
+    })
+    const page = api.inspectDetails({ kind: 'cameras' }) as unknown as {
+      items: unknown[]
+      nextCursor: unknown
+    }
+    expect(page.items).toEqual([])
+    expect(page.nextCursor).toBeNull()
+  })
+
+  it('rejects expired cursors and pages beyond the row cap', () => {
+    const api = createLiveEditorApi({ session: new EditorSession(twoCameraProject()) })
+    expect(() =>
+      api.inspectDetails({
+        kind: 'cameras',
+        cursor: { revision: 99, offset: 1 },
+      }),
+    ).toThrowError(InspectionError)
+    try {
+      api.inspectDetails({ kind: 'cameras', cursor: { revision: 99, offset: 1 } })
+      throw new Error('expected stale cursor rejection')
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'stale-revision' })
+    }
+    expect(() =>
+      api.inspectDetails({
+        kind: 'cameras',
+        cursor: { revision: 0, offset: 2 },
+      }),
+    ).toThrowError(InspectionError)
+  })
+})

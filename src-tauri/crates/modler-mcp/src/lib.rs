@@ -3169,6 +3169,7 @@ mod tests {
                 "#/$defs/assetCheckQuery",
                 "#/$defs/materialsQuery",
                 "#/$defs/spatialQuery",
+                "#/$defs/camerasQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -3479,6 +3480,25 @@ mod tests {
         assert_eq!(
             spatial_cursor["properties"]["clipId"]["anyOf"],
             json!([{ "$ref": "#/$defs/referenceId" }, { "type": "null" }])
+        );
+        let cameras_query = &defs["camerasQuery"];
+        assert_eq!(cameras_query["properties"]["kind"]["const"], "cameras");
+        assert_eq!(cameras_query["additionalProperties"], false);
+        assert_eq!(
+            cameras_query["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            cameras_query["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert_eq!(
+            cameras_query["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["cursor", "kind"]
         );
         let face_paint_query = &defs["facePaintQuery"];
         assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");

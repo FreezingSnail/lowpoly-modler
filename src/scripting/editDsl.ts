@@ -3713,6 +3713,12 @@ export interface ClipsInspectionQuery {
   includeLibraryEligibility?: boolean
 }
 
+/** List named camera records with an optional next-page cursor (R15). */
+export interface CamerasInspectionQuery {
+  kind: 'cameras'
+  cursor?: SceneInspectionCursor
+}
+
 /** List authored keys for one clip with an optional next-page cursor. */
 export interface KeysInspectionQuery {
   kind: 'keys'
@@ -3811,6 +3817,7 @@ export type SceneInspectionQuery =
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
+  | CamerasInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
   | SheetLayoutInspectionQuery
@@ -3826,6 +3833,33 @@ export interface ClipsInspectionResult {
   revision: ProjectRevision
   fps: typeof ANIMATION_FPS
   items: SceneInspectionClip[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * One named camera row (R15): effective pose/lens resolved with the
+ * fixed-camera defaults (up +Y, projection from lens fields,
+ * perspective FOV 45). Lens fields are null when inapplicable.
+ * `isDefault` is false until a default-camera mechanism designates
+ * one (R08); it is carried explicitly so consumers need not guess.
+ */
+export interface SceneInspectionCameraRow {
+  id: string
+  name: string
+  position: Vec3
+  target: Vec3
+  up: Vec3
+  projection: 'perspective' | 'orthographic'
+  fovDegrees: number | null
+  orthoHeight: number | null
+  isDefault: boolean
+}
+
+/** Result of a cameras inspection query. */
+export interface CamerasInspectionResult {
+  kind: 'cameras'
+  revision: ProjectRevision
+  items: SceneInspectionCameraRow[]
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -4211,6 +4245,7 @@ export type SceneInspectionQueryResult =
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
+  | CamerasInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
   | SheetLayoutInspectionResult
@@ -12509,6 +12544,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'cameras': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
     case 'keys': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'clipId', 'cursor'].includes(field)) {
@@ -12830,6 +12882,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
 > = {
   summary: ['kind', 'cursor'],
   clips: ['kind', 'cursor', 'includeLibraryEligibility'],
+  cameras: ['kind', 'cursor'],
   keys: ['kind', 'clipId', 'cursor'],
   'face-paint': ['kind', 'faceId', 'faceRef'],
   'sheet-layout': ['kind', 'textureId'],

@@ -39,7 +39,8 @@
               { "$ref": "#/$defs/nodeMetadataQuery" },
               { "$ref": "#/$defs/assetCheckQuery" },
               { "$ref": "#/$defs/materialsQuery" },
-              { "$ref": "#/$defs/spatialQuery" }
+              { "$ref": "#/$defs/spatialQuery" },
+              { "$ref": "#/$defs/camerasQuery" }
             ]
           }
         },
@@ -88,6 +89,16 @@
                 "type": "boolean",
                 "description": "When true, each clip row carries libraryEligibility ({eligible:true} or {eligible:false,reason,nodeId?}) computed with the same checks as animation-library export. Absent or false preserves the legacy clip row shape."
               }
+            }
+          },
+          "camerasQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Paged named camera records (R15): saved ids, effective poses, projection and lens values, and isDefault flag; a fresh project returns an empty page. The cursor is revision-pinned; expired cursors reject stale-revision. Read-only.",
+            "properties": {
+              "kind": { "const": "cameras" },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
           },
           "sharedRigQuery": {

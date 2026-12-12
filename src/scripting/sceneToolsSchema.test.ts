@@ -497,6 +497,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/assetCheckQuery',
       '#/$defs/materialsQuery',
       '#/$defs/spatialQuery',
+      '#/$defs/camerasQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -796,6 +797,17 @@ describe('MCP scene tool schema', () => {
     expect(object(object(spatialPageCursor.properties).clipId).anyOf).toEqual([
       { $ref: '#/$defs/referenceId' },
       { type: 'null' },
+    ])
+    const camerasQuery = object(definitions.camerasQuery)
+    expect(camerasQuery.required).toEqual(['kind'])
+    expect(camerasQuery.additionalProperties).toBe(false)
+    expect(object(object(camerasQuery.properties).kind).const).toBe('cameras')
+    expect(object(object(camerasQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(camerasQuery.properties))).toEqual([
+      'kind',
+      'cursor',
     ])
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')

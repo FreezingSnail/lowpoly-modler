@@ -19,6 +19,7 @@ import type {
   ChangesInspectionResult,
   ChangesInspectionTotals,
   ChangesResyncReason,
+  CamerasInspectionResult,
   ClipsInspectionResult,
   CompactEditBatchResult,
   EditBatchAffectedIds,
@@ -140,6 +141,7 @@ import type {
 import {
   cloneJsonRecord,
   cloneNamedCameraRecord,
+  namedCameras,
   createGroup,
   validateAssetProfile,
   socketOf,
@@ -1456,6 +1458,55 @@ function inspectClips(
       nextOffset < document.clips.length
         ? { revision, offset: nextOffset }
         : null,
+  }
+}
+
+/**
+ * Page named camera records (R15) with the shared inspection cursor:
+ * revision-pinned offset paging, stale cursors reject via
+ * requireCursorRevision. Rows resolve effective pose/lens defaults
+ * (up +Y, projection from lens fields, perspective FOV 45) mirroring
+ * the fixed-camera render request; `isDefault` stays false until a
+ * default-camera mechanism exists (R08).
+ */
+function inspectCameras(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'cameras' }>,
+): CamerasInspectionResult {
+  const cursor = query.cursor
+  requireCursorRevision(cursor, revision)
+  const cameras = namedCameras(document)
+  const offset = pageOffset(cursor, cameras.length)
+  const items = cameras
+    .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+    .map((camera) => {
+      const projection =
+        camera.projection ??
+        (camera.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+      return {
+        id: camera.id,
+        name: camera.name,
+        position: { ...camera.position },
+        target: { ...camera.target },
+        up: camera.up === undefined ? { x: 0, y: 1, z: 0 } : { ...camera.up },
+        projection,
+        fovDegrees:
+          projection === 'perspective'
+            ? (camera.fovDegrees ?? 45)
+            : null,
+        orthoHeight:
+          projection === 'orthographic' ? (camera.orthoHeight ?? null) : null,
+        isDefault: false,
+      }
+    })
+  const nextOffset = offset + items.length
+  return {
+    kind: 'cameras',
+    revision,
+    items,
+    nextCursor:
+      nextOffset < cameras.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -14941,6 +14992,8 @@ export function createLiveEditorApi(
           return inspectChanges(query, revision, document)
         case 'clips':
           return inspectClips(document, revision, query)
+        case 'cameras':
+          return inspectCameras(document, revision, query)
         case 'keys':
           return inspectKeys(document, revision, query)
         case 'face-paint':
