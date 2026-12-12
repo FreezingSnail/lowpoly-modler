@@ -686,6 +686,43 @@ export const TRANSFORM_GROUP_DECLARATION: EditCommandDeclaration = {
   atLeastOneOf: [['position'], ['rotation'], ['scale']],
 }
 
+/**
+ * `set-world-transform`: absolute world pose for one existing node (N07).
+ * `position` is the absolute world pivot position (required); `rotation`
+ * and `scale` are absolute world components — omitted components keep
+ * the node's current world values. Converted once via sceneMath in the
+ * working hierarchy; the node's pivot is preserved.
+ */
+export const SET_WORLD_TRANSFORM_DECLARATION: EditCommandDeclaration = {
+  type: 'set-world-transform',
+  schemaName: 'setWorldTransform',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-world-transform' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'position',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Absolute world pivot position of the node (required), in scene units.',
+    },
+    {
+      name: 'rotation',
+      required: false,
+      kind: 'quaternion',
+      description:
+        'Absolute world rotation (XYZW quaternion). Omitted keeps the current world rotation.',
+    },
+    {
+      name: 'scale',
+      required: false,
+      kind: 'positiveScale',
+      description:
+        'Absolute world scale, each component finite and positive. Omitted keeps the current world scale.',
+    },
+  ],
+}
+
 /** `set-part`: existing part plus at least one of name or baseColor. */
 export const SET_PART_DECLARATION: EditCommandDeclaration = {
   type: 'set-part',
@@ -2508,6 +2545,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CREATE_GROUP_DECLARATION,
   REPARENT_NODE_DECLARATION,
   TRANSFORM_GROUP_DECLARATION,
+  SET_WORLD_TRANSFORM_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -2618,6 +2656,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'transform-group',
     rule: 'groupId must name an existing group; locked descendants reject with part-locked.',
+  },
+  {
+    command: 'set-world-transform',
+    rule: 'nodeId must name an existing part or group in the working document (unknown-node; ambiguous part/group ids reject); position is the absolute world pivot position and rotation/scale (when present) are absolute world components with omitted components kept from the current world pose; conversion uses the working parent chain (T(position) * R * S * T(-pivot), pivot preserved) and the reconstructed world matrix must match within relative 1e-6, otherwise transform-not-representable (shear under a rotated non-uniform parent, or a sheared current pose when a component must be borrowed); locked targets reject with part-locked.',
   },
   {
     command: 'resize-part',

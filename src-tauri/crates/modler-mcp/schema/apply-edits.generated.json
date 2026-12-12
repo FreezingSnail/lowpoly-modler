@@ -6,6 +6,7 @@
     "create-group",
     "reparent-node",
     "transform-group",
+    "set-world-transform",
     "resize-part",
     "set-part",
     "set-pivot",
@@ -118,6 +119,9 @@
             },
             {
               "$ref": "#/$defs/transformGroup"
+            },
+            {
+              "$ref": "#/$defs/setWorldTransform"
             },
             {
               "$ref": "#/$defs/resizePart"
@@ -716,6 +720,35 @@
             ]
           }
         ]
+      },
+      "setWorldTransform": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeId",
+          "position"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-world-transform"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3",
+            "description": "Absolute world pivot position of the node (required), in scene units."
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion",
+            "description": "Absolute world rotation (XYZW quaternion). Omitted keeps the current world rotation."
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale",
+            "description": "Absolute world scale, each component finite and positive. Omitted keeps the current world scale."
+          }
+        }
       },
       "resizePart": {
         "type": "object",

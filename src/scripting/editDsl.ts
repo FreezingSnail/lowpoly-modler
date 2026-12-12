@@ -308,6 +308,7 @@ import {
   SIMPLIFY_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
+  SET_WORLD_TRANSFORM_DECLARATION,
   TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
   TRANSFORM_PARTS_DECLARATION,
@@ -693,6 +694,28 @@ export interface TransformGroupCommand {
   /** Replacement local rotation quaternion. */
   rotation?: Quaternion
   /** Replacement positive local scale. */
+  scale?: Vec3
+}
+
+/**
+ * Set one existing node's pose in world coordinates (N07).
+ *
+ * `position` is the absolute world pivot position (required). `rotation`
+ * and `scale` are absolute world components; omitted components keep the
+ * node's current world values. The pose is converted into the node's
+ * parent space via sceneMath in the working hierarchy (its pivot is
+ * preserved); targets no local TRS can represent reject with
+ * `transform-not-representable`.
+ */
+export interface SetWorldTransformCommand {
+  type: 'set-world-transform'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Absolute world pivot position. */
+  position: Vec3
+  /** Absolute world rotation quaternion; omitted keeps the current world rotation. */
+  rotation?: Quaternion
+  /** Absolute world scale (each positive); omitted keeps the current world scale. */
   scale?: Vec3
 }
 
@@ -2261,6 +2284,7 @@ export type EditCommand =
   | CreateGroupCommand
   | ReparentNodeCommand
   | TransformGroupCommand
+  | SetWorldTransformCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
@@ -4243,6 +4267,9 @@ const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
 const TRANSFORM_GROUP_FIELDS = TRANSFORM_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_WORLD_TRANSFORM_FIELDS = SET_WORLD_TRANSFORM_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5397,6 +5424,44 @@ function validateTransformGroup(
         'expected at least one of position, rotation or scale',
       ),
     )
+  }
+}
+
+function validateSetWorldTransform(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    SET_WORLD_TRANSFORM_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.position`,
+        commandIndex,
+        'position',
+        'missing position',
+      ),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
   }
 }
 
@@ -10519,6 +10584,9 @@ function validateCommand(
       return
     case 'transform-group':
       validateTransformGroup(value, path, index, issues)
+      return
+    case 'set-world-transform':
+      validateSetWorldTransform(value, path, index, issues)
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)

@@ -16,7 +16,7 @@ import {
 } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
 import modelingExamples from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.json'
-import { createPrimitivePart } from '../editor/primitives'
+import { createBoxMesh, createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import {
@@ -42,6 +42,7 @@ import {
   LIVE_EDITOR_API_PROPERTY,
   createLiveEditorApi,
   installLiveEditorApi,
+  type LiveEditorApi,
   type LiveEditorSelection,
 } from './liveEditorApi'
 import { getMeshAdjacency } from '../editor/meshAdjacency'
@@ -57,6 +58,7 @@ import {
   type PartTopologyFacesInspectionResult,
   type PartTopologyVerticesInspectionResult,
   type SceneInspectionQueryResult,
+  type SpatialInspectionResult,
 } from './editDsl'
 import type { AnimationClip } from '../editor/animationTypes'
 import { captureSharedRig } from '../editor/sharedRig'
@@ -4549,6 +4551,296 @@ describe('live editor api faceRef draw + inspect (N03)', () => {
     })).toBe('unknown-face')
     expect(session.document).toBe(before)
     expect(session.revision).toBe(1)
+  })
+})
+
+describe('live editor api set-world-transform (N07)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function worldFixture(): ProjectDocument {
+    const child = createPart({
+      id: 'part-child',
+      name: 'Child',
+      parentGroupId: 'g-rot',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0.5, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-child' }),
+    })
+    const shearedChild = createPart({
+      id: 'part-shear',
+      name: 'Shear child',
+      parentGroupId: 'g-shear',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-shear' }),
+    })
+    const other = createPart({
+      id: 'part-other',
+      name: 'Other',
+      transform: {
+        position: { x: 5, y: 0, z: 5 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-other' }),
+    })
+    return createProject({
+      id: 'project-world',
+      name: 'World',
+      groups: [
+        createGroup({
+          id: 'g-rot', name: 'Rot', parentGroupId: null,
+          transform: {
+            position: { x: 10, y: 0, z: 0 }, rotation: yaw(90),
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({
+          id: 'g-shear', name: 'Shear', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [child, shearedChild, other],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function sessionFor(
+    doc: ProjectDocument,
+    lockedPartIds: string[] = [],
+  ): { session: EditorSession; api: LiveEditorApi } {
+    const session = new EditorSession(doc)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds }),
+    })
+    return { session, api }
+  }
+
+  it('places a child under a rotated parent by world pivot and inspects the exact pose back', () => {
+    const { session, api } = sessionFor(worldFixture())
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'part-child',
+        position: { x: 10, y: 2, z: -3 },
+        rotation: identity,
+        scale: { x: 2, y: 1, z: 1 },
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-child'] },
+    })
+
+    const inspected = spatialOf(api, 'part-child')
+    expect(inspected.worldPivot.x).toBeCloseTo(10, 9)
+    expect(inspected.worldPivot.y).toBeCloseTo(2, 9)
+    expect(inspected.worldPivot.z).toBeCloseTo(-3, 9)
+    expect(inspected.basis.x).toEqual({ x: 1, y: 0, z: 0 })
+    expect(inspected.determinant).toBeCloseTo(2, 9)
+    expect(inspected.worldTrs).not.toBeNull()
+    expect(Math.abs(inspected.worldTrs!.rotation.w)).toBeCloseTo(1, 9)
+    expect(inspected.worldTrs!.scale.x).toBeCloseTo(2, 9)
+    // Local compensation, hand-derived: parentInverse * desired world pose
+    // gives local position (3,2,0), rotation -90° about Y, scale (2,1,1);
+    // the authored pivot is preserved.
+    expect(inspected.local.position.x).toBeCloseTo(3, 9)
+    expect(inspected.local.position.y).toBeCloseTo(2, 9)
+    expect(inspected.local.position.z).toBeCloseTo(0, 9)
+    expect(Math.abs(inspected.local.rotation.y)).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(inspected.local.scale).toEqual({ x: 2, y: 1, z: 1 })
+    expect(inspected.local.pivot).toEqual({ x: 0.5, y: 0, z: 0 })
+    expect(session.revision).toBe(1)
+  })
+
+  it('position-only keeps the current world rotation and scale', () => {
+    const { api } = sessionFor(worldFixture())
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'part-child',
+        position: { x: 10, y: 0, z: -3 },
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const inspected = spatialOf(api, 'part-child')
+    expect(inspected.worldPivot.x).toBeCloseTo(10, 9)
+    expect(inspected.worldPivot.z).toBeCloseTo(-3, 9)
+    // World rotation stays +90° about Y (parent's), so local stays identity.
+    expect(inspected.local.rotation).toEqual(identity)
+    expect(inspected.local.position.x).toBeCloseTo(3, 9)
+    expect(inspected.local.position.z).toBeCloseTo(0, 9)
+  })
+
+  it('sets a group pose in world coordinates', () => {
+    const { api } = sessionFor(worldFixture())
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'g-rot',
+        position: { x: 0, y: 0, z: 5 },
+        rotation: identity,
+        scale: { x: 1, y: 1, z: 1 },
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: expect.objectContaining({ groupIds: ['g-rot'] }),
+    })
+    const inspected = spatialOf(api, 'g-rot')
+    expect(inspected.worldPivot).toEqual({ x: 0, y: 0, z: 5 })
+    expect(inspected.basis.x).toEqual({ x: 1, y: 0, z: 0 })
+  })
+
+  it('rejects shear targets and sheared current poses atomically', () => {
+    const start = worldFixture()
+    const { session, api } = sessionFor(start)
+
+    const shearTarget = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-other',
+          position: { x: 9, y: 9, z: 9 },
+        },
+        {
+          type: 'set-world-transform',
+          nodeId: 'part-shear',
+          position: { x: 1, y: 2, z: 3 },
+          rotation: identity,
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      ],
+    })
+    expect(shearTarget.ok ? [] : shearTarget.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'transform-not-representable',
+        path: 'commands[1].position',
+        commandIndex: 1,
+        field: 'position',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    // Position-only on an already-sheared world pose cannot borrow the
+    // omitted rotation/scale from a decomposition that does not exist.
+    const shearedCurrent = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'part-shear',
+        position: { x: 1, y: 2, z: 3 },
+      }],
+    })
+    expect(shearedCurrent.ok ? [] : shearedCurrent.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'transform-not-representable',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+
+  it('rejects invalid scale, unknown nodes and locked targets atomically', () => {
+    const start = worldFixture()
+    const { session, api } = sessionFor(start, ['part-child'])
+
+    const invalidScale = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'part-other',
+        position: { x: 0, y: 0, z: 0 },
+        scale: { x: 0, y: 1, z: 1 },
+      }],
+    })
+    expect(invalidScale.ok ? [] : invalidScale.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-transform',
+        path: 'commands[0].scale.x',
+        commandIndex: 0,
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-world-transform',
+        nodeId: 'part-missing',
+        position: { x: 0, y: 0, z: 0 },
+      }],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-other',
+          position: { x: 9, y: 9, z: 9 },
+        },
+        {
+          type: 'set-world-transform',
+          nodeId: 'part-child',
+          position: { x: 10, y: 2, z: -3 },
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })
 

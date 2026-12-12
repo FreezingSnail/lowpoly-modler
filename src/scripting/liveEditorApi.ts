@@ -184,6 +184,7 @@ import {
   createParentWorldMatrix,
   createPartWorldMatrix,
   orientedBoundsFromPoints,
+  worldMatrixToLocalTransform,
 } from '../scene/sceneMath'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
@@ -5010,6 +5011,164 @@ function applyTransformGroup(
     ...working,
     groups: working.groups.map((candidate, candidateIndex) =>
       candidateIndex === groupIndex ? nextGroup : candidate,
+    ),
+  }
+}
+
+/**
+ * Set one node's pose in world coordinates (N07). The supplied absolute
+ * world pivot position (and any supplied absolute world rotation/scale;
+ * omitted components keep the current world values) is converted once
+ * into the node's parent space via `worldMatrixToLocalTransform` in the
+ * working hierarchy, preserving the node's pivot. The reconstructed
+ * world matrix must match the requested handle within relative 1e-6 —
+ * shear from a rotated non-uniform parent, a sheared current pose when a
+ * component must be borrowed, and degenerate local scales all reject
+ * `transform-not-representable` before anything is written.
+ */
+function applySetWorldTransform(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-world-transform' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const partIndex = working.parts.findIndex((part) => part.id === command.nodeId)
+  const groupIndex = working.groups.findIndex((group) => group.id === command.nodeId)
+  if (partIndex !== -1 && groupIndex !== -1) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (partIndex === -1 && groupIndex === -1) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = partIndex !== -1
+  const node = isPart ? working.parts[partIndex] : working.groups[groupIndex]
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const currentWorld = createNodeWorldMatrix(node, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if ((command.rotation === undefined || command.scale === undefined) && analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic}); supply rotation and scale`,
+      ),
+    )
+  }
+  const worldRotation = command.rotation
+    ? normalizeQuaternion(command.rotation)
+    : analysis.trs!.rotation
+  const worldScale = command.scale ? cloneVec3(command.scale) : analysis.trs!.scale
+
+  const handleWorld = new THREE.Matrix4().compose(
+    new THREE.Vector3(command.position.x, command.position.y, command.position.z),
+    new THREE.Quaternion(worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w),
+    new THREE.Vector3(worldScale.x, worldScale.y, worldScale.z),
+  )
+  const local = worldMatrixToLocalTransform(node, working, handleWorld)
+  const localScaleFinite =
+    Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  const localFinite =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+  if (!localFinite || !localScaleFinite) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.position`,
+        index,
+        'position',
+        `world transform for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+
+  // Verify by reconstruction in the working hierarchy (design tolerance):
+  // candidate world must equal handle * T(-pivot) (the handle is already
+  // in world space; the node's full world matrix appends only its pivot).
+  const candidate = { ...node, position: local.position, rotation: local.rotation, scale: local.scale }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.position`,
+        index,
+        'position',
+        `world transform for "${node.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+
+  if (
+    vec3Equal(local.position, node.position)
+    && quaternionEqual(local.rotation, node.rotation)
+    && vec3Equal(local.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  if (isPart) {
+    return {
+      ...working,
+      parts: working.parts.map((candidatePart, candidateIndex) =>
+        candidateIndex === partIndex ? (candidate as PartRecord) : candidatePart,
+      ),
+    }
+  }
+  return {
+    ...working,
+    groups: working.groups.map((candidateGroup, candidateIndex) =>
+      candidateIndex === groupIndex ? (candidate as GroupRecord) : candidateGroup,
     ),
   }
 }
@@ -11821,6 +11980,8 @@ function applyPlannedCommand(
       return applyReparentNode(working, command, index, viewState, affected)
     case 'transform-group':
       return applyTransformGroup(working, command, index, viewState, affected)
+    case 'set-world-transform':
+      return applySetWorldTransform(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':
