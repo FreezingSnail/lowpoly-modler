@@ -1234,6 +1234,124 @@ export function validateAssetProfile(
   return issues
 }
 
+/**
+ * Attachment socket / placement marker (A2, lowpoly-modler-3vw.2):
+ * an empty unit-scale group carrying `extras.socket`. The socket name
+ * is the group's display name (kept identical on the group record).
+ */
+export const ASSET_SOCKET_ROLES = [
+  'mount',
+  'ground-contact',
+  'hitch',
+  'placement',
+] as const
+export type AssetSocketRole = (typeof ASSET_SOCKET_ROLES)[number]
+
+export interface AssetSocket {
+  version: 1
+  name: string
+  role: AssetSocketRole
+  spanM?: number
+}
+
+/**
+ * Validate one socket extras record (A2): exact keys
+ * `{version, name, role, spanM?}`, version 1, nonblank name of at most
+ * {@link MAX_ASSET_PROFILE_TEXT_CODEPOINTS} code points (optionally
+ * required to equal the carrying group's name), a known role, and a
+ * finite positive spanM when present.
+ */
+export function validateAssetSocket(
+  value: unknown,
+  path: string,
+  expectedName?: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  if (!isPlainRecord(value)) {
+    pushIssue(issues, path, 'expected a socket object record')
+    return issues
+  }
+  const expectedKeys = ['version', 'name', 'role', 'spanM']
+  for (const key of Object.keys(value)) {
+    if (!expectedKeys.includes(key)) {
+      pushIssue(issues, `${path}.${key}`, `unknown socket field "${key}"`)
+    }
+  }
+  for (const key of ['version', 'name', 'role']) {
+    if (!(key in value)) {
+      pushIssue(issues, `${path}.${key}`, `socket.${key} is required`)
+    }
+  }
+  if ('version' in value && value.version !== 1) {
+    pushIssue(issues, `${path}.version`, 'socket.version must be 1')
+  }
+  if ('name' in value) {
+    if (!isProfileText(value.name)) {
+      pushIssue(
+        issues,
+        `${path}.name`,
+        `socket.name must be a nonblank string of at most ${MAX_ASSET_PROFILE_TEXT_CODEPOINTS} code points`,
+      )
+    } else if (expectedName !== undefined && value.name !== expectedName) {
+      pushIssue(
+        issues,
+        `${path}.name`,
+        `socket.name must equal the group name "${expectedName}"`,
+      )
+    }
+  }
+  if (
+    'role' in value &&
+    (typeof value.role !== 'string' ||
+      !(ASSET_SOCKET_ROLES as readonly string[]).includes(value.role))
+  ) {
+    pushIssue(
+      issues,
+      `${path}.role`,
+      `socket.role must be one of ${ASSET_SOCKET_ROLES.join(', ')}`,
+    )
+  }
+  if (
+    'spanM' in value &&
+    (typeof value.spanM !== 'number' ||
+      !Number.isFinite(value.spanM) ||
+      value.spanM <= 0)
+  ) {
+    pushIssue(issues, `${path}.spanM`, 'socket.spanM must be a finite number > 0')
+  }
+  return issues
+}
+
+/**
+ * Read the validated socket contract from a group-like record, or null
+ * when the group carries no (valid) socket. Used by editor guides and
+ * Shared Rig recapture exclusion; load validation is stricter (invalid
+ * socket extras reject the archive outright).
+ */
+export function socketOf(group: {
+  name?: unknown
+  extras?: unknown
+}): AssetSocket | null {
+  if (!isPlainRecord(group.extras)) {
+    return null
+  }
+  const socket = (group.extras as Record<string, unknown>).socket
+  if (socket === undefined) {
+    return null
+  }
+  const expectedName = typeof group.name === 'string' ? group.name : undefined
+  if (validateAssetSocket(socket, 'socket', expectedName).length > 0) {
+    return null
+  }
+  const record = socket as unknown as AssetSocket
+  return {
+    version: 1,
+    name: record.name,
+    role: record.role,
+    ...(record.spanM !== undefined ? { spanM: record.spanM } : {}),
+  }
+}
+
 /** Deep-clone a validated extras record (JSON values only). */
 export function cloneJsonRecord(record: JsonRecord): JsonRecord {
   const cloneValue = (value: JsonValue): JsonValue => {
@@ -1821,6 +1939,39 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         issues,
         `parts[${index}].extras.assetProfile`,
         'assetProfile is only allowed on top-level groups',
+      )
+    }
+  })
+
+  // Sockets (A2): validated shape + name matches the carrying group;
+  // sockets live on groups only.
+  groups.forEach((group, index) => {
+    const extras =
+      isRecord(group) && isPlainRecord(group.extras) ? group.extras : undefined
+    if (extras === undefined || !('socket' in extras)) {
+      return
+    }
+    const socketPath = `groups[${index}].extras.socket`
+    const expectedName =
+      typeof (group as { name?: unknown }).name === 'string'
+        ? ((group as { name: string }).name as string)
+        : undefined
+    issues.push(
+      ...validateAssetSocket(
+        (extras as Record<string, unknown>).socket,
+        socketPath,
+        expectedName,
+      ),
+    )
+  })
+  parts.forEach((part, index) => {
+    const extras =
+      isRecord(part) && isPlainRecord(part.extras) ? part.extras : undefined
+    if (extras !== undefined && 'socket' in extras) {
+      pushIssue(
+        issues,
+        `parts[${index}].extras.socket`,
+        'socket is only allowed on groups',
       )
     }
   })

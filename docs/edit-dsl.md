@@ -1812,6 +1812,39 @@ identical profile is a no-op. One undo step; only the group is reported.
 }
 ```
 
+### `create-socket`
+
+Create one empty socket/placement-marker group under an existing parent
+group: stable `groupId` (unused across parts and groups,
+`duplicate-id`), nonblank `name` (also the group display name; unique
+among sockets within the same top-level root subtree —
+`duplicate-socket-name` — the same name under a different root is fine),
+`role` one of `mount`/`ground-contact`/`hitch`/`placement`, finite
+parent-local `position`, a finite-norm `rotation` (normalized before
+storage), and optional `spanM` (finite, `> 0`) sizing the editor guide.
+The group starts at unit scale with zero pivot and
+`extras.socket = {version: 1, name, role, spanM?}`; later edits are
+ordinary group transforms. `parentGroupId` must name an existing group
+(`unknown-group`; a part id rejects with `invalid-parent`), and locked
+parents — self, ancestors, or locked descendants — reject with
+`part-locked`. Sockets draw editor-only axes/name guides (never in GLB
+or renders; the empty group itself exports as a transform-only node
+carrying the socket extras) and are excluded from Shared Rig recapture.
+One undo step; reports the new group and its parent.
+
+```json
+{
+  "type": "create-socket",
+  "parentGroupId": "g-axle",
+  "groupId": "g-socket-wheel-fl",
+  "name": "wheel-fl",
+  "role": "ground-contact",
+  "position": { "x": 1, "y": 0, "z": 0.2 },
+  "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+  "spanM": 1.2
+}
+```
+
 ### `recolor-faces`
 
 Recolour many faces atomically through one reusable bounded

@@ -194,6 +194,8 @@ export interface ViewportProps {
    * in the shared ordered selection. Shape mode uses onPickShape instead.
    */
   onSelectPart: (partId: string | null, additive: boolean) => void
+  /** Select a socket group from its editor guide pick proxy (A2). */
+  onSelectSocketGroup?: (groupId: string) => void
   /** Select a part and face together from a Shape-mode click. */
   onPickShape: (
     partId: string | null,
@@ -334,6 +336,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const hostRef = useRef<HTMLDivElement>(null)
   const runtimeRef = useRef<ViewportRuntime | null>(null)
   const onSelectRef = useRef(props.onSelectPart)
+  const onSelectSocketGroupRef = useRef(props.onSelectSocketGroup)
   const selectedPartIdRef = useRef(props.selectedPartId)
   const selectedPartIdsRef = useRef(props.selectedPartIds)
   const selectedGroupIdRef = useRef(props.selectedGroupId)
@@ -389,6 +392,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
   }, [props.onSelectPart])
+
+  useEffect(() => {
+    onSelectSocketGroupRef.current = props.onSelectSocketGroup
+  }, [props.onSelectSocketGroup])
 
   useEffect(() => {
     selectedPartIdRef.current = props.selectedPartId
@@ -636,6 +643,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       previewOverrides: props.previewOverrides,
     })
     scene.add(documentScene.root)
+    scene.add(documentScene.guidesRoot)
 
     const shapeGroup = new THREE.Group()
     shapeGroup.name = 'ShapeOverlay'
@@ -1482,6 +1490,30 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
       }
 
+      return null
+    }
+
+    const pickSocketAt = (clientX: number, clientY: number): string | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+      for (const hit of raycaster.intersectObjects(
+        documentScene.guidesRoot.children,
+        true,
+      )) {
+        const groupId = hit.object.userData.socketGroupId
+        if (typeof groupId === 'string') {
+          return groupId
+        }
+      }
       return null
     }
 
@@ -2543,6 +2575,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       clearShapeHover()
       const partId = pickPartAt(event.clientX, event.clientY)
+      if (partId === null && onSelectSocketGroupRef.current !== undefined) {
+        const socketGroupId = pickSocketAt(event.clientX, event.clientY)
+        if (socketGroupId !== null) {
+          onSelectSocketGroupRef.current(socketGroupId)
+          return
+        }
+      }
       const eyedropper =
         modeRef.current === 'paint' &&
         paintToolRef.current === 'eyedropper' &&
@@ -2691,6 +2730,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
       documentScene.dispose()
       scene.remove(documentScene.root)
+      scene.remove(documentScene.guidesRoot)
 
       grid.geometry.dispose()
       grid.material.dispose()
