@@ -28,6 +28,12 @@
  *   degrees so shortest-arc interpolation preserves signed full turns,
  *   premultiplied onto the node's working-document rest rotation, with an
  *   explicit reject/overwrite policy for overlapping keys.
+ * - `animate-orbit`, `animate-oscillate` and `animate-pulse` bake multi-target
+ *   parent-local motion (pivot orbits, sine offsets and scale pulses) into
+ *   ordinary pose keys with per-target phase stagger
+ *   (`phaseCycles + i * staggerCycles`), sharing the rotation baker's
+ *   conflict, sampling and key-cap machinery; pulse keys store scale, which
+ *   playback/export resolve against the rest scale for bare keys.
  * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
  *   rasterizes a line, outline, filled rectangle or filled ellipse through the
  *   resolved face paint window.
@@ -126,6 +132,10 @@ import type {
 } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  ANIMATE_MOTION_CONFLICT_VALUES,
+  ANIMATE_ORBIT_DECLARATION,
+  ANIMATE_OSCILLATE_DECLARATION,
+  ANIMATE_PULSE_DECLARATION,
   ANIMATE_ROTATION_CONFLICT_VALUES,
   ANIMATE_ROTATION_DECLARATION,
   BEVEL_EDGE_DECLARATION,
@@ -183,8 +193,14 @@ import {
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_ANIMATE_KEYS_PER_COMMAND,
+  MAX_ANIMATE_ORBIT_CYCLES,
+  MAX_ANIMATE_OSCILLATE_CYCLES,
+  MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
   MAX_ANIMATE_ROTATION_TURNS,
+  MAX_ANIMATE_TARGET_NODES,
+  SAMPLES_PER_CYCLE,
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
@@ -233,14 +249,21 @@ import {
  * importers keep one entry point.
  */
 export {
+  ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ROTATION_CONFLICT_VALUES,
   BEVEL_EDGE_SEGMENT_VALUES,
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   EDIT_DSL_VERSION,
   FACE_ORIENTATION_SIGN_VALUES,
+  MAX_ANIMATE_KEYS_PER_COMMAND,
+  MAX_ANIMATE_ORBIT_CYCLES,
+  MAX_ANIMATE_OSCILLATE_CYCLES,
+  MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
   MAX_ANIMATE_ROTATION_TURNS,
+  MAX_ANIMATE_TARGET_NODES,
+  SAMPLES_PER_CYCLE,
   MAX_ROTATION_STEP_DEGREES,
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
@@ -707,6 +730,97 @@ export interface AnimateRotationCommand {
    * 'overwrite' replaces only the in-range keys.
    */
   onConflict?: 'reject' | 'overwrite'
+}
+
+/**
+ * Fields shared by the multi-target motion commands (`animate-orbit`,
+ * `animate-oscillate`, `animate-pulse`).
+ *
+ * All motion is in each target's parent-local space. Target `i` (list order)
+ * uses phase `phaseCycles + i * staggerCycles` (in cycles); progress is
+ * `p(f) = (f - startFrame) / (endFrame - startFrame)`. The rest pose is the
+ * node's current local position/rotation/scale in the working document at
+ * apply time (sequential batch semantics). Existing in-range keys on ANY
+ * target track reject the whole batch by default; `'overwrite'` replaces
+ * only the in-range keys per target. Animation authoring bypasses the part
+ * lock policy, exactly like `set-key` / `animate-rotation`.
+ */
+interface AnimateMotionFields {
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  /** 1-64 distinct stored ids of existing parts or groups, in phase order. */
+  nodeIds: string[]
+  /** Signed cycles over the range; may be fractional, never zero. */
+  cycles: number
+  /** Nonnegative first baked frame. */
+  startFrame: number
+  /** Last baked frame, greater than startFrame and within the clip. */
+  endFrame: number
+  /** Base phase in cycles; defaults to 0. */
+  phaseCycles?: number
+  /** Per-target phase increment in cycles; defaults to 0. */
+  staggerCycles?: number
+  /**
+   * Policy for existing in-range keys on any target: 'reject' (default)
+   * fails the whole batch untouched, 'overwrite' replaces only the
+   * in-range keys per target.
+   */
+  onConflict?: 'reject' | 'overwrite'
+}
+
+/**
+ * Bake pivot orbits into ordinary pose keys for one or more nodes.
+ *
+ * With `theta = 360 * (cycles * p + phase_i)` degrees, the key at frame `f`
+ * stores `pivot + R_axis(theta) * (restPosition - pivot)` and, when
+ * `alignRotation` is true (the default), rotation
+ * `axisQuat(axis, theta) * restRotation`; otherwise the rest rotation
+ * verbatim. Keys carry no scale. Sampling reuses the `animate-rotation`
+ * baker (`ceil(|360 * cycles| / 90)` steps). Integer cycles close the loop
+ * for any phase; fractional cycles end elsewhere.
+ */
+export interface AnimateOrbitCommand extends AnimateMotionFields {
+  type: 'animate-orbit'
+  /** Local axis the orbit rotates about. */
+  axis: EditAxis
+  /** Parent-local pivot the rest position orbits around. */
+  pivot: Vec3
+  /** Rotate with the orbit (premultiply); defaults to true. */
+  alignRotation?: boolean
+}
+
+/**
+ * Bake a positional sine oscillation into ordinary pose keys.
+ *
+ * The direction is normalized at apply time (zero rejects). The key at
+ * frame `f` stores `restPosition + dirHat * amplitude *
+ * sin(2*pi*(cycles*p + phase_i))` and the rest rotation verbatim; no scale
+ * is stored. Zero amplitude legally bakes the rest pose at every key.
+ * Sampling uses `SAMPLES_PER_CYCLE` (16) samples per cycle.
+ */
+export interface AnimateOscillateCommand extends AnimateMotionFields {
+  type: 'animate-oscillate'
+  /** Oscillation direction (normalized at apply time); must be nonzero. */
+  direction: Vec3
+  /** Peak offset in metres; finite and >= 0. */
+  amplitude: number
+}
+
+/**
+ * Bake a scale pulse into ordinary pose keys.
+ *
+ * The key at frame `f` stores scale `restScale * (1 + amplitude *
+ * sin(2*pi*(cycles*p + phase_i)))` on every axis (stored on the key as
+ * `PoseKey.scale`) and the rest position/rotation verbatim. `amplitude`
+ * must lie in [0, 1) so the factor stays strictly positive. Playback and
+ * GLB export resolve a key without scale to the node rest scale and
+ * interpolate scale linearly between neighbouring keys, so pulse tracks
+ * compose with older bare keys. Sampling uses `SAMPLES_PER_CYCLE` (16).
+ */
+export interface AnimatePulseCommand extends AnimateMotionFields {
+  type: 'animate-pulse'
+  /** Relative scale amplitude in [0, 1); values >= 1 reject. */
+  amplitude: number
 }
 
 /** Allocate the shared atlas slot for one face using its base colour. */
@@ -1626,6 +1740,9 @@ export type EditCommand =
   | AssignMaterialCommand
   | DetachMaterialCommand
   | AnimateRotationCommand
+  | AnimateOrbitCommand
+  | AnimateOscillateCommand
+  | AnimatePulseCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2659,6 +2776,25 @@ export type EditDslIssueCode =
   | 'animate-rotation-conflict'
   | 'animate-rotation-range-too-short'
   | 'animate-rotation-key-cap'
+  | 'animate-orbit-conflict'
+  | 'animate-orbit-range-too-short'
+  | 'animate-orbit-key-cap'
+  | 'animate-oscillate-conflict'
+  | 'animate-oscillate-range-too-short'
+  | 'animate-oscillate-key-cap'
+  | 'animate-pulse-conflict'
+  | 'animate-pulse-range-too-short'
+  | 'animate-pulse-key-cap'
+  | 'animate-total-key-cap'
+  | 'invalid-cycles'
+  | 'invalid-phase-cycles'
+  | 'invalid-stagger-cycles'
+  | 'invalid-node-ids'
+  | 'invalid-direction'
+  | 'invalid-amplitude'
+  | 'invalid-pulse-amplitude'
+  | 'invalid-align-rotation'
+  | 'invalid-motion-conflict'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2732,6 +2868,15 @@ const DELETE_KEY_FIELDS = DELETE_KEY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const ANIMATE_ROTATION_FIELDS = ANIMATE_ROTATION_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ANIMATE_ORBIT_FIELDS = ANIMATE_ORBIT_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ANIMATE_OSCILLATE_FIELDS = ANIMATE_OSCILLATE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ANIMATE_PULSE_FIELDS = ANIMATE_PULSE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -4377,6 +4522,344 @@ function validateAnimateRotation(
         commandIndex,
         'onConflict',
         `expected one of ${ANIMATE_ROTATION_CONFLICT_VALUES.map((value) => `"${value}"`).join(', ')}`,
+      ),
+    )
+  }
+}
+
+/** Shared shape checks for the multi-target motion commands' frame range. */
+function validateAnimateMotionFrames(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  let startFrame: number | null = null
+  let endFrame: number | null = null
+  for (const field of ['startFrame', 'endFrame'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else {
+      validateFrameValue(
+        command[field],
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        false,
+        issues,
+      )
+      if (
+        typeof command[field] === 'number' &&
+        Number.isSafeInteger(command[field]) &&
+        (command[field] as number) >= 0
+      ) {
+        if (field === 'startFrame') startFrame = command[field] as number
+        else endFrame = command[field] as number
+      }
+    }
+  }
+  if (startFrame !== null && endFrame !== null && endFrame <= startFrame) {
+    issues.push(
+      issue(
+        'invalid-animate-range',
+        `${path}.endFrame`,
+        commandIndex,
+        'endFrame',
+        `endFrame ${endFrame} must be greater than startFrame ${startFrame}`,
+      ),
+    )
+  }
+}
+
+/** Shared shape checks for the multi-target motion commands (lowpoly-modler-1p3.16). */
+function validateAnimateMotionCommon(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+  maxCycles: number,
+): void {
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+
+  if (!('nodeIds' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.nodeIds`, commandIndex, 'nodeIds', 'missing nodeIds'),
+    )
+  } else if (!Array.isArray(command.nodeIds)) {
+    issues.push(
+      issue(
+        'invalid-node-ids',
+        `${path}.nodeIds`,
+        commandIndex,
+        'nodeIds',
+        'expected an array of stored node id strings',
+      ),
+    )
+  } else {
+    const nodeIds = command.nodeIds
+    if (nodeIds.length < 1 || nodeIds.length > MAX_ANIMATE_TARGET_NODES) {
+      issues.push(
+        issue(
+          'invalid-node-ids',
+          `${path}.nodeIds`,
+          commandIndex,
+          'nodeIds',
+          `expected between 1 and ${MAX_ANIMATE_TARGET_NODES} node ids, got ${nodeIds.length}`,
+        ),
+      )
+    }
+    const seen = new Set<string>()
+    nodeIds.forEach((nodeId, nodeIndex) => {
+      validateReferenceId(
+        nodeId,
+        `${path}.nodeIds[${nodeIndex}]`,
+        commandIndex,
+        'nodeIds',
+        issues,
+      )
+      if (typeof nodeId === 'string') {
+        if (seen.has(nodeId)) {
+          issues.push(
+            issue(
+              'invalid-node-ids',
+              `${path}.nodeIds[${nodeIndex}]`,
+              commandIndex,
+              'nodeIds',
+              `duplicate node id "${nodeId}"`,
+            ),
+          )
+        }
+        seen.add(nodeId)
+      }
+    })
+  }
+
+  if (!('cycles' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.cycles`, commandIndex, 'cycles', 'missing cycles'),
+    )
+  } else if (
+    !isFiniteNumber(command.cycles) ||
+    command.cycles === 0 ||
+    Math.abs(command.cycles) > maxCycles
+  ) {
+    issues.push(
+      issue(
+        'invalid-cycles',
+        `${path}.cycles`,
+        commandIndex,
+        'cycles',
+        `expected a finite non-zero cycles within ±${maxCycles}`,
+      ),
+    )
+  }
+
+  validateAnimateMotionFrames(command, path, commandIndex, issues)
+
+  if ('phaseCycles' in command && !isFiniteNumber(command.phaseCycles)) {
+    issues.push(
+      issue(
+        'invalid-phase-cycles',
+        `${path}.phaseCycles`,
+        commandIndex,
+        'phaseCycles',
+        'expected a finite phaseCycles',
+      ),
+    )
+  }
+
+  if ('staggerCycles' in command && !isFiniteNumber(command.staggerCycles)) {
+    issues.push(
+      issue(
+        'invalid-stagger-cycles',
+        `${path}.staggerCycles`,
+        commandIndex,
+        'staggerCycles',
+        'expected a finite staggerCycles',
+      ),
+    )
+  }
+
+  if (
+    'onConflict' in command &&
+    (typeof command.onConflict !== 'string' ||
+      !(ANIMATE_MOTION_CONFLICT_VALUES as readonly string[]).includes(
+        command.onConflict,
+      ))
+  ) {
+    issues.push(
+      issue(
+        'invalid-motion-conflict',
+        `${path}.onConflict`,
+        commandIndex,
+        'onConflict',
+        `expected one of ${ANIMATE_MOTION_CONFLICT_VALUES.map((value) => `"${value}"`).join(', ')}`,
+      ),
+    )
+  }
+}
+
+function validateAnimateOrbit(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ANIMATE_ORBIT_FIELDS, path, commandIndex, issues)
+  validateAnimateMotionCommon(command, path, commandIndex, issues, MAX_ANIMATE_ORBIT_CYCLES)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+
+  if (!('pivot' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.pivot`, commandIndex, 'pivot', 'missing pivot'),
+    )
+  } else {
+    validateStrictVec3(command.pivot, `${path}.pivot`, commandIndex, 'pivot', issues)
+  }
+
+  if ('alignRotation' in command && typeof command.alignRotation !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-align-rotation',
+        `${path}.alignRotation`,
+        commandIndex,
+        'alignRotation',
+        'expected a boolean alignRotation',
+      ),
+    )
+  }
+}
+
+function validateAnimateOscillate(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ANIMATE_OSCILLATE_FIELDS, path, commandIndex, issues)
+  validateAnimateMotionCommon(command, path, commandIndex, issues, MAX_ANIMATE_OSCILLATE_CYCLES)
+
+  if (!('direction' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.direction`,
+        commandIndex,
+        'direction',
+        'missing direction',
+      ),
+    )
+  } else if (!isRecord(command.direction)) {
+    issues.push(
+      issue(
+        'invalid-direction',
+        `${path}.direction`,
+        commandIndex,
+        'direction',
+        'expected a { x, y, z } direction object',
+      ),
+    )
+  } else {
+    validateStrictVec3(
+      command.direction,
+      `${path}.direction`,
+      commandIndex,
+      'direction',
+      issues,
+    )
+    const { x, y, z } = command.direction
+    if (
+      isFiniteNumber(x) &&
+      isFiniteNumber(y) &&
+      isFiniteNumber(z) &&
+      Math.hypot(x, y, z) === 0
+    ) {
+      issues.push(
+        issue(
+          'invalid-direction',
+          `${path}.direction`,
+          commandIndex,
+          'direction',
+          'expected a nonzero direction vector',
+        ),
+      )
+    }
+  }
+
+  if (!('amplitude' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.amplitude`,
+        commandIndex,
+        'amplitude',
+        'missing amplitude',
+      ),
+    )
+  } else if (!isFiniteNumber(command.amplitude) || command.amplitude < 0) {
+    issues.push(
+      issue(
+        'invalid-amplitude',
+        `${path}.amplitude`,
+        commandIndex,
+        'amplitude',
+        'expected a finite amplitude >= 0',
+      ),
+    )
+  }
+}
+
+function validateAnimatePulse(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ANIMATE_PULSE_FIELDS, path, commandIndex, issues)
+  validateAnimateMotionCommon(command, path, commandIndex, issues, MAX_ANIMATE_OSCILLATE_CYCLES)
+
+  if (!('amplitude' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.amplitude`,
+        commandIndex,
+        'amplitude',
+        'missing amplitude',
+      ),
+    )
+  } else if (
+    !isFiniteNumber(command.amplitude) ||
+    command.amplitude < 0 ||
+    command.amplitude >= 1
+  ) {
+    issues.push(
+      issue(
+        'invalid-pulse-amplitude',
+        `${path}.amplitude`,
+        commandIndex,
+        'amplitude',
+        'expected a finite amplitude in [0, 1); values >= 1 would drive the scale factor to zero or negative',
       ),
     )
   }
@@ -6920,6 +7403,15 @@ function validateCommand(
       return
     case 'animate-rotation':
       validateAnimateRotation(value, path, index, issues)
+      return
+    case 'animate-orbit':
+      validateAnimateOrbit(value, path, index, issues)
+      return
+    case 'animate-oscillate':
+      validateAnimateOscillate(value, path, index, issues)
+      return
+    case 'animate-pulse':
+      validateAnimatePulse(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

@@ -705,6 +705,24 @@ source and destination occupancy.
   (endpoint equals the start rotation up to quaternion sign); fractional
   turns end elsewhere. It bypasses the part lock policy exactly like
   `set-key`, and a re-bake of the identical pose is a no-op.
+- `animate-orbit`, `animate-oscillate` and `animate-pulse` share one
+  multi-target baking core (`applyAnimateMotion`) with `animate-rotation`:
+  preflight (clip, every target, per-target and 8192-total key caps, range
+  length, per-target conflicts) runs before any track is written, so one bad
+  target rolls the whole batch back. Target `i` uses phase
+  `phaseCycles + i*staggerCycles` against its own working-document rest
+  pose, in parent-local space. Orbit samples at the 90-degree rotation cap
+  and premultiplies `axisQuat(axis, theta)` onto the rest rotation unless
+  `alignRotation` is `false` (position orbits `pivot`); oscillate stores
+  `rest + dirHat*amplitude*sin(...)` with the rest rotation verbatim;
+  pulse stores `restScale * (1 + amplitude*sin(...))` on the key's optional
+  `scale` field (`amplitude` in `[0, 1)`), position/rotation at rest. The
+  document sampler (`animationPose.resolveClipTracks`/`sampleClipPose`,
+  shared by editor playback) resolves a bare key's scale to the node rest
+  scale and interpolates scale linearly; the GLB exporter follows the same
+  rule and emits a scale channel only when a track authors scale. Integer
+  cycles close the loop for any phase. All three bypass the part lock
+  policy exactly like `set-key` and are one undo step.
 - `close-loop` runs the editor's `closeLoop` operation: for a clip whose loop
   flag is enabled in the working document (an earlier `update-clip` in the
   batch counts), each open track's resolved frame-zero pose is copied to the

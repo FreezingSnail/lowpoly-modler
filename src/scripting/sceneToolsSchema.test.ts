@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all forty-five commands with canonical kinds and limits', () => {
+  it('documents all forty-nine commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -500,6 +500,9 @@ describe('MCP scene tool schema', () => {
       'assignMaterial',
       'detachMaterial',
       'animateRotation',
+      'animateOrbit',
+      'animateOscillate',
+      'animatePulse',
     ])
 
     const definitions = schemaDefinitions()
@@ -1187,6 +1190,66 @@ describe('MCP scene tool schema', () => {
     expect(animateRotation.description).toContain('animate-rotation-conflict')
     expect(animateRotation.description).toContain('shortest-arc')
 
+    const animateOrbit = object(definitions.animateOrbit)
+    expect(animateOrbit.required).toEqual([
+      'type',
+      'clipId',
+      'nodeIds',
+      'axis',
+      'pivot',
+      'cycles',
+      'startFrame',
+      'endFrame',
+    ])
+    expect(object(object(animateOrbit.properties).type).const).toBe('animate-orbit')
+    expect(object(object(animateOrbit.properties).cycles)).toMatchObject({
+      type: 'number',
+      minimum: -512,
+      maximum: 512,
+    })
+    expect(object(object(animateOrbit.properties).alignRotation).type).toBe('boolean')
+    expect(object(object(animateOrbit.properties).onConflict).enum).toEqual([
+      'reject',
+      'overwrite',
+    ])
+    expect(animateOrbit.description).toContain('animate-orbit-conflict')
+    expect(animateOrbit.description).toContain('animate-total-key-cap')
+
+    const animateOscillate = object(definitions.animateOscillate)
+    expect(animateOscillate.required).toEqual([
+      'type',
+      'clipId',
+      'nodeIds',
+      'direction',
+      'amplitude',
+      'cycles',
+      'startFrame',
+      'endFrame',
+    ])
+    expect(object(object(animateOscillate.properties).type).const).toBe('animate-oscillate')
+    expect(object(object(animateOscillate.properties).cycles)).toMatchObject({
+      type: 'number',
+      minimum: -128,
+      maximum: 128,
+    })
+    expect(animateOscillate.description).toContain('animate-oscillate-conflict')
+    expect(animateOscillate.description).toContain('SAMPLES_PER_CYCLE')
+
+    const animatePulse = object(definitions.animatePulse)
+    expect(animatePulse.required).toEqual([
+      'type',
+      'clipId',
+      'nodeIds',
+      'amplitude',
+      'cycles',
+      'startFrame',
+      'endFrame',
+    ])
+    expect(object(object(animatePulse.properties).type).const).toBe('animate-pulse')
+    expect(object(object(animatePulse.properties).amplitude).maximum).toBeLessThan(1)
+    expect(animatePulse.description).toContain('animate-pulse-conflict')
+    expect(animatePulse.description).toContain('invalid-pulse-amplitude')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1222,6 +1285,9 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'animate-orbit',
+      'animate-oscillate',
+      'animate-pulse',
       'animate-rotation',
       'assign-material',
       'bevel-edge',

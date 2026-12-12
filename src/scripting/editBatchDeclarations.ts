@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 46 commands (migrated in
+ * command-field metadata of all 49 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -272,6 +272,46 @@ export const MAX_ANIMATE_ROTATION_TURNS = 512
 
 /** Conflict policies accepted by `animate-rotation`'s optional `onConflict`. */
 export const ANIMATE_ROTATION_CONFLICT_VALUES = ['reject', 'overwrite'] as const
+
+/**
+ * `animate-orbit` / `animate-oscillate` / `animate-pulse` budgets
+ * (lowpoly-modler-1p3.16). The three commands share one multi-target baking
+ * core with `animate-rotation`: per-target phase `phaseCycles +
+ * i * staggerCycles` (cycles, not degrees), exact start/end keys, and the
+ * same round-step frame sampling `start + round(k * range / steps)`.
+ *
+ * - Samples per cycle (16): `animate-oscillate` and `animate-pulse` trace a
+ *   sine, which the sampler interpolates linearly between baked keys. At 16
+ *   samples per cycle the worst linear-interpolation error is about
+ *   `1 - cos(pi / 16)` ≈ 1.9% of the amplitude — visually smooth while
+ *   keeping key counts at `ceil(|cycles| * 16) + 1` per target. Steps are
+ *   therefore `ceil(|cycles| * SAMPLES_PER_CYCLE)`; phases never change the
+ *   step count. `animate-orbit` reuses the rotation baker's 90-degree step
+ *   cap (`ceil(|360 * cycles| / 90)` steps) because its rotation channel
+ *   takes the shortest arc exactly like a spin.
+ * - Per-target key cap (2048, endpoints included): the same budget as
+ *   `animate-rotation`, enforced on the generated count before any track is
+ *   written. A range with fewer frames than required steps rejects with the
+ *   command's range-too-short code instead of merging samples.
+ * - Per-command total key cap (8192 across all targets): a 64-target command
+ *   at the per-target cap would otherwise bake 131,072 keys in one undo
+ *   step; the total is preflighted (`animate-total-key-cap`) before any
+ *   track is written, so a rejection leaves every target untouched.
+ * - Target cap (64 node ids): bounds one command's wire size and work.
+ * - Cycles shape bound: orbit allows ±512 (mirroring the ±512 turns bound;
+ *   the exact key caps reject the extreme end at apply time), while
+ *   oscillate/pulse allow ±128 (128 cycles would need 2049 keys, just over
+ *   the per-target cap, which the planner then rejects exactly).
+ */
+export const SAMPLES_PER_CYCLE = 16
+export const MAX_ANIMATE_MOTION_KEYS = 2048
+export const MAX_ANIMATE_KEYS_PER_COMMAND = 8192
+export const MAX_ANIMATE_TARGET_NODES = 64
+export const MAX_ANIMATE_ORBIT_CYCLES = 512
+export const MAX_ANIMATE_OSCILLATE_CYCLES = 128
+
+/** Conflict policies accepted by the `animate-*` motion commands' optional `onConflict`. */
+export const ANIMATE_MOTION_CONFLICT_VALUES = ['reject', 'overwrite'] as const
 
 /**
  * `recolor-faces` selector caps (lowpoly-modler-1p3.12). The explicit
@@ -782,6 +822,177 @@ export const ANIMATE_ROTATION_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Bakes a signed procedural spin about one local axis into ordinary pose keys on an existing clip. The rest pose is the node\'s current local position and rotation in the working document; each key stores that rest position verbatim and rotation axisQuat(axis, phaseDegrees + 360*turns*(frame-startFrame)/(endFrame-startFrame)) * restRotation, with no scale (keys inherit the rest scale). Sampling uses at most 90 degrees between steps (MAX_ROTATION_STEP_DEGREES) so shortest-arc interpolation preserves signed full turns, always includes exact startFrame/endFrame keys, and requires one distinct frame per step (animate-rotation-range-too-short) and at most 2048 keys (animate-rotation-key-cap). Existing keys on the (clip,node) track inside [startFrame,endFrame] reject by default with animate-rotation-conflict (count and first frame in the message); onConflict "overwrite" replaces only the in-range keys. Integer turns close the loop as rotations (endpoint equals start rotation, quaternion sign may flip); fractional turns end elsewhere and loop with a jump. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
+}
+
+/** `animate-orbit`: bake pivot orbits for one or more nodes with per-target phase stagger. */
+export const ANIMATE_ORBIT_DECLARATION: EditCommandDeclaration = {
+  type: 'animate-orbit',
+  schemaName: 'animateOrbit',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'animate-orbit' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'nodeIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'One to 64 distinct stored part or group ids. Target i uses phaseCycles + i*staggerCycles; each target orbits from its own rest pose.',
+    },
+    { name: 'axis', required: true, kind: 'enum', values: EDIT_AXIS_VALUES },
+    { name: 'pivot', required: true, kind: 'vec3' },
+    {
+      name: 'cycles',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_ANIMATE_ORBIT_CYCLES,
+      maximum: MAX_ANIMATE_ORBIT_CYCLES,
+      description:
+        'Signed number of full orbits over the range (may be fractional, never zero). Negative cycles orbit the opposite way.',
+    },
+    {
+      name: 'startFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'endFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'phaseCycles', required: false, kind: 'number' },
+    { name: 'staggerCycles', required: false, kind: 'number' },
+    { name: 'alignRotation', required: false, kind: 'boolean' },
+    {
+      name: 'onConflict',
+      required: false,
+      kind: 'enum',
+      values: ANIMATE_MOTION_CONFLICT_VALUES,
+    },
+  ],
+  description:
+    'Bakes pivot orbits into ordinary pose keys on an existing clip for one or more nodes. All motion is in each node\'s parent-local space: target i (list order) has phase phaseCycles + i*staggerCycles cycles, progress p=(frame-startFrame)/(endFrame-startFrame), theta=360*(cycles*p+phase) degrees, position pivot + R_axis(theta)*(restPosition-pivot) and, when alignRotation is true (the default), rotation axisQuat(axis,theta)*restRotation; with alignRotation false the rest rotation is stored verbatim. Rest poses are each node\'s current local transform in the working document. Sampling reuses the animate-rotation baker: steps=ceil(|360*cycles|/90), exact start/end keys, one distinct frame per step (animate-orbit-range-too-short), at most 2048 keys per target (animate-orbit-key-cap) and 8192 keys across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-orbit-conflict; onConflict "overwrite" replaces only the in-range keys per target. Integer cycles close the loop (endpoint equals start pose for any phase); fractional cycles end elsewhere. Keys carry no scale. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
+}
+
+/** `animate-oscillate`: bake positional sine oscillation for one or more nodes. */
+export const ANIMATE_OSCILLATE_DECLARATION: EditCommandDeclaration = {
+  type: 'animate-oscillate',
+  schemaName: 'animateOscillate',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'animate-oscillate' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'nodeIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'One to 64 distinct stored part or group ids. Target i uses phaseCycles + i*staggerCycles.',
+    },
+    { name: 'direction', required: true, kind: 'vec3' },
+    {
+      name: 'amplitude',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Peak offset in metres along the normalized direction. Zero bakes the rest pose at every key.',
+    },
+    {
+      name: 'cycles',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_ANIMATE_OSCILLATE_CYCLES,
+      maximum: MAX_ANIMATE_OSCILLATE_CYCLES,
+      description:
+        'Signed number of full sine cycles over the range (may be fractional, never zero).',
+    },
+    {
+      name: 'startFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'endFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'phaseCycles', required: false, kind: 'number' },
+    { name: 'staggerCycles', required: false, kind: 'number' },
+    {
+      name: 'onConflict',
+      required: false,
+      kind: 'enum',
+      values: ANIMATE_MOTION_CONFLICT_VALUES,
+    },
+  ],
+  description:
+    'Bakes a positional sine oscillation into ordinary pose keys on an existing clip for one or more nodes, in each node\'s parent-local space. The direction is normalized (a zero vector rejects). Target i has phase phaseCycles + i*staggerCycles cycles; with p=(frame-startFrame)/(endFrame-startFrame) its position is restPosition + dirHat*amplitude*sin(2*pi*(cycles*p+phase)) and its rotation is the rest rotation verbatim (no scale is stored, so the rest scale applies). Sampling uses SAMPLES_PER_CYCLE (16) samples per cycle: steps=ceil(|cycles|*16), exact start/end keys, one distinct frame per step (animate-oscillate-range-too-short), at most 2048 keys per target (animate-oscillate-key-cap) and 8192 across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-oscillate-conflict; onConflict "overwrite" replaces only the in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
+}
+
+/** `animate-pulse`: bake scale pulsing for one or more nodes (scale-bearing keys). */
+export const ANIMATE_PULSE_DECLARATION: EditCommandDeclaration = {
+  type: 'animate-pulse',
+  schemaName: 'animatePulse',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'animate-pulse' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'nodeIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'One to 64 distinct stored part or group ids. Target i uses phaseCycles + i*staggerCycles.',
+    },
+    {
+      name: 'amplitude',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 0.9999999999999999,
+      description:
+        'Relative scale amplitude in [0,1). The scale factor 1+amplitude*sin(...) stays strictly positive; values >= 1 reject (invalid-pulse-amplitude).',
+    },
+    {
+      name: 'cycles',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_ANIMATE_OSCILLATE_CYCLES,
+      maximum: MAX_ANIMATE_OSCILLATE_CYCLES,
+      description:
+        'Signed number of full sine cycles over the range (may be fractional, never zero).',
+    },
+    {
+      name: 'startFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'endFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'phaseCycles', required: false, kind: 'number' },
+    { name: 'staggerCycles', required: false, kind: 'number' },
+    {
+      name: 'onConflict',
+      required: false,
+      kind: 'enum',
+      values: ANIMATE_MOTION_CONFLICT_VALUES,
+    },
+  ],
+  description:
+    'Bakes a scale pulse into ordinary pose keys on an existing clip for one or more nodes, in each node\'s parent-local space. Target i has phase phaseCycles + i*staggerCycles cycles; with p=(frame-startFrame)/(endFrame-startFrame) the factor is 1+amplitude*sin(2*pi*(cycles*p+phase)) and the key scale is restScale*factor on every axis (position and rotation stay at rest verbatim). Amplitude must lie in [0,1) so the factor never reaches zero or flips sign (values >= 1 reject with invalid-pulse-amplitude); amplitude 0 writes the rest scale on every key. Scale is stored on the keys (PoseKey.scale): playback and GLB export treat a key without scale as the node rest scale and interpolate scale linearly between neighbouring keys. Sampling uses SAMPLES_PER_CYCLE (16): steps=ceil(|cycles|*16), exact start/end keys, one distinct frame per step (animate-pulse-range-too-short), at most 2048 keys per target (animate-pulse-key-cap) and 8192 across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-pulse-conflict; onConflict "overwrite" replaces only the in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
 }
 
 /** `make-face-paintable`: allocates the shared atlas slot for a face. */
@@ -1644,7 +1855,7 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 46 command declarations in published `oneOf` order (the order the
+ * All 49 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1659,7 +1870,9 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.12 bounded-selector recolor-faces command, then the
  * lowpoly-modler-1p3.13 bulk paint-gradient and paint-stripes commands, then
  * the lowpoly-modler-1p3.14 named-material commands, then the
- * lowpoly-modler-1p3.15 baked-spin animate-rotation command).
+ * lowpoly-modler-1p3.15 baked-spin animate-rotation command, then the
+ * lowpoly-modler-1p3.16 animate-orbit / animate-oscillate / animate-pulse
+ * multi-target motion commands).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1709,6 +1922,9 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ASSIGN_MATERIAL_DECLARATION,
   DETACH_MATERIAL_DECLARATION,
   ANIMATE_ROTATION_DECLARATION,
+  ANIMATE_ORBIT_DECLARATION,
+  ANIMATE_OSCILLATE_DECLARATION,
+  ANIMATE_PULSE_DECLARATION,
 ]
 
 /**
@@ -1812,6 +2028,18 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'animate-rotation',
     rule: 'clipId must name an existing clip (unknown-clip) and nodeId an existing part or group (unknown-node) in the working document, so an earlier create-clip/update-clip counts; endFrame must lie within the clip endFrame (frame-out-of-range on endFrame) and after startFrame (invalid-animate-range at shape validation). turns must be finite, non-zero and within ±512 (invalid-turns); the phase, when present, must be finite (invalid-phase); onConflict, when present, must be reject or overwrite (invalid-rotation-conflict) defaulting to reject. The rest pose is the node\'s current local position+rotation at apply time; each baked key stores the rest position verbatim and axisQuat(axis, phaseDegrees + 360*turns*(frame-start)/(end-start)) * restRotation with no scale. Sampling: requiredSteps = ceil(|360*turns| / 90); a range shorter than requiredSteps rejects with animate-rotation-range-too-short on endFrame, more than 2048 generated keys (steps+1, endpoints included) reject with animate-rotation-key-cap on turns, and exact start/end keys are always baked. Existing in-range keys on the (clip,node) track reject by default with animate-rotation-conflict on startFrame (message carries the count and first frame) and the whole batch rolls back; onConflict overwrite replaces only the in-range keys. Integer turns close the loop as rotations (endpoint equals the start rotation up to quaternion sign); fractional turns end elsewhere (loop jump). Animation authoring bypasses the part lock policy exactly like set-key.',
+  },
+  {
+    command: 'animate-orbit',
+    rule: 'clipId must name an existing clip (unknown-clip) and every nodeIds entry an existing part or group (unknown-node on nodeIds[i]) in the working document; endFrame must lie within the clip endFrame (frame-out-of-range) and after startFrame (invalid-animate-range at shape validation). nodeIds must hold 1-64 distinct ids (invalid-node-ids); cycles must be finite, non-zero and within ±512 (invalid-cycles); phaseCycles/staggerCycles, when present, must be finite (invalid-phase-cycles / invalid-stagger-cycles); alignRotation, when present, must be a boolean (invalid-align-rotation) and defaults to true; onConflict must be reject or overwrite (invalid-motion-conflict) defaulting to reject. Target i phase = phaseCycles + i*staggerCycles; theta = 360*(cycles*p+phase) degrees with p=(frame-start)/(end-start); position = pivot + R_axis(theta)*(restPosition-pivot) in parent-local space; rotation = axisQuat(axis,theta)*restRotation when alignRotation, else the rest rotation verbatim; no scale is stored. Sampling: steps = ceil(|360*cycles|/90); range shorter than steps rejects with animate-orbit-range-too-short on endFrame, more than 2048 keys per target rejects with animate-orbit-key-cap on cycles, more than 8192 keys across all targets rejects with animate-total-key-cap on nodeIds (all preflighted before any track is written). Any existing in-range key on any target track rejects the whole batch by default with animate-orbit-conflict on startFrame (message names the node, count and first frame); onConflict overwrite replaces only in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Animation authoring bypasses the part lock policy exactly like set-key.',
+  },
+  {
+    command: 'animate-oscillate',
+    rule: 'clipId/nodeIds/endFrame/range checks mirror animate-orbit (unknown-clip, unknown-node on nodeIds[i], frame-out-of-range, invalid-animate-range, invalid-node-ids 1-64 distinct). direction must be a finite vec3 with nonzero length (invalid-direction; normalized at apply time); amplitude must be finite and >= 0 (invalid-amplitude); cycles finite, non-zero, within ±128 (invalid-cycles); phaseCycles/staggerCycles finite when present (invalid-phase-cycles / invalid-stagger-cycles); onConflict reject/overwrite (invalid-motion-conflict) defaulting to reject. Target i position = restPosition + dirHat*amplitude*sin(2*pi*(cycles*p+phase_i)) in parent-local space; rotation is the rest rotation verbatim and no scale is stored. Sampling: steps = ceil(|cycles|*SAMPLES_PER_CYCLE) with SAMPLES_PER_CYCLE=16; range shorter than steps rejects with animate-oscillate-range-too-short, more than 2048 keys per target with animate-oscillate-key-cap, more than 8192 total with animate-total-key-cap (preflighted before any write). Conflicts reject the whole batch by default with animate-oscillate-conflict; overwrite replaces only in-range keys per target. Integer cycles close the loop for any phase. Animation authoring bypasses the part lock policy exactly like set-key.',
+  },
+  {
+    command: 'animate-pulse',
+    rule: 'clipId/nodeIds/endFrame/range checks mirror animate-orbit (unknown-clip, unknown-node on nodeIds[i], frame-out-of-range, invalid-animate-range, invalid-node-ids 1-64 distinct). amplitude must be finite and in [0,1) — values >= 1 reject with invalid-pulse-amplitude because the scale factor would hit zero or flip sign; cycles finite, non-zero, within ±128 (invalid-cycles); phaseCycles/staggerCycles finite when present (invalid-phase-cycles / invalid-stagger-cycles); onConflict reject/overwrite (invalid-motion-conflict) defaulting to reject. Target i key scale = restScale * (1+amplitude*sin(2*pi*(cycles*p+phase_i))) on every axis, stored on the key (PoseKey.scale); position/rotation stay at rest verbatim. Playback and GLB export resolve a key without scale to the node rest scale and interpolate scale linearly, so pulses compose with older bare keys. Sampling: steps = ceil(|cycles|*SAMPLES_PER_CYCLE) with SAMPLES_PER_CYCLE=16; range shorter than steps rejects with animate-pulse-range-too-short, more than 2048 keys per target with animate-pulse-key-cap, more than 8192 total with animate-total-key-cap (preflighted before any write). Conflicts reject the whole batch by default with animate-pulse-conflict; overwrite replaces only in-range keys per target. Integer cycles close the loop for any phase. Animation authoring bypasses the part lock policy exactly like set-key.',
   },
   {
     command: 'make-face-paintable',

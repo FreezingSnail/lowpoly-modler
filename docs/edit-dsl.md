@@ -607,6 +607,110 @@ clip jumps at the seam — bake whole or half turns for seamless loops. Like
 `set-key`, animation authoring bypasses the part lock policy. The command
 reports the clip in `clipIds` and is one undo step.
 
+### `animate-orbit`, `animate-oscillate`, `animate-pulse`
+
+Bake related motion across one or more nodes into ordinary pose keys in a
+single command, reusing the `animate-rotation` baker's conflict, sampling
+and key-cap machinery. All motion is in each node's **parent-local** space,
+computed from the node's current local rest position/rotation/scale in the
+working document at apply time. The three commands share these fields:
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Existing clip (`unknown-clip`). |
+| `nodeIds` | 1–64 distinct existing part/group ids (`invalid-node-ids`); an unknown entry rejects the whole batch (`unknown-node` on `nodeIds[i]`). |
+| `cycles` | Signed finite cycles over the range, may be fractional, never zero (`invalid-cycles`); ±512 for orbit, ±128 for oscillate/pulse. Negative reverses the motion. |
+| `startFrame` / `endFrame` | Integer range with `endFrame > startFrame` (`invalid-animate-range`); `endFrame` within the clip (`frame-out-of-range`). |
+| `phaseCycles` | Optional finite base phase in cycles, default `0` (`invalid-phase-cycles`). |
+| `staggerCycles` | Optional finite per-target phase increment, default `0` (`invalid-stagger-cycles`). Target `i` (list order) uses `phaseCycles + i*staggerCycles`. |
+| `onConflict` | Optional `reject` (default) or `overwrite` (`invalid-motion-conflict`). |
+
+With progress `p = (frame-startFrame)/(endFrame-startFrame)` and per-target
+phase `phase_i`:
+
+- **`animate-orbit`** (`axis`, `pivot`, optional `alignRotation` default
+  `true`, `invalid-axis` / `invalid-align-rotation`): with
+  `theta = 360*(cycles*p + phase_i)` degrees, position is
+  `pivot + R_axis(theta)*(restPosition - pivot)` and rotation is
+  `axisQuat(axis, theta)*restRotation` when aligning, else the rest
+  rotation verbatim. No scale is stored. Steps are
+  `ceil(|360*cycles|/90)`, exactly like `animate-rotation`.
+- **`animate-oscillate`** (`direction`, `amplitude`): `direction` is
+  normalized (a zero vector rejects with `invalid-direction`);
+  `amplitude` is finite and `>= 0` (`invalid-amplitude`, zero is legal and
+  bakes the rest pose). Position is
+  `restPosition + dirHat*amplitude*sin(2*pi*(cycles*p + phase_i))`; the rest
+  rotation is stored verbatim and no scale is stored.
+- **`animate-pulse`** (`amplitude` in `[0, 1)`): the key scale is
+  `restScale * (1 + amplitude*sin(2*pi*(cycles*p + phase_i)))` on every
+  axis; position/rotation stay at rest. `amplitude >= 1` rejects with
+  `invalid-pulse-amplitude` because the factor would reach zero or flip
+  sign.
+
+```json
+{
+  "type": "animate-orbit",
+  "clipId": "clip-motion",
+  "nodeIds": ["part-a", "part-b", "part-c"],
+  "axis": "y",
+  "pivot": { "x": 0, "y": 0, "z": 0 },
+  "cycles": 1,
+  "staggerCycles": 0.25,
+  "startFrame": 0,
+  "endFrame": 288
+}
+```
+
+```json
+{
+  "type": "animate-pulse",
+  "clipId": "clip-motion",
+  "nodeIds": ["part-a", "part-b"],
+  "amplitude": 0.3,
+  "cycles": 4,
+  "staggerCycles": 0.125,
+  "startFrame": 0,
+  "endFrame": 288
+}
+```
+
+Sampling: oscillate/pulse use `SAMPLES_PER_CYCLE = 16` (steps
+`ceil(|cycles|*16)`; at 16 samples per cycle the linear-interpolation error
+of the sine is about 1.9% of the amplitude). All three sample at
+`startFrame + round(k*(end-start)/steps)` with exact endpoints, require one
+distinct frame per step (`animate-orbit-range-too-short` /
+`animate-oscillate-range-too-short` / `animate-pulse-range-too-short` on
+`endFrame`), cap each target at 2048 keys (`animate-*-key-cap` on `cycles`)
+and the whole command at 8192 keys across targets
+(`animate-total-key-cap` on `nodeIds`). All caps and conflicts are
+preflighted before any track is written: existing in-range keys on **any**
+target reject the whole batch by default (`animate-*-conflict` on
+`startFrame`, naming the node, count and first frame; other targets stay
+untouched); `onConflict: "overwrite"` replaces only the in-range keys per
+target. Like `set-key`, animation authoring bypasses the part lock policy.
+The command is one undo step and journals one `keyChanges` entry per
+changed target.
+
+**Scale in keys.** Pose keys optionally carry `scale` (`PoseKey.scale`).
+`animate-pulse` writes it on every baked key; `set-key` and the other
+bakers write keys without it (their shape is unchanged). Playback
+(`resolveClipTracks`/`sampleClipPose` in `animationPose`) resolves a key
+without scale to the node's rest scale and interpolates scale linearly
+between neighbouring keys, so pulse tracks compose with older bare keys.
+The GLB exporter emits a scale channel exactly when a track has at least
+one scale-bearing key, filling bare keys with the rest scale so the channel
+stays consistent; clips authored before scale was animatable keep their
+exact old channel shape. Key scale persists in the archive round-trip;
+older archives without key scale load unchanged. (Scale components in
+loaded documents are validated finite; signed scales remain legal because
+mirrored nodes legitimately rest at negative scale and a pulse factor is
+always positive, so it never flips a sign.)
+
+Loop closure: integer cycles end at the start pose for **any** phase (orbit
+position and rotation, oscillate position, pulse scale — the sine and the
+rotation are periodic), so staggered integer-cycle bakes loop seamlessly.
+Fractional cycles end elsewhere and jump at the seam.
+
 ### `close-loop`
 
 Copy every open track's resolved frame-zero pose to the clip's end frame,
@@ -1984,6 +2088,14 @@ and legacy command codes above.
   `animate-rotation-range-too-short` on `endFrame` when the frame range
   cannot hold one sample per 90-degree step; `animate-rotation-key-cap` on
   `turns` when the bake would exceed 2048 keys.
+- `animate-orbit-conflict` / `animate-oscillate-conflict` /
+  `animate-pulse-conflict` on `startFrame` when any target overlaps
+  in-range keys under the default `reject` policy (message names the node,
+  count and first frame; the whole batch is untouched);
+  `animate-*-range-too-short` on `endFrame` when the range offers fewer
+  frames than required steps; `animate-*-key-cap` on `cycles` when a target
+  would exceed 2048 keys; `animate-total-key-cap` on `nodeIds` when the
+  command would exceed 8192 keys across all targets.
 - `missing-key` on `frame` or `fromFrame`.
 - `key-collision` on `toFrame`.
 - `clip-truncates-keys` on `endFrame`.

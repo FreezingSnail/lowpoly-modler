@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 46 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 49 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -998,7 +998,10 @@ mod tests {
                 "delete-material",
                 "assign-material",
                 "detach-material",
-                "animate-rotation"
+                "animate-rotation",
+                "animate-orbit",
+                "animate-oscillate",
+                "animate-pulse"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1014,13 +1017,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 46 command defs.
+        // envelope and all 49 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 57);
+        assert_eq!(generated_defs.len(), 60);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -1051,6 +1054,37 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("animate-rotation-conflict"));
+        let animate_orbit = &generated_defs["animateOrbit"];
+        assert_eq!(
+            animate_orbit["properties"]["type"]["const"],
+            json!("animate-orbit")
+        );
+        assert_eq!(
+            animate_orbit["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("clipId"),
+                json!("nodeIds"),
+                json!("axis"),
+                json!("pivot"),
+                json!("cycles"),
+                json!("startFrame"),
+                json!("endFrame")
+            ]
+        );
+        assert!(animate_orbit["description"]
+            .as_str()
+            .unwrap()
+            .contains("animate-total-key-cap"));
+        let animate_pulse = &generated_defs["animatePulse"];
+        assert_eq!(
+            animate_pulse["properties"]["type"]["const"],
+            json!("animate-pulse")
+        );
+        assert!(animate_pulse["description"]
+            .as_str()
+            .unwrap()
+            .contains("invalid-pulse-amplitude"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

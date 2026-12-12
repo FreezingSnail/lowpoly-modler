@@ -69,10 +69,13 @@ import {
   MAX_CHANGES_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
+  MAX_ANIMATE_KEYS_PER_COMMAND,
+  MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_ROTATION_STEP_DEGREES,
+  SAMPLES_PER_CYCLE,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
@@ -416,6 +419,9 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'assign-material',
   'detach-material',
   'animate-rotation',
+  'animate-orbit',
+  'animate-oscillate',
+  'animate-pulse',
 ])
 
 function issue(
@@ -6294,6 +6300,240 @@ function applyCloseLoop(
 }
 
 /**
+ * Sampled bake frames shared by every `animate-*` command: `steps + 1`
+ * frames from `startFrame + round(k * range / steps)` for k = 0..steps,
+ * deduplicated with exact endpoints always present. Callers preflight
+ * `range >= steps`, which makes consecutive rounds strictly increasing, so
+ * the list has exactly `steps + 1` entries whenever it is used.
+ */
+function bakedSampleFrames(
+  startFrame: number,
+  endFrame: number,
+  steps: number,
+): number[] {
+  const rangeFrames = endFrame - startFrame
+  const frames: number[] = []
+  for (let step = 0; step <= steps; step += 1) {
+    const frame = startFrame + Math.round((step * rangeFrames) / steps)
+    if (frames.length === 0 || frames[frames.length - 1] !== frame) {
+      frames.push(frame)
+    }
+  }
+  return frames
+}
+
+/** Issue codes for one baked-motion command family. */
+interface AnimateMotionCodes {
+  readonly conflict: EditDslIssueCode
+  readonly rangeTooShort: EditDslIssueCode
+  readonly keyCap: EditDslIssueCode
+}
+
+/**
+ * Shared multi-target baking core for `animate-orbit`, `animate-oscillate`
+ * and `animate-pulse` (lowpoly-modler-1p3.16).
+ *
+ * Preflight runs before any track is written, in this order: clip exists
+ * (`unknown-clip`), `endFrame` within the clip (`frame-out-of-range`),
+ * every target exists (`unknown-node` on `nodeIds[i]`), per-target key cap
+ * (`codes.keyCap` on `cycles`), per-command total key cap
+ * (`animate-total-key-cap` on `nodeIds`), range long enough for one frame
+ * per step (`codes.rangeTooShort` on `endFrame`), then per-target in-range
+ * conflicts when `onConflict` is not `'overwrite'` (`codes.conflict` on
+ * `startFrame`, naming the node, count and first frame). Any failure throws
+ * through the planner, leaving the whole batch untouched.
+ *
+ * Each target then bakes from its own working-document rest pose taken at
+ * apply time (sequential semantics): `poseFor(node, targetIndex, progress)`
+ * returns the parent-local pose channels to store (orbit/oscillate omit
+ * scale; pulse stores it). Overwrite replaces only the in-range keys;
+ * otherwise the baked keys merge sorted into the existing track. Re-baking
+ * an identical pose is a no-op for that target. Like `set-key` and
+ * `animate-rotation`, no part lock is consulted.
+ */
+function applyAnimateMotion(
+  working: ProjectDocument,
+  command: {
+    clipId: string
+    nodeIds: string[]
+    cycles: number
+    startFrame: number
+    endFrame: number
+    phaseCycles?: number
+    staggerCycles?: number
+    onConflict?: 'reject' | 'overwrite'
+  },
+  commandType: string,
+  steps: number,
+  codes: AnimateMotionCodes,
+  poseFor: (
+    node: PartRecord | GroupRecord,
+    targetIndex: number,
+    bakedKey: { frame: number; progress: number },
+  ) => { position: Vec3; rotation: Quaternion; scale?: Vec3 },
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  if (command.endFrame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `end frame ${command.endFrame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  for (let targetIndex = 0; targetIndex < command.nodeIds.length; targetIndex += 1) {
+    const nodeId = command.nodeIds[targetIndex]
+    if (findNode(working, nodeId) === undefined) {
+      fail(
+        issue(
+          'unknown-node',
+          `${commandPath}.nodeIds[${targetIndex}]`,
+          index,
+          'nodeIds',
+          `unknown node "${nodeId}"`,
+        ),
+      )
+    }
+  }
+
+  if (steps + 1 > MAX_ANIMATE_MOTION_KEYS) {
+    fail(
+      issue(
+        codes.keyCap,
+        `${commandPath}.cycles`,
+        index,
+        'cycles',
+        `${commandType} would generate ${steps + 1} keys per target, exceeding the cap of ${MAX_ANIMATE_MOTION_KEYS}`,
+      ),
+    )
+  }
+  const totalKeys = (steps + 1) * command.nodeIds.length
+  if (totalKeys > MAX_ANIMATE_KEYS_PER_COMMAND) {
+    fail(
+      issue(
+        'animate-total-key-cap',
+        `${commandPath}.nodeIds`,
+        index,
+        'nodeIds',
+        `${commandType} would generate ${totalKeys} keys across ${command.nodeIds.length} targets, exceeding the cap of ${MAX_ANIMATE_KEYS_PER_COMMAND}`,
+      ),
+    )
+  }
+
+  const rangeFrames = command.endFrame - command.startFrame
+  if (rangeFrames < steps) {
+    fail(
+      issue(
+        codes.rangeTooShort,
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `frame range ${command.startFrame}..${command.endFrame} offers ${rangeFrames} steps but ${steps} steps are required`,
+      ),
+    )
+  }
+
+  if (command.onConflict !== 'overwrite') {
+    for (const nodeId of command.nodeIds) {
+      const track = clip.tracks.find((candidate) => candidate.nodeId === nodeId)
+      const inRange = (track?.keys ?? []).filter(
+        (key) => key.frame >= command.startFrame && key.frame <= command.endFrame,
+      )
+      if (inRange.length > 0) {
+        fail(
+          issue(
+            codes.conflict,
+            `${commandPath}.startFrame`,
+            index,
+            'startFrame',
+            `node "${nodeId}" already has ${inRange.length} existing keys in frames ${command.startFrame}..${command.endFrame}, first at frame ${inRange[0].frame}; pass onConflict "overwrite" to replace them`,
+          ),
+        )
+      }
+    }
+  }
+
+  const frames = bakedSampleFrames(command.startFrame, command.endFrame, steps)
+  let next = working
+  let changed = false
+  for (let targetIndex = 0; targetIndex < command.nodeIds.length; targetIndex += 1) {
+    const nodeId = command.nodeIds[targetIndex]
+    const node = findNode(next, nodeId)!
+    const currentClip = findClip(next, command.clipId)!
+    const track = currentClip.tracks.find(
+      (candidate) => candidate.nodeId === nodeId,
+    )
+    const samples = frames.map((frame) => {
+      const progress = (frame - command.startFrame) / rangeFrames
+      const pose = poseFor(node, targetIndex, { frame, progress })
+      return {
+        frame,
+        position: pose.position,
+        rotation: pose.rotation,
+        ...(pose.scale === undefined ? {} : { scale: pose.scale }),
+      }
+    })
+    const baseKeys =
+      command.onConflict === 'overwrite'
+        ? (track?.keys ?? []).filter(
+            (key) =>
+              key.frame < command.startFrame || key.frame > command.endFrame,
+          )
+        : (track?.keys ?? [])
+    const merged = [...baseKeys, ...samples].sort((a, b) => a.frame - b.frame)
+
+    if (
+      track !== undefined &&
+      merged.length === track.keys.length &&
+      merged.every((key, keyIndex) =>
+        poseMatchesStoredKey(track.keys[keyIndex], key, node.scale),
+      )
+    ) {
+      continue
+    }
+
+    const tracks =
+      track === undefined
+        ? [...currentClip.tracks, { nodeId, keys: merged }]
+        : currentClip.tracks.map((candidate) =>
+            candidate.nodeId === nodeId ? { ...candidate, keys: merged } : candidate,
+          )
+    next = {
+      ...next,
+      clips: next.clips.map((candidate) =>
+        candidate.id === currentClip.id ? { ...currentClip, tracks } : candidate,
+      ),
+    }
+    changed = true
+  }
+
+  if (!changed) {
+    return working
+  }
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+/**
  * Bake a signed spin about one local axis into ordinary pose keys.
  *
  * The rest pose is the node's current local position and rotation in the
@@ -6416,9 +6656,11 @@ function applyAnimateRotation(
   )
   const phaseDegrees = command.phaseDegrees ?? 0
   const byFrame = new Map<number, { frame: number; position: Vec3; rotation: Quaternion }>()
-  for (let step = 0; step <= requiredSteps; step += 1) {
-    const frame =
-      command.startFrame + Math.round((step * rangeFrames) / requiredSteps)
+  for (const frame of bakedSampleFrames(
+    command.startFrame,
+    command.endFrame,
+    requiredSteps,
+  )) {
     const angleDegrees =
       phaseDegrees +
       (360 * command.turns * (frame - command.startFrame)) / rangeFrames
@@ -6474,6 +6716,203 @@ function applyAnimateRotation(
       candidate.id === clip.id ? { ...clip, tracks } : candidate,
     ),
   }
+}
+
+/**
+ * Bake pivot orbits for one or more nodes (lowpoly-modler-1p3.16).
+ *
+ * Target `i` has phase `phaseCycles + i * staggerCycles` cycles. With
+ * `theta = 360 * (cycles * p + phase)` degrees about the named local axis,
+ * the baked position is `pivot + R_axis(theta) * (restPosition - pivot)` in
+ * parent-local space and the rotation is
+ * `axisQuat(axis, theta) * restRotation` when `alignRotation` (default
+ * true), else the rest rotation verbatim. Steps reuse the rotation baker's
+ * 90-degree cap, so `theta` may exceed one turn while interpolation still
+ * follows the intended direction. Keys carry no scale.
+ */
+function applyAnimateOrbit(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'animate-orbit' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const axisVector =
+    command.axis === 'x'
+      ? new THREE.Vector3(1, 0, 0)
+      : command.axis === 'y'
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, 1)
+  const pivot = new THREE.Vector3(
+    command.pivot.x,
+    command.pivot.y,
+    command.pivot.z,
+  )
+  const phaseCycles = command.phaseCycles ?? 0
+  const staggerCycles = command.staggerCycles ?? 0
+  const alignRotation = command.alignRotation ?? true
+  const steps = Math.ceil(
+    Math.abs(360 * command.cycles) / MAX_ROTATION_STEP_DEGREES,
+  )
+  return applyAnimateMotion(
+    working,
+    command,
+    'animate-orbit',
+    steps,
+    {
+      conflict: 'animate-orbit-conflict',
+      rangeTooShort: 'animate-orbit-range-too-short',
+      keyCap: 'animate-orbit-key-cap',
+    },
+    (node, targetIndex, { progress }) => {
+      const phase = phaseCycles + targetIndex * staggerCycles
+      const angleDegrees = 360 * (command.cycles * progress + phase)
+      const axisQuaternion = new THREE.Quaternion().setFromAxisAngle(
+        axisVector,
+        (angleDegrees * Math.PI) / 180,
+      )
+      const restOffset = new THREE.Vector3(
+        node.position.x - pivot.x,
+        node.position.y - pivot.y,
+        node.position.z - pivot.z,
+      ).applyQuaternion(axisQuaternion)
+      const position = {
+        x: pivot.x + restOffset.x,
+        y: pivot.y + restOffset.y,
+        z: pivot.z + restOffset.z,
+      }
+      if (!alignRotation) {
+        return { position, rotation: cloneQuaternion(node.rotation) }
+      }
+      const restQuaternion = new THREE.Quaternion(
+        node.rotation.x,
+        node.rotation.y,
+        node.rotation.z,
+        node.rotation.w,
+      )
+      const composed = axisQuaternion.multiply(restQuaternion)
+      return {
+        position,
+        rotation: normalizeQuaternion({
+          x: composed.x,
+          y: composed.y,
+          z: composed.z,
+          w: composed.w,
+        }),
+      }
+    },
+    index,
+    affected,
+  )
+}
+
+/**
+ * Bake positional sine oscillations for one or more nodes
+ * (lowpoly-modler-1p3.16).
+ *
+ * The direction is normalized (the validator rejects a zero vector); each
+ * key stores `restPosition + dirHat * amplitude * sin(2*pi*(cycles*p +
+ * phase_i))` and the rest rotation verbatim, with no scale. Steps are
+ * `ceil(|cycles| * SAMPLES_PER_CYCLE)`.
+ */
+function applyAnimateOscillate(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'animate-oscillate' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const length = Math.hypot(
+    command.direction.x,
+    command.direction.y,
+    command.direction.z,
+  )
+  const unit = {
+    x: command.direction.x / length,
+    y: command.direction.y / length,
+    z: command.direction.z / length,
+  }
+  const phaseCycles = command.phaseCycles ?? 0
+  const staggerCycles = command.staggerCycles ?? 0
+  const steps = Math.ceil(Math.abs(command.cycles) * SAMPLES_PER_CYCLE)
+  return applyAnimateMotion(
+    working,
+    command,
+    'animate-oscillate',
+    steps,
+    {
+      conflict: 'animate-oscillate-conflict',
+      rangeTooShort: 'animate-oscillate-range-too-short',
+      keyCap: 'animate-oscillate-key-cap',
+    },
+    (node, targetIndex, { progress }) => {
+      const phase = phaseCycles + targetIndex * staggerCycles
+      const offset =
+        command.amplitude *
+        Math.sin(2 * Math.PI * (command.cycles * progress + phase))
+      return {
+        position: {
+          x: node.position.x + unit.x * offset,
+          y: node.position.y + unit.y * offset,
+          z: node.position.z + unit.z * offset,
+        },
+        rotation: cloneQuaternion(node.rotation),
+      }
+    },
+    index,
+    affected,
+  )
+}
+
+/**
+ * Bake scale pulses for one or more nodes (lowpoly-modler-1p3.16).
+ *
+ * Each key stores scale `restScale * (1 + amplitude * sin(2*pi*(cycles*p +
+ * phase_i)))` on every axis — the validator's `[0, 1)` amplitude bound
+ * keeps the factor strictly positive — plus the rest position/rotation
+ * verbatim. Scale-bearing keys are the established `PoseKey.scale` record:
+ * the document sampler (`resolveClipTracks`) resolves a bare key to the
+ * node rest scale and interpolates scale linearly, and the GLB exporter
+ * emits a scale channel filled with the rest scale for bare keys, so pulse
+ * tracks compose with older clips. `set-key` is unchanged and writes bare
+ * keys.
+ */
+function applyAnimatePulse(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'animate-pulse' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const phaseCycles = command.phaseCycles ?? 0
+  const staggerCycles = command.staggerCycles ?? 0
+  const steps = Math.ceil(Math.abs(command.cycles) * SAMPLES_PER_CYCLE)
+  return applyAnimateMotion(
+    working,
+    command,
+    'animate-pulse',
+    steps,
+    {
+      conflict: 'animate-pulse-conflict',
+      rangeTooShort: 'animate-pulse-range-too-short',
+      keyCap: 'animate-pulse-key-cap',
+    },
+    (node, targetIndex, { progress }) => {
+      const phase = phaseCycles + targetIndex * staggerCycles
+      const factor =
+        1 +
+        command.amplitude *
+          Math.sin(2 * Math.PI * (command.cycles * progress + phase))
+      return {
+        position: cloneVec3(node.position),
+        rotation: cloneQuaternion(node.rotation),
+        scale: {
+          x: node.scale.x * factor,
+          y: node.scale.y * factor,
+          z: node.scale.z * factor,
+        },
+      }
+    },
+    index,
+    affected,
+  )
 }
 
 /**
@@ -7666,6 +8105,12 @@ function applyPlannedCommand(
       return applyCloseLoop(working, command, index, affected)
     case 'animate-rotation':
       return applyAnimateRotation(working, command, index, affected)
+    case 'animate-orbit':
+      return applyAnimateOrbit(working, command, index, affected)
+    case 'animate-oscillate':
+      return applyAnimateOscillate(working, command, index, affected)
+    case 'animate-pulse':
+      return applyAnimatePulse(working, command, index, affected)
     case 'set-edge-length':
       return applySetEdgeLength(working, command, index, viewState, affected)
     case 'set-face-shading':

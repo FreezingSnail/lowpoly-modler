@@ -247,7 +247,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 46 command defs, in declaration order after the shared set.
+    // 11 shared defs + 49 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -312,6 +312,9 @@ describe('generated MCP apply_edits schema', () => {
       'assign-material',
       'detach-material',
       'animate-rotation',
+      'animate-orbit',
+      'animate-oscillate',
+      'animate-pulse',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -677,6 +680,40 @@ describe('generated MCP apply_edits schema', () => {
           endFrame: 48,
           phaseDegrees: 30,
           onConflict: 'overwrite',
+        },
+        {
+          type: 'animate-orbit',
+          clipId: 'clip-wave',
+          nodeIds: ['part-sign', 'part-wall'],
+          axis: 'y',
+          pivot: { x: 0, y: 0, z: 0 },
+          cycles: 1,
+          startFrame: 0,
+          endFrame: 48,
+          phaseCycles: 0.25,
+          staggerCycles: 0.5,
+          alignRotation: false,
+          onConflict: 'overwrite',
+        },
+        {
+          type: 'animate-oscillate',
+          clipId: 'clip-wave',
+          nodeIds: ['part-sign'],
+          direction: { x: 0, y: 2, z: 0 },
+          amplitude: 0.5,
+          cycles: 2,
+          startFrame: 0,
+          endFrame: 48,
+        },
+        {
+          type: 'animate-pulse',
+          clipId: 'clip-wave',
+          nodeIds: ['part-sign'],
+          amplitude: 0.25,
+          cycles: -1,
+          startFrame: 0,
+          endFrame: 48,
+          staggerCycles: 0.125,
         },
         { type: 'make-face-paintable', faceId: 'part-sign-face-front' },
         {

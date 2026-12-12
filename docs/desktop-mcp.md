@@ -415,6 +415,48 @@ rotations; fractional turns end elsewhere. Like `set-key`, it bypasses the
 part lock policy. The baked keys are ordinary keys: the timeline, `keys`
 queries, the changes journal and GLB export all read them back unchanged.
 
+`animate-orbit`, `animate-oscillate` and `animate-pulse` bake related motion
+across up to 64 nodes in one command, each from its own parent-local rest
+pose, with per-target phase stagger (`phaseCycles + i*staggerCycles`,
+target `i` in `nodeIds` order). Three commands can author a ten-track,
+12-second (288-frame) looping clip:
+
+```json
+{
+  "type": "animate-orbit",
+  "clipId": "clip-motion",
+  "nodeIds": ["orbiter-a", "orbiter-b", "orbiter-c"],
+  "axis": "y",
+  "pivot": { "x": 0, "y": 0, "z": 0 },
+  "cycles": 1,
+  "staggerCycles": 0.25,
+  "startFrame": 0,
+  "endFrame": 288
+}
+```
+
+`animate-orbit` positions each target at
+`pivot + R_axis(360*(cycles*p+phase))*(restPosition-pivot)` and, unless
+`alignRotation` is `false`, premultiplies the same rotation onto the rest
+rotation; `animate-oscillate` offsets positions along a normalized
+`direction` by `amplitude*sin(2*pi*(cycles*p+phase))` (rest rotation
+verbatim); `animate-pulse` writes scale
+`restScale*(1+amplitude*sin(2*pi*(cycles*p+phase)))` on every key with
+`amplitude` in `[0, 1)` (`invalid-pulse-amplitude` at or above 1). Sampling
+reuses the rotation baker (orbit: 90-degree steps; oscillate/pulse: 16
+samples per cycle), always includes exact endpoints, rejects ranges too
+short for the steps (`animate-*-range-too-short`), over 2048 keys per
+target (`animate-*-key-cap`) or over 8192 keys across all targets
+(`animate-total-key-cap`). Existing in-range keys on any target reject the
+whole batch by default (`animate-*-conflict`); `onConflict: "overwrite"`
+replaces only the in-range keys per target. Integer cycles close the loop
+for any phase. Pulse keys carry `scale`; playback and GLB export resolve a
+key without scale to the rest scale and interpolate scale linearly, and the
+exporter emits a scale channel only for tracks with at least one
+scale-bearing key. `set-key` is unchanged and writes bare keys. Like
+`set-key`, all three bypass the part lock policy, commit as one undo step,
+and journal one `keyChanges` entry per changed target.
+
 ### Discrete modeling edits
 
 `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose the
