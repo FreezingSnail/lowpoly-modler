@@ -686,21 +686,61 @@ describe('MCP scene tool schema', () => {
       'cursor',
     ])
     const spatialQuery = object(definitions.spatialQuery)
-    expect(spatialQuery.required).toEqual(['kind', 'nodeId'])
+    expect(spatialQuery.required).toEqual(['kind'])
     expect(spatialQuery.additionalProperties).toBe(false)
+    expect(spatialQuery.anyOf).toEqual([
+      { required: ['nodeId'] },
+      { required: ['groupId'] },
+    ])
     expect(object(object(spatialQuery.properties).kind).const).toBe('spatial')
     expect(object(object(spatialQuery.properties).nodeId).$ref).toBe(
       '#/$defs/referenceId',
     )
+    expect(object(object(spatialQuery.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(spatialQuery.properties).clipId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(spatialQuery.properties).frame)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
     expect(
       object(object(spatialQuery.properties).includeDescendants),
     ).toMatchObject({ type: 'boolean' })
+    expect(object(object(spatialQuery.properties).cursor).$ref).toBe(
+      '#/$defs/spatialPageCursor',
+    )
     expect(Object.keys(object(spatialQuery.properties))).toEqual([
       'kind',
       'nodeId',
       'includeDescendants',
+      'groupId',
+      'clipId',
+      'frame',
+      'cursor',
     ])
     expect(spatialQuery.description).toContain('bounds')
+    expect(spatialQuery.description).toContain('stale-revision')
+    const spatialPageCursor = object(definitions.spatialPageCursor)
+    expect(spatialPageCursor.required).toEqual(['revision', 'offset'])
+    expect(spatialPageCursor.additionalProperties).toBe(false)
+    expect(Object.keys(object(spatialPageCursor.properties))).toEqual([
+      'revision',
+      'offset',
+      'frame',
+      'clipId',
+    ])
+    expect(object(object(spatialPageCursor.properties).frame).anyOf).toEqual([
+      { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      { type: 'null' },
+    ])
+    expect(object(object(spatialPageCursor.properties).clipId).anyOf).toEqual([
+      { $ref: '#/$defs/referenceId' },
+      { type: 'null' },
+    ])
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)

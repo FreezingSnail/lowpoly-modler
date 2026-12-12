@@ -3297,11 +3297,29 @@ mod tests {
         assert_eq!(spatial_query["additionalProperties"], false);
         assert_eq!(
             spatial_query["required"].as_array().unwrap(),
-            &vec![json!("kind"), json!("nodeId")]
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            spatial_query["anyOf"],
+            json!([{ "required": ["nodeId"] }, { "required": ["groupId"] }])
         );
         assert_eq!(
             spatial_query["properties"]["nodeId"]["$ref"],
             "#/$defs/referenceId"
+        );
+        assert_eq!(
+            spatial_query["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            spatial_query["properties"]["clipId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(spatial_query["properties"]["frame"]["type"], "integer");
+        assert_eq!(spatial_query["properties"]["frame"]["minimum"], json!(0));
+        assert_eq!(
+            spatial_query["properties"]["cursor"]["$ref"],
+            "#/$defs/spatialPageCursor"
         );
         assert_eq!(
             spatial_query["properties"]
@@ -3309,7 +3327,15 @@ mod tests {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            vec!["includeDescendants", "kind", "nodeId"]
+            vec![
+                "clipId",
+                "cursor",
+                "frame",
+                "groupId",
+                "includeDescendants",
+                "kind",
+                "nodeId"
+            ]
         );
         assert_eq!(
             spatial_query["properties"]["includeDescendants"]["type"],
@@ -3319,6 +3345,44 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("bounds"));
+        assert!(spatial_query["description"]
+            .as_str()
+            .unwrap()
+            .contains("stale-revision"));
+        let spatial_cursor = &defs["spatialPageCursor"];
+        assert_eq!(spatial_cursor["additionalProperties"], false);
+        assert_eq!(
+            spatial_cursor["required"].as_array().unwrap(),
+            &vec![json!("revision"), json!("offset")]
+        );
+        assert_eq!(
+            spatial_cursor["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["clipId", "frame", "offset", "revision"]
+        );
+        assert_eq!(
+            spatial_cursor["properties"]["frame"]["anyOf"][0]["type"],
+            "integer"
+        );
+        assert_eq!(
+            spatial_cursor["properties"]["frame"]["anyOf"][0]["minimum"],
+            json!(0)
+        );
+        assert_eq!(
+            spatial_cursor["properties"]["frame"]["anyOf"][0]["maximum"],
+            json!(9007199254740991i64)
+        );
+        assert_eq!(
+            spatial_cursor["properties"]["frame"]["anyOf"][1],
+            json!({ "type": "null" })
+        );
+        assert_eq!(
+            spatial_cursor["properties"]["clipId"]["anyOf"],
+            json!([{ "$ref": "#/$defs/referenceId" }, { "type": "null" }])
+        );
         let face_paint_query = &defs["facePaintQuery"];
         assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
         assert_eq!(face_paint_query["additionalProperties"], false);

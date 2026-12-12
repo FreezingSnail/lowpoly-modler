@@ -311,14 +311,59 @@
           "spatialQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "nodeId"],
-            "description": "Read one node's rest-pose world transform by stable id: parentGroupId, cloned local TRS and pivot, column-major parent and world matrices, world pivot, normalized signed basis columns, determinant, and the verified world TRS decomposition (null with a diagnostic under shear or degeneracy; never a fabricated rotation). Also returns measured bounds over transformed mesh vertices: local and world axis-aligned min/max/size plus oriented centre/axes/half-extents (null with a diagnostic under shear or degeneracy; axis-aligned bounds still returned), or null bounds when the measured node set has no vertices. Unknown or ambiguous node ids reject with unknown-node. Read-only; no clip or frame sampling.",
+            "required": ["kind"],
+            "anyOf": [
+              { "required": ["nodeId"] },
+              { "required": ["groupId"] }
+            ],
+            "description": "Read one node's rest-pose world transform by stable id: parentGroupId, cloned local TRS and pivot, column-major parent and world matrices, world pivot, normalized signed basis columns, determinant, and the verified world TRS decomposition (null with a diagnostic under shear or degeneracy; never a fabricated rotation). Also returns measured bounds over transformed mesh vertices: local and world axis-aligned min/max/size plus oriented centre/axes/half-extents (null with a diagnostic under shear or degeneracy; axis-aligned bounds still returned), or null bounds when the measured node set has no vertices. Group scope (groupId instead of nodeId) pages spatial rows for the group and its child nodes (descendants when includeDescendants is true) with a cursor bound to revision, frame and clip; replaying a cursor at another frame, clip or revision fails stale-revision. clipId requires frame; frame alone samples every clip (render semantics); neither samples the rest pose. Unknown or ambiguous node ids reject with unknown-node. Read-only.",
             "properties": {
               "kind": { "const": "spatial" },
               "nodeId": { "$ref": "#/$defs/referenceId" },
               "includeDescendants": {
                 "type": "boolean",
-                "description": "Group nodes only: measure descendant parts' vertices into bounds (group-local and world frames). Defaults false — a bare group returns null bounds. Rejected for part nodes."
+                "description": "Group nodes only: measure descendant parts' vertices into bounds (group-local and world frames) and, in rows mode, include descendant nodes. Defaults false — a bare group returns null bounds. Rejected for part nodes."
+              },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "clipId": { "$ref": "#/$defs/referenceId" },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cursor": { "$ref": "#/$defs/spatialPageCursor" }
+            }
+          },
+          "spatialPageCursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revision", "offset"],
+            "properties": {
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "frame": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "clipId": {
+                "anyOf": [
+                  { "$ref": "#/$defs/referenceId" },
+                  { "type": "null" }
+                ]
               }
             }
           },
