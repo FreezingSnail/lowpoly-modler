@@ -151,6 +151,7 @@ import {
   MAX_SHEET_LAYOUT_REGIONS,
   validateAssetProfile,
   validateExtrasRecord,
+  type AlphaMode,
   type JsonRecord,
   type Quaternion,
   type Rgba,
@@ -2067,6 +2068,16 @@ export interface CreateMaterialCommand {
   name: string
   /** Integer sRGB material colour with alpha, each channel 0-255. */
   color: Rgba
+  /** Unlit binding (M5); false/null stores absent. */
+  unlit?: boolean | null
+  /** Linear emissive triple in [0,1] (M5); null/black stores absent. */
+  emissive?: [number, number, number] | null
+  /** Linear map tint triple in [0,1] (M5); null/identity stores absent. */
+  mapTint?: [number, number, number] | null
+  /** Explicit alpha mode (M5); null = unspecified. */
+  alphaMode?: AlphaMode | null
+  /** MASK cutoff (M5); only valid with resulting alphaMode MASK. */
+  alphaCutoff?: number | null
 }
 
 /**
@@ -2082,6 +2093,16 @@ export interface UpdateMaterialCommand {
   name?: string
   /** Replacement integer sRGB material colour. */
   color?: Rgba
+  /** Patch unlit (M5): omitted preserves, null/false clears to absent. */
+  unlit?: boolean | null
+  /** Patch emissive (M5): omitted preserves, null/black clears. */
+  emissive?: [number, number, number] | null
+  /** Patch mapTint (M5): omitted preserves, null/identity clears. */
+  mapTint?: [number, number, number] | null
+  /** Patch alphaMode (M5): omitted preserves, null returns to unspecified. */
+  alphaMode?: AlphaMode | null
+  /** Patch alphaCutoff (M5): omitted preserves, null clears (MASK default 0.5). */
+  alphaCutoff?: number | null
 }
 
 /**
@@ -2813,6 +2834,12 @@ export interface NodeMetadataInspectionQuery {
   nodeId: string
 }
 
+/** Paged named-materials inspection sorted by id (M5). */
+export interface MaterialsInspectionQuery {
+  kind: 'materials'
+  cursor?: SceneInspectionCursor
+}
+
 /** Scoped geometry totals, counted over the scoped parts on every page. */
 export interface GeometryInspectionTotals {
   partCount: number
@@ -3490,6 +3517,7 @@ export type SceneInspectionQuery =
   | GeometryInspectionQuery
   | ExportBudgetInspectionQuery
   | NodeMetadataInspectionQuery
+  | MaterialsInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
@@ -3737,6 +3765,29 @@ export interface ExportBudgetInspectionResult {
   textureBytes: number
 }
 
+/** One named-material row with effective appearance flags and usage counts (M5). */
+export interface MaterialInspectionRow {
+  id: string
+  name: string
+  color: Rgba
+  unlit: boolean
+  emissive: [number, number, number] | null
+  mapTint: [number, number, number] | null
+  alphaMode: AlphaMode | null
+  /** Effective cutoff: MASK ? (stored ?? 0.5) : (stored ?? null). */
+  alphaCutoff: number | null
+  faceCount: number
+  partCount: number
+}
+
+/** Result of a materials query: one sorted page of material rows. */
+export interface MaterialsInspectionResult {
+  kind: 'materials'
+  revision: ProjectRevision
+  items: MaterialInspectionRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** Result of a node-metadata query: one node's cloned extras (or null). */
 export interface NodeMetadataInspectionResult {
   kind: 'node-metadata'
@@ -3755,6 +3806,7 @@ export type SceneInspectionQueryResult =
   | GeometryInspectionResult
   | ExportBudgetInspectionResult
   | NodeMetadataInspectionResult
+  | MaterialsInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
@@ -3878,6 +3930,7 @@ export type EditDslIssueCode =
   | 'unknown-material'
   | 'material-in-use'
   | 'invalid-material-update'
+  | 'invalid-material-appearance'
   | 'unknown-node'
   | 'frame-out-of-range'
   | 'missing-key'
@@ -9830,6 +9883,134 @@ function validatePaintStripes(
   }
 }
 
+function validateLinearTripleField(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (value === null) return
+  if (!Array.isArray(value) || value.length !== 3) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        path,
+        commandIndex,
+        field,
+        'expected a [r, g, b] triple or null',
+      ),
+    )
+    return
+  }
+  value.forEach((channel, index) => {
+    if (
+      typeof channel !== 'number' ||
+      !Number.isFinite(channel) ||
+      channel < 0 ||
+      channel > 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}[${index}]`,
+          commandIndex,
+          field,
+          'expected a finite component in [0, 1]',
+        ),
+      )
+    }
+  })
+}
+
+function isNonBlackTriple(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.some((channel) => typeof channel === 'number' && channel !== 0)
+  )
+}
+
+/**
+ * Shared appearance-field validation for create/update-material (M5).
+ * Shape checks only here; resulting-record unsupported combos that
+ * depend on stored state are planner checks. Returns true when any
+ * appearance field is present.
+ */
+function validateMaterialAppearanceFields(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): boolean {
+  let present = false
+  if ('unlit' in command) {
+    present = true
+    if (command.unlit !== null && typeof command.unlit !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}.unlit`,
+          commandIndex,
+          'unlit',
+          'expected a boolean or null',
+        ),
+      )
+    }
+  }
+  for (const field of ['emissive', 'mapTint'] as const) {
+    if (field in command) {
+      present = true
+      validateLinearTripleField(
+        command[field],
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        issues,
+      )
+    }
+  }
+  if ('alphaMode' in command) {
+    present = true
+    if (
+      command.alphaMode !== null &&
+      command.alphaMode !== 'OPAQUE' &&
+      command.alphaMode !== 'MASK' &&
+      command.alphaMode !== 'BLEND'
+    ) {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}.alphaMode`,
+          commandIndex,
+          'alphaMode',
+          'expected OPAQUE, MASK, BLEND or null',
+        ),
+      )
+    }
+  }
+  if ('alphaCutoff' in command) {
+    present = true
+    if (
+      command.alphaCutoff !== null &&
+      (typeof command.alphaCutoff !== 'number' ||
+        !Number.isFinite(command.alphaCutoff) ||
+        command.alphaCutoff < 0)
+    ) {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}.alphaCutoff`,
+          commandIndex,
+          'alphaCutoff',
+          'expected a finite nonnegative number or null',
+        ),
+      )
+    }
+  }
+  return present
+}
+
 function validateCreateMaterial(
   command: Record<string, unknown>,
   path: string,
@@ -9873,6 +10054,39 @@ function validateCreateMaterial(
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
   }
+
+  validateMaterialAppearanceFields(command, path, commandIndex, issues)
+  if (
+    command.unlit === true &&
+    'emissive' in command &&
+    command.emissive !== null &&
+    isNonBlackTriple(command.emissive)
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.emissive`,
+        commandIndex,
+        'emissive',
+        'unlit materials cannot carry emissive',
+      ),
+    )
+  }
+  if (
+    'alphaCutoff' in command &&
+    command.alphaCutoff !== null &&
+    command.alphaMode !== 'MASK'
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.alphaCutoff`,
+        commandIndex,
+        'alphaCutoff',
+        'alphaCutoff requires alphaMode MASK',
+      ),
+    )
+  }
 }
 
 function validateUpdateMaterial(
@@ -9894,6 +10108,42 @@ function validateUpdateMaterial(
     hasField = true
     validateColor(command.color, `${path}.color`, commandIndex, issues)
   }
+  if (validateMaterialAppearanceFields(command, path, commandIndex, issues)) {
+    hasField = true
+  }
+  // Same-command combos determinable without stored state.
+  if (
+    command.unlit === true &&
+    'emissive' in command &&
+    command.emissive !== null &&
+    isNonBlackTriple(command.emissive)
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.emissive`,
+        commandIndex,
+        'emissive',
+        'unlit materials cannot carry emissive',
+      ),
+    )
+  }
+  if (
+    'alphaCutoff' in command &&
+    command.alphaCutoff !== null &&
+    'alphaMode' in command &&
+    command.alphaMode !== 'MASK'
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.alphaCutoff`,
+        commandIndex,
+        'alphaCutoff',
+        'alphaCutoff requires alphaMode MASK',
+      ),
+    )
+  }
   if (!hasField) {
     issues.push(
       issue(
@@ -9901,7 +10151,7 @@ function validateUpdateMaterial(
         `${path}.type`,
         commandIndex,
         'type',
-        'expected at least one of name or color',
+        'expected at least one of name, color or appearance fields',
       ),
     )
   }
@@ -10594,6 +10844,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             ),
           )
         }
+      }
+      return issues
+    }
+    case 'materials': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
       }
       return issues
     }

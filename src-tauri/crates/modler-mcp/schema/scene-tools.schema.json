@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: with {query:{kind:\"summary\"}} it returns one page from liveApi.inspectDetails() with revision, selection counts, part/group/face/paintable/clip totals and bounded direct-child group counts with a cursor, counted directly from the document without constructing full-inspection face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected part or face rows in document order with allowlisted fields and ids always returned. A geometry query ({query:{kind:\"geometry\", groupId|partId, includeDescendants, rankBy, cursor}}) returns ranked per-part and group polygon, triangle, vertex and unique-edge budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates with evidence and uncertainty; it never deletes or simplifies anything. A simplify-preview query ({query:{kind:\"simplify-preview\", groupId|partId, includeDescendants, cursor}}) runs the editor seam merge on copies of the scoped parts only and returns per-part before/after polygon and triangle counts, savedTriangles, skipped parts with reasons and full-scope totals; echo its revision as previewRevision on simplify-parts to apply. A primitive-segments-preview query ({query:{kind:\"primitive-segments-preview\", groupId|partId, includeDescendants, segments, cursor}}) returns read-only per-part round-primitive before/after polygon, triangle and vertex counts with eligibility and skip reasons; echo its revision as previewRevision on set-primitive-segments to apply. An export-budget query ({query:{kind:\"export-budget\"}}) returns decoded-GLB-equal model-only export counts (meshes, primitives as a cost proxy not measured draw calls, triangles, unique materials, used textures and unencoded textureBytes) without encoding anything. A node-metadata query ({query:{kind:\"node-metadata\", nodeId}}) returns one part or group node's cloned extras record (or null) by stable id. A changes query ({query:{kind:\"changes\", sinceRevision, generation?, cursor?}}) returns the bounded net delta since the caller's cached revision (created, modified and removed part, group, clip, face and texture ids, paint changes and key-frame touches) paged with a revision-pinned cursor; when that delta cannot be expressed (project replaced or generation mismatch, evicted journal history, or a future sinceRevision) it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one other {query} object it returns one committed inspection page: scoped parts or faces projected to allowlisted fields, clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: with {query:{kind:\"summary\"}} it returns one page from liveApi.inspectDetails() with revision, selection counts, part/group/face/paintable/clip totals and bounded direct-child group counts with a cursor, counted directly from the document without constructing full-inspection face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected part or face rows in document order with allowlisted fields and ids always returned. A geometry query ({query:{kind:\"geometry\", groupId|partId, includeDescendants, rankBy, cursor}}) returns ranked per-part and group polygon, triangle, vertex and unique-edge budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates with evidence and uncertainty; it never deletes or simplifies anything. A simplify-preview query ({query:{kind:\"simplify-preview\", groupId|partId, includeDescendants, cursor}}) runs the editor seam merge on copies of the scoped parts only and returns per-part before/after polygon and triangle counts, savedTriangles, skipped parts with reasons and full-scope totals; echo its revision as previewRevision on simplify-parts to apply. A primitive-segments-preview query ({query:{kind:\"primitive-segments-preview\", groupId|partId, includeDescendants, segments, cursor}}) returns read-only per-part round-primitive before/after polygon, triangle and vertex counts with eligibility and skip reasons; echo its revision as previewRevision on set-primitive-segments to apply. An export-budget query ({query:{kind:\"export-budget\"}}) returns decoded-GLB-equal model-only export counts (meshes, primitives as a cost proxy not measured draw calls, triangles, unique materials, used textures and unencoded textureBytes) without encoding anything. A node-metadata query ({query:{kind:\"node-metadata\", nodeId}}) returns one part or group node's cloned extras record (or null) by stable id. A materials query ({query:{kind:\"materials\", cursor?}}) pages named materials sorted by id with effective appearance flags and usage counts. A changes query ({query:{kind:\"changes\", sinceRevision, generation?, cursor?}}) returns the bounded net delta since the caller's cached revision (created, modified and removed part, group, clip, face and texture ids, paint changes and key-frame touches) paged with a revision-pinned cursor; when that delta cannot be expressed (project replaced or generation mismatch, evicted journal history, or a future sinceRevision) it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one other {query} object it returns one committed inspection page: scoped parts or faces projected to allowlisted fields, clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -15,7 +15,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. The parts and faces queries accept at most one of groupId/partId plus includeDescendants (group scope only, default direct children) and an allowlisted fields list (omit for all fields, [] for ids only; ids are always returned and unknown fields are rejected). The geometry query accepts the same scope plus an optional rankBy (triangles, polygons or vertices; default triangles) and returns ranked aggregate budgets with bounded redundant-mesh candidates (duplicate-mesh, hidden-part, enclosed-part) instead of face rows; one cursor offset pages the ranked parts and groups lists in parallel. The simplify-preview query accepts the same scope (at most 512 parts) and returns read-only before/after counts per part in document order with skipped parts and reasons plus full-scope totals on every page; its revision is echoed as previewRevision on the simplify-parts command. The primitive-segments-preview query accepts the same scope plus a required segments (8, 16 or 32) and returns read-only per-part round-primitive before/after polygon, triangle and vertex counts with eligibility (eligible, skipped with skipReason, or unchanged), recognized primitiveKind and currentSegments, and full-scope totals on every page; its revision is echoed as previewRevision on the set-primitive-segments command. The export-budget query accepts exactly {kind:\"export-budget\"} and returns revision, mode model-only and decoded-GLB-equal meshes/primitives/triangles/materials/textures/textureBytes counts without encoding images; primitives are a cost proxy, not measured draw calls. The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns revision, nodeId, nodeKind, name and that node's cloned extras record (or null). Prefer {query:{kind:\"summary\"}} first: it returns revision, selection counts, part/group/face/paintable/clip totals and one bounded page of direct-child group counts with a cursor, with no face rows. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The changes query requires a nonnegative safe-integer sinceRevision (the cached revision) and accepts an optional generation token echoed from an earlier changes result plus a cursor; a sinceRevision ahead of the current revision, a mismatched generation, or evicted history returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. The parts and faces queries accept at most one of groupId/partId plus includeDescendants (group scope only, default direct children) and an allowlisted fields list (omit for all fields, [] for ids only; ids are always returned and unknown fields are rejected). The geometry query accepts the same scope plus an optional rankBy (triangles, polygons or vertices; default triangles) and returns ranked aggregate budgets with bounded redundant-mesh candidates (duplicate-mesh, hidden-part, enclosed-part) instead of face rows; one cursor offset pages the ranked parts and groups lists in parallel. The simplify-preview query accepts the same scope (at most 512 parts) and returns read-only before/after counts per part in document order with skipped parts and reasons plus full-scope totals on every page; its revision is echoed as previewRevision on the simplify-parts command. The primitive-segments-preview query accepts the same scope plus a required segments (8, 16 or 32) and returns read-only per-part round-primitive before/after polygon, triangle and vertex counts with eligibility (eligible, skipped with skipReason, or unchanged), recognized primitiveKind and currentSegments, and full-scope totals on every page; its revision is echoed as previewRevision on the set-primitive-segments command. The export-budget query accepts exactly {kind:\"export-budget\"} and returns revision, mode model-only and decoded-GLB-equal meshes/primitives/triangles/materials/textures/textureBytes counts without encoding images; primitives are a cost proxy, not measured draw calls. The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns revision, nodeId, nodeKind, name and that node's cloned extras record (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor and returns one sorted page of material rows with effective flags and usage counts. Prefer {query:{kind:\"summary\"}} first: it returns revision, selection counts, part/group/face/paintable/clip totals and one bounded page of direct-child group counts with a cursor, with no face rows. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The changes query requires a nonnegative safe-integer sinceRevision (the cached revision) and accepts an optional generation token echoed from an earlier changes result plus a cursor; a sinceRevision ahead of the current revision, a mismatched generation, or evicted history returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
         "type": "object",
         "properties": {
           "query": {
@@ -37,7 +37,8 @@
               { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
               { "$ref": "#/$defs/exportBudgetQuery" },
               { "$ref": "#/$defs/nodeMetadataQuery" },
-              { "$ref": "#/$defs/assetCheckQuery" }
+              { "$ref": "#/$defs/assetCheckQuery" },
+              { "$ref": "#/$defs/materialsQuery" }
             ]
           }
         },
@@ -274,6 +275,16 @@
             "description": "Model-only export cost counted from the committed document without encoding: revision, mode model-only, meshes, primitives (a surface cost proxy, not measured draw calls), triangles, unique materials, used textures and unencoded textureBytes (sum of width*height*4 per used texture). Counts equal the decoded model-only GLB; unreferenced textures are excluded. Read-only.",
             "properties": {
               "kind": { "const": "export-budget" }
+            }
+          },
+          "materialsQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Paged named materials sorted by id ascending: effective appearance flags (unlit, emissive, mapTint, alphaMode, effective alphaCutoff) plus face/part usage counts, at most 64 rows and 4000 UTF-8 bytes per page with a revision-pinned cursor. Read-only.",
+            "properties": {
+              "kind": { "const": "materials" },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
           },
           "nodeMetadataQuery": {
@@ -2557,9 +2568,83 @@
               },
               "color": {
                 "$ref": "#/$defs/color"
+              },
+              "unlit": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Unlit binding (M1): true stores unlit, false/null stores absent on create and clears on update."
+              },
+              "emissive": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent."
+              },
+              "mapTint": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Linear RGB map tint, finite components in [0,1] (M3); null/identity stores absent."
+              },
+              "alphaMode": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "OPAQUE",
+                      "MASK",
+                      "BLEND"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Explicit alpha mode OPAQUE/MASK/BLEND (M4); null means unspecified (legacy)."
+              },
+              "alphaCutoff": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
               }
             },
-            "description": "Creates one named reusable material with a caller-supplied stable id. Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material."
+            "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance."
           },
           "updateMaterial": {
             "type": "object",
@@ -2580,6 +2665,80 @@
               },
               "color": {
                 "$ref": "#/$defs/color"
+              },
+              "unlit": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Unlit binding (M1): true stores unlit, false/null stores absent on create and clears on update."
+              },
+              "emissive": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent."
+              },
+              "mapTint": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Linear RGB map tint, finite components in [0,1] (M3); null/identity stores absent."
+              },
+              "alphaMode": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "OPAQUE",
+                      "MASK",
+                      "BLEND"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Explicit alpha mode OPAQUE/MASK/BLEND (M4); null means unspecified (legacy)."
+              },
+              "alphaCutoff": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
               }
             },
             "anyOf": [
@@ -2592,9 +2751,34 @@
                 "required": [
                   "color"
                 ]
+              },
+              {
+                "required": [
+                  "unlit"
+                ]
+              },
+              {
+                "required": [
+                  "emissive"
+                ]
+              },
+              {
+                "required": [
+                  "mapTint"
+                ]
+              },
+              {
+                "required": [
+                  "alphaMode"
+                ]
+              },
+              {
+                "required": [
+                  "alphaCutoff"
+                ]
               }
             ],
-            "description": "Renames and/or recolours one named material. The new colour immediately resolves on every solid face assigned to it (mapped faces keep showing their texture). An unknown material id rejects with unknown-material; an identical update is a no-op."
+            "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op."
           },
           "deleteMaterial": {
             "type": "object",

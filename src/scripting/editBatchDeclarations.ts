@@ -433,6 +433,10 @@ export type EditFieldSchemaKind =
   | 'boolean'
   | 'nullableReferenceId'
   | 'nullableExtrasRecord'
+  | 'nullableBoolean'
+  | 'nullableLinearTriple'
+  | 'nullableAlphaMode'
+  | 'nullableAlphaCutoff'
   | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
@@ -1840,6 +1844,39 @@ export const PAINT_STRIPES_DECLARATION: EditCommandDeclaration = {
     'Paints repeating stripes over the selected faces in one atomic command, in the same per-part part-local parameter space as paint-gradient (centroid projected on the normalized direction, normalized per part to u in [0,1], zero extent u=0.5). stripeIndex=floor((u+phase)/period) mod colors.length; exact period multiples take the higher stripe; the degenerate period=1/phase=0 single band keeps the closed u=1 endpoint in colors[0]. Applied with exact recolor-faces per-face semantics (solid baseColor, mapped flat slot fill clipped to the UV polygon, no allocation). Bounded (4096 matched faces) and preflighted: any failure rejects the whole batch with no partial paint. Empty/already-that-colour matches are no-ops. One undo step.',
 }
 
+const MATERIAL_APPEARANCE_FIELDS: readonly EditFieldDeclaration[] = [
+  {
+    name: 'unlit',
+    required: false,
+    kind: 'nullableBoolean',
+    description: 'Unlit binding (M1): true stores unlit, false/null stores absent on create and clears on update.',
+  },
+  {
+    name: 'emissive',
+    required: false,
+    kind: 'nullableLinearTriple',
+    description: 'Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent.',
+  },
+  {
+    name: 'mapTint',
+    required: false,
+    kind: 'nullableLinearTriple',
+    description: 'Linear RGB map tint, finite components in [0,1] (M3); null/identity stores absent.',
+  },
+  {
+    name: 'alphaMode',
+    required: false,
+    kind: 'nullableAlphaMode',
+    description: 'Explicit alpha mode OPAQUE/MASK/BLEND (M4); null means unspecified (legacy).',
+  },
+  {
+    name: 'alphaCutoff',
+    required: false,
+    kind: 'nullableAlphaCutoff',
+    description: 'Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears.',
+  },
+]
+
 /** `create-material`: new stable material id, display name and solid colour. */
 export const CREATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
   type: 'create-material',
@@ -1849,12 +1886,13 @@ export const CREATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     { name: 'materialId', required: true, kind: 'stableId' },
     { name: 'name', required: true, kind: 'clipName' },
     { name: 'color', required: true, kind: 'color' },
+    ...MATERIAL_APPEARANCE_FIELDS,
   ],
   description:
-    'Creates one named reusable material with a caller-supplied stable id. Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material.',
+    'Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance.',
 }
 
-/** `update-material`: existing material plus at least one of name or color. */
+/** `update-material`: existing material plus at least one patchable field. */
 export const UPDATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
   type: 'update-material',
   schemaName: 'updateMaterial',
@@ -1863,10 +1901,11 @@ export const UPDATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     { name: 'materialId', required: true, kind: 'referenceId' },
     { name: 'name', required: false, kind: 'clipName' },
     { name: 'color', required: false, kind: 'color' },
+    ...MATERIAL_APPEARANCE_FIELDS,
   ],
-  atLeastOneOf: [['name'], ['color']],
+  atLeastOneOf: [['name'], ['color'], ['unlit'], ['emissive'], ['mapTint'], ['alphaMode'], ['alphaCutoff']],
   description:
-    'Renames and/or recolours one named material. The new colour immediately resolves on every solid face assigned to it (mapped faces keep showing their texture). An unknown material id rejects with unknown-material; an identical update is a no-op.',
+    'Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op.',
 }
 
 /** `delete-material`: remove one material; referenced materials reject. */
@@ -2766,6 +2805,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     rule: 'textureId must be a stable id not already present in document.textures (duplicate-id on textureId at planning); name must be nonblank at most 120 code points (invalid-name); width/height must be integers 1-4096 with width*height <= 8388608 (invalid-sheet-size at shape validation, rechecked at planning); background must be a solid RGBA colour (invalid-color). partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part (unknown-face, distinct foreign message) that is still solid (already-mapped on faceId otherwise). The face loop is projected with the atlas planar basis and fitted aspect-preserving and centred into the sheet at pixel centres (upper-left origin); a zero-area projection rejects with zero-projection-area on faceId before anything is allocated. The sheet record mirrors imported-image semantics (kind imported, source {name, uri:null, mimeType image/png, width, height, wrap clamp}, ownerPartId = partId) filled with background; the face takes textureId with slot 0 and fitted UVs, baseColor unchanged, and no existing slot page is touched.',
   },
   {
+    command: 'create-material',
+    rule: 'materialId must be unused across materials (duplicate-material). Optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff) validate as triples in [0,1], alphaMode enum and finite nonnegative cutoff; null/black/identity store absent. Resulting unlit+emissive or cutoff without MASK rejects with invalid-material-appearance.',
+  },
+  {
+    command: 'update-material',
+    rule: 'materialId must exist (unknown-material). At least one patchable field required; omitted fields preserved, explicit null resets that field (alphaCutoff reset falls back to the MASK default 0.5 at resolution). Resulting unlit+emissive or cutoff without MASK rejects with invalid-material-appearance; any referencing face on a locked part rejects with part-locked. An identical patch is a no-op.',
+  },
+  {
     command: 'set-metadata',
     rule: 'nodeId must name an existing part or group (unknown-node); extras must be null (clear) or a bounded record (depth at most 8, at most 16 KiB serialized, unsafe keys rejected at any depth, finite JSON values only, top-level "_" keys reserved) otherwise invalid-metadata. Locked parts, locked groups and groups with locked descendants reject with part-locked. An identical record is a no-op.',
   },
@@ -3254,6 +3301,32 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'nullableExtrasRecord':
         schema = {
           oneOf: [refSchema('extrasRecord'), { type: 'null' }],
+        }
+        break
+      case 'nullableBoolean':
+        schema = { oneOf: [{ type: 'boolean' }, { type: 'null' }] }
+        break
+      case 'nullableLinearTriple':
+        schema = {
+          oneOf: [
+            {
+              type: 'array',
+              minItems: 3,
+              maxItems: 3,
+              items: { type: 'number', minimum: 0, maximum: 1 },
+            },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableAlphaMode':
+        schema = {
+          oneOf: [{ enum: ['OPAQUE', 'MASK', 'BLEND'] }, { type: 'null' }],
+        }
+        break
+      case 'nullableAlphaCutoff':
+        schema = {
+          oneOf: [{ type: 'number', minimum: 0 }, { type: 'null' }],
         }
         break
       case 'vertexIdPair':

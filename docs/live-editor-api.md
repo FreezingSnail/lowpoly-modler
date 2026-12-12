@@ -61,6 +61,7 @@ objects are:
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
 { kind: 'export-budget' }
 { kind: 'node-metadata', nodeId: string }
+{ kind: 'materials', cursor?: { revision: number, offset: number } }
 { kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
@@ -376,6 +377,15 @@ unspecified keeps the legacy alpha<1 transparency behaviour, explicit
 OPAQUE forces opaque, MASK discards below cutoff, BLEND blends without
 depth write. Archives emit formatVersion 11 only when an alpha field
 is present.
+
+The `materials` query (`{ kind: 'materials', cursor? }`) returns one
+page of named materials sorted by id ascending:
+`{ kind: 'materials', revision, items, nextCursor }` with rows
+`{ id, name, color, unlit, emissive, mapTint, alphaMode, alphaCutoff,
+faceCount, partCount }` — effective flags (`emissive`/`mapTint` null
+at black/identity, `alphaCutoff` = stored ?? 0.5 for MASK else stored
+?? null) and usage counts, at most 64 rows / 4,000 bytes per page,
+revision-pinned cursor; zero-user materials are included.
 
 The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
 record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:

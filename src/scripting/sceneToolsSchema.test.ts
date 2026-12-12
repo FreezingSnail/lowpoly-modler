@@ -392,6 +392,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/exportBudgetQuery',
       '#/$defs/nodeMetadataQuery',
       '#/$defs/assetCheckQuery',
+      '#/$defs/materialsQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -606,6 +607,19 @@ describe('MCP scene tool schema', () => {
     ])
     expect(inspect.description).toContain('node-metadata query')
     expect(inspect.inputSchema.description).toContain('node-metadata query')
+    const materialsQuery = object(definitions.materialsQuery)
+    expect(materialsQuery.required).toEqual(['kind'])
+    expect(materialsQuery.additionalProperties).toBe(false)
+    expect(object(object(materialsQuery.properties).kind).const).toBe('materials')
+    expect(object(object(materialsQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(materialsQuery.properties))).toEqual([
+      'kind',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('materials query')
+    expect(inspect.inputSchema.description).toContain('materials query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
     expect(simplifyPreviewQuery.required).toEqual(['kind'])
     expect(simplifyPreviewQuery.additionalProperties).toBe(false)

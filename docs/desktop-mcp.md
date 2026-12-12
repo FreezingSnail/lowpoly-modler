@@ -1254,6 +1254,19 @@ unsafe keys rejected, top-level `_` keys reserved):
 { "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-metadata", "nodeId": "wheel-0", "extras": { "steering": true } }] }
 ```
 
+Named materials are listed with a paged `materials` query (sorted by
+id, effective appearance flags + face/part usage counts):
+
+```json
+{ "query": { "kind": "materials" } }
+```
+
+Patch render properties with `update-material` appearance fields
+(`unlit`, `emissive`, `mapTint`, `alphaMode`, `alphaCutoff` — omitted
+preserves, explicit `null` resets); `create-material` accepts the same
+fields. Unsupported combinations (unlit+emissive, cutoff without MASK)
+reject with `invalid-material-appearance`.
+
 A top-level asset root group can also declare its spatial contract with
 `set-asset-profile`, stored as `extras.assetProfile` (read back with the
 same `node-metadata` query, published unchanged on the GLB root node):

@@ -1691,6 +1691,7 @@ mod tests {
                 "#/$defs/exportBudgetQuery",
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
+                "#/$defs/materialsQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -1896,6 +1897,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("node-metadata query"));
+        let materials_query = &defs["materialsQuery"];
+        assert_eq!(materials_query["properties"]["kind"]["const"], "materials");
+        assert_eq!(materials_query["additionalProperties"], false);
+        assert_eq!(
+            materials_query["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            materials_query["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("materials query"));
         let simplify_preview = &defs["simplifyPreviewQuery"];
         assert_eq!(
             simplify_preview["properties"]["kind"]["const"],
