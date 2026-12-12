@@ -149,12 +149,17 @@ function createExportMaterial(
 ): THREE.MeshStandardMaterial {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
+  // Document colours are sRGB bytes; glTF baseColorFactor is linear and
+  // GLTFExporter writes THREE.Color components (working/linear space)
+  // verbatim. Convert sRGB -> linear exactly once, mirroring the viewport
+  // convention in sceneObjects.ts createMaterial. Alpha stays linear.
   const color =
     texture === null
-      ? new THREE.Color(
+      ? new THREE.Color().setRGB(
           info.baseColor[0] / 255,
           info.baseColor[1] / 255,
           info.baseColor[2] / 255,
+          THREE.SRGBColorSpace,
         )
       : new THREE.Color(1, 1, 1)
 
