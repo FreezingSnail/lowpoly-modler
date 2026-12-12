@@ -301,6 +301,8 @@ describe('MCP scene tool schema', () => {
       'padding',
       'zoom',
       'view',
+      'projection',
+      'fovDegrees',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
