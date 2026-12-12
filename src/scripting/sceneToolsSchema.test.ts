@@ -308,6 +308,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/geometryQuery',
       '#/$defs/simplifyPreviewQuery',
       '#/$defs/primitiveSegmentsPreviewQuery',
+      '#/$defs/exportBudgetQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -498,6 +499,15 @@ describe('MCP scene tool schema', () => {
     ])
     expect(inspect.description).toContain('geometry query')
     expect(inspect.inputSchema.description).toContain('geometry query')
+    const exportBudgetQuery = object(definitions.exportBudgetQuery)
+    expect(exportBudgetQuery.required).toEqual(['kind'])
+    expect(exportBudgetQuery.additionalProperties).toBe(false)
+    expect(object(object(exportBudgetQuery.properties).kind).const).toBe(
+      'export-budget',
+    )
+    expect(Object.keys(object(exportBudgetQuery.properties))).toEqual(['kind'])
+    expect(inspect.description).toContain('export-budget query')
+    expect(inspect.inputSchema.description).toContain('export-budget query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
     expect(simplifyPreviewQuery.required).toEqual(['kind'])
     expect(simplifyPreviewQuery.additionalProperties).toBe(false)

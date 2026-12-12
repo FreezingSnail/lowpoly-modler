@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The thirteen strict query
+`inspectDetails(query)` returns one committed page. The fourteen strict query
 objects are:
 
 ```ts
@@ -59,6 +59,7 @@ objects are:
 { kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
+{ kind: 'export-budget' }
 { kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
@@ -247,6 +248,33 @@ Semantics are pinned by `geometryBudgets.test.ts`:
   exhausted budget — candidates found earlier are still returned, but
   intersecting-part evidence may then be partial. Only scoped parts'
   meshes are read; unscoped parts' faces and vertices are never touched.
+
+### export-budget
+
+```json
+{ "query": { "kind": "export-budget" } }
+```
+
+Returns the committed model-only export cost, counted from the document
+derivation without building export meshes/materials or encoding images
+or GLB: `{ kind: 'export-budget', revision, mode: 'model-only', meshes,
+primitives, triangles, materials, textures, textureBytes }`. The query
+is an exact `{ kind: 'export-budget' }` record only — any other field
+(including `cursor`) is `invalid-arguments`. Every count equals the
+decoded model-only GLB: `meshes` are emitted meshes (a part with no
+buckets, such as a vertex-less part, emits none), `primitives` sum the
+per-mesh batched compatible surfaces, `triangles` sum their triangles,
+`materials` counts unique cache keys across the whole export (resolved
+appearance + texture identity + sidedness + authored material binding,
+so distinct named materials with equal colours stay distinct), and
+`textures`/`textureBytes` cover only referenced texture ids with a
+document record (`width*height*4` summed once per used texture;
+unreferenced pages excluded). Animation clips are ignored, as in
+model-only mode, and host-hidden parts still count, exactly as they
+export. `primitives` is a surface/cost proxy, not a measured draw-call
+count. Semantics are pinned by `exportBudget.test.ts` against decoded
+model-only GLBs. Read-only: revision, document, selection and undo
+history are unchanged, and no face rows are returned.
 
 ### simplify-preview
 

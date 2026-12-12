@@ -305,32 +305,30 @@ interface CreatePartMeshOptions {
   materialCache?: ExportMaterialCache
 }
 
-function createPartMesh(
-  part: PartRecord,
-  textureFor: (textureId: string) => THREE.Texture | null,
-  resources: {
-    geometries: THREE.BufferGeometry[]
-    materials: THREE.Material[]
-  },
-  options: CreatePartMeshOptions = {},
-): THREE.Mesh {
-  const derived = derivePartGeometry(part, options.materials)
-  // The geometric-normal attribute is a viewport-only dither/plane input;
-  // GLB carries just the lighting corner normals in `normal`.
-  derived.geometry.deleteAttribute('geometricNormal')
-  writeDocumentUvs(part, derived)
+interface ExportBucket {
+  key: string
+  info: DerivedMaterialInfo
+  binding: string
+  triangleIndices: number[]
+}
 
-  // Batch spans into one surface per compatible bucket within this mesh
-  // (E2): bucket key = derived materialKey (resolved colour/texture, with
-  // sidedness already encoded) + span sidedness + resolved named-material
-  // binding. The derived key alone does not encode materialId, so distinct
-  // bindings with equal colours stay separate surfaces here; the viewport
-  // derivation is untouched. Buckets keep first-use (span) order and each
-  // bucket keeps its triangles in derivation order. One index buffer holds
-  // bucket-contiguous ranges; GLTFExporter emits one primitive per group.
+/**
+ * Batch one part's spans into compatible buckets (E2/E4 single source):
+ * bucket key = derived materialKey (resolved colour/texture, with
+ * sidedness already encoded) + span sidedness + resolved named-material
+ * binding. The derived key alone does not encode materialId, so distinct
+ * bindings with equal colours stay separate surfaces; the viewport
+ * derivation is untouched. Buckets keep first-use (span) order and each
+ * bucket keeps its triangles in derivation order.
+ */
+function deriveExportBuckets(
+  part: PartRecord,
+  derived: DerivedPartGeometry,
+  materials?: readonly import('../editor/document').MaterialRecord[],
+): ExportBucket[] {
   const infoByKey = new Map(derived.materials.map((info) => [info.key, info]))
   const facesById = new Map(part.mesh.faces.map((face) => [face.id, face]))
-  const materialIds = new Set((options.materials ?? []).map((material) => material.id))
+  const materialIds = new Set((materials ?? []).map((material) => material.id))
   const bindingForSpan = (span: (typeof derived.faceSpans)[number]): string => {
     const face = facesById.get(span.faceId)
     if (face === undefined || face.textureId !== null) {
@@ -342,12 +340,6 @@ function createPartMesh(
       : ''
   }
 
-  interface ExportBucket {
-    key: string
-    info: DerivedMaterialInfo
-    binding: string
-    triangleIndices: number[]
-  }
   const buckets: ExportBucket[] = []
   const bucketByKey = new Map<string, ExportBucket>()
   for (const span of derived.faceSpans) {
@@ -367,6 +359,93 @@ function createPartMesh(
       bucket.triangleIndices.push(triangle)
     }
   }
+  return buckets
+}
+
+/** Counts of the committed model-only GLB output (receipt-v1 fields). */
+export interface ModelExportCounts {
+  meshes: number
+  primitives: number
+  triangles: number
+  materials: number
+  textures: number
+  textureBytes: number
+}
+
+/**
+ * Count the model-only export of `document` without building THREE
+ * meshes/materials or encoding images/GLB: the same derivation and
+ * bucketing `createPartMesh` uses, with xrj.3 cache-key material
+ * identity. Mirrors decoded model-only GLB exactly: a part emits a mesh
+ * only when it has at least one bucket (the exporter skips group-less
+ * multi-material meshes), textures count only referenced texture ids
+ * with a document record, and `textureBytes` sums unencoded
+ * width*height*4 per used texture. Animation clips are ignored, as in
+ * model-only mode. Read-only over the document.
+ */
+export function countModelExport(document: ProjectDocument): ModelExportCounts {
+  const texturesById = new Map(document.textures.map((texture) => [texture.id, texture]))
+  const materialKeys = new Set<string>()
+  const usedTextureIds = new Set<string>()
+  let meshes = 0
+  let primitives = 0
+  let triangles = 0
+
+  for (const part of document.parts) {
+    const derived = derivePartGeometry(part, document.materials)
+    const buckets = deriveExportBuckets(part, derived, document.materials)
+    derived.geometry.dispose()
+    if (buckets.length === 0) {
+      continue
+    }
+    meshes += 1
+    primitives += buckets.length
+    for (const bucket of buckets) {
+      triangles += bucket.triangleIndices.length
+      materialKeys.add(bucket.key)
+      if (
+        bucket.info.textureId !== null &&
+        texturesById.has(bucket.info.textureId)
+      ) {
+        usedTextureIds.add(bucket.info.textureId)
+      }
+    }
+  }
+
+  let textureBytes = 0
+  for (const textureId of usedTextureIds) {
+    const record = texturesById.get(textureId)!
+    textureBytes += record.width * record.height * 4
+  }
+
+  return {
+    meshes,
+    primitives,
+    triangles,
+    materials: materialKeys.size,
+    textures: usedTextureIds.size,
+    textureBytes,
+  }
+}
+
+function createPartMesh(
+  part: PartRecord,
+  textureFor: (textureId: string) => THREE.Texture | null,
+  resources: {
+    geometries: THREE.BufferGeometry[]
+    materials: THREE.Material[]
+  },
+  options: CreatePartMeshOptions = {},
+): THREE.Mesh {
+  const derived = derivePartGeometry(part, options.materials)
+  // The geometric-normal attribute is a viewport-only dither/plane input;
+  // GLB carries just the lighting corner normals in `normal`.
+  derived.geometry.deleteAttribute('geometricNormal')
+  writeDocumentUvs(part, derived)
+
+  // One index buffer holds bucket-contiguous ranges; GLTFExporter emits
+  // one primitive per group.
+  const buckets = deriveExportBuckets(part, derived, options.materials)
 
   // xrj.3: resolve bucket materials through the per-build cache so equal
   // keys share one THREE.Material (→ one GLTF material) across parts.

@@ -35,6 +35,7 @@ import type {
   GeometryDuplicateCandidate,
   GeometryEnclosedCandidate,
   GeometryGroupBudgetRow,
+  ExportBudgetInspectionResult,
   GeometryInspectionResult,
   GeometryInspectionTotals,
   GeometryPartBudgetRow,
@@ -248,6 +249,7 @@ import {
 } from './sceneRender'
 import type { ViewportCameraState } from '../viewport/cameraControls'
 import { visiblePosedBounds } from '../export/turntableFraming'
+import { countModelExport } from '../export/exportGlb'
 import {
   exportSceneGlb,
   parseSceneExportRequest,
@@ -1973,6 +1975,23 @@ function geometryFittingCount<T>(
  * comparisons; nothing is mutated or deleted. See
  * {@link GeometryInspectionResult} for paging and candidate semantics.
  */
+/**
+ * Export-budget query: decoded-GLB-equal counts for the committed
+ * model-only export, counted by `countModelExport` without encoding
+ * images or building export materials. Read-only.
+ */
+function inspectExportBudget(
+  document: ProjectDocument,
+  revision: number,
+): ExportBudgetInspectionResult {
+  return {
+    kind: 'export-budget',
+    revision,
+    mode: 'model-only',
+    ...countModelExport(document),
+  }
+}
+
 function inspectGeometry(
   document: ProjectDocument,
   revision: number,
@@ -10722,6 +10741,8 @@ export function createLiveEditorApi(
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
           )
+        case 'export-budget':
+          return inspectExportBudget(document, revision)
         case 'primitive-segments-preview':
           return inspectPrimitiveSegmentsPreview(
             document,

@@ -1074,6 +1074,30 @@ case candidates found earlier are still returned but their
 intersecting-part evidence may be partial. The whole query is
 read-only: document, revision, selection and undo history are unchanged.
 
+After `geometry`, an `export-budget` query reports what the committed
+model-only GLB would cost, counted from the document without encoding
+anything — no image PNGs, no GLB serialization:
+
+```json
+{ "query": { "kind": "export-budget" } }
+```
+
+It accepts exactly `{ kind: 'export-budget' }` (any other field is
+`invalid-arguments`) and returns
+`{ kind: 'export-budget', revision, mode: 'model-only', meshes, primitives, triangles, materials, textures, textureBytes }`.
+Every count equals the corresponding decoded model-only GLB:
+`meshes` counts emitted meshes (a vertex-less part emits none),
+`primitives` sums the per-mesh batched surfaces, `triangles` sums their
+triangles, `materials` counts unique compatible materials across the
+whole export (distinct named-material bindings with equal colours stay
+distinct), and `textures`/`textureBytes` cover only textures actually
+referenced by exported materials (`textureBytes` sums unencoded
+`width*height*4` per used texture; unreferenced pages are excluded).
+Host-hidden parts still export and count, exactly as in the GLB.
+Primitives are a surface/cost proxy, not measured draw calls. The
+query is read-only: document, revision, selection and undo history are
+unchanged, and the result carries no face rows.
+
 When the geometry budgets show waste worth removing, forecast the seam
 merge before applying it with a read-only `simplify-preview` query, then
 apply it in a second call pinned to the preview revision:
@@ -1124,8 +1148,8 @@ a resolution change the same way with a read-only
 { "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-primitive-segments", "groupId": "group-round", "segments": 8, "previewRevision": 7 }] }
 ```
 
-The route is geometry → simplify-preview → primitive-segments-preview
-→ apply. The preview uses the same scope rules (at most 512 scoped
+The route is geometry → export-budget → simplify-preview →
+primitive-segments-preview → apply. The preview uses the same scope rules (at most 512 scoped
 parts, else the typed `primitive-segments-scope-too-large` error) and
 returns `{ kind: 'primitive-segments-preview', revision, scope, rows,
 totals, nextCursor }`: one row per scoped part in document order with

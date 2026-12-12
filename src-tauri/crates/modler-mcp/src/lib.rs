@@ -1145,6 +1145,7 @@ mod tests {
                 "#/$defs/geometryQuery",
                 "#/$defs/simplifyPreviewQuery",
                 "#/$defs/primitiveSegmentsPreviewQuery",
+                "#/$defs/exportBudgetQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -1301,6 +1302,25 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("geometry query"));
+        let export_budget = &defs["exportBudgetQuery"];
+        assert_eq!(export_budget["properties"]["kind"]["const"], "export-budget");
+        assert_eq!(export_budget["additionalProperties"], false);
+        assert_eq!(
+            export_budget["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            export_budget["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["kind"]
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("export-budget query"));
         let simplify_preview = &defs["simplifyPreviewQuery"];
         assert_eq!(
             simplify_preview["properties"]["kind"]["const"],
