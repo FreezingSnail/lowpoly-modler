@@ -1756,6 +1756,28 @@ expansion budgets; over-budget rejects with
 caps bound one loft to 994 faces, so only the batch caps bind.) The
 loft commits as one undo step; its faces are ordinary editable faces.
 
+### `set-metadata`
+
+Replace a part's or group's entire extras record (bounded source-contract
+JSON, B3/B5); `extras: null` clears the field entirely (absent, not
+null-valued). Read it back with the `node-metadata` inspection query.
+Limits: plain-object record, depth ≤ 8 (root = 1), ≤ 16 KiB serialized
+UTF-8 per record (project total ≤ 256 KiB across records), finite JSON
+values only, unsafe keys (`__proto__`/`constructor`/`prototype`)
+rejected at any depth — all `invalid-metadata`. **Reserved rule:**
+top-level keys starting with `_` are reserved for internal
+attachment/source-contract namespaces and also reject with
+`invalid-metadata` (nested `_` keys are unrestricted beyond the unsafe
+three; imported extras may carry top-level `_` keys, only
+command-authored writes are restricted). `nodeId` must name an existing
+part or group (`unknown-node`); locked parts, locked groups and groups
+with locked descendants reject with `part-locked`. An identical record
+is a no-op. One undo step; only the node is reported.
+
+```json
+{ "type": "set-metadata", "nodeId": "wheel-0", "extras": { "steering": true, "position": [1, 2, 3] } }
+```
+
 ### `recolor-faces`
 
 Recolour many faces atomically through one reusable bounded

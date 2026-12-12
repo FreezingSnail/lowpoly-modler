@@ -57,7 +57,8 @@
     "inset-face",
     "align-parts",
     "set-dimensions",
-    "loft-profile"
+    "loft-profile",
+    "set-metadata"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -267,6 +268,9 @@
             },
             {
               "$ref": "#/$defs/loftProfile"
+            },
+            {
+              "$ref": "#/$defs/setMetadata"
             }
           ]
         }
@@ -462,6 +466,11 @@
         "type": "string",
         "pattern": "^[a-z][a-z0-9_]*$",
         "description": "Shared Rig export namespace: lowercase ASCII letters, digits and underscores, starting with a letter. Runtime validation uses the editor shared-rig name helper."
+      },
+      "extrasRecord": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Bounded extras record: depth at most 8 (root = 1), at most 16 KiB serialized UTF-8, unsafe keys (__proto__/constructor/prototype) rejected at any depth, top-level \"_\" prefixed keys reserved. Depth/size/key limits are semantic validation performed by the TypeScript editor."
       },
       "addPart": {
         "type": "object",
@@ -3066,6 +3075,34 @@
           }
         },
         "description": "Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
+      },
+      "setMetadata": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeId",
+          "extras"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-metadata"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "extras": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/extrasRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "description": "Replaces the entire extras record on one existing part or group (null clears it). Extras are bounded: depth at most 8 (root = 1), at most 16 KiB serialized UTF-8 per record, no unsafe keys (__proto__/constructor/prototype) at any depth, finite JSON values only, and top-level keys starting with \"_\" are reserved and rejected. nodeId must name an existing part or group (unknown-node); locked parts and groups with locked descendants reject with part-locked. An identical record is a no-op."
       }
     }
   }

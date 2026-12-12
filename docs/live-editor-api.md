@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The fourteen strict query
+`inspectDetails(query)` returns one committed page. The fifteen strict query
 objects are:
 
 ```ts
@@ -60,6 +60,7 @@ objects are:
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
 { kind: 'export-budget' }
+{ kind: 'node-metadata', nodeId: string }
 { kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
@@ -310,6 +311,16 @@ The meshless animation-library export carries no asset/node extras.
 Semantics are pinned by `src/editor/extras.test.ts`,
 `src/storage/projectExtras.test.ts` and
 `src/import/importExtras.test.ts`.
+
+The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
+record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:
+'part' | 'group', name, extras }` for one node by stable id, with the
+extras record deep-cloned (`null` when absent) and an `unknown-node`
+error for missing ids. Replies stay bounded by the per-record cap and
+never include other nodes' records. Pair it with the `set-metadata`
+command (see Discrete modeling commands) to edit extras by node id;
+note the command additionally reserves top-level `_`-prefixed keys,
+which imported extras may carry.
 
 ### simplify-preview
 
@@ -1253,6 +1264,16 @@ exactly one undo step when it succeeds.
   quads face outward under CCW stations and split along the
   `(i,j)`–`(i+1,j+1)` diagonal at export. It reports the new part (and
   parent group when parented), like the other creation commands.
+- `set-metadata` replaces a part's or group's whole extras record
+  (`extras` required; `null` clears the field entirely). Limits mirror
+  the B3 validator — depth ≤ 8, ≤ 16 KiB serialized, unsafe keys
+  rejected at any depth — plus one rule: **top-level keys starting
+  with `_` are reserved** for internal attachment/source-contract
+  namespaces and reject with `invalid-metadata` (nested `_` keys are
+  fine). Unknown nodes report `unknown-node` on `nodeId`; locked
+  parts, locked groups and groups with locked descendants reject
+  with `part-locked`. An identical record is a no-op. It reports only
+  the node. Read it back with the `node-metadata` query (see extras).
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.

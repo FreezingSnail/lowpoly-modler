@@ -36,6 +36,7 @@ import type {
   GeometryEnclosedCandidate,
   GeometryGroupBudgetRow,
   ExportBudgetInspectionResult,
+  NodeMetadataInspectionResult,
   GeometryInspectionResult,
   GeometryInspectionTotals,
   GeometryPartBudgetRow,
@@ -128,6 +129,7 @@ import type {
   Vec3,
 } from '../editor/document'
 import {
+  cloneJsonRecord,
   createGroup,
   faceMaterialId,
   isEffectivelyTwoSided,
@@ -771,6 +773,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'inset-face',
   'align-parts',
   'set-dimensions',
+  'set-metadata',
 ])
 
 function issue(
@@ -2159,6 +2162,27 @@ function inspectExportBudget(
     revision,
     mode: 'model-only',
     ...countModelExport(document),
+  }
+}
+
+/** Node-metadata query (B5): one node's cloned extras, or null when absent. */
+function inspectNodeMetadata(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'node-metadata' }>,
+): NodeMetadataInspectionResult {
+  const node = findNode(document, query.nodeId)
+  if (node === undefined) {
+    failInspection('unknown-node', `unknown node "${query.nodeId}"`)
+  }
+  const found = node!
+  return {
+    kind: 'node-metadata',
+    revision,
+    nodeId: found.id,
+    nodeKind: 'mesh' in found ? 'part' : 'group',
+    name: found.name,
+    extras: found.extras === undefined ? null : cloneJsonRecord(found.extras),
   }
 }
 
@@ -4412,6 +4436,142 @@ function applyResizePart(
       candidateIndex === partIndex ? nextPart : candidate,
     ),
   }
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((entry, i) => jsonValuesEqual(entry, b[i]))
+  }
+  if (
+    typeof a === 'object' && a !== null &&
+    typeof b === 'object' && b !== null &&
+    !Array.isArray(a) && !Array.isArray(b)
+  ) {
+    const aKeys = Object.keys(a)
+    const bKeys = Object.keys(b)
+    return (
+      aKeys.length === bKeys.length &&
+      aKeys.every(
+        (key) =>
+          key in b &&
+          jsonValuesEqual(
+            (a as Record<string, unknown>)[key],
+            (b as Record<string, unknown>)[key],
+          ),
+      )
+    )
+  }
+  return false
+}
+
+/**
+ * Replace a node's whole extras record (B5); null clears it. Locked
+ * parts, locked groups and groups with locked descendants reject. An
+ * identical record (including both-absent) is a no-op.
+ */
+function applySetMetadata(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-metadata' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const node = findNode(working, command.nodeId)
+  if (node === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const found = node!
+  const current = found.extras ?? null
+  if (jsonValuesEqual(current, command.extras)) {
+    return working
+  }
+
+  if ('mesh' in found) {
+    requireUnlocked(
+      partLockedBlock(working, found.id, viewState),
+      commandPath,
+      index,
+      'nodeId',
+    )
+  } else {
+    if (isPartLocked(found.id, viewState)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.nodeId`,
+          index,
+          'nodeId',
+          `group "${found.id}" is locked`,
+        ),
+      )
+    }
+    // Locked descendant groups reject too (parts via nodeLockedBlock).
+    const descendantGroupIds: string[] = []
+    const walk = (parentId: string): void => {
+      for (const group of working.groups) {
+        if (group.parentGroupId === parentId) {
+          descendantGroupIds.push(group.id)
+          walk(group.id)
+        }
+      }
+    }
+    walk(found.id)
+    const lockedGroup = descendantGroupIds.find((id) =>
+      isPartLocked(id, viewState),
+    )
+    if (lockedGroup !== undefined) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.nodeId`,
+          index,
+          'nodeId',
+          `group "${found.id}" contains locked group "${lockedGroup}"`,
+        ),
+      )
+    }
+    requireUnlocked(
+      nodeLockedBlock(working, found.id, viewState),
+      commandPath,
+      index,
+      'nodeId',
+    )
+  }
+
+  const withReplacedExtras = <T extends PartRecord | GroupRecord>(record: T): T => {
+    const next = { ...record }
+    if (command.extras === null) {
+      delete next.extras
+    } else {
+      next.extras = cloneJsonRecord(command.extras)
+    }
+    return next
+  }
+
+  recordAffected(affected, 'mesh' in found ? 'part' : 'group', found.id)
+  return 'mesh' in found
+    ? {
+        ...working,
+        parts: working.parts.map((part) =>
+          part.id === found.id ? withReplacedExtras(part) : part,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((group) =>
+          group.id === found.id ? withReplacedExtras(group) : group,
+        ),
+      }
 }
 
 /**
@@ -10665,6 +10825,8 @@ function applyPlannedCommand(
       return applyCreateSweep(working, command, index, baseRevision, affected)
     case 'loft-profile':
       return applyCreateLoft(working, command, index, baseRevision, affected)
+    case 'set-metadata':
+      return applySetMetadata(working, command, index, viewState, affected)
     case 'recolor-faces':
       return applyRecolorFaces(working, command, index, viewState, affected)
     case 'paint-gradient':
@@ -11406,6 +11568,8 @@ export function createLiveEditorApi(
           )
         case 'export-budget':
           return inspectExportBudget(document, revision)
+        case 'node-metadata':
+          return inspectNodeMetadata(document, revision, query)
         case 'primitive-segments-preview':
           return inspectPrimitiveSegmentsPreview(
             document,
