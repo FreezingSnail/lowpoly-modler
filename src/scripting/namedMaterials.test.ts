@@ -947,11 +947,12 @@ describe('named material demo: assign three assemblies, detach one, reopen, expo
     expect(materialIdOf(reopened, 'part-m-face-right')).toBe('mat-red')
     expect(materialIdOf(reopened, 'part-n-face-front')).toBeNull()
 
-    // GLB: solid material faces export under the resolved material colour key,
-    // detached faces under their base colour, mapped faces carry a texture.
+    // GLB: bound faces export under the authored material name (B1),
+    // detached faces under their base colour key, mapped faces carry a texture.
     const json = parseGlb(new Uint8Array(await exportProjectGlb(reopened)))
     const materialNames = (json.materials ?? []).map((material) => String(material.name))
-    expect(materialNames).toContain(`solid:${MAT_B.join(',')}`)
+    expect(materialNames).toContain('Red')
+    expect(materialNames).not.toContain(`solid:${MAT_B.join(',')}`)
     expect(materialNames).toContain(`solid:${ORIG.join(',')}`)
     const textured = (json.materials ?? []).filter(
       (material) => material.pbrMetallicRoughness?.baseColorTexture !== undefined,

@@ -359,9 +359,10 @@ describe('solid GLB colour conversion (E1)', () => {
     const json = parseGlbJson(await exportProjectGlb(document))
 
     // Named material wins over the face baseColor ([0,0,255,255]) and goes
-    // through the same solid conversion in createExportMaterial.
-    expectSolidFactor(json, SWATCH_MATERIAL, SWATCH)
-    const factor = factorOf(materialByName(json, SWATCH_MATERIAL))
+    // through the same solid conversion in createExportMaterial. B1: the
+    // exported material carries the authored name instead of the derived key.
+    expectSolidFactor(json, 'Swatch', SWATCH)
+    const factor = factorOf(materialByName(json, 'Swatch'))
     expect(toHex(decodedSrgbBytes(factor))).toBe('#9a6d48')
   })
 })

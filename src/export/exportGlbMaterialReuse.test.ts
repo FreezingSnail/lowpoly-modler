@@ -269,8 +269,8 @@ describe('GLB material reuse across parts (E3)', () => {
     expect(new Set([idxA, idxB, idxNone]).size).toBe(3)
     const names = [idxA, idxB, idxNone].map((i) => json.materials[i].name as string)
     expect(new Set(names).size).toBe(3)
-    expect(names[0]).toContain('solid:200,30,30,255')
-    expect(names[1]).toContain('solid:200,30,30,255')
+    // B1: bound parts carry authored names; unassigned keeps the fallback.
+    expect(names).toEqual(['A', 'B', 'solid:200,30,30,255'])
   })
 
   it('keeps opposite sidedness with equal colour as distinct materials', async () => {
@@ -477,6 +477,7 @@ describe('createExportMaterialCache', () => {
     textureId: null,
     slot: null,
     twoSided: false,
+    materialId: null,
     ...overrides,
   })
   const noTexture = (): null => null
@@ -499,7 +500,10 @@ describe('createExportMaterialCache', () => {
   })
 
   it('separates distinct bindings and sidedness for equal appearance', () => {
-    const cache = createExportMaterialCache()
+    const cache = createExportMaterialCache([
+      { id: 'a', name: 'Alpha', color: [1, 2, 3, 255] },
+      { id: 'b', name: 'Beta', color: [1, 2, 3, 255] },
+    ])
     const unassigned = cache.getOrCreate(
       exportMaterialKey(info().key, false, ''),
       info(),
@@ -526,8 +530,9 @@ describe('createExportMaterialCache', () => {
     )
     expect(new Set([unassigned, boundA, boundB, twoSided]).size).toBe(4)
     expect(unassigned.name).toBe('solid:1,2,3,255')
-    expect(boundA.name).toBe('solid:1,2,3,255@material:a')
-    expect(boundB.name).toBe('solid:1,2,3,255@material:b')
+    // B1: bound keys take authored record names (no @binding suffixes).
+    expect(boundA.name).toBe('Alpha')
+    expect(boundB.name).toBe('Beta')
     expect(twoSided.side).toBe(THREE.DoubleSide)
     expect(unassigned.side).toBe(THREE.FrontSide)
     cache.dispose()

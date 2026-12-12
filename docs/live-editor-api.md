@@ -266,7 +266,11 @@ buckets, such as a vertex-less part, emits none), `primitives` sum the
 per-mesh batched compatible surfaces, `triangles` sum their triangles,
 `materials` counts unique cache keys across the whole export (resolved
 appearance + texture identity + sidedness + authored material binding,
-so distinct named materials with equal colours stay distinct), and
+so distinct named materials with equal colours stay distinct). Exported
+materials bound to a named material carry its authored name (solid or
+textured); anonymous surfaces keep the derived-key name, and distinct
+keys colliding on one base name are allocated `#2`, `#3`, … in
+first-use order. And
 `textures`/`textureBytes` cover only referenced texture ids with a
 document record (`width*height*4` summed once per used texture;
 unreferenced pages excluded). Animation clips are ignored, as in
