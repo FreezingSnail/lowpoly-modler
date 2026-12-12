@@ -2280,9 +2280,83 @@
           },
           "color": {
             "$ref": "#/$defs/color"
+          },
+          "unlit": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unlit binding (M1): true stores unlit, false/null stores absent on create and clears on update."
+          },
+          "emissive": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent."
+          },
+          "mapTint": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linear RGB map tint, finite components in [0,1] (M3); null/identity stores absent."
+          },
+          "alphaMode": {
+            "oneOf": [
+              {
+                "enum": [
+                  "OPAQUE",
+                  "MASK",
+                  "BLEND"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Explicit alpha mode OPAQUE/MASK/BLEND (M4); null means unspecified (legacy)."
+          },
+          "alphaCutoff": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
           }
         },
-        "description": "Creates one named reusable material with a caller-supplied stable id. Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material."
+        "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance."
       },
       "updateMaterial": {
         "type": "object",
@@ -2303,6 +2377,80 @@
           },
           "color": {
             "$ref": "#/$defs/color"
+          },
+          "unlit": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unlit binding (M1): true stores unlit, false/null stores absent on create and clears on update."
+          },
+          "emissive": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent."
+          },
+          "mapTint": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linear RGB map tint, finite components in [0,1] (M3); null/identity stores absent."
+          },
+          "alphaMode": {
+            "oneOf": [
+              {
+                "enum": [
+                  "OPAQUE",
+                  "MASK",
+                  "BLEND"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Explicit alpha mode OPAQUE/MASK/BLEND (M4); null means unspecified (legacy)."
+          },
+          "alphaCutoff": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
           }
         },
         "anyOf": [
@@ -2315,9 +2463,34 @@
             "required": [
               "color"
             ]
+          },
+          {
+            "required": [
+              "unlit"
+            ]
+          },
+          {
+            "required": [
+              "emissive"
+            ]
+          },
+          {
+            "required": [
+              "mapTint"
+            ]
+          },
+          {
+            "required": [
+              "alphaMode"
+            ]
+          },
+          {
+            "required": [
+              "alphaCutoff"
+            ]
           }
         ],
-        "description": "Renames and/or recolours one named material. The new colour immediately resolves on every solid face assigned to it (mapped faces keep showing their texture). An unknown material id rejects with unknown-material; an identical update is a no-op."
+        "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op."
       },
       "deleteMaterial": {
         "type": "object",

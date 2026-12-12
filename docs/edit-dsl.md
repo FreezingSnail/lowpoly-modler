@@ -1995,8 +1995,22 @@ and GLB export through the single shared resolver
 
 | Command | Contract |
 | --- | --- |
-| `create-material` | Required caller-stable `materialId`, nonblank `name` (≤120 code points) and RGBA `color`. A duplicate id is `duplicate-material`. |
-| `update-material` | Existing `materialId` plus at least one of `name`/`color` (`invalid-material-update` when neither). Unknown is `unknown-material`. An identical update is a no-op. |
+| `create-material` | Required caller-stable `materialId`, nonblank `name` (≤120 code points) and RGBA `color`, plus optional appearance fields. A duplicate id is `duplicate-material`. |
+| `update-material` | Existing `materialId` plus at least one patchable field (`invalid-material-update` when neither). Unknown is `unknown-material`. An identical update is a no-op. |
+
+**Appearance fields (M1–M5)** on both commands: `unlit` (boolean|null),
+`emissive`/`mapTint` (linear `[r,g,b]` triples, finite in [0,1], or null),
+`alphaMode` (`OPAQUE`/`MASK`/`BLEND`|null) and `alphaCutoff` (finite ≥0,
+or null). Patch semantics: omitted = preserved; explicit `null` resets
+that field to absent/default (`unlit`→lit, emissive/mapTint→none,
+alphaMode→unspecified, alphaCutoff→absent with MASK resolution default
+0.5). Black emissive and identity mapTint also store as absent.
+Unsupported combinations reject with `invalid-material-appearance`:
+resulting record unlit + non-black emissive, or a cutoff while the
+resulting mode is not MASK. `update-material` also rejects when any
+referencing face sits on a locked part (`part-locked`); the id never
+changes. Read effective values (with usage counts) via the paged
+`materials` inspection query.
 | `delete-material` | Existing `materialId`; unknown is `unknown-material`. Rejects with `material-in-use` while any face references it — detach first. |
 | `assign-material` | Required `FaceSelector` (exactly as `recolor-faces`) plus an existing `materialId` (`unknown-material`). Sets the assignment on every matched solid or mapped face, atomically, under the same 4,096-face cap (`face-selector-too-large`), lock (`part-locked`) and resolution rules. Empty matches are no-ops. |
 | `detach-material` | Required `FaceSelector`, with the same cap/lock/resolution rules. Clears assignments on matched faces; unassigned faces are unchanged. |

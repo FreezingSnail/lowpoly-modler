@@ -36,6 +36,7 @@ import type {
   GeometryEnclosedCandidate,
   GeometryGroupBudgetRow,
   ExportBudgetInspectionResult,
+  MaterialsInspectionResult,
   NodeMetadataInspectionResult,
   GeometryInspectionResult,
   GeometryInspectionTotals,
@@ -118,10 +119,12 @@ import {
 } from './editDsl'
 import * as THREE from 'three'
 import type {
+  AlphaMode,
   Face,
   GroupRecord,
   MappedFace,
   JsonRecord,
+  MaterialRecord,
   PartRecord,
   ProjectDocument,
   Quaternion,
@@ -2275,6 +2278,72 @@ function inspectNodeMetadata(
     nodeKind: 'mesh' in found ? 'part' : 'group',
     name: found.name,
     extras: found.extras === undefined ? null : cloneJsonRecord(found.extras),
+  }
+}
+
+/**
+ * Materials query (M5): named materials sorted by id ascending, one
+ * bounded page per cursor. Effective flags are the stored record
+ * fields normalized (black emissive / identity tint → null); cutoff
+ * resolves MASK ?? 0.5. Usage counts cover all referencing faces.
+ */
+function inspectMaterials(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'materials' }>,
+): MaterialsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const sorted = [...workingMaterials(document)].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  )
+  const offset = pageOffset(query.cursor, sorted.length)
+
+  const usage = new Map<string, { faceCount: number; partIds: Set<string> }>()
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      const materialId = face.materialId ?? null
+      if (materialId === null) continue
+      const entry = usage.get(materialId) ?? { faceCount: 0, partIds: new Set<string>() }
+      entry.faceCount += 1
+      entry.partIds.add(part.id)
+      usage.set(materialId, entry)
+    }
+  }
+
+  const items: MaterialsInspectionResult['items'] = []
+  let pageBytes = 0
+  for (let i = offset; i < sorted.length; i += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const material = sorted[i]
+    const counts = usage.get(material.id)
+    const row: MaterialsInspectionResult['items'][number] = {
+      id: material.id,
+      name: material.name,
+      color: cloneRgba(material.color),
+      unlit: material.unlit === true,
+      emissive: normalizeEmissiveField(material.emissive) ?? null,
+      mapTint: normalizeMapTintField(material.mapTint) ?? null,
+      alphaMode: material.alphaMode ?? null,
+      alphaCutoff:
+        material.alphaMode === 'MASK'
+          ? (material.alphaCutoff ?? 0.5)
+          : (material.alphaCutoff ?? null),
+      faceCount: counts?.faceCount ?? 0,
+      partCount: counts?.partIds.size ?? 0,
+    }
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (items.length > 0 && pageBytes + rowBytes > MAX_SUMMARY_GROUPS_PAGE_BYTES) {
+      break
+    }
+    items.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+  return {
+    kind: 'materials',
+    revision,
+    items,
+    nextCursor: nextOffset < sorted.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -7351,6 +7420,56 @@ function requireMaterial(
   return material
 }
 
+function normalizeEmissiveField(
+  value: [number, number, number] | null | undefined,
+): [number, number, number] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value[0] === 0 && value[1] === 0 && value[2] === 0) return undefined
+  return [value[0], value[1], value[2]]
+}
+
+function normalizeMapTintField(
+  value: [number, number, number] | null | undefined,
+): [number, number, number] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value[0] === 1 && value[1] === 1 && value[2] === 1) return undefined
+  return [value[0], value[1], value[2]]
+}
+
+function assertSupportedAppearanceCombo(
+  candidate: {
+    unlit?: boolean
+    emissive?: [number, number, number]
+    alphaMode?: AlphaMode
+    alphaCutoff?: number
+  },
+  commandPath: string,
+  index: number,
+): void {
+  if (candidate.unlit === true && candidate.emissive !== undefined) {
+    fail(
+      issue(
+        'invalid-material-appearance',
+        `${commandPath}.emissive`,
+        index,
+        'emissive',
+        'unlit materials cannot carry emissive',
+      ),
+    )
+  }
+  if (candidate.alphaCutoff !== undefined && candidate.alphaMode !== 'MASK') {
+    fail(
+      issue(
+        'invalid-material-appearance',
+        `${commandPath}.alphaCutoff`,
+        index,
+        'alphaCutoff',
+        'alphaCutoff requires alphaMode MASK',
+      ),
+    )
+  }
+}
+
 /**
  * `create-material`: append one named material at a caller-supplied stable
  * id. A duplicate id rejects with `duplicate-material`; nothing is created.
@@ -7373,6 +7492,21 @@ function applyCreateMaterial(
       ),
     )
   }
+  const emissive = normalizeEmissiveField(command.emissive)
+  const mapTint = normalizeMapTintField(command.mapTint)
+  const alphaMode = command.alphaMode ?? undefined
+  const alphaCutoff =
+    alphaMode === 'MASK' ? (command.alphaCutoff ?? undefined) : undefined
+  assertSupportedAppearanceCombo(
+    {
+      ...(command.unlit === true ? { unlit: true } : {}),
+      ...(emissive === undefined ? {} : { emissive }),
+      ...(alphaMode === undefined ? {} : { alphaMode }),
+      ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+    },
+    commandPath,
+    index,
+  )
   recordAffected(affected, 'material', command.materialId)
   return {
     ...working,
@@ -7382,20 +7516,27 @@ function applyCreateMaterial(
         id: command.materialId,
         name: command.name,
         color: cloneRgba(command.color),
+        ...(command.unlit === true ? { unlit: true } : {}),
+        ...(emissive === undefined ? {} : { emissive }),
+        ...(mapTint === undefined ? {} : { mapTint }),
+        ...(alphaMode === undefined ? {} : { alphaMode }),
+        ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
       },
     ],
   }
 }
 
 /**
- * `update-material`: rename and/or recolour one material. Every solid face
- * assigned to it resolves the new colour through the shared appearance
- * resolver, so no face record changes. An identical update is a no-op.
+ * `update-material`: patch name/colour/appearance fields of one material.
+ * Omitted fields preserve; explicit null resets that field. Every
+ * assigned face resolves through the shared resolvers, so no face
+ * record changes. Locked dependent parts reject; identical is a no-op.
  */
 function applyUpdateMaterial(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'update-material' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
@@ -7403,14 +7544,88 @@ function applyUpdateMaterial(
   const name = command.name ?? material.name
   const color =
     command.color === undefined ? material.color : cloneRgba(command.color)
-  if (name === material.name && rgbaEqual(color, material.color)) {
+  const unlit =
+    command.unlit === undefined ? material.unlit : command.unlit === true ? true : undefined
+  const emissive =
+    command.emissive === undefined
+      ? material.emissive === undefined
+        ? undefined
+        : normalizeEmissiveField(material.emissive)
+      : normalizeEmissiveField(command.emissive)
+  const mapTint =
+    command.mapTint === undefined
+      ? material.mapTint === undefined
+        ? undefined
+        : normalizeMapTintField(material.mapTint)
+      : normalizeMapTintField(command.mapTint)
+  const alphaMode =
+    command.alphaMode === undefined ? material.alphaMode : (command.alphaMode ?? undefined)
+  const alphaCutoff =
+    command.alphaCutoff === undefined
+      ? material.alphaCutoff
+      : (command.alphaCutoff ?? undefined)
+
+  assertSupportedAppearanceCombo(
+    {
+      ...(unlit === true ? { unlit: true } : {}),
+      ...(emissive === undefined ? {} : { emissive }),
+      ...(alphaMode === undefined ? {} : { alphaMode }),
+      ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+    },
+    commandPath,
+    index,
+  )
+
+  const unchanged =
+    name === material.name &&
+    rgbaEqual(color, material.color) &&
+    unlit === material.unlit &&
+    jsonValuesEqual(emissive ?? null, material.emissive ?? null) &&
+    jsonValuesEqual(mapTint ?? null, material.mapTint ?? null) &&
+    alphaMode === material.alphaMode &&
+    alphaCutoff === material.alphaCutoff
+  if (unchanged) {
     return working
   }
+
+  // Locked dependents: any referencing face on a locked part rejects.
+  for (const part of working.parts) {
+    if (
+      part.mesh.faces.some((face) => face.materialId === material.id) &&
+      isPartLocked(part.id, viewState)
+    ) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.materialId`,
+          index,
+          'materialId',
+          `material "${material.id}" is used by locked part "${part.id}"`,
+        ),
+      )
+    }
+  }
+
   recordAffected(affected, 'material', material.id)
+  const next: MaterialRecord = {
+    ...material,
+    name,
+    color,
+    ...(unlit === true ? { unlit: true } : {}),
+    ...(emissive === undefined ? {} : { emissive }),
+    ...(mapTint === undefined ? {} : { mapTint }),
+    ...(alphaMode === undefined ? {} : { alphaMode }),
+    ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+  }
+  if (unlit !== true) delete next.unlit
+  if (emissive === undefined) delete next.emissive
+  if (mapTint === undefined) delete next.mapTint
+  if (alphaMode === undefined) delete next.alphaMode
+  if (alphaCutoff === undefined) delete next.alphaCutoff
   return {
     ...working,
     materials: workingMaterials(working).map((candidate) =>
-      candidate.id === material.id ? { ...material, name, color } : candidate,
+      candidate.id === material.id ? next : candidate,
     ),
   }
 }
@@ -11220,7 +11435,7 @@ function applyPlannedCommand(
     case 'create-material':
       return applyCreateMaterial(working, command, index, affected)
     case 'update-material':
-      return applyUpdateMaterial(working, command, index, affected)
+      return applyUpdateMaterial(working, command, index, viewState, affected)
     case 'delete-material':
       return applyDeleteMaterial(working, command, index, affected)
     case 'assign-material':
@@ -11994,6 +12209,8 @@ export function createLiveEditorApi(
           return inspectExportBudget(document, revision)
         case 'node-metadata':
           return inspectNodeMetadata(document, revision, query)
+        case 'materials':
+          return inspectMaterials(document, revision, query)
         case 'primitive-segments-preview':
           return inspectPrimitiveSegmentsPreview(
             document,

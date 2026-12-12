@@ -204,6 +204,10 @@
       "query": { "kind": "node-metadata", "nodeId": "part-wall" }
     },
     {
+      "name": "materials-first-page",
+      "query": { "kind": "materials" }
+    },
+    {
       "name": "simplify-preview-whole-scene",
       "query": { "kind": "simplify-preview" }
     },
@@ -256,6 +260,11 @@
       "name": "node-metadata-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "node-metadata", "nodeId": "part-wall", "cursor": { "revision": 7, "offset": 64 } }
+    },
+    {
+      "name": "materials-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "materials", "nodeId": "part-wall" }
     },
     {
       "name": "primitive-segments-preview-missing-segments",
