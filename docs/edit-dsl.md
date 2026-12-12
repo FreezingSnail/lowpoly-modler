@@ -1778,6 +1778,40 @@ is a no-op. One undo step; only the node is reported.
 { "type": "set-metadata", "nodeId": "wheel-0", "extras": { "steering": true, "position": [1, 2, 3] } }
 ```
 
+### `set-asset-profile`
+
+Attach an explicit spatial contract to one existing **top-level** group
+(asset root), stored as `extras.assetProfile` (version 1) through the same
+bounded extras machinery — other extras keys on the group are preserved,
+and group transforms/children are never touched (no auto-rotation; read
+it back with `node-metadata`, and it publishes unchanged as the root
+node's GLB extras). `assetId` follows the stable-id grammar and must be
+unique document-wide across profiles (`duplicate-id`). `family` is a
+nonblank name of at most 120 code points. `units` must be exactly
+`"meters"` and `up` exactly `"+Y"` (the only supported values).
+`forward`/`right` are signed horizontal axes (`+X`/`-X`/`+Z`/`-Z`) that
+must be distinct and not opposite — collinear pairs reject with
+`invalid-asset-profile`; no handedness rule beyond distinctness.
+`origin.position` is a finite `[x, y, z]` in **root-group local space**
+with a nonblank `origin.label` (≤120 code points). A part id or nested
+group as `rootGroupId` rejects with `invalid-root-group`; an unknown id
+with `unknown-group`; locked self/descendants with `part-locked`. An
+identical profile is a no-op. One undo step; only the group is reported.
+
+```json
+{
+  "type": "set-asset-profile",
+  "rootGroupId": "g-vehicle",
+  "assetId": "vehicle.camper",
+  "family": "vehicle",
+  "units": "meters",
+  "up": "+Y",
+  "forward": "+X",
+  "right": "+Z",
+  "origin": { "position": [0, 0, 0], "label": "ground-center" }
+}
+```
+
 ### `recolor-faces`
 
 Recolour many faces atomically through one reusable bounded

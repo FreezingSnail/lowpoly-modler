@@ -123,6 +123,7 @@ import type {
   Face,
   GroupRecord,
   MappedFace,
+  JsonRecord,
   PartRecord,
   ProjectDocument,
   Quaternion,
@@ -133,6 +134,8 @@ import type {
 import {
   cloneJsonRecord,
   createGroup,
+  validateAssetProfile,
+  type AssetProfile,
   faceMaterialId,
   isEffectivelyTwoSided,
   isFaceSmoothShading,
@@ -4657,6 +4660,167 @@ function applySetMetadata(
           group.id === found.id ? withReplacedExtras(group) : group,
         ),
       }
+}
+
+/**
+ * Attach/replace the spatial contract (A1) on one top-level group under
+ * `extras.assetProfile`. Transforms and children are never touched; an
+ * identical profile is a no-op. Lock semantics mirror set-metadata on
+ * groups (self, descendant groups, descendant parts).
+ */
+function applySetAssetProfile(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-asset-profile' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const profile: AssetProfile = {
+    version: 1,
+    assetId: command.assetId,
+    family: command.family,
+    units: command.units,
+    up: command.up,
+    forward: command.forward,
+    right: command.right,
+    origin: {
+      position: [...command.origin.position] as [number, number, number],
+      label: command.origin.label,
+    },
+  }
+  for (const validationIssue of validateAssetProfile(profile, commandPath)) {
+    const field =
+      validationIssue.path.slice(commandPath.length).split('.')[1]?.split('[')[0] ??
+      'assetProfile'
+    fail(
+      issue(
+        'invalid-asset-profile',
+        validationIssue.path,
+        index,
+        field,
+        validationIssue.message,
+      ),
+    )
+  }
+
+  const group = working.groups.find((candidate) => candidate.id === command.rootGroupId)
+  if (group === undefined) {
+    if (working.parts.some((part) => part.id === command.rootGroupId)) {
+      fail(
+        issue(
+          'invalid-root-group',
+          `${commandPath}.rootGroupId`,
+          index,
+          'rootGroupId',
+          `"${command.rootGroupId}" is a part, not a group`,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.rootGroupId`,
+        index,
+        'rootGroupId',
+        `unknown group "${command.rootGroupId}"`,
+      ),
+    )
+  }
+  const found = group!
+  if (found.parentGroupId !== null) {
+    fail(
+      issue(
+        'invalid-root-group',
+        `${commandPath}.rootGroupId`,
+        index,
+        'rootGroupId',
+        `group "${found.id}" is not a top-level group`,
+      ),
+    )
+  }
+
+  const currentProfile = (found.extras?.assetProfile ?? null) as unknown
+  if (jsonValuesEqual(currentProfile, profile)) {
+    return working
+  }
+
+  const duplicate = working.groups.find(
+    (candidate) =>
+      candidate.id !== found.id &&
+      (candidate.extras?.assetProfile as { assetId?: unknown } | undefined)
+        ?.assetId === profile.assetId,
+  )
+  if (duplicate !== undefined) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.assetId`,
+        index,
+        'assetId',
+        `assetId "${profile.assetId}" is already declared by group "${duplicate.id}"`,
+      ),
+    )
+  }
+
+  // Lock gate (opi.5 group semantics): self, descendant groups, parts.
+  if (isPartLocked(found.id, viewState)) {
+    fail(
+      issue(
+        'part-locked',
+        `${commandPath}.rootGroupId`,
+        index,
+        'rootGroupId',
+        `group "${found.id}" is locked`,
+      ),
+    )
+  }
+  const descendantGroupIds: string[] = []
+  const walk = (parentId: string): void => {
+    for (const child of working.groups) {
+      if (child.parentGroupId === parentId) {
+        descendantGroupIds.push(child.id)
+        walk(child.id)
+      }
+    }
+  }
+  walk(found.id)
+  const lockedGroup = descendantGroupIds.find((id) => isPartLocked(id, viewState))
+  if (lockedGroup !== undefined) {
+    fail(
+      issue(
+        'part-locked',
+        `${commandPath}.rootGroupId`,
+        index,
+        'rootGroupId',
+        `group "${found.id}" contains locked group "${lockedGroup}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    nodeLockedBlock(working, found.id, viewState),
+    commandPath,
+    index,
+    'rootGroupId',
+  )
+
+  recordAffected(affected, 'group', found.id)
+  return {
+    ...working,
+    groups: working.groups.map((candidate) =>
+      candidate.id === found.id
+        ? {
+            ...candidate,
+            extras: {
+              ...(candidate.extras ?? {}),
+              assetProfile: cloneJsonRecord(
+                profile as unknown as JsonRecord,
+              ),
+            } as GroupRecord['extras'],
+          }
+        : candidate,
+    ),
+  }
 }
 
 /**
@@ -11483,6 +11647,8 @@ function applyPlannedCommand(
       return applyCreateLoft(working, command, index, baseRevision, affected)
     case 'set-metadata':
       return applySetMetadata(working, command, index, viewState, affected)
+    case 'set-asset-profile':
+      return applySetAssetProfile(working, command, index, viewState, affected)
     case 'recolor-faces':
       return applyRecolorFaces(working, command, index, viewState, affected)
     case 'paint-gradient':

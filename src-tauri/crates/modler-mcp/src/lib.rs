@@ -1920,7 +1920,8 @@ mod tests {
                 "create-paint-sheet",
                 "set-metadata",
                 "project-uv",
-                "transform-uv"
+                "transform-uv",
+                "set-asset-profile"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1942,7 +1943,7 @@ mod tests {
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 73);
+        assert_eq!(generated_defs.len(), 74);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -2325,6 +2326,37 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("uv-out-of-bounds"));
+        let set_asset_profile = &generated_defs["setAssetProfile"];
+        assert_eq!(
+            set_asset_profile["properties"]["type"]["const"],
+            json!("set-asset-profile")
+        );
+        assert_eq!(
+            set_asset_profile["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("rootGroupId"),
+                json!("assetId"),
+                json!("family"),
+                json!("units"),
+                json!("up"),
+                json!("forward"),
+                json!("right"),
+                json!("origin")
+            ]
+        );
+        assert_eq!(
+            set_asset_profile["properties"]["units"]["enum"],
+            json!(["meters"])
+        );
+        assert_eq!(
+            set_asset_profile["properties"]["up"]["enum"],
+            json!(["+Y"])
+        );
+        assert_eq!(
+            set_asset_profile["properties"]["forward"]["enum"],
+            json!(["+X", "-X", "+Z", "-Z"])
+        );
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

@@ -1330,6 +1330,16 @@ exactly one undo step when it succeeds.
   quads face outward under CCW stations and split along the
   `(i,j)`–`(i+1,j+1)` diagonal at export. It reports the new part (and
   parent group when parented), like the other creation commands.
+- `set-asset-profile` stores the A1 spatial contract as
+  `extras.assetProfile` (version 1) on one top-level group: unique
+  stable `assetId`, nonblank `family`, `units: 'meters'`, `up: '+Y'`,
+  distinct orthogonal signed horizontal `forward`/`right`, and a finite
+  local-space `origin {position, label}`. Transforms/children are never
+  touched; rejections mirror the extras lock semantics plus
+  `unknown-group` / `invalid-root-group` (part id or nested group) /
+  `duplicate-id` / `invalid-asset-profile` (collinear axes and profile
+  shape). Identical re-set is a no-op. The same schema is enforced at
+  archive load (see project-archive.md).
 - `set-metadata` replaces a part's or group's whole extras record
   (`extras` required; `null` clears the field entirely). Limits mirror
   the B3 validator — depth ≤ 8, ≤ 16 KiB serialized, unsafe keys

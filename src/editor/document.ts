@@ -760,6 +760,156 @@ export function validateProjectExtras(value: {
   return issues
 }
 
+/**
+ * Explicit spatial contract (A1, lowpoly-modler-3vw.1) stored as
+ * `extras.assetProfile` on a top-level asset root group: stable asset
+ * identity, family, meters/+Y units-up, distinct orthogonal signed
+ * horizontal axes, and a finite local origin point with a label. The
+ * profile never moves geometry — it is descriptive metadata only.
+ */
+export const ASSET_PROFILE_AXES = ['+X', '-X', '+Z', '-Z'] as const
+export type AssetProfileAxis = (typeof ASSET_PROFILE_AXES)[number]
+
+export interface AssetProfile {
+  version: 1
+  assetId: string
+  family: string
+  units: 'meters'
+  up: '+Y'
+  forward: AssetProfileAxis
+  right: AssetProfileAxis
+  origin: { position: [number, number, number]; label: string }
+}
+
+/** Stable-id grammar shared with the edit DSL (`stableId` schema kind). */
+const ASSET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const MAX_ASSET_PROFILE_TEXT_CODEPOINTS = 120
+
+function codePointLength(text: string): number {
+  return [...text].length
+}
+
+function isProfileText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    codePointLength(value) <= MAX_ASSET_PROFILE_TEXT_CODEPOINTS
+  )
+}
+
+/**
+ * Validate one asset-profile record (A1): exact fields, version 1,
+ * stable assetId grammar, nonblank family/origin label (≤120 code
+ * points), units exactly 'meters', up exactly '+Y', forward/right
+ * signed horizontal axes that are distinct and not opposite, and a
+ * finite 3-vector origin position. No handedness rule is enforced
+ * beyond distinctness.
+ */
+export function validateAssetProfile(
+  value: unknown,
+  path: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  if (!isPlainRecord(value)) {
+    pushIssue(issues, path, 'expected an assetProfile object record')
+    return issues
+  }
+  const expectedKeys = [
+    'version', 'assetId', 'family', 'units', 'up', 'forward', 'right', 'origin',
+  ]
+  for (const key of Object.keys(value)) {
+    if (!expectedKeys.includes(key)) {
+      pushIssue(issues, `${path}.${key}`, `unknown assetProfile field "${key}"`)
+    }
+  }
+  for (const key of expectedKeys) {
+    if (!(key in value)) {
+      pushIssue(issues, `${path}.${key}`, `assetProfile.${key} is required`)
+    }
+  }
+  if ('version' in value && value.version !== 1) {
+    pushIssue(issues, `${path}.version`, 'assetProfile.version must be 1')
+  }
+  const assetId = value.assetId
+  if (
+    'assetId' in value &&
+    (typeof assetId !== 'string' ||
+      assetId.length === 0 ||
+      assetId.length > 128 ||
+      !ASSET_ID_PATTERN.test(assetId))
+  ) {
+    pushIssue(issues, `${path}.assetId`, 'assetProfile.assetId must be a stable id')
+  }
+  if ('family' in value && !isProfileText(value.family)) {
+    pushIssue(
+      issues,
+      `${path}.family`,
+      `assetProfile.family must be a nonblank string of at most ${MAX_ASSET_PROFILE_TEXT_CODEPOINTS} code points`,
+    )
+  }
+  if ('units' in value && value.units !== 'meters') {
+    pushIssue(issues, `${path}.units`, 'assetProfile.units must be "meters"')
+  }
+  if ('up' in value && value.up !== '+Y') {
+    pushIssue(issues, `${path}.up`, 'assetProfile.up must be "+Y"')
+  }
+  const axisOf = (field: 'forward' | 'right'): string | undefined => {
+    const axis = value[field]
+    if (typeof axis !== 'string' || !(ASSET_PROFILE_AXES as readonly string[]).includes(axis)) {
+      if (field in value) {
+        pushIssue(
+          issues,
+          `${path}.${field}`,
+          `assetProfile.${field} must be one of ${ASSET_PROFILE_AXES.join(', ')}`,
+        )
+      }
+      return undefined
+    }
+    return axis.slice(1)
+  }
+  const forwardAxis = axisOf('forward')
+  const rightAxis = axisOf('right')
+  if (forwardAxis !== undefined && rightAxis !== undefined && forwardAxis === rightAxis) {
+    pushIssue(
+      issues,
+      `${path}.right`,
+      'assetProfile.forward and assetProfile.right must be distinct orthogonal axes (not the same or opposite)',
+    )
+  }
+  if ('origin' in value) {
+    const origin = value.origin
+    if (!isPlainRecord(origin)) {
+      pushIssue(issues, `${path}.origin`, 'assetProfile.origin must be an object record')
+    } else {
+      for (const key of Object.keys(origin)) {
+        if (key !== 'position' && key !== 'label') {
+          pushIssue(issues, `${path}.origin.${key}`, `unknown assetProfile.origin field "${key}"`)
+        }
+      }
+      const position = origin.position
+      if (
+        !Array.isArray(position) ||
+        position.length !== 3 ||
+        !position.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ) {
+        pushIssue(
+          issues,
+          `${path}.origin.position`,
+          'assetProfile.origin.position must be an array of exactly 3 finite numbers',
+        )
+      }
+      if (!isProfileText(origin.label)) {
+        pushIssue(
+          issues,
+          `${path}.origin.label`,
+          `assetProfile.origin.label must be a nonblank string of at most ${MAX_ASSET_PROFILE_TEXT_CODEPOINTS} code points`,
+        )
+      }
+    }
+  }
+  return issues
+}
+
 /** Deep-clone a validated extras record (JSON values only). */
 export function cloneJsonRecord(record: JsonRecord): JsonRecord {
   const cloneValue = (value: JsonValue): JsonValue => {
@@ -1292,6 +1442,56 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       parts: parts as { extras?: unknown }[],
     }),
   )
+
+  // Asset profiles (A1): validated shape, top-level-group placement and
+  // document-wide assetId uniqueness at the load boundary.
+  const assetProfileOf = (node: unknown): Record<string, unknown> | undefined => {
+    if (!isRecord(node) || !isPlainRecord(node.extras)) {
+      return undefined
+    }
+    return 'assetProfile' in node.extras
+      ? (node.extras as Record<string, unknown>)
+      : undefined
+  }
+  const seenAssetIds = new Map<string, string>()
+  groups.forEach((group, index) => {
+    const extras = isRecord(group) && isPlainRecord(group.extras) ? group.extras : undefined
+    if (extras === undefined || !('assetProfile' in extras)) {
+      return
+    }
+    const profilePath = `groups[${index}].extras.assetProfile`
+    const profile = (extras as Record<string, unknown>).assetProfile
+    issues.push(...validateAssetProfile(profile, profilePath))
+    const parentGroupId = (group as { parentGroupId?: unknown }).parentGroupId
+    if (parentGroupId !== null) {
+      pushIssue(
+        issues,
+        profilePath,
+        'assetProfile requires a top-level group (parentGroupId null)',
+      )
+    }
+    if (isPlainRecord(profile) && typeof profile.assetId === 'string') {
+      const prior = seenAssetIds.get(profile.assetId)
+      if (prior !== undefined) {
+        pushIssue(
+          issues,
+          `${profilePath}.assetId`,
+          `duplicate assetId "${profile.assetId}" (first declared at ${prior})`,
+        )
+      } else {
+        seenAssetIds.set(profile.assetId, profilePath)
+      }
+    }
+  })
+  parts.forEach((part, index) => {
+    if (assetProfileOf(part) !== undefined) {
+      pushIssue(
+        issues,
+        `parts[${index}].extras.assetProfile`,
+        'assetProfile is only allowed on top-level groups',
+      )
+    }
+  })
 
   const nodeIds = new Set<string>()
   const groupIds = new Set<string>()

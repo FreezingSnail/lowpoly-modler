@@ -271,6 +271,53 @@ Version 5 manifests may carry one optional `sharedRig` declaration:
   as stale and names the affected control. Mesh attachments and display
   labels do not participate in that comparison.
 
+## Asset profiles (spatial contract)
+
+A top-level group may carry an explicit spatial contract as
+`extras.assetProfile` (A1). It rides the generic bounded-extras
+machinery introduced in format version 7 — a profile adds no new
+top-level manifest fields, so archives containing profiles are written
+at exactly the version an extras-bearing document already requires
+(version 7, or higher when other versioned features are present); no
+new format version exists for profiles.
+
+```json
+"extras": {
+  "assetProfile": {
+    "version": 1,
+    "assetId": "vehicle.camper",
+    "family": "vehicle",
+    "units": "meters",
+    "up": "+Y",
+    "forward": "+X",
+    "right": "+Z",
+    "origin": { "position": [0, 0, 0], "label": "ground-center" }
+  }
+}
+```
+
+Load-time validation (`validateAssetProfile` in `src/editor/document.ts`,
+mirrored by the `set-asset-profile` edit command — one shared validator)
+rejects archives where:
+
+- the profile is not an exact `{version, assetId, family, units, up,
+  forward, right, origin}` record (`version` must be `1`);
+- `assetId` violates the stable-id grammar, or two profiles in the
+  document share an `assetId` (uniqueness is document-wide);
+- `family` or `origin.label` is blank or exceeds 120 code points;
+- `units` is not `"meters"` or `up` is not `"+Y"`;
+- `forward`/`right` are not signed horizontal axes (`+X`/`-X`/`+Z`/`-Z`),
+  or are the same/opposite axis (collinear);
+- `origin` is not exactly `{position, label}` with `position` an array
+  of exactly 3 finite numbers. `position` is in the root group's
+  **local** space;
+- the key appears anywhere other than a top-level group's extras
+  (`parentGroupId: null`): nested groups and parts carrying
+  `assetProfile` reject the archive.
+
+Profiles are descriptive metadata only: they never move geometry, and
+they publish unchanged as the root node's GLB `extras.assetProfile`.
+
 ## Reconstruction
 
 1. Unzip the archive and parse `project.json`.

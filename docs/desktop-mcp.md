@@ -1251,6 +1251,18 @@ unsafe keys rejected, top-level `_` keys reserved):
 { "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-metadata", "nodeId": "wheel-0", "extras": { "steering": true } }] }
 ```
 
+A top-level asset root group can also declare its spatial contract with
+`set-asset-profile`, stored as `extras.assetProfile` (read back with the
+same `node-metadata` query, published unchanged on the GLB root node):
+a document-wide unique stable `assetId`, `family`, `units: 'meters'`,
+`up: '+Y'`, distinct orthogonal signed horizontal `forward`/`right`
+axes, and a local-space `origin {position, label}`. It never rotates or
+moves geometry:
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-asset-profile", "rootGroupId": "g-vehicle", "assetId": "vehicle.camper", "family": "vehicle", "units": "meters", "up": "+Y", "forward": "+X", "right": "+Z", "origin": { "position": [0, 0, 0], "label": "ground-center" } }] }
+```
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last
