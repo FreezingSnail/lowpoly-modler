@@ -1354,7 +1354,12 @@ describe('generated MCP apply_edits schema', () => {
         },
       ],
     }
-    expect(validateEditBatch(batch)).toEqual([])
+    // The demo assemblage exceeds the 64-command envelope (one entry per
+    // command family plus draw-face-shape variants), so validate it in
+    // envelope-sized chunks; coverage assertions below use the whole list.
+    for (const chunk of [batch.commands.slice(0, 64), batch.commands.slice(64)]) {
+      expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
+    }
 
     // The generated catalog describes the same batch: the demo covers all 64
     // command types, every demo field is declared in its def, and every
