@@ -628,6 +628,9 @@ impl SceneServer {
     }
 
     async fn render_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = render_projection_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
         let request = Value::Object(arguments);
         match self.transport.render(request).await {
             Ok(value) => render_result(value),
@@ -775,6 +778,45 @@ fn open_project_request(
         Err(format!(
             "{tool} accepts exactly {{ baseRevision }} or {{ baseRevision, requestId }} with a non-negative safe-integer revision and a string requestId"
         ))
+    }
+}
+
+/// Validate only the additive `render_scene` projection fields before
+/// any transport call: `projection` must be perspective/orthographic
+/// when present, `fovDegrees` must be finite with 0 < fov < 180, and the
+/// two are incompatible (fov has no orthographic meaning). All other
+/// render fields keep their existing schema/editor validation layers.
+fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    let projection = arguments.get("projection");
+    let fov = arguments.get("fovDegrees");
+    let projection_valid = match projection {
+        None => true,
+        Some(Value::String(projection)) => {
+            projection == "perspective" || projection == "orthographic"
+        }
+        Some(_) => false,
+    };
+    let fov_valid = match fov {
+        None => true,
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .is_some_and(|fov| fov.is_finite() && fov > 0.0 && fov < 180.0),
+        Some(_) => false,
+    };
+    let incompatible = fov.is_some()
+        && matches!(projection, Some(Value::String(p)) if p == "orthographic");
+    if projection_valid && fov_valid && !incompatible {
+        Ok(())
+    } else if incompatible {
+        Err(
+            "render_scene fovDegrees is incompatible with projection orthographic"
+                .to_owned(),
+        )
+    } else {
+        Err(
+            "render_scene projection must be perspective or orthographic and fovDegrees must be a finite number > 0 and < 180"
+                .to_owned(),
+        )
     }
 }
 
@@ -3322,6 +3364,98 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(false));
         assert!(matches!(&result.content[0], ContentBlock::Image(_)));
+    }
+
+    #[tokio::test]
+    async fn render_projection_fields_forward_verbatim_when_valid() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        for arguments in [
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("projection".to_owned(), json!("orthographic")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("projection".to_owned(), json!("perspective")),
+                ("fovDegrees".to_owned(), json!(30)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("fovDegrees".to_owned(), json!(60.5)),
+            ]),
+        ] {
+            let result = server.render_value(arguments.clone()).await;
+            assert_eq!(result.is_error, Some(false));
+            assert_eq!(
+                transport.render.lock().unwrap().as_ref(),
+                Some(&Value::Object(arguments))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn render_projection_rejects_invalid_fields_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("projection".to_owned(), json!("isometric")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("projection".to_owned(), json!(3)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("fovDegrees".to_owned(), json!(0)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("fovDegrees".to_owned(), json!(180)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("fovDegrees".to_owned(), json!(-10)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("projection".to_owned(), json!("orthographic")),
+                ("fovDegrees".to_owned(), json!(45)),
+            ]),
+        ] {
+            let result = server.render_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.render.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn render_result_passes_orthographic_framing_fields_through() {
+        let framed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "framing": {
+                "projection": "orthographic",
+                "center": [0.0, 0.5, 0.0],
+                "frustumWidth": 6.25,
+                "frustumHeight": 4.5,
+                "orthoScale": 5.12,
+                "pixelsPerUnit": 5.12,
+            },
+        }));
+        assert_eq!(framed.is_error, Some(false));
+        let framing = &structured(&framed)["framing"];
+        assert_eq!(framing["projection"], "orthographic");
+        assert_eq!(framing["frustumWidth"], json!(6.25));
+        assert_eq!(framing["orthoScale"], json!(5.12));
+        assert_eq!(framing["pixelsPerUnit"], json!(5.12));
     }
 
     #[test]

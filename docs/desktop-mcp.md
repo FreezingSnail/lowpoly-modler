@@ -1419,6 +1419,8 @@ whole-scene rest-pose render byte-for-byte):
 | `padding` | `0` to `10` (default `0`): fraction of the bounds size added per side; the fit radius scales by exactly `1 + padding`. |
 | `zoom` | `> 0` to `1000` (default `1`): distance divisor; `2` halves the fit distance. |
 | `view` | `front`, `back`, `left`, `right`, `three-quarter` or `top` camera preset. Explicit `yawDegrees`/`tiltDegrees` override the preset per axis. |
+| `projection` | `perspective` (default) or `orthographic`: selects the structured framing fit reported in the result (see recipes below). |
+| `fovDegrees` | Perspective only: explicit vertical field of view, finite and `> 0` and `< 180` (default `45`). Combining it with `projection: 'orthographic'` is `invalid-arguments`. |
 
 Precedence per angle is **explicit field > preset > legacy default**
 (`yawDegrees 0`, `tiltDegrees -20`). Presets use editor-camera yaw/tilt
@@ -1455,6 +1457,40 @@ structured errors. If the encoded response would exceed the scene IPC bound,
 the call fails with `scene-too-large` instead of truncating the PNG. Renders
 are read-only: revision, selection, viewport, playhead and Undo history are
 unchanged (framed and frame-sampled renders included).
+
+#### Reproducible projection recipes
+
+`projection` selects the structured framing fit. The result `framing`
+always carries its `projection`: perspective results add `fovDegrees`
+(the explicit value or the default `45`); orthographic results add
+`frustumWidth`, `frustumHeight`, `orthoScale` and `pixelsPerUnit`
+(same value) plus the projected extents they contain. The PNG raster
+itself is produced by the existing turntable orthographic pipeline in
+all cases (legacy behavior); an orthographic request's structured
+framing is that pipeline's exact fit, while a perspective request's
+framing is the perspective-helper fit (bounding-sphere distance for
+the requested FOV). Game shaders, lighting and final composition stay
+in the game; these recipes only pin reproducible review framing.
+
+Camera placement follows the editor orbit
+`center + distance·(cos(tilt)·sin(yaw), −sin(tilt), cos(tilt)·cos(yaw))`
+with editor yaw (`view` presets already use it; raw `yawDegrees` is the
+negated render heading, so `yawDegrees: -90` is the same placement as
+`view: 'left'`):
+
+| Recipe | Fields (plus `baseRevision`) | Camera sits at |
+| --- | --- | --- |
+| +Z front | `view: 'front'` (editor yaw 0, tilt 0) | +Z of the target, seeing its +Z face |
+| +X front | `view: 'left'` (editor yaw 90, tilt 0), i.e. raw `yawDegrees: -90, tiltDegrees: 0` | +X of the target, seeing its +X face |
+| −X side | `view: 'right'` (editor yaw −90, tilt 0), i.e. raw `yawDegrees: 90, tiltDegrees: 0` | −X of the target, seeing its −X face |
+| Top | `view: 'top'` (tilt −90) | Directly overhead, looking down −Y |
+| Scale reference | `projection: 'orthographic'`, `padding: 0`, `zoom: 1`, explicit `width`/`height`, optional `targetPartIds` | Orthographic: `framing.pixelsPerUnit` is exact — 1 world unit = `pixelsPerUnit` output pixels at the chosen size, depth-independent |
+
+Orthographic framing composes with targets/padding/zoom/view/frame
+exactly like the perspective fit (padding inflates the fitted extents,
+zoom scales `pixelsPerUnit` by `zoom`), and matched views of the same
+target share the same `framing.center`. Reopening the same project
+reproduces framing (and, for the same renderer, PNG bytes) exactly.
 
 ### Export a GLB
 

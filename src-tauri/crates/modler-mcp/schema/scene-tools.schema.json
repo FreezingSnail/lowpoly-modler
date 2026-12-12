@@ -3395,7 +3395,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments); the returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3485,6 +3485,17 @@
             "type": "string",
             "enum": ["front", "back", "left", "right", "three-quarter", "top"],
             "description": "Named camera preset (front/back/left/right/three-quarter/top). Explicit yawDegrees/tiltDegrees override the preset per axis."
+          },
+          "projection": {
+            "type": "string",
+            "enum": ["perspective", "orthographic"],
+            "description": "Structured framing projection. Absent or 'perspective' keeps the legacy perspective-helper fit (default vertical FOV 45 unless fovDegrees is supplied); 'orthographic' reports the turntable orthographic fit (frustum extents and pixels-per-unit) that the PNG raster actually uses."
+          },
+          "fovDegrees": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 180,
+            "description": "Explicit vertical perspective field of view, finite and >0 and <180. Incompatible with projection 'orthographic'."
           }
         }
       }
