@@ -74,6 +74,8 @@ export interface TurntableCaptureSnapshot {
    * reused renderer's previous clear color/alpha is restored after.
    */
   readonly clearColor?: { readonly r: number; readonly g: number; readonly b: number } | null
+  /** Requested antialiasing at renderer construction (R10); defaults true (legacy). */
+  readonly antialias?: boolean
   /** Grid/shot settings; omitted fields use the shared planner defaults. */
   readonly settings?: TurntableSettingsInput
 }
@@ -92,6 +94,8 @@ export interface TurntableRenderResult {
   readonly viewMatrix: readonly number[]
   /** Column-major projection matrix of the camera actually used (R03). */
   readonly projectionMatrix: readonly number[]
+  /** Effective antialiasing the renderer actually provides (R10). */
+  readonly antialias: boolean
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
@@ -476,6 +480,10 @@ export async function renderTurntableFrames(
       `Turntable tilt must be a finite number; received ${snapshot.tiltDegrees}.`,
     )
   }
+  if (snapshot.antialias !== undefined && typeof snapshot.antialias !== 'boolean') {
+    throw new RangeError('Turntable antialias must be a boolean.')
+  }
+  const antialiasRequested = snapshot.antialias ?? true
   const clearColor = snapshot.clearColor ?? null
   if (
     clearColor !== null &&
@@ -557,7 +565,7 @@ export async function renderTurntableFrames(
     new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: true,
+      antialias: antialiasRequested,
       powerPreference: 'high-performance',
     })
 
@@ -569,6 +577,16 @@ export async function renderTurntableFrames(
   try {
     // Pixel ratio is forced to one so the output size is the cell size even
     // on a Retina host. The offscreen canvas is never attached to the app.
+    // Effective antialiasing is read back from the actual GL context
+    // when available; a factory renderer without queryable attributes
+    // reports false rather than claiming the requested setting.
+    let effectiveAntialias = false
+    try {
+      const attributes = renderer.getContext?.()?.getContextAttributes?.()
+      effectiveAntialias = attributes?.antialias === true
+    } catch {
+      effectiveAntialias = false
+    }
     renderer.setPixelRatio(1)
     renderer.setSize(settings.cellWidth, settings.cellHeight, false)
     renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -722,6 +740,7 @@ export async function renderTurntableFrames(
       rasterProjection: perspectiveCamera === null ? 'orthographic' : 'perspective',
       viewMatrix: [...camera.matrixWorldInverse.elements],
       projectionMatrix: [...camera.projectionMatrix.elements],
+      antialias: effectiveAntialias,
       framing,
       settings,
       anglesDegrees,

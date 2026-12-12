@@ -1202,3 +1202,112 @@ describe('solid background (R09)', () => {
     expect(stub.clearAlpha).toBe(0.5)
   })
 })
+
+describe('flat rendering controls (R10)', () => {
+  /** Stub renderer recording the dither toggle uniforms of rendered materials. */
+  class DitherProbeRenderer extends FrameRenderer {
+    contextAntialias: boolean
+    ditherValues: number[] = []
+    constructor(contextAntialias = false) {
+      super()
+      this.contextAntialias = contextAntialias
+    }
+    override render(scene: THREE.Scene, camera?: THREE.Camera): void {
+      this.ditherValues = []
+      scene.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        for (const candidate of materials) {
+          const value = (candidate as THREE.ShaderMaterial).uniforms?.uDitherEnabled?.value as
+            | number
+            | undefined
+          if (value !== undefined) this.ditherValues.push(value)
+        }
+      })
+      super.render(scene, camera)
+    }
+    getContext(): { getContextAttributes: () => { antialias: boolean } } {
+      return { getContextAttributes: () => ({ antialias: this.contextAntialias }) }
+    }
+  }
+
+  function probeFactory(stub: DitherProbeRenderer) {
+    return () => stub as unknown as THREE.WebGLRenderer
+  }
+
+  it('parses ditheredLighting/antialias overrides and rejects non-booleans by field name', () => {
+    expect(parseSceneRenderRequest({ baseRevision: 1 })).not.toHaveProperty('ditheredLighting')
+    expect(parseSceneRenderRequest({ baseRevision: 1 })).not.toHaveProperty('antialias')
+    expect(
+      parseSceneRenderRequest({ baseRevision: 1, ditheredLighting: false, antialias: false }),
+    ).toMatchObject({ ditheredLighting: false, antialias: false })
+    expect(() =>
+      parseSceneRenderRequest({ baseRevision: 1, ditheredLighting: 'off' }),
+    ).toThrowError(/ditheredLighting/)
+    expect(() =>
+      parseSceneRenderRequest({ baseRevision: 1, antialias: 1 }),
+    ).toThrowError(/antialias/)
+  })
+
+  it('defaults to dithered lighting and reports effective antialias from the renderer', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const stub = new DitherProbeRenderer(false)
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: probeFactory(stub) },
+    )
+    expect(stub.ditherValues.length).toBeGreaterThan(0)
+    expect(new Set(stub.ditherValues)).toEqual(new Set([1]))
+    expect(result.ditheredLighting).toBe(true)
+    // Stub context cannot antialias: effective setting reported honestly.
+    expect(result.antialias).toBe(false)
+  })
+
+  it('disabling dither makes the matte material uniform and reports antialias capability', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const capable = new DitherProbeRenderer(true)
+    const flat = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 32, height: 32, ditheredLighting: false, antialias: true,
+      }),
+      { rendererFactory: probeFactory(capable) },
+    )
+    expect(new Set(capable.ditherValues)).toEqual(new Set([0]))
+    expect(flat.ditheredLighting).toBe(false)
+    expect(flat.antialias).toBe(true)
+
+    const incapable = new DitherProbeRenderer(false)
+    const reported = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 32, height: 32, ditheredLighting: false, antialias: true,
+      }),
+      { rendererFactory: probeFactory(incapable) },
+    )
+    expect(reported.antialias).toBe(false)
+  })
+
+  it('omitted controls render byte-identical to explicit legacy defaults', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const omitted = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: probeFactory(new DitherProbeRenderer(true)) },
+    )
+    const explicit = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 32, height: 32, ditheredLighting: true, antialias: true,
+      }),
+      { rendererFactory: probeFactory(new DitherProbeRenderer(true)) },
+    )
+    expect(explicit.png).toBe(omitted.png)
+    expect(explicit.ditheredLighting).toBe(omitted.ditheredLighting)
+    expect(explicit.antialias).toBe(omitted.antialias)
+  })
+})

@@ -352,6 +352,8 @@ describe('MCP scene tool schema', () => {
       'fovDegrees',
       'cameraMode',
       'background',
+      'ditheredLighting',
+      'antialias',
       'camera',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
@@ -418,6 +420,8 @@ describe('MCP scene tool schema', () => {
       },
     ])
     expect(render.description).toContain('background')
+    expect(object(properties.ditheredLighting)).toMatchObject({ type: 'boolean' })
+    expect(object(properties.antialias)).toMatchObject({ type: 'boolean' })
     const fixedCamera = object(properties.camera)
     expect(fixedCamera.type).toBe('object')
     expect(fixedCamera.additionalProperties).toBe(false)

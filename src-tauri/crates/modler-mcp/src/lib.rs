@@ -3045,6 +3045,14 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("background"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["ditheredLighting"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["antialias"]["type"],
+            "boolean"
+        );
         assert!(render["description"]
             .as_str()
             .unwrap()

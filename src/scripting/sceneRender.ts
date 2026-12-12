@@ -429,6 +429,19 @@ export interface SceneRenderRequest {
    */
   background?: SceneRenderBackground
   /**
+   * PS1-style ordered dither lighting (R10): omitted keeps the legacy
+   * default (`true`); `false` renders flat-lit matte materials with no
+   * dither grain. Routed through the existing dithered-lighting path.
+   */
+  ditheredLighting?: boolean
+  /**
+   * Antialiasing (R10): omitted keeps the legacy default (`true` at
+   * renderer construction). The result reports the effective setting
+   * the renderer actually provides; unsupported requests report
+   * `false` instead of claiming antialiasing.
+   */
+  antialias?: boolean
+  /**
    * Explicit fixed camera (R04): absolute pose + lens, fixed across
    * frames (clip samples never recenter it). Mutually exclusive with
    * `cameraMode`, `view`, explicit angles, fit targets, `padding`,
@@ -536,6 +549,10 @@ export interface SceneRenderSuccess {
    * the request supplied `camera` (and no internal camera override did).
    */
   fixedCamera?: SceneRenderFixedCamera
+  /** Effective dithered lighting actually applied (R10; default true). */
+  ditheredLighting: boolean
+  /** Effective antialiasing the renderer actually provides (R10). */
+  antialias: boolean
 }
 
 export interface SceneRenderFailure {
@@ -590,6 +607,8 @@ const REQUEST_FIELDS = new Set([
   'cameraMode',
   'camera',
   'background',
+  'ditheredLighting',
+  'antialias',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -711,6 +730,22 @@ function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
     throw new SceneRenderError(
       'invalid-arguments',
       "render_scene.cameraMode must be 'physical' when supplied.",
+    )
+  }
+  return value
+}
+
+function requireRenderBoolean(
+  value: unknown,
+  field: 'ditheredLighting' | 'antialias',
+): boolean | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'boolean') {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.${field} must be a boolean.`,
     )
   }
   return value
@@ -1097,6 +1132,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
 
   const cameraMode = requireCameraMode(value.cameraMode)
   const background = requireBackground(value.background)
+  const ditheredLighting = requireRenderBoolean(value.ditheredLighting, 'ditheredLighting')
+  const antialias = requireRenderBoolean(value.antialias, 'antialias')
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
@@ -1192,6 +1229,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(cameraMode === undefined ? {} : { cameraMode }),
     ...(camera === undefined ? {} : { camera }),
     ...(background === undefined ? {} : { background }),
+    ...(ditheredLighting === undefined ? {} : { ditheredLighting }),
+    ...(antialias === undefined ? {} : { antialias }),
   }
 }
 
@@ -1412,6 +1451,7 @@ export async function renderScenePng(
   let rasterProjection: TurntableRenderResult['rasterProjection']
   let viewMatrix: readonly number[]
   let projectionMatrix: readonly number[]
+  let effectiveAntialias = false
   try {
     const result = await renderTurntableFrames(
       {
@@ -1422,7 +1462,10 @@ export async function renderScenePng(
         tiltDegrees: request.tiltDegrees,
         framingBounds,
         framingScale: zoom / (1 + padding),
-        ditheredLighting: true,
+        ditheredLighting: request.ditheredLighting ?? true,
+        ...(request.antialias === undefined
+          ? {}
+          : { antialias: request.antialias }),
         ...(request.background === undefined || request.background === 'transparent'
           ? {}
           : {
@@ -1458,6 +1501,7 @@ export async function renderScenePng(
     rasterProjection = result.rasterProjection
     viewMatrix = result.viewMatrix
     projectionMatrix = result.projectionMatrix
+    effectiveAntialias = result.antialias
   } catch (error) {
     if (error instanceof SceneRenderError) {
       throw error
@@ -1496,6 +1540,8 @@ export async function renderScenePng(
       ? { camera: physicalCamera }
       : {}),
     ...(fixedCamera !== undefined ? { fixedCamera } : {}),
+    ditheredLighting: request.ditheredLighting ?? true,
+    antialias: effectiveAntialias,
   }
 }
 
