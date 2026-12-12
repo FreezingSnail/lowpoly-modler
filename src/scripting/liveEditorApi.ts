@@ -178,10 +178,14 @@ import {
 } from '../viewport/partTransform'
 import {
   analyzeWorldMatrix,
+  axisAlignedBounds,
+  createNodeMatrixRelativeToAncestor,
   createNodeWorldMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
+  orientedBoundsFromPoints,
 } from '../scene/sceneMath'
+import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
@@ -2470,6 +2474,13 @@ function inspectSpatial(
     failInspection('unknown-node', `unknown node "${query.nodeId}"`)
   }
   const found = node!
+  const nodeKind: 'part' | 'group' = 'mesh' in found ? 'part' : 'group'
+  if (query.includeDescendants === true && nodeKind === 'part') {
+    failInspection(
+      'invalid-arguments',
+      'spatial includeDescendants is only valid for a group node',
+    )
+  }
   const worldMatrix = createNodeWorldMatrix(found, document)
   const parentMatrix = createParentWorldMatrix(found, document)
   const analysis = analyzeWorldMatrix(worldMatrix)
@@ -2478,11 +2489,61 @@ function inspectSpatial(
     found.pivot.y,
     found.pivot.z,
   ).applyMatrix4(worldMatrix)
+
+  // Measured bounds (N05) over transformed mesh vertices: the node itself
+  // for a part; descendant parts only when includeDescendants was asked
+  // for on a group (a bare group has no mesh and stays null-bounds).
+  const measuredParts: PartRecord[] = nodeKind === 'part'
+    ? [found as PartRecord]
+    : query.includeDescendants === true
+      ? collectGroupPartIds(document, found.id)
+          .map((partId) => document.parts.find((candidate) => candidate.id === partId))
+          .filter((candidate): candidate is PartRecord => candidate !== undefined)
+      : []
+  const localPoints: Array<{ x: number; y: number; z: number }> = []
+  const worldPoints: Array<{ x: number; y: number; z: number }> = []
+  for (const measured of measuredParts) {
+    const relativeMatrix = nodeKind === 'part'
+      ? null
+      : createNodeMatrixRelativeToAncestor(measured, found.id, document)
+    const measuredWorld = createNodeWorldMatrix(measured, document)
+    for (const vertex of measured.mesh.vertices) {
+      const local = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      )
+      if (relativeMatrix !== null) {
+        local.applyMatrix4(relativeMatrix)
+      }
+      localPoints.push({ x: local.x, y: local.y, z: local.z })
+      const world = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(measuredWorld)
+      worldPoints.push({ x: world.x, y: world.y, z: world.z })
+    }
+  }
+  const localBounds = axisAlignedBounds(localPoints)
+  const worldBounds = axisAlignedBounds(worldPoints)
+  const oriented = localBounds === null || analysis.trs === null
+    ? null
+    : orientedBoundsFromPoints(worldPoints, analysis.basis)
+  const bounds = localBounds === null || worldBounds === null
+    ? null
+    : {
+        local: localBounds,
+        world: worldBounds,
+        oriented,
+        orientedDiagnostic: oriented === null ? analysis.diagnostic : null,
+        vertexCount: worldPoints.length,
+      }
   return {
     kind: 'spatial',
     revision,
     nodeId: found.id,
-    nodeKind: 'mesh' in found ? 'part' : 'group',
+    nodeKind,
     name: found.name,
     parentGroupId: found.parentGroupId,
     local: {
@@ -2498,6 +2559,7 @@ function inspectSpatial(
     determinant: analysis.determinant,
     worldTrs: analysis.trs,
     worldTrsDiagnostic: analysis.diagnostic,
+    bounds,
   }
 }
 

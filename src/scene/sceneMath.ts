@@ -249,6 +249,128 @@ export function createNodeWorldMatrix(
   )
 }
 
+/**
+ * Matrix of `node` relative to an ancestor group: the node's own local
+ * matrix composed with every ancestor below (and excluding) the named
+ * ancestor, nearest first. This is the transform that maps the node's
+ * mesh vertices into the ancestor's local frame. A missing ancestor ends
+ * the walk like `createParentWorldMatrix` (corrupt chains stay finite).
+ */
+export function createNodeMatrixRelativeToAncestor(
+  node: NodeRecord,
+  ancestorId: string,
+  document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
+): THREE.Matrix4 {
+  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
+  const matrix = createNodeLocalMatrix(node, poseOverrides?.get(node.id))
+  const visited = new Set<string>([node.id])
+  let parentId = node.parentGroupId
+  while (parentId !== null && parentId !== ancestorId) {
+    if (visited.has(parentId)) {
+      break
+    }
+    visited.add(parentId)
+    const group = groupsById.get(parentId)
+    if (group === undefined) {
+      break
+    }
+    matrix.premultiply(createNodeLocalMatrix(group, poseOverrides?.get(group.id)))
+    parentId = group.parentGroupId
+  }
+  return matrix
+}
+
+/** Axis-aligned bounds over a point set (null when empty). */
+export interface AxisAlignedBounds {
+  readonly min: Vec3
+  readonly max: Vec3
+  readonly size: Vec3
+}
+
+/** Bounds box of `points` in their current frame; null for no points. */
+export function axisAlignedBounds(
+  points: readonly Vec3[],
+): AxisAlignedBounds | null {
+  if (points.length === 0) {
+    return null
+  }
+  const min = { ...points[0] }
+  const max = { ...points[0] }
+  for (const point of points) {
+    min.x = Math.min(min.x, point.x)
+    min.y = Math.min(min.y, point.y)
+    min.z = Math.min(min.z, point.z)
+    max.x = Math.max(max.x, point.x)
+    max.y = Math.max(max.y, point.y)
+    max.z = Math.max(max.z, point.z)
+  }
+  return {
+    min,
+    max,
+    size: { x: max.x - min.x, y: max.y - min.y, z: max.z - min.z },
+  }
+}
+
+/** Oriented (object-frame) bounds: centre, orthonormal axes, half-extents. */
+export interface OrientedBounds {
+  readonly center: Vec3
+  readonly axes: WorldMatrixBasis & { x: Vec3; y: Vec3; z: Vec3 }
+  readonly halfExtents: Vec3
+}
+
+/**
+ * Oriented bounds of world points in the frame of `basis` (normalized
+ * world-matrix columns). Returns null when any axis is degenerate or the
+ * axes are not orthogonal (shear) — callers report the axis-aligned
+ * bounds plus a diagnostic instead of inventing an orientation.
+ */
+export function orientedBoundsFromPoints(
+  points: readonly Vec3[],
+  basis: WorldMatrixBasis,
+): OrientedBounds | null {
+  if (points.length === 0 || basis.x === null || basis.y === null || basis.z === null) {
+    return null
+  }
+  const axes = { x: basis.x, y: basis.y, z: basis.z }
+  const axisList = [axes.x, axes.y, axes.z]
+  for (let i = 0; i < 3; i += 1) {
+    for (let j = i + 1; j < 3; j += 1) {
+      const a = axisList[i]
+      const b = axisList[j]
+      const dot = a.x * b.x + a.y * b.y + a.z * b.z
+      if (Math.abs(dot) > SHEAR_DOT_TOLERANCE) {
+        return null
+      }
+    }
+  }
+  const mins = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]
+  const maxs = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY]
+  for (const point of points) {
+    for (let i = 0; i < 3; i += 1) {
+      const axis = axisList[i]
+      const projected = point.x * axis.x + point.y * axis.y + point.z * axis.z
+      mins[i] = Math.min(mins[i], projected)
+      maxs[i] = Math.max(maxs[i], projected)
+    }
+  }
+  const mids = mins.map((min, index) => (min + maxs[index]) / 2)
+  const center = {
+    x: axes.x.x * mids[0] + axes.y.x * mids[1] + axes.z.x * mids[2],
+    y: axes.x.y * mids[0] + axes.y.y * mids[1] + axes.z.y * mids[2],
+    z: axes.x.z * mids[0] + axes.y.z * mids[1] + axes.z.z * mids[2],
+  }
+  return {
+    center,
+    axes,
+    halfExtents: {
+      x: (maxs[0] - mins[0]) / 2,
+      y: (maxs[1] - mins[1]) / 2,
+      z: (maxs[2] - mins[2]) / 2,
+    },
+  }
+}
+
 /** World matrix for a part, kept as the renderer-facing helper name. */
 export function createPartWorldMatrix(
   part: PartRecord,

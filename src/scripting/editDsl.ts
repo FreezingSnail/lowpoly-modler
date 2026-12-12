@@ -2871,6 +2871,12 @@ export interface SpatialInspectionQuery {
   kind: 'spatial'
   /** Exact stored part or group id. */
   nodeId: string
+  /**
+   * Group nodes only: include descendant parts' vertices in `bounds`
+   * (group-local and world frames). Defaults false — a bare group has no
+   * mesh of its own, so its bounds are null. Rejected for part nodes.
+   */
+  includeDescendants?: boolean
 }
 
 /** Paged named-materials inspection sorted by id (M5). */
@@ -3860,6 +3866,35 @@ export interface SpatialInspectionBasis {
   z: Vec3 | null
 }
 
+/** Axis-aligned bounds box in one measurement frame (N05). */
+export interface SpatialBoundsBox {
+  min: Vec3
+  max: Vec3
+  size: Vec3
+}
+
+/** Oriented bounds in the node's world basis frame (N05). */
+export interface SpatialOrientedBounds {
+  center: Vec3
+  axes: { x: Vec3; y: Vec3; z: Vec3 }
+  halfExtents: Vec3
+}
+
+/**
+ * Measured bounds over transformed mesh vertices (N05). `local` is the
+ * mesh frame for a part, or the queried group's local frame with
+ * descendants; `world` is the axis-aligned world box. `oriented` is null
+ * under shear/degeneracy (see `orientedDiagnostic`) while the
+ * axis-aligned boxes are still returned.
+ */
+export interface SpatialNodeBounds {
+  local: SpatialBoundsBox
+  world: SpatialBoundsBox
+  oriented: SpatialOrientedBounds | null
+  orientedDiagnostic: string | null
+  vertexCount: number
+}
+
 /**
  * Result of a spatial query (N04): one node's local TRS+pivot, column-major
  * parent and world matrices composed via sceneMath
@@ -3896,6 +3931,8 @@ export interface SpatialInspectionResult {
   worldTrs: SpatialWorldTrs | null
   /** Why `worldTrs` is null (shear/degenerate/nonrepresentable), else null. */
   worldTrsDiagnostic: string | null
+  /** Bounds over transformed vertices (N05); null when the measured node set has no vertices. */
+  bounds: SpatialNodeBounds | null
 }
 
 /** Result of any inspection query. */
@@ -11099,8 +11136,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
-    case 'node-metadata':
-    case 'spatial': {
+    case 'node-metadata': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'nodeId'].includes(field)) {
           issues.push(
@@ -11118,6 +11154,39 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
+      }
+      return issues
+    }
+    case 'spatial': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'nodeId', 'includeDescendants'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('nodeId' in value)) {
+        issues.push(
+          inspectionQueryIssue('nodeId', 'nodeId', 'missing nodeId'),
+        )
+      } else {
+        validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
+      }
+      if (
+        'includeDescendants' in value
+        && typeof value.includeDescendants !== 'boolean'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'includeDescendants',
+            'includeDescendants',
+            'expected a boolean',
+          ),
+        )
       }
       return issues
     }

@@ -12,6 +12,7 @@ import {
   type Transform,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
+import { createBoxMesh } from '../editor/primitives'
 import {
   createNodeWorldMatrix,
   createParentWorldMatrix,
@@ -779,6 +780,181 @@ describe('spatial inspection (N04)', () => {
     expect(caught).toBeInstanceOf(InspectionError)
     expect((caught as InspectionError).code).toBe('unknown-node')
     expect((caught as InspectionError).message).toContain('ambiguous')
+  })
+})
+
+describe('spatial bounds (N05)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function box(
+    id: string,
+    parentGroupId: string | null,
+    transform: Transform,
+  ) {
+    return createPart({
+      id,
+      name: id,
+      parentGroupId,
+      transform,
+      mesh: createBoxMesh({ idPrefix: id }),
+    })
+  }
+
+  function boundsFixture(): ProjectDocument {
+    return createProject({
+      id: 'p-bounds',
+      name: 'Bounds',
+      groups: [
+        createGroup({
+          id: 'g-rot', name: 'Rot', parentGroupId: null,
+          transform: {
+            position: { x: 10, y: 0, z: 0 }, rotation: yaw(90),
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({
+          id: 'g-shear', name: 'Shear', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        group('g-empty'),
+      ],
+      parts: [
+        box('part-box', 'g-rot', {
+          position: { x: 1, y: 0, z: 0 }, rotation: identity,
+          scale: { x: 2, y: 1, z: 3 }, pivot: { x: 0, y: 0, z: 0 },
+        }),
+        box('part-scaled', null, {
+          position: { x: 0, y: 0, z: 0 }, rotation: identity,
+          scale: { x: 3, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+        }),
+        box('part-shear', 'g-shear', {
+          position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+          scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+        }),
+      ],
+    })
+  }
+
+  function spatial(
+    api: LiveEditorApi,
+    query: Record<string, unknown>,
+  ): SpatialInspectionResult {
+    return api.inspectDetails(query) as SpatialInspectionResult
+  }
+
+  function closeBox(
+    actual: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number }; size: { x: number; y: number; z: number } },
+    min: { x: number; y: number; z: number },
+    size: { x: number; y: number; z: number },
+  ): void {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      expect(actual.min[axis]).toBeCloseTo(min[axis], 9)
+      expect(actual.max[axis]).toBeCloseTo(min[axis] + size[axis], 9)
+      expect(actual.size[axis]).toBeCloseTo(size[axis], 9)
+    }
+  }
+
+  it('rotated rectangular part: world AABB differs from oriented extents (hand-verified)', () => {
+    const api = apiFor(boundsFixture())
+    const result = spatial(api, { kind: 'spatial', nodeId: 'part-box' })
+
+    expect(result.bounds).not.toBeNull()
+    const bounds = result.bounds!
+    expect(bounds.vertexCount).toBe(8)
+    // Local frame = authored mesh space (unit cube).
+    closeBox(bounds.local, { x: -0.5, y: -0.5, z: -0.5 }, { x: 1, y: 1, z: 1 })
+    // World: parent at (10,0,0) rotated +90° about Y; child scale (2,1,3)
+    // at local (1,0,0) -> world x[8.5,11.5], y[-0.5,0.5], z[-2,0].
+    closeBox(bounds.world, { x: 8.5, y: -0.5, z: -2 }, { x: 3, y: 1, z: 2 })
+    // Oriented: axes are the world basis columns; half-extents (1, 0.5, 1.5)
+    // around centre (10,0,-1) — full extents (2,1,3), unlike world (3,1,2).
+    expect(bounds.orientedDiagnostic).toBeNull()
+    expect(bounds.oriented).not.toBeNull()
+    const oriented = bounds.oriented!
+    expect(oriented.center.x).toBeCloseTo(10, 9)
+    expect(oriented.center.y).toBeCloseTo(0, 9)
+    expect(oriented.center.z).toBeCloseTo(-1, 9)
+    expect(oriented.halfExtents.x).toBeCloseTo(1, 9)
+    expect(oriented.halfExtents.y).toBeCloseTo(0.5, 9)
+    expect(oriented.halfExtents.z).toBeCloseTo(1.5, 9)
+    expect(oriented.axes.x.z).toBeCloseTo(-1, 9)
+    expect(oriented.axes.z.x).toBeCloseTo(1, 9)
+  })
+
+  it('group descendants only by explicit option; empty groups return null bounds', () => {
+    const api = apiFor(boundsFixture())
+
+    const bare = spatial(api, { kind: 'spatial', nodeId: 'g-rot' })
+    expect(bare.bounds).toBeNull()
+
+    const withDescendants = spatial(api, {
+      kind: 'spatial', nodeId: 'g-rot', includeDescendants: true,
+    })
+    expect(withDescendants.bounds).not.toBeNull()
+    // Group-local frame: child transform applied to the unit cube.
+    closeBox(withDescendants.bounds!.local, { x: 0, y: -0.5, z: -1.5 }, { x: 2, y: 1, z: 3 })
+    closeBox(withDescendants.bounds!.world, { x: 8.5, y: -0.5, z: -2 }, { x: 3, y: 1, z: 2 })
+    expect(withDescendants.bounds!.orientedDiagnostic).toBeNull()
+    expect(withDescendants.bounds!.oriented!.halfExtents.x).toBeCloseTo(1, 9)
+
+    const empty = spatial(api, {
+      kind: 'spatial', nodeId: 'g-empty', includeDescendants: true,
+    })
+    expect(empty.bounds).toBeNull()
+    expect(empty.worldTrs).not.toBeNull()
+
+    // includeDescendants on a part is rejected, not silently ignored.
+    let caught: unknown
+    try {
+      spatial(api, { kind: 'spatial', nodeId: 'part-box', includeDescendants: true })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(InspectionError)
+    expect((caught as InspectionError).code).toBe('invalid-arguments')
+  })
+
+  it('nonuniform scale without rotation: oriented extents follow the scaled axes', () => {
+    const api = apiFor(boundsFixture())
+    const result = spatial(api, { kind: 'spatial', nodeId: 'part-scaled' })
+    expect(result.bounds).not.toBeNull()
+    closeBox(result.bounds!.world, { x: -1.5, y: -0.5, z: -0.5 }, { x: 3, y: 1, z: 1 })
+    expect(result.bounds!.oriented).not.toBeNull()
+    expect(result.bounds!.oriented!.halfExtents).toEqual({ x: 1.5, y: 0.5, z: 0.5 })
+    expect(result.bounds!.oriented!.axes.x).toEqual({ x: 1, y: 0, z: 0 })
+  })
+
+  it('shear: axis-aligned bounds returned, oriented null with diagnostic', () => {
+    const api = apiFor(boundsFixture())
+    const result = spatial(api, { kind: 'spatial', nodeId: 'part-shear' })
+    expect(result.bounds).not.toBeNull()
+    expect(result.bounds!.local).not.toBeNull()
+    expect(result.bounds!.world).not.toBeNull()
+    expect(result.bounds!.oriented).toBeNull()
+    expect(result.bounds!.orientedDiagnostic).toContain('shear')
+    expect(result.worldTrs).toBeNull()
+  })
+
+  it('validates includeDescendants shape and leaves node-metadata exact', () => {
+    expect(validateInspectionQuery({
+      kind: 'spatial', nodeId: 'g-rot', includeDescendants: true,
+    })).toEqual([])
+    for (const query of [
+      { kind: 'spatial', nodeId: 'g-rot', includeDescendants: 'yes' },
+      { kind: 'spatial', nodeId: 'g-rot', cursor: { revision: 0, offset: 1 } },
+      { kind: 'node-metadata', nodeId: 'g-rot', includeDescendants: true },
+    ]) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+    }
   })
 })
 
