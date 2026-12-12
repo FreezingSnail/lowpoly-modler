@@ -369,18 +369,24 @@ export interface FaceProjection {
  * The default size matches a shared paint slot. Pass an explicit size to fit
  * the same projection discipline into a packed solid island.
  */
-export function projectFace(
+/**
+ * Shared plane projection behind {@link projectFace} and
+ * {@link projectFaceOntoSheet}: ordered corners on the face plane under
+ * the first-edge tangent / Newell-normal basis, plus the projected AABB.
+ * Throws {@link PaintAllocationError} for unknown corners, fewer than
+ * three corners, a degenerate normal/tangent, or zero projected area.
+ */
+function projectFacePlanePoints(
   part: PartRecord,
-  face: SolidFace,
-  squareSize: number = PAINT_SLOT_SIZE,
-): FaceProjection {
-  if (!Number.isSafeInteger(squareSize) || squareSize < 2) {
-    throw new PaintAllocationError(
-      'Cannot project a face into a square smaller than two pixels',
-    )
-  }
-  const span = squareSize - 1
-
+  face: { id: string; vertexIds: readonly string[] },
+): {
+  corners: Vec3[]
+  planePoints: Array<{ x: number; y: number }>
+  minX: number
+  minY: number
+  projWidth: number
+  projHeight: number
+} {
   const positions = new Map(
     part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
   )
@@ -442,15 +448,32 @@ export function projectFace(
     if (point.y < minY) minY = point.y
     if (point.y > maxY) maxY = point.y
   }
-  const width = maxX - minX
-  const height = maxY - minY
+  const projWidth = maxX - minX
+  const projHeight = maxY - minY
 
   if (
-    width < PROJECTION_EPSILON ||
-    height < PROJECTION_EPSILON
+    projWidth < PROJECTION_EPSILON ||
+    projHeight < PROJECTION_EPSILON
   ) {
     throw new PaintAllocationError('Cannot map a degenerate face with no projected area')
   }
+
+  return { corners, planePoints, minX, minY, projWidth, projHeight }
+}
+
+export function projectFace(
+  part: PartRecord,
+  face: SolidFace,
+  squareSize: number = PAINT_SLOT_SIZE,
+): FaceProjection {
+  if (!Number.isSafeInteger(squareSize) || squareSize < 2) {
+    throw new PaintAllocationError(
+      'Cannot project a face into a square smaller than two pixels',
+    )
+  }
+  const span = squareSize - 1
+  const { corners, planePoints, minX, minY, projWidth: width, projHeight: height } =
+    projectFacePlanePoints(part, face)
 
   const fit = Math.min(span / width, span / height)
   const fittedWidth = width * fit
@@ -466,6 +489,49 @@ export function projectFace(
       y: (padY + (point.y - minY) * fit) / span,
     })),
   }
+}
+
+/**
+ * Fit one solid face's planar loop into an arbitrary `width` × `height`
+ * paint sheet, preserving aspect and centring in the leftover space.
+ * Uses the same plane basis as {@link projectFace} and the same
+ * texel-centre convention as slot UVs: the fitted rect spans the sheet
+ * minus one texel on each axis (`width − 1` / `height − 1` centre span),
+ * each corner lands at a pixel centre `(px + 0.5) / width`, and a
+ * one-pixel axis collapses to its single centre (0.5). Returns one UV
+ * pair per corner in loop order. Throws {@link PaintAllocationError}
+ * exactly like {@link projectFace} for degenerate projections.
+ */
+export function projectFaceOntoSheet(
+  part: PartRecord,
+  face: SolidFace,
+  width: number,
+  height: number,
+): Uv[] {
+  if (
+    !Number.isSafeInteger(width) || width < 1 ||
+    !Number.isSafeInteger(height) || height < 1
+  ) {
+    throw new PaintAllocationError(
+      'Cannot project a face onto a sheet smaller than one pixel',
+    )
+  }
+  const { planePoints, minX, minY, projWidth, projHeight } =
+    projectFacePlanePoints(part, face)
+
+  const spanX = width - 1
+  const spanY = height - 1
+  const fitCandidates: number[] = []
+  if (spanX > 0) fitCandidates.push(spanX / projWidth)
+  if (spanY > 0) fitCandidates.push(spanY / projHeight)
+  const fit = fitCandidates.length > 0 ? Math.min(...fitCandidates) : 1
+  const padX = (spanX - projWidth * fit) / 2
+  const padY = (spanY - projHeight * fit) / 2
+
+  return planePoints.map((point) => ({
+    u: (padX + (point.x - minX) * fit + 0.5) / width,
+    v: (padY + (point.y - minY) * fit + 0.5) / height,
+  }))
 }
 
 function slotUvs(

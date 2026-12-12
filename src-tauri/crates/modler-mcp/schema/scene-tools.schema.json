@@ -491,6 +491,9 @@
                 },
                 {
                   "$ref": "#/$defs/loftProfile"
+                },
+                {
+                  "$ref": "#/$defs/createPaintSheet"
                 }
               ]
             }
@@ -3290,6 +3293,54 @@
               }
             },
             "description": "Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
+          },
+          "createPaintSheet": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "textureId",
+              "name",
+              "partId",
+              "faceId",
+              "width",
+              "height",
+              "background"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-paint-sheet"
+              },
+              "textureId": {
+                "$ref": "#/$defs/stableId",
+                "description": "Stable id for the new sheet texture; must not already exist in the document (duplicate-id)."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096,
+                "description": "Sheet width in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size)."
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096,
+                "description": "Sheet height in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size)."
+              },
+              "background": {
+                "$ref": "#/$defs/color"
+              }
+            },
+            "description": "Creates a fresh arbitrary-UV paint sheet (imported-image semantics: kind imported, null URI, clamp sampling, one owner part) filled with the background colour, and maps one solid face onto it as its first face. The face loop is projected with the atlas planar basis and fitted inside the sheet preserving aspect, centred in the leftover space, with UVs at pixel centres in upper-left-origin coordinates; the face keeps its baseColor and takes slot 0 on the new texture (imported-face convention), leaving every existing slot page untouched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); faceId must name a solid face on that part (unknown-face for unknown/foreign faces, already-mapped for a mapped face); textureId must be unoccupied (duplicate-id). A face with zero projected area rejects with zero-projection-area. Sizes are capped in validation before allocation: each dimension 1-4096 and at most 8,388,608 pixels (invalid-sheet-size). Reports the part, face and new texture. One undo step."
           }
         }
       }

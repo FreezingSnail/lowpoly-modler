@@ -38,7 +38,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 57 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 58 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -1831,7 +1831,8 @@ mod tests {
                 "inset-face",
                 "align-parts",
                 "set-dimensions",
-                "loft-profile"
+                "loft-profile",
+                "create-paint-sheet"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1847,13 +1848,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 57 command defs.
+        // envelope and all 58 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 68);
+        assert_eq!(generated_defs.len(), 69);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -2120,6 +2121,36 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("NOT detected"));
+        let create_paint_sheet = &generated_defs["createPaintSheet"];
+        assert_eq!(
+            create_paint_sheet["properties"]["type"]["const"],
+            json!("create-paint-sheet")
+        );
+        assert_eq!(
+            create_paint_sheet["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("textureId"),
+                json!("name"),
+                json!("partId"),
+                json!("faceId"),
+                json!("width"),
+                json!("height"),
+                json!("background")
+            ]
+        );
+        assert_eq!(
+            create_paint_sheet["properties"]["width"]["maximum"],
+            json!(4096)
+        );
+        assert_eq!(
+            create_paint_sheet["properties"]["textureId"]["$ref"],
+            json!("#/$defs/stableId")
+        );
+        assert!(create_paint_sheet["description"]
+            .as_str()
+            .unwrap()
+            .contains("already-mapped"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

@@ -859,6 +859,30 @@ primitive.
 }
 ```
 
+### Custom paint sheets
+
+`create-paint-sheet` allocates a fresh arbitrary-UV sheet (imported-image
+semantics, capped at 4096 per dimension / 8,388,608 pixels, checked
+before allocation) filled with a background colour and maps one solid
+face onto it with aspect-preserved, centred, pixel-centre fitted UVs —
+the continuous-layout alternative to `make-face-paintable`'s shared
+atlas slot. Existing slot pages are untouched; the named sheet exports
+to GLB under its name with nearest sampling, and later `fill-face`
+painting writes the fitted polygon across the whole sheet.
+
+```json
+{
+  "type": "create-paint-sheet",
+  "textureId": "sheet-cabinet",
+  "name": "Cabinet Sheet",
+  "partId": "part-wall",
+  "faceId": "face-wall-front",
+  "width": 1024,
+  "height": 512,
+  "background": [32, 64, 128, 255]
+}
+```
+
 ### Bulk face recoloring
 
 `recolor-faces` applies one palette to many faces in a single atomic

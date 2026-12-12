@@ -2105,6 +2105,48 @@ for the preview result shape, totals semantics and the
 geometry → simplify-preview → primitive-segments-preview → apply
 route.
 
+### `create-paint-sheet`
+
+Create a fresh arbitrary-UV paint sheet and map one solid face onto it
+as its first face — the alternative to `make-face-paintable`'s shared
+32×32 atlas slot when a face needs a continuous custom layout. The
+sheet is a new texture record with imported-image semantics (`kind:
+imported`, source `{name, uri: null, mimeType: "image/png", width,
+height, wrap: "clamp"}`, the part as sole owner) filled with
+`background`. The face loop is projected with the atlas planar basis
+(first-edge tangent, Newell normal) and fitted inside the sheet
+preserving aspect, centred in the leftover space, with UVs at pixel
+centres in upper-left-origin coordinates (`u = (px + 0.5) / width`).
+The face keeps its `baseColor` and takes `slot: 0` on the sheet (the
+imported-face convention); every existing slot page is untouched.
+
+```json
+{
+  "type": "create-paint-sheet",
+  "textureId": "sheet-cabinet",
+  "name": "Cabinet Sheet",
+  "partId": "part-wall",
+  "faceId": "face-wall-front",
+  "width": 1024,
+  "height": 512,
+  "background": [32, 64, 128, 255]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `textureId` | Stable id for the new sheet; must be unoccupied (`duplicate-id` on `textureId`). |
+| `name` | Nonblank sheet name (≤120 code points), carried as the texture's source/image name, including in GLB export. |
+| `partId` / `faceId` | Existing part (group ids are `unknown-part`) and a face on it (`unknown-face`, distinct foreign message). Locked part is `part-locked`; a mapped face is `already-mapped`. |
+| `width` / `height` | Integers 1–4096, with `width × height ≤ 8,388,608` pixels, checked in the validator before allocation (`invalid-sheet-size`). |
+| `background` | Solid RGBA fill for every sheet texel. |
+
+A face whose planar projection has zero area rejects with
+`zero-projection-area` on `faceId` before anything is allocated. The
+result reports the part, the face and the new texture. Subsequent
+`fill-face`/`draw-face-shape` painting on the face writes the fitted
+polygon over the whole sheet (imported faces are not slot-clipped).
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

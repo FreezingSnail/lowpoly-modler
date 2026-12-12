@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 57 commands (migrated in
+ * command-field metadata of all 58 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -359,6 +359,14 @@ export const MIN_LOFT_STATIONS = 2
 export const MAX_LOFT_STATIONS = 32
 export const MIN_LOFT_POINTS = 3
 export const MAX_LOFT_POINTS = 32
+
+/**
+ * `create-paint-sheet` size caps (lowpoly-modler-1fa.1). One sheet is at
+ * most 4096×4096 and 8,388,608 pixels (32 MiB RGBA), checked in the
+ * validator before any allocation.
+ */
+export const MAX_SHEET_DIMENSION = 4096
+export const MAX_SHEET_PIXELS = 8388608
 
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
@@ -2107,6 +2115,46 @@ export const LOFT_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step.',
 }
 
+/** `create-paint-sheet`: fresh arbitrary-UV texture + first mapped face. */
+export const CREATE_PAINT_SHEET_DECLARATION: EditCommandDeclaration = {
+  type: 'create-paint-sheet',
+  schemaName: 'createPaintSheet',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-paint-sheet' },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Stable id for the new sheet texture; must not already exist in the document (duplicate-id).',
+    },
+    { name: 'name', required: true, kind: 'clipName' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    {
+      name: 'width',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_SHEET_DIMENSION,
+      description:
+        'Sheet width in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size).',
+    },
+    {
+      name: 'height',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_SHEET_DIMENSION,
+      description:
+        'Sheet height in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size).',
+    },
+    { name: 'background', required: true, kind: 'color' },
+  ],
+  description:
+    'Creates a fresh arbitrary-UV paint sheet (imported-image semantics: kind imported, null URI, clamp sampling, one owner part) filled with the background colour, and maps one solid face onto it as its first face. The face loop is projected with the atlas planar basis and fitted inside the sheet preserving aspect, centred in the leftover space, with UVs at pixel centres in upper-left-origin coordinates; the face keeps its baseColor and takes slot 0 on the new texture (imported-face convention), leaving every existing slot page untouched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); faceId must name a solid face on that part (unknown-face for unknown/foreign faces, already-mapped for a mapped face); textureId must be unoccupied (duplicate-id). A face with zero projected area rejects with zero-projection-area. Sizes are capped in validation before allocation: each dimension 1-4096 and at most 8,388,608 pixels (invalid-sheet-size). Reports the part, face and new texture. One undo step.',
+}
+
 export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
   type: 'set-dimensions',
   schemaName: 'setDimensions',
@@ -2126,7 +2174,7 @@ export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 57 command declarations in published `oneOf` order (the order the
+ * All 58 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2150,7 +2198,8 @@ export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
  * the lowpoly-modler-e9n.3 inset-face command, then the
  * lowpoly-modler-e9n.4 align-parts command, then the
  * lowpoly-modler-e9n.5 set-dimensions command, then the
- * lowpoly-modler-e9n.6 loft-profile command).
+ * lowpoly-modler-e9n.6 loft-profile command, then the
+ * lowpoly-modler-1fa.1 create-paint-sheet command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2211,6 +2260,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ALIGN_PARTS_DECLARATION,
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
+  CREATE_PAINT_SHEET_DECLARATION,
 ]
 
 /**
@@ -2470,6 +2520,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'loft-profile',
     rule: 'stations must hold 2-32 exact {z, points} records (invalid-loft-stations) with finite z strictly increasing (degenerate-loft-stations on stations[i].z); every station points list must be a simple polygon of 3-32 finite {x, y} points passing the sweep section rules (invalid-loft-section / degenerate-loft-section / self-intersecting-loft-section on the offending point or edge), every station must carry the same point count (mismatched-loft-points on stations[i].points; no resampling), and every station must be counter-clockwise with positive signed area (clockwise-loft-section). caps, when present, must be a boolean (invalid-loft-caps). Cross-station self-intersection is NOT detected: twisted correspondences can self-intersect bands undetected. Bands are quad records split along the (i,j)-(i+1,j+1) diagonal at export; caps=true adds one coplanar ngon per end (start reversed -Z, end +Z).',
+  },
+  {
+    command: 'create-paint-sheet',
+    rule: 'textureId must be a stable id not already present in document.textures (duplicate-id on textureId at planning); name must be nonblank at most 120 code points (invalid-name); width/height must be integers 1-4096 with width*height <= 8388608 (invalid-sheet-size at shape validation, rechecked at planning); background must be a solid RGBA colour (invalid-color). partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part (unknown-face, distinct foreign message) that is still solid (already-mapped on faceId otherwise). The face loop is projected with the atlas planar basis and fitted aspect-preserving and centred into the sheet at pixel centres (upper-left origin); a zero-area projection rejects with zero-projection-area on faceId before anything is allocated. The sheet record mirrors imported-image semantics (kind imported, source {name, uri:null, mimeType image/png, width, height, wrap clamp}, ownerPartId = partId) filled with background; the face takes textureId with slot 0 and fitted UVs, baseColor unchanged, and no existing slot page is touched.',
   },
 ]
 
@@ -3001,7 +3055,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 57) and the shared defs
+ * envelope plus one `$defs` entry per command (all 58) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

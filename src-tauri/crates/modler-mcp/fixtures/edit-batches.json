@@ -952,6 +952,26 @@
           }
         ]
       }
+    },
+    {
+      "name": "create-paint-sheet-cabinet",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Create a 1024x512 cabinet paint sheet on the wall panel front",
+        "commands": [
+          {
+            "type": "create-paint-sheet",
+            "textureId": "sheet-cabinet",
+            "name": "Cabinet Sheet",
+            "partId": "part-wall",
+            "faceId": "face-wall-front",
+            "width": 1024,
+            "height": 512,
+            "background": [32, 64, 128, 255]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2586,6 +2606,26 @@
                 ]
               }
             ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-paint-sheet-oversize",
+      "expectedCodes": ["invalid-sheet-size"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-paint-sheet",
+            "textureId": "sheet-cabinet",
+            "name": "Cabinet Sheet",
+            "partId": "part-wall",
+            "faceId": "face-wall-front",
+            "width": 4096,
+            "height": 4096,
+            "background": [32, 64, 128, 255]
           }
         ]
       }
