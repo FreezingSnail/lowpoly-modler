@@ -30,6 +30,7 @@ import type {
 import {
   isEffectivelyTwoSided,
   resolveFaceAppearanceColor,
+  resolveUnlit,
 } from '../editor/document'
 import { triangulateFace } from '../editor/faceGeometry'
 import { computeFaceNormals } from '../editor/faceShading'
@@ -98,6 +99,8 @@ export interface DerivedMaterialInfo {
    * into separate materials when their sidedness differs.
    */
   twoSided: boolean
+  /** Resolved unlit flag (M1): record wins over the face flag. */
+  unlit: boolean
   /**
    * Resolved authored-material binding of the face that first defined
    * this info (B1): the face's `materialId` when it resolves against
@@ -163,12 +166,19 @@ export function resolveBoundMaterialId(
     : null
 }
 
-function materialKeyForFace(face: Face, mesh: Mesh, appearanceColor: Rgba): string {
+function materialKeyForFace(
+  face: Face,
+  mesh: Mesh,
+  appearanceColor: Rgba,
+  unlit: boolean,
+): string {
   const base =
     face.textureId === null
       ? `solid:${appearanceColor.join(',')}`
       : `texture:${face.textureId}`
-  return isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
+  const sided = isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
+  // M1: only unlit infos gain the discriminator — lit keys unchanged.
+  return unlit ? `${sided}:unlit` : sided
 }
 
 /** Effective two-sidedness of one face (explicit flag or one-face rule). */
@@ -228,7 +238,8 @@ export function derivePartGeometry(
 
     const twoSided = isEffectivelyTwoSided(face, part.mesh)
     const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
-    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor)
+    const unlit = resolveUnlit(materialDocument, face)
+    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor, unlit)
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
         key: materialKey,
@@ -236,6 +247,7 @@ export function derivePartGeometry(
         textureId: face.textureId,
         slot: face.slot,
         twoSided,
+        unlit,
         materialId: resolveBoundMaterialId(face, materialDocument.materials),
       })
     }

@@ -1241,7 +1241,7 @@ function scanConversionFeatures(
       warnings.push(
         warning(
           'simplified-material',
-          `Material "${asString(material.name) ?? index}" is unlit; the editor uses flat lit shading.`,
+          `Material "${asString(material.name) ?? index}" is unlit; preserved as unlit.`,
           `materials[${index}]`,
         ),
       )

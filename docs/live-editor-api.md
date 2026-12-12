@@ -312,6 +312,18 @@ Semantics are pinned by `src/editor/extras.test.ts`,
 `src/storage/projectExtras.test.ts` and
 `src/import/importExtras.test.ts`.
 
+Unlit surfaces (M1) are carried dual-carrier: `MaterialRecord.unlit`
+(optional, true-only) for named bindings, and a per-face `unlit` flag
+for anonymous imported faces. `resolveUnlit(face, document)` is the
+single resolver — `record.unlit ?? face.unlit ?? false` — used by the
+viewport derivation, preview materials and GLB export bucketing/cache
+keys (unlit infos gain a `:unlit` key discriminator; lit keys are
+unchanged). Archives emit formatVersion 8 only when any unlit flag is
+present; version 1–7 files load lit and reject unlit fields. Export
+emits `MeshBasicMaterial` surfaces, which GLTFExporter publishes with
+the `KHR_materials_unlit` extension only on those materials. No
+command or query surface changes in M1.
+
 The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
 record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:
 'part' | 'group', name, extras }` for one node by stable id, with the

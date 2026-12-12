@@ -152,7 +152,7 @@ function createExportTexture(record: TextureRecord): THREE.DataTexture {
 function createExportMaterial(
   info: DerivedMaterialInfo,
   textureFor: (textureId: string) => THREE.Texture | null,
-): THREE.MeshStandardMaterial {
+): THREE.MeshBasicMaterial | THREE.MeshStandardMaterial {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
   // Document colours are sRGB bytes; glTF baseColorFactor is linear and
@@ -169,16 +169,20 @@ function createExportMaterial(
         )
       : new THREE.Color(1, 1, 1)
 
-  // No native flat shading: the shared derivation already emits per-corner
-  // normals (flat faces repeat their geometric normal), and the exporter
-  // must light from those supplied normals in both static and animated GLB.
-  const material = new THREE.MeshStandardMaterial({
-    color,
-    map: texture,
-    roughness: 1,
-    metalness: 0,
-    flatShading: false,
-  })
+  // M1: unlit surfaces export as MeshBasicMaterial — GLTFExporter emits
+  // KHR_materials_unlit automatically for basic materials (verified in
+  // three r181). Lit surfaces keep the standard material below: no
+  // native flat shading, because the shared derivation already emits
+  // per-corner normals and the exporter must light from those.
+  const material = info.unlit
+    ? new THREE.MeshBasicMaterial({ color, map: texture })
+    : new THREE.MeshStandardMaterial({
+        color,
+        map: texture,
+        roughness: 1,
+        metalness: 0,
+        flatShading: false,
+      })
   material.name = info.key
 
   if (alpha < 1) {
@@ -209,9 +213,9 @@ export interface ExportMaterialCache {
     info: DerivedMaterialInfo,
     binding: string,
     textureFor: (textureId: string) => THREE.Texture | null,
-  ): THREE.MeshStandardMaterial
+  ): THREE.MeshBasicMaterial | THREE.MeshStandardMaterial
   /** Cache-created materials, in creation order (disposed once by `dispose`). */
-  readonly materials: readonly THREE.MeshStandardMaterial[]
+  readonly materials: readonly (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[]
   dispose(): void
 }
 
@@ -230,8 +234,8 @@ export interface ExportMaterialCache {
 export function createExportMaterialCache(
   materials: readonly import('../editor/document').MaterialRecord[] = [],
 ): ExportMaterialCache {
-  const byKey = new Map<string, THREE.MeshStandardMaterial>()
-  const owned: THREE.MeshStandardMaterial[] = []
+  const byKey = new Map<string, THREE.MeshBasicMaterial | THREE.MeshStandardMaterial>()
+  const owned: (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[] = []
   const recordsById = new Map(materials.map((material) => [material.id, material]))
   const allocatedCounts = new Map<string, number>()
   const allocateName = (baseName: string): string => {
@@ -241,7 +245,7 @@ export function createExportMaterialCache(
   }
   let disposed = false
   return {
-    get materials(): readonly THREE.MeshStandardMaterial[] {
+    get materials(): readonly (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[] {
       return owned
     },
     getOrCreate(key, info, binding, textureFor) {

@@ -71,6 +71,11 @@ export interface MaterialRecord {
   id: string
   name: string
   color: Rgba
+  /**
+   * Unlit binding (M1): true only when stored. A resolvable record is
+   * authoritative for its faces' lighting (see {@link resolveUnlit}).
+   */
+  unlit?: boolean
 }
 
 interface FaceBase {
@@ -98,12 +103,21 @@ interface FaceBase {
    * existing part-level rule (see {@link isEffectivelyTwoSided}).
    */
   twoSided?: true
+  /**
+   * Unlit flag for faces WITHOUT a resolvable named-material binding
+   * (M1 dual carrier): import sets it only for anonymous unlit source
+   * materials. Only `true` is stored. When the face's materialId
+   * resolves to a record, the record's `unlit` applies instead
+   * ({@link resolveUnlit}).
+   */
+  unlit?: true
 }
 
-/** Authored face settings carried on a face record, both optional. */
+/** Authored face settings carried on a face record, all optional. */
 export interface AuthoredFaceFlags {
   smoothShading?: true
   twoSided?: true
+  unlit?: true
 }
 
 /** Whether a face opted into smooth shading. Omission means flat. */
@@ -132,6 +146,7 @@ export function authoredFaceFlags(face: Face): AuthoredFaceFlags {
   return {
     ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
     ...(face.twoSided === true ? { twoSided: true as const } : {}),
+    ...(face.unlit === true ? { unlit: true as const } : {}),
   }
 }
 
@@ -177,6 +192,30 @@ export function resolveFaceAppearanceColor(
     }
   }
   return face.baseColor
+}
+
+/**
+ * The one shared unlit resolver (M1 dual carrier):
+ * `record.unlit ?? face.unlit ?? false` — a resolvable named material's
+ * flag wins when specified; the face flag (anonymous imports) applies
+ * otherwise; dangling assignments fall through to the face flag.
+ * Applies to solid and textured faces alike (binding identity, unlike
+ * appearance colour, is not shadowed by a mapped texture).
+ */
+export function resolveUnlit(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Pick<Face, 'materialId' | 'unlit'>,
+): boolean {
+  const materialId = face.materialId ?? null
+  if (materialId !== null) {
+    const material = documentMaterials(document).find(
+      (candidate) => candidate.id === materialId,
+    )
+    if (material?.unlit !== undefined) {
+      return material.unlit
+    }
+  }
+  return face.unlit ?? false
 }
 
 /** Whether any face in the document carries an authored face setting. */
@@ -419,6 +458,7 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           id: material.id,
           name: material.name,
           color: [...material.color] as Rgba,
+          ...(material.unlit === true ? { unlit: true } : {}),
         }))
       : [],
     textureSize: {
@@ -961,6 +1001,13 @@ function validateMesh(
         'expected true when present; omit the field for single-sided rendering',
       )
     }
+    if (face.unlit !== undefined && face.unlit !== true) {
+      pushIssue(
+        issues,
+        `${facePath}.unlit`,
+        'expected true when present; omit the field for lit shading',
+      )
+    }
 
     if (face.textureId === null) {
       if (face.slot !== null) {
@@ -1160,6 +1207,9 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         pushIssue(issues, `${path}.name`, 'expected a non-empty name')
       }
       validateRgba(material.color, `${path}.color`, issues)
+      if (material.unlit !== undefined && typeof material.unlit !== 'boolean') {
+        pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
+      }
     })
   }
 

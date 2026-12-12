@@ -59,14 +59,16 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * projects stay byte-compatible and older readers reject versions 4, 5 and
  * 6 explicitly instead of silently dropping those settings. Version 7 adds
  * bounded validated extras (`assetExtras` plus per-node `extras`); older
- * versions omit both and reject the fields explicitly.
+ * versions omit both and reject the fields explicitly. Version 8 adds
+ * unlit flags (record `unlit` plus per-face `unlit`); older versions omit
+ * both and reject the fields explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 7
+export const PROJECT_FORMAT_VERSION = 8
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -342,6 +344,22 @@ function validateFaceShape(
         issues,
         `${path}.materialId`,
         `material assignments require formatVersion 6, received ${formatVersion}`,
+      )
+    }
+  }
+
+  if (value.unlit !== undefined) {
+    if (value.unlit !== true) {
+      pushIssue(
+        issues,
+        `${path}.unlit`,
+        'expected true when present; omit the field for lit shading',
+      )
+    } else if (formatVersion !== undefined && formatVersion < 8) {
+      pushIssue(
+        issues,
+        `${path}.unlit`,
+        `unlit faces require formatVersion 8, received ${formatVersion}`,
       )
     }
   }
@@ -623,6 +641,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 4 ||
     formatVersion === 5 ||
     formatVersion === 6 ||
+    formatVersion === 7 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -738,6 +757,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 4 ||
     formatVersion === 5 ||
     formatVersion === 6 ||
+    formatVersion === 7 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -797,6 +817,17 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         issues,
       )
       validateRgbaShape(material.color, `${path}.color`, issues)
+      if (material.unlit !== undefined) {
+        if (typeof material.unlit !== 'boolean') {
+          pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
+        } else if (knownFormatVersion && formatVersion < 8) {
+          pushIssue(
+            issues,
+            `${path}.unlit`,
+            `unlit materials require formatVersion 8, received ${formatVersion}`,
+          )
+        }
+      }
     })
   }
 
@@ -857,6 +888,7 @@ function cloneFace(face: Face): Face {
     vertexIds: [...face.vertexIds],
     baseColor: [...face.baseColor] as Rgba,
     ...authoredFaceFlags(face),
+    ...(face.unlit === true ? { unlit: true as const } : {}),
     // Assignments persist only when set; absence reads back as null.
     ...(face.materialId != null ? { materialId: face.materialId } : {}),
   }
@@ -922,10 +954,18 @@ export function serializeProjectManifest(
     document.groups.some((group) => group.extras !== undefined) ||
     document.parts.some((part) => part.extras !== undefined)
 
-  const formatVersion: ProjectFormatVersion = hasExtras
-    ? 7
-    : hasMaterials
-      ? 6
+  const hasUnlit =
+    (document.materials ?? []).some((material) => material.unlit === true) ||
+    document.parts.some((part) =>
+      part.mesh.faces.some((face) => face.unlit !== undefined),
+    )
+
+  const formatVersion: ProjectFormatVersion = hasUnlit
+    ? 8
+    : hasExtras
+      ? 7
+      : hasMaterials
+        ? 6
     : document.sharedRig !== undefined
       ? 5
       : hasAuthoredFaceFlags(document)
@@ -1000,16 +1040,17 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
             name: material.name,
             color: [...material.color] as Rgba,
+            ...(material.unlit === true ? { unlit: true } : {}),
           })),
         }
       : {}),
-    ...(formatVersion === 7 && document.assetExtras !== undefined
+    ...((formatVersion === 7 || formatVersion === 8) && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
   }
@@ -1094,6 +1135,7 @@ export function parseProjectManifest(
       id: material.id,
       name: material.name,
       color: [...material.color] as Rgba,
+      ...(material.unlit === true ? { unlit: true } : {}),
     })),
     textures,
     textureSize: {
