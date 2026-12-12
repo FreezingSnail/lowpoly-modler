@@ -155,7 +155,7 @@ describe('MCP scene tool schema', () => {
     ])
   })
 
-  it('publishes a bounded offline get_modeling_reference index contract', () => {
+  it('publishes a bounded offline get_modeling_reference index and command contract', () => {
     const reference = tool('get_modeling_reference')
     expect(reference.annotations.readOnlyHint).toBe(true)
     expect(reference.annotations.destructiveHint).toBe(false)
@@ -164,10 +164,15 @@ describe('MCP scene tool schema', () => {
     expect(reference.inputSchema.required).toEqual(['topic'])
     expect(reference.inputSchema.additionalProperties).toBe(false)
     const properties = object(reference.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['topic', 'cursor'])
+    expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name'])
     expect(object(properties.topic)).toMatchObject({
       type: 'string',
-      enum: ['index'],
+      enum: ['index', 'command'],
+    })
+    expect(object(properties.name)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
     })
     expect(object(properties.cursor).$ref).toBe('#/$defs/referenceCursor')
     const cursor = object(object(reference.inputSchema.$defs).referenceCursor)
@@ -179,6 +184,8 @@ describe('MCP scene tool schema', () => {
     expect(reference.description).toContain('nextCursor')
     expect(reference.description).toContain('never echoes request text')
     expect(reference.description).toContain('never makes a recovery write')
+    expect(reference.description).toContain('topic=command')
+    expect(reference.description).toContain('nearest canonical suggestion')
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {

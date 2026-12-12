@@ -86,13 +86,17 @@ pub const EXPECTED_TOOL_NAMES: [&str; 11] = [
 pub const REFERENCE_CATALOG_VERSION: u64 = 1;
 
 const REFERENCE_TOPIC_INDEX: &str = "index";
+const REFERENCE_TOPIC_COMMAND: &str = "command";
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
+const REFERENCE_NAME_MAX_LEN: usize = 128;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic } with topic \"index\" and an optional opaque cursor from an earlier index page";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, or { topic: \"command\", name } with one canonical command name";
 const REFERENCE_CURSOR_INVALID: &str =
     "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
+const REFERENCE_UNKNOWN_COMMAND: &str =
+    "get_modeling_reference unknown command name; use the suggestion field when present";
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
 /// tests. Diagnostics request this version during `initialize`.
@@ -857,6 +861,263 @@ fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'s
     }
 }
 
+/// Collect `$defs` names referenced anywhere inside `value`, in order.
+fn reference_collect_refs(value: &Value, refs: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, nested) in map {
+                if key == "$ref" {
+                    if let Some(target) = nested
+                        .as_str()
+                        .and_then(|text| text.strip_prefix("#/$defs/"))
+                    {
+                        refs.push(target.to_owned());
+                    }
+                } else {
+                    reference_collect_refs(nested, refs);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                reference_collect_refs(item, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolve only the `$defs` transitively referenced by `variants`.
+fn reference_resolved_definitions(
+    defs: &Map<String, Value>,
+    variants: &[Value],
+) -> Map<String, Value> {
+    let mut resolved: Map<String, Value> = Map::new();
+    let mut queue: Vec<String> = Vec::new();
+    for variant in variants {
+        reference_collect_refs(variant, &mut queue);
+    }
+    let mut index = 0;
+    while index < queue.len() {
+        let name = queue[index].clone();
+        index += 1;
+        if resolved.contains_key(&name) {
+            continue;
+        }
+        if let Some(definition) = defs.get(&name) {
+            resolved.insert(name, definition.clone());
+            reference_collect_refs(definition, &mut queue);
+        }
+    }
+    resolved
+}
+
+/// The sentence of `text` that mentions a default, or its first
+/// sentence when none does, collapsed to one line.
+fn reference_note(text: &str) -> String {
+    let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sentences: Vec<&str> = one_line.split(". ").collect();
+    let default_sentence = sentences
+        .iter()
+        .find(|sentence| sentence.to_lowercase().contains("default"))
+        .copied();
+    let sentence: String = match default_sentence {
+        Some(found) => found.to_owned(),
+        None => match one_line.find(". ") {
+            Some(end) => one_line[..=end].to_owned(),
+            None => one_line.clone(),
+        },
+    };
+    let sentence = sentence.as_str();
+    if sentence.chars().count() <= 220 {
+        return sentence.to_owned();
+    }
+    let truncated: String = sentence.chars().take(220).collect();
+    match truncated.rfind(' ') {
+        Some(end) => format!("{}…", &truncated[..end]),
+        None => format!("{truncated}…"),
+    }
+}
+
+/// Defaults named by the declarations, taken from property descriptions
+/// ("Defaults to 8 when omitted") and variant descriptions naming the
+/// field ("space defaults to … image").
+fn reference_defaults_for(variants: &[Value]) -> Vec<Value> {
+    let mut defaults: Vec<Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut push = |field: &str, note: &str, defaults: &mut Vec<Value>| {
+        if !seen.iter().any(|existing| existing == field) {
+            seen.push(field.to_owned());
+            defaults.push(json!({ "field": field, "note": reference_note(note) }));
+        }
+    };
+    for variant in variants {
+        let properties = variant["properties"].as_object();
+        if let Some(description) = variant["description"].as_str() {
+            let lowered = description.to_lowercase();
+            if let Some(at) = lowered.find(" defaults") {
+                let word: String = lowered[..at]
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or("")
+                    .trim_matches(|ch: char| !ch.is_ascii_alphabetic())
+                    .to_owned();
+                if let Some(properties) = properties {
+                    if properties.contains_key(&word) {
+                        push(&word, description, &mut defaults);
+                    }
+                }
+            }
+        }
+        if let Some(properties) = properties {
+            for (field, schema) in properties {
+                if let Some(description) = schema["description"].as_str() {
+                    if description.to_lowercase().contains("default") {
+                        push(field, description, &mut defaults);
+                    }
+                }
+            }
+        }
+    }
+    defaults
+}
+
+/// Every schema variant declaring `type` const `name`: the plain
+/// definition for single-shape commands, or each `oneOf` variant for
+/// multi-shape commands such as `draw-face-shape`.
+fn reference_command_variants(generated: &Value, name: &str) -> Vec<Value> {
+    let mut variants: Vec<Value> = Vec::new();
+    let Some(defs) = generated["inputSchema"]["$defs"].as_object() else {
+        return variants;
+    };
+    for definition in defs.values() {
+        if definition["properties"]["type"]["const"].as_str() == Some(name) {
+            variants.push(definition.clone());
+        } else if let Some(one_of) = definition["oneOf"].as_array() {
+            if !one_of.is_empty()
+                && one_of.iter().all(|variant| {
+                    variant["properties"]["type"]["const"].as_str() == Some(name)
+                })
+            {
+                variants.extend(one_of.iter().cloned());
+            }
+        }
+    }
+    variants
+}
+
+fn reference_levenshtein(left: &[char], right: &[char]) -> usize {
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current: Vec<usize> = vec![0; right.len() + 1];
+    for (i, left_char) in left.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, right_char) in right.iter().enumerate() {
+            let cost = usize::from(left_char != right_char);
+            current[j + 1] = (previous[j] + cost)
+                .min(previous[j + 1] + 1)
+                .min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+/// Nearest canonical command name for a mistyped one, compared
+/// case-insensitively. Only a canonical name is ever returned; wildly
+/// off requests get no suggestion instead of echoing request text.
+fn reference_nearest_command(name: &str, canonical: &[String]) -> Option<String> {
+    let lowered = name.to_lowercase();
+    let lowered_chars: Vec<char> = lowered.chars().collect();
+    let mut best: Option<(usize, String)> = None;
+    for candidate in canonical {
+        let candidate_chars: Vec<char> = candidate.chars().collect();
+        let distance = reference_levenshtein(&lowered_chars, &candidate_chars);
+        if best.as_ref().is_none_or(|(best_distance, _)| distance < *best_distance) {
+            best = Some((distance, candidate.clone()));
+        }
+    }
+    let (distance, candidate) = best?;
+    let close = distance <= 2 || (lowered_chars.len() >= 8 && distance * 3 <= lowered_chars.len());
+    close.then_some(candidate)
+}
+
+/// Serve one bounded `topic=command` detail: the command's schema
+/// variants resolved from the embedded generated schema, with only the
+/// `$defs` those variants transitively reference. Unknown names return
+/// a nearest canonical suggestion (or none) and never echo the request.
+fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, Value> {
+    let invalid = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_INVALID_ARGUMENTS,
+        })
+    };
+    let keys_valid = arguments.keys().all(|key| key == "topic" || key == "name")
+        && arguments.contains_key("topic")
+        && arguments.contains_key("name");
+    let name = match arguments.get("name") {
+        Some(Value::String(name))
+            if !name.is_empty() && name.len() <= REFERENCE_NAME_MAX_LEN =>
+        {
+            name.clone()
+        }
+        _ => return Err(invalid()),
+    };
+    let topic_valid = matches!(
+        arguments.get("topic"),
+        Some(Value::String(topic)) if topic == REFERENCE_TOPIC_COMMAND
+    );
+    if !keys_valid || !topic_valid {
+        return Err(invalid());
+    }
+
+    let rows = reference_index_rows();
+    let canonical: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+    if !canonical.iter().any(|candidate| candidate == &name) {
+        let suggestion = reference_nearest_command(&name, &canonical)
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        return Err(json!({
+            "ok": false,
+            "code": "unknown-command",
+            "topic": REFERENCE_TOPIC_COMMAND,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "suggestion": suggestion,
+            "message": REFERENCE_UNKNOWN_COMMAND,
+        }));
+    }
+    let row = rows
+        .iter()
+        .find(|row| row.name == name)
+        .expect("canonical name came from the index rows");
+    let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
+        .expect("checked-in generated apply_edits schema must parse");
+    let variants = reference_command_variants(&generated, &name);
+    let empty_defs: Map<String, Value> = Map::new();
+    let defs = generated["inputSchema"]["$defs"]
+        .as_object()
+        .unwrap_or(&empty_defs);
+    let definitions = reference_resolved_definitions(defs, &variants);
+    let defaults = reference_defaults_for(&variants);
+    let related: Vec<String> = rows
+        .iter()
+        .filter(|candidate| candidate.category == row.category && candidate.name != name)
+        .map(|candidate| candidate.name.clone())
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "topic": REFERENCE_TOPIC_COMMAND,
+        "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "name": row.name,
+        "category": row.category,
+        "purpose": row.purpose,
+        "variants": variants,
+        "defaults": defaults,
+        "definitions": Value::Object(definitions),
+        "related": related,
+    }))
+}
+
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
@@ -904,6 +1165,16 @@ impl SceneServer {
     }
 
     fn modeling_reference_value(&self, arguments: JsonObject) -> CallToolResult {
+        let is_command = matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_COMMAND
+        );
+        if is_command {
+            return match modeling_reference_command(&arguments) {
+                Ok(value) => tool_result(value, false),
+                Err(error) => tool_result(error, true),
+            };
+        }
         match modeling_reference_index(&arguments) {
             Ok(value) => tool_result(value, false),
             Err(message) => tool_error("invalid-arguments", message),
@@ -1859,8 +2130,11 @@ mod tests {
         assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
         assert_eq!(
             schema["properties"]["topic"]["enum"],
-            json!(["index"])
+            json!(["index", "command"])
         );
+        assert_eq!(schema["properties"]["name"]["type"], "string");
+        assert_eq!(schema["properties"]["name"]["minLength"], json!(1));
+        assert_eq!(schema["properties"]["name"]["maxLength"], json!(128));
         assert_eq!(
             schema["properties"]["cursor"]["$ref"],
             "#/$defs/referenceCursor"
@@ -4529,6 +4803,190 @@ mod tests {
             assert_eq!(result.is_error, Some(true), "cursor: {forged}");
             assert_eq!(structured(&result)["code"], "invalid-arguments");
             assert!(!text_of(&result).contains(&forged));
+        }
+    }
+
+    async fn reference_command(server: &SceneServer, arguments: Value) -> CallToolResult {
+        complete_result(
+            server
+                .dispatch(
+                    "get_modeling_reference",
+                    arguments.as_object().unwrap().clone(),
+                )
+                .await
+                .expect("modeling reference requests are tool results, not dispatch errors"),
+        )
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_command_describes_add_part_and_draw_face_shape() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+
+        let add = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "add-part" }),
+        )
+        .await;
+        assert_eq!(add.is_error, Some(false));
+        let add = structured(&add).clone();
+        assert_eq!(add["ok"], true);
+        assert_eq!(add["topic"], "command");
+        assert_eq!(add["name"], "add-part");
+        assert_eq!(add["category"], "part");
+        assert!(add["purpose"].as_str().unwrap().trim().len() > 0);
+        let variants = add["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 1);
+        let required = variants[0]["required"].as_array().unwrap();
+        for key in ["type", "primitive", "position"] {
+            assert!(required.contains(&json!(key)), "add-part required {key}");
+        }
+        let properties = &variants[0]["properties"];
+        assert_eq!(
+            properties["primitive"]["enum"],
+            json!(["box", "chamfered-box", "plane", "cylinder", "tube", "sphere", "wedge", "pyramid", "car-body"])
+        );
+        assert_eq!(properties["segments"]["enum"], json!([8, 16, 32]));
+        let defaults = add["defaults"].as_array().unwrap();
+        let segments = defaults
+            .iter()
+            .find(|entry| entry["field"] == "segments")
+            .expect("add-part defaults must name segments");
+        assert!(segments["note"].as_str().unwrap().contains("Defaults to 8"));
+        let definitions = add["definitions"].as_object().unwrap();
+        assert!(definitions.contains_key("vec3"), "add-part resolves vec3");
+        assert!(definitions.contains_key("positiveScale"));
+        assert!(
+            !definitions.contains_key("facePoint"),
+            "add-part must not resolve unrelated facePoint definitions"
+        );
+        assert!(!definitions.contains_key("imagePoint"));
+        assert!(
+            compact_json(&add).len() <= 16 * 1024,
+            "add-part detail exceeds the 16 KiB bound"
+        );
+
+        let draw = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "draw-face-shape" }),
+        )
+        .await;
+        assert_eq!(draw.is_error, Some(false));
+        let draw = structured(&draw).clone();
+        assert_eq!(draw["name"], "draw-face-shape");
+        let variants = draw["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 2, "both coordinate spaces must be described");
+        assert_eq!(variants[0]["properties"]["space"]["const"], "image");
+        assert_eq!(variants[0]["properties"]["start"]["$ref"], "#/$defs/imagePoint");
+        assert_eq!(variants[0]["properties"]["end"]["$ref"], "#/$defs/imagePoint");
+        assert_eq!(variants[1]["properties"]["space"]["const"], "face");
+        assert_eq!(variants[1]["properties"]["start"]["$ref"], "#/$defs/facePoint");
+        assert_eq!(variants[1]["properties"]["end"]["$ref"], "#/$defs/facePoint");
+        let image_required = variants[0]["required"].as_array().unwrap();
+        let face_required = variants[1]["required"].as_array().unwrap();
+        assert!(!image_required.contains(&json!("space")));
+        assert!(face_required.contains(&json!("space")));
+        let kind_enum = variants[0]["properties"]["kind"]["enum"].clone();
+        assert_eq!(
+            kind_enum,
+            json!(["line", "rectangle", "filled-rectangle", "filled-ellipse"])
+        );
+        let defaults = draw["defaults"].as_array().unwrap();
+        assert!(
+            defaults.iter().any(|entry| entry["field"] == "space"),
+            "draw-face-shape defaults must name space: {defaults:?}"
+        );
+        let definitions = draw["definitions"].as_object().unwrap();
+        for key in ["imagePoint", "facePoint", "color", "referenceId"] {
+            assert!(definitions.contains_key(key), "draw-face-shape resolves {key}");
+        }
+        assert!(
+            !definitions.contains_key("vec3"),
+            "draw-face-shape must not resolve unrelated vec3 definitions"
+        );
+        assert!(
+            compact_json(&draw).len() <= 16 * 1024,
+            "draw-face-shape detail exceeds the 16 KiB bound"
+        );
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_command_unknown_name_suggests_nearest_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let near = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "add-prt" }),
+        )
+        .await;
+        assert_eq!(near.is_error, Some(true));
+        let near_value = structured(&near).clone();
+        assert_eq!(near_value["code"], "unknown-command");
+        assert_eq!(near_value["suggestion"], "add-part");
+        assert!(
+            !text_of(&near).contains("add-prt"),
+            "unknown-command errors must never echo arbitrary request text"
+        );
+
+        let secret = "/Users/example-user/secret-token-xyz";
+        let far = reference_command(
+            &server,
+            json!({ "topic": "command", "name": secret }),
+        )
+        .await;
+        assert_eq!(far.is_error, Some(true));
+        let far_value = structured(&far).clone();
+        assert_eq!(far_value["code"], "unknown-command");
+        assert_eq!(far_value["suggestion"], Value::Null);
+        assert!(!text_of(&far).contains("secret-token-xyz"));
+        assert!(!text_of(&far).contains("example-user"));
+        assert!(!compact_json(&far_value).contains("secret-token-xyz"));
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_command_is_bounded_for_every_command() {
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
+        let canonical: Vec<String> = generated["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command.as_str().unwrap().to_owned())
+            .collect();
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for name in &canonical {
+            let result = reference_command(
+                &server,
+                json!({ "topic": "command", "name": name }),
+            )
+            .await;
+            assert_eq!(result.is_error, Some(false), "command {name}");
+            let value = structured(&result).clone();
+            assert_eq!(value["name"], json!(name));
+            assert!(
+                compact_json(&value).len() <= 16 * 1024,
+                "command detail for {name} exceeds the 16 KiB bound"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_command_rejects_bad_arguments_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let long_secret = format!("/Users/example-user/secret-token-xyz-{}", "x".repeat(140));
+        for arguments in [
+            json!({ "topic": "command" }),
+            json!({ "topic": "command", "name": 7 }),
+            json!({ "topic": "command", "name": "" }),
+            json!({ "topic": "command", "name": "add-part", "cursor": "abc" }),
+            json!({ "topic": "command", "name": "add-part", "extra": true }),
+            json!({ "topic": "command", "name": long_secret }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(
+                !text_of(&result).contains("secret-token-xyz"),
+                "invalid-arguments errors must never echo arbitrary request text"
+            );
+            assert!(!text_of(&result).contains("example-user"));
         }
     }
 }
