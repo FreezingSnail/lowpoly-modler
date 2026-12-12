@@ -255,6 +255,84 @@
           "color": [220, 120, 20, 255]
         }
       ]
+    },
+    {
+      "name": "emissive-engine",
+      "title": "Glow an engine with a linear emissive material",
+      "description": "Create one stable-id engine cylinder, create the named material example-engine-glow with a linear emissive triple (components already linear in [0,1], not sRGB bytes), and assign it to every face with a part selector.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-engine",
+          "primitive": "cylinder",
+          "name": "Example engine",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-engine-glow",
+          "name": "Example engine glow",
+          "color": [255, 140, 40, 255],
+          "emissive": [1, 0.45, 0.1]
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-engine" },
+          "materialId": "example-engine-glow"
+        }
+      ]
+    },
+    {
+      "name": "unlit-bolts",
+      "title": "Make bolts read flat with an unlit material",
+      "description": "Create one stable-id bolt head, create the named material example-bolt-metal with unlit true (no emissive: unlit plus nonblack emissive rejects), and assign it to every face with a part selector.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-bolt",
+          "primitive": "box",
+          "name": "Example bolt",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-bolt-metal",
+          "name": "Example bolt metal",
+          "color": [255, 220, 120, 255],
+          "unlit": true
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-bolt" },
+          "materialId": "example-bolt-metal"
+        }
+      ]
+    },
+    {
+      "name": "translucent-glass",
+      "title": "Tint a canopy translucent with BLEND alpha",
+      "description": "Create one stable-id canopy sphere, create the named material example-glass with alphaMode BLEND and a translucent sRGB colour (alpha byte 128), and assign it to every face with a part selector.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-canopy",
+          "primitive": "sphere",
+          "name": "Example canopy",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-glass",
+          "name": "Example glass",
+          "color": [120, 200, 255, 128],
+          "alphaMode": "BLEND"
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-canopy" },
+          "materialId": "example-glass"
+        }
+      ]
     }
   ]
 }

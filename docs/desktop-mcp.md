@@ -1302,6 +1302,51 @@ preserves, explicit `null` resets); `create-material` accepts the same
 fields. Unsupported combinations (unlit+emissive, cutoff without MASK)
 reject with `invalid-material-appearance`.
 
+#### Material recipes (M01)
+
+Three validated, fetchable recipes show the shipped appearance
+features end to end — fetch one with
+`{ "topic": "examples", "name": "emissive-engine" }` (likewise
+`unlit-bolts`, `translucent-glass`), execute its returned batch, and
+the factors below survive a GLB export unchanged:
+
+- `emissive-engine` creates a cylinder, the named material
+  `example-engine-glow` (`color [255, 140, 40, 255]`,
+  `emissive [1, 0.45, 0.1]`), and assigns it with a `partId` selector.
+  `emissive` is a **linear** RGB triple in `[0,1]` — already linear,
+  never sRGB bytes — stored and exported verbatim as `emissiveFactor`.
+- `unlit-bolts` assigns `example-bolt-metal` with `unlit: true`
+  (bright flat colour, no lighting); GLB export emits
+  `KHR_materials_unlit` and no `emissiveFactor`.
+- `translucent-glass` assigns `example-glass` with
+  `color [120, 200, 255, 128]` and `alphaMode: "BLEND"`; GLB export
+  carries `alphaMode: "BLEND"` with base-colour alpha `128/255`.
+
+Colour spaces: the material `color` quadruple is sRGB bytes
+(`0..255` per channel); GLB export converts RGB sRGB→linear exactly
+once for `baseColorFactor`, while alpha stays linear (`byte/255`).
+Alpha modes: `BLEND` is translucent (the colour alpha above),
+`MASK` discards below `alphaCutoff` (default `0.5`), `OPAQUE` forces
+opaque; an unspecified mode keeps the legacy `alpha < 1` behaviour.
+
+Assignment and precedence: `create-material` mints one reusable
+record at a caller-stable id; `assign-material` binds it through the
+same bounded `FaceSelector` as paint recolouring. Resolution is one
+shared order — mapped texture alpha/colour highest, then the assigned
+material on solid faces, then the face `baseColor` (a dangling
+assignment resolves as unassigned). `update-material` recolours every
+assigned solid face at once without touching texture pixels;
+`detach-material` clears the binding again.
+
+Unlit conflicts: the *resulting* combination is validated on both
+create and update. `unlit: true` plus any nonblack `emissive` rejects
+with `invalid-material-appearance` naming the `emissive` field, and
+an `alphaCutoff` without resulting `alphaMode: "MASK"` rejects the
+same way. A black emissive `[0, 0, 0]` is not a conflict: it stores
+as absent, so an unlit material may carry it harmlessly. Where an
+older archive recorded both anyway, unlit wins at resolution and the
+emissive is retained but ignored.
+
 A top-level asset root group can also declare its spatial contract with
 `set-asset-profile`, stored as `extras.assetProfile` (read back with the
 same `node-metadata` query, published unchanged on the GLB root node):

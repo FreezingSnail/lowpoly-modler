@@ -32,6 +32,10 @@ import {
   visiblePosedBounds,
   type TurntableFraming,
 } from './turntableFraming'
+import {
+  createPartWorldMatrix,
+  polygonNormal,
+} from '../scene/sceneMath'
 
 /** One exact-size RGBA frame in top-left row order. */
 export interface TurntableFrame {
@@ -76,6 +80,13 @@ export interface TurntableCaptureSnapshot {
   readonly clearColor?: { readonly r: number; readonly g: number; readonly b: number } | null
   /** Requested antialiasing at renderer construction (R10); defaults true (legacy). */
   readonly antialias?: boolean
+  /**
+   * Low-poly edge outlines (R11): when true, a bounded crease/boundary
+   * LineSegments overlay built from mesh face-loop edges is added to the
+   * private capture scene. Defaults false (legacy raster byte-identical);
+   * the overlay never enters the document or any export.
+   */
+  readonly outline?: boolean
   /** Grid/shot settings; omitted fields use the shared planner defaults. */
   readonly settings?: TurntableSettingsInput
 }
@@ -96,6 +107,8 @@ export interface TurntableRenderResult {
   readonly projectionMatrix: readonly number[]
   /** Effective antialiasing the renderer actually provides (R10). */
   readonly antialias: boolean
+  /** Whether the edge-outline overlay was rendered (R11; default false). */
+  readonly outline: boolean
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
@@ -453,6 +466,97 @@ function normalizePerspectiveCamera(
   return { fovDegrees: camera.fovDegrees, ...pose }
 }
 
+/** Hard bound on outline line segments per capture (R11). */
+export const MAX_OUTLINE_SEGMENTS = 100_000
+
+/** Fold angle above which a shared edge is a crease (degrees). */
+const OUTLINE_CREASE_DEGREES = 30
+
+/**
+ * Collect outline segments (R11) over mesh face-loop edges only —
+ * never triangulation diagonals, which live inside stored face records:
+ * boundary edges (one adjacent face) plus crease edges whose adjacent
+ * face normals fold by more than 30°. Vertices are transformed by each
+ * part's posed world matrix, hidden parts are skipped, and collection
+ * stops deterministically at [`MAX_OUTLINE_SEGMENTS`].
+ */
+export function collectOutlineSegments(
+  document: ProjectDocument,
+  hiddenPartIds: ReadonlySet<string>,
+  poseOverrides?: PoseOverrideMap,
+): Array<{ x: number; y: number; z: number }> {
+  const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
+  const points: Array<{ x: number; y: number; z: number }> = []
+  for (const part of document.parts) {
+    if (hiddenPartIds.has(part.id)) {
+      continue
+    }
+    const world = createPartWorldMatrix(part, document, poseOverrides)
+    const toWorld = (vertexId: string) => {
+      const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
+      if (vertex === undefined) {
+        return null
+      }
+      const point = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(world)
+      return { x: point.x, y: point.y, z: point.z }
+    }
+    interface EdgeAccum {
+      readonly a: string
+      readonly b: string
+      readonly normals: Array<Vec3 | null>
+    }
+    const edges = new Map<string, EdgeAccum>()
+    for (const face of part.mesh.faces) {
+      const localPoints = face.vertexIds.map((vertexId) =>
+        part.mesh.vertices.find((candidate) => candidate.id === vertexId),
+      )
+      const normal = localPoints.every((vertex) => vertex !== undefined)
+        ? polygonNormal(localPoints.map((vertex) => vertex!.position))
+        : null
+      for (let index = 0; index < face.vertexIds.length; index += 1) {
+        const first = face.vertexIds[index]
+        const second = face.vertexIds[(index + 1) % face.vertexIds.length]
+        if (first === second) {
+          continue
+        }
+        const key = first < second ? `${first}\u0000${second}` : `${second}\u0000${first}`
+        const existing = edges.get(key)
+        if (existing === undefined) {
+          edges.set(key, {
+            a: first < second ? first : second,
+            b: first < second ? second : first,
+            normals: [normal],
+          })
+        } else {
+          existing.normals.push(normal)
+        }
+      }
+    }
+    for (const edge of edges.values()) {
+      const isCrease = edge.normals.length >= 2 && edge.normals.some((left, leftIndex) =>
+        edge.normals.slice(leftIndex + 1).some((right) =>
+          left === null || right === null
+            ? true
+            : left.x * right.x + left.y * right.y + left.z * right.z < creaseCosine))
+      if (edge.normals.length === 1 || isCrease) {
+        const a = toWorld(edge.a)
+        const b = toWorld(edge.b)
+        if (a !== null && b !== null) {
+          points.push(a, b)
+          if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
+            return points
+          }
+        }
+      }
+    }
+  }
+  return points
+}
+
 /**
  * Render the current visible pose at every planned angle.
  *
@@ -483,7 +587,11 @@ export async function renderTurntableFrames(
   if (snapshot.antialias !== undefined && typeof snapshot.antialias !== 'boolean') {
     throw new RangeError('Turntable antialias must be a boolean.')
   }
+  if (snapshot.outline !== undefined && typeof snapshot.outline !== 'boolean') {
+    throw new RangeError('Turntable outline must be a boolean.')
+  }
   const antialiasRequested = snapshot.antialias ?? true
+  const outlineRequested = snapshot.outline ?? false
   const clearColor = snapshot.clearColor ?? null
   if (
     clearColor !== null &&
@@ -638,6 +746,26 @@ export async function renderTurntableFrames(
     pivotGroup.position.copy(framing.pivot)
     documentScene.root.position.copy(framing.pivot).multiplyScalar(-1)
     pivotGroup.add(documentScene.root)
+    if (outlineRequested) {
+      const outlinePoints = collectOutlineSegments(snapshot.document, hiddenPartIds, poseOverrides)
+      if (outlinePoints.length > 0) {
+        const positions = new Float32Array(outlinePoints.length * 3)
+        outlinePoints.forEach((point, pointIndex) => {
+          positions[pointIndex * 3] = point.x
+          positions[pointIndex * 3 + 1] = point.y
+          positions[pointIndex * 3 + 2] = point.z
+        })
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+        const lines = new THREE.LineSegments(
+          geometry,
+          new THREE.LineBasicMaterial({ color: 0x000000 }),
+        )
+        lines.name = 'TurntableOutlines'
+        lines.position.copy(framing.pivot).multiplyScalar(-1)
+        pivotGroup.add(lines)
+      }
+    }
     scene.add(pivotGroup)
 
     const camera: THREE.OrthographicCamera | THREE.PerspectiveCamera = perspectiveCamera !== null
@@ -741,6 +869,7 @@ export async function renderTurntableFrames(
       viewMatrix: [...camera.matrixWorldInverse.elements],
       projectionMatrix: [...camera.projectionMatrix.elements],
       antialias: effectiveAntialias,
+      outline: outlineRequested,
       framing,
       settings,
       anglesDegrees,

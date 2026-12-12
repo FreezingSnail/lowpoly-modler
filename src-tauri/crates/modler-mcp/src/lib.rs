@@ -671,7 +671,7 @@ struct ReferenceRow {
 /// drift marker: tests require every generated command to be classified.
 fn reference_category(name: &str) -> &'static str {
     match name {
-        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
+        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "distribute-along-axis" | "rotate-around-point" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
         | "delete-part" | "duplicate-part" | "move-vertices" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" => "part",
@@ -680,7 +680,7 @@ fn reference_category(name: &str) -> &'static str {
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
-        "fill-face" | "make-face-paintable" | "draw-face-shape" | "recolor-faces"
+        "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "recolor-faces"
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "scatter-parts" | "create-arc" | "lathe-profile"
@@ -688,7 +688,7 @@ fn reference_category(name: &str) -> &'static str {
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
-        "set-metadata" | "set-asset-profile" | "set-sheet-layout" => "metadata",
+        "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation" => "metadata",
         "project-uv" | "transform-uv" => "uv",
         _ => "edit",
     }
@@ -709,6 +709,8 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "fit-between" => "Stretches and aims a centered part so its long axis spans two points.",
         "attach-to-node" => "Attaches a node under an existing parent group, preserving world placement by default.",
         "place-on-face" => "Places a part flush on a face with a stated clearance gap.",
+        "distribute-along-axis" => "Distributes ordered nodes evenly along an axis between two points.",
+        "rotate-around-point" => "Orbits a node about a chosen world point, moving both pivot and orientation.",
         "create-group" => "Creates a named group with a caller-supplied stable id.",
         "reparent-node" => "Moves a node under a new parent group, preserving world placement.",
         "transform-group" => "Moves, rotates or rescales one group by groupId.",
@@ -722,6 +724,7 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "delete-key" => "Deletes one key frame.",
         "make-face-paintable" => "Allocates paint storage for one face.",
         "draw-face-shape" => "Draws a line or shape on one paintable face.",
+        "draw-face-shapes" => "Draws 1-256 ordered shapes on one paintable face in sequence, preflighted before painting.",
         _ => "Applies the edit command.",
     }
 }
@@ -2307,6 +2310,64 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    let camera_id = value.get("cameraId").cloned();
+    if let Some(camera_id) = &camera_id {
+        if !camera_id.is_string() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    // Additive preview digest (V08) passes through verbatim when the
+    // editor supplied it, mirroring the cameraId guard above.
+    let preview_digest = value.get("previewDigest").cloned();
+    if let Some(preview_digest) = &preview_digest {
+        if !preview_digest.is_string() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    // Additive boolean presentation flags (R10 dither/antialias, R11
+    // outline): present values must be booleans, mirroring the
+    // rasterProjection guard above. Absent stays omitted.
+    for field in ["outline", "ditheredLighting", "antialias"] {
+        if let Some(flag) = value.get(field) {
+            if !flag.is_boolean() {
+                return tool_error(
+                    codes::INCOMPATIBLE,
+                    "The Modler app returned an unexpected render result.",
+                );
+            }
+        }
+    }
+    // Additive isolated node ids (V05) pass through verbatim when
+    // present as an array of strings, mirroring the cameraId guard.
+    let isolated_node_ids = value.get("isolatedNodeIds").cloned();
+    if let Some(isolated) = &isolated_node_ids {
+        let valid = isolated
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(Value::is_string));
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    // Additive visible-pixel counts (V09) pass through verbatim when
+    // present as an object, mirroring the camera guard above.
+    let visible_pixels = value.get("visiblePixels").cloned();
+    if let Some(visible_pixels) = &visible_pixels {
+        if !visible_pixels.is_object() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     // Additive R03 camera matrices pass through verbatim when present:
     // each must be an array of exactly 16 finite numbers, mirroring the
     // framing/camera guards above.
@@ -2326,6 +2387,29 @@ fn render_result(value: Value) -> CallToolResult {
             }
         }
     }
+    // Additive contact-sheet metadata (V03): columns must be a number
+    // and cells an array of objects when present; nested cell fields
+    // pass through verbatim with no deep validation.
+    if let Some(columns) = value.get("columns") {
+        if !columns.is_number() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    let cells = value.get("cells").cloned();
+    if let Some(cells) = &cells {
+        let valid = cells
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(Value::is_object));
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     let mut structured = json!({
         "ok": true,
         "revision": revision,
@@ -2337,6 +2421,29 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(raster_projection) = raster_projection {
         structured["rasterProjection"] = raster_projection;
+    }
+    if let Some(camera_id) = camera_id {
+        structured["cameraId"] = camera_id;
+    }
+    if let Some(preview_digest) = preview_digest {
+        structured["previewDigest"] = preview_digest;
+    }
+    for field in ["outline", "ditheredLighting", "antialias"] {
+        if let Some(flag) = value.get(field).cloned() {
+            structured[field] = flag;
+        }
+    }
+    if let Some(visible_pixels) = visible_pixels {
+        structured["visiblePixels"] = visible_pixels;
+    }
+    if let Some(columns) = value.get("columns").cloned() {
+        structured["columns"] = columns;
+    }
+    if let Some(cells) = cells {
+        structured["cells"] = cells;
+    }
+    if let Some(isolated) = isolated_node_ids {
+        structured["isolatedNodeIds"] = isolated;
     }
     if let Some(camera) = camera {
         structured["camera"] = camera;
@@ -3056,6 +3163,119 @@ mod tests {
             render["inputSchema"]["properties"]["antialias"]["type"],
             "boolean"
         );
+        assert_eq!(
+            render["inputSchema"]["properties"]["outline"]["type"],
+            "boolean"
+        );
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("outline"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["cameraId"]["type"],
+            "string"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["cameraId"]["minLength"],
+            json!(1)
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["cameraId"]["pattern"],
+            "\\S"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["previewBatch"]["type"],
+            "object"
+        );
+        let preview_batch_description = render["inputSchema"]["properties"]
+            ["previewBatch"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(preview_batch_description.contains("add-part/create-group"));
+        assert!(preview_batch_description.contains("previewDigest"));
+        assert!(preview_batch_description
+            .contains("transform-part/transform-group, additive"));
+        assert!(!preview_batch_description
+            .contains("transform-part/transform-group only"));
+        assert!(!preview_batch_description.contains("Pure synchronous transform,"));
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("transform-part/transform-group, add, paint and key"));
+        assert!(!render["description"]
+            .as_str()
+            .unwrap()
+            .contains("pure synchronous transform, add"));
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("previewBatch"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["visiblePixelTargets"]["type"],
+            "array"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["isolateNodeIds"]["type"],
+            "array"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["isolateNodeIds"]["minItems"],
+            json!(1)
+        );
+        assert!(
+            render["inputSchema"]["properties"]["isolateNodeIds"]
+                .get("maxItems")
+                .is_none(),
+            "isolateNodeIds carries no catalog count cap (TS dedupes, no max)"
+        );
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("isolateNodeIds"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["views"]["type"],
+            "array"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["views"]["maxItems"],
+            json!(9)
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["columns"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["columns"]["minimum"],
+            json!(1)
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["frames"]["type"],
+            "array"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["frames"]["maxItems"],
+            json!(9)
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["frames"]["items"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["frames"]["items"]["minimum"],
+            json!(0)
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["frames"]["items"]["maximum"],
+            json!(9007199254740991u64)
+        );
+        assert!(render["inputSchema"]["properties"]["frames"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("locked camera"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["visiblePixelTargets"]["maxItems"],
+            json!(16)
+        );
         assert!(render["description"]
             .as_str()
             .unwrap()
@@ -3170,6 +3390,7 @@ mod tests {
                 "#/$defs/materialsQuery",
                 "#/$defs/spatialQuery",
                 "#/$defs/camerasQuery",
+                "#/$defs/screenLayoutQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -3500,6 +3721,60 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["cursor", "kind"]
         );
+        let screen_layout_query = &defs["screenLayoutQuery"];
+        assert_eq!(
+            screen_layout_query["properties"]["kind"]["const"],
+            "screen-layout"
+        );
+        assert_eq!(screen_layout_query["additionalProperties"], false);
+        assert_eq!(
+            screen_layout_query["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("nodeIds")]
+        );
+        assert_eq!(
+            screen_layout_query["anyOf"],
+            json!([{ "required": ["cameraId"] }, { "required": ["camera"] }])
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["nodeIds"]["minItems"],
+            json!(1)
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["nodeIds"]["maxItems"],
+            json!(64)
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["nodeIds"]["items"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["cameraId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["camera"]["required"],
+            json!(["position", "target"])
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["camera"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            screen_layout_query["properties"]["width"]["default"],
+            json!(512)
+        );
+        assert!(
+            screen_layout_query["properties"]
+                .as_object()
+                .unwrap()
+                .get("cursor")
+                .is_none(),
+            "screen-layout is a bounded single page with no cursor"
+        );
+        assert!(screen_layout_query["description"]
+            .as_str()
+            .unwrap()
+            .contains("normalized"));
         let face_paint_query = &defs["facePaintQuery"];
         assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
         assert_eq!(face_paint_query["additionalProperties"], false);
@@ -3624,6 +3899,8 @@ mod tests {
                 "fit-between",
                 "attach-to-node",
                 "place-on-face",
+                "distribute-along-axis",
+                "rotate-around-point",
                 "align-axis",
                 "resize-part",
                 "set-part",
@@ -3684,7 +3961,10 @@ mod tests {
                 "set-asset-profile",
                 "set-sheet-layout",
                 "create-socket",
-                "save-camera"
+                "save-camera",
+                "set-presentation",
+                "draw-face-shapes",
+                "paint-pattern"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -3700,13 +3980,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 74 command defs.
+        // envelope and all 79 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 86);
+        assert_eq!(generated_defs.len(), 91);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -4705,6 +4985,28 @@ mod tests {
         assert_eq!(structured(&result)["rasterProjection"], "perspective");
         assert_eq!(structured(&result)["camera"], camera);
 
+        let by_id = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "cameraId": "camera-front",
+        }));
+        assert_eq!(by_id.is_error, Some(false));
+        assert_eq!(structured(&by_id)["cameraId"], "camera-front");
+
+        let malformed_id = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "cameraId": 3,
+        }));
+        assert_eq!(malformed_id.is_error, Some(true));
+        assert_eq!(structured(&malformed_id)["code"], codes::INCOMPATIBLE);
+
         let malformed = render_result(json!({
             "ok": true,
             "revision": 7,
@@ -4715,6 +5017,179 @@ mod tests {
         }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_passes_outline_dither_and_antialias_through() {
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "outline": true,
+            "ditheredLighting": false,
+            "antialias": true,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["outline"], json!(true));
+        assert_eq!(structured(&result)["ditheredLighting"], json!(false));
+        assert_eq!(structured(&result)["antialias"], json!(true));
+
+        let visible = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "visiblePixels": {
+                "sampleWidth": 64,
+                "sampleHeight": 64,
+                "counts": { "part-front": 256, "part-rear": 128 }
+            },
+        }));
+        assert_eq!(visible.is_error, Some(false));
+        assert_eq!(
+            structured(&visible)["visiblePixels"],
+            json!({
+                "sampleWidth": 64,
+                "sampleHeight": 64,
+                "counts": { "part-front": 256, "part-rear": 128 }
+            })
+        );
+        let malformed_visible = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "visiblePixels": 3,
+        }));
+        assert_eq!(malformed_visible.is_error, Some(true));
+        assert_eq!(structured(&malformed_visible)["code"], codes::INCOMPATIBLE);
+
+        for field in ["outline", "ditheredLighting", "antialias"] {
+            let mut payload = json!({
+                "ok": true,
+                "revision": 7,
+                "width": 32,
+                "height": 24,
+                "png": "iVBORw0KGgo=",
+            });
+            payload[field] = json!("yes");
+            let malformed = render_result(payload);
+            assert_eq!(malformed.is_error, Some(true), "{field} must reject");
+            assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+        }
+    }
+
+    #[test]
+    fn render_result_passes_preview_digest_through() {
+        let digest = "a".repeat(64);
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "previewDigest": digest,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["previewDigest"], digest);
+
+        let malformed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "previewDigest": 3,
+        }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_passes_isolated_node_ids_through() {
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "isolatedNodeIds": ["g-frigate", "part-hull"],
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result)["isolatedNodeIds"],
+            json!(["g-frigate", "part-hull"])
+        );
+
+        for bad in [json!("g-frigate"), json!(["g-frigate", 3]), json!(3)] {
+            let malformed = render_result(json!({
+                "ok": true,
+                "revision": 7,
+                "width": 32,
+                "height": 24,
+                "png": "iVBORw0KGgo=",
+                "isolatedNodeIds": bad,
+            }));
+            assert_eq!(malformed.is_error, Some(true), "{bad} must reject");
+            assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+        }
+    }
+
+    #[test]
+    fn render_result_passes_contact_sheet_cells_and_columns_through() {
+        let cells = json!([
+            { "index": 0, "column": 0, "row": 0, "x": 0, "y": 0, "width": 64, "height": 64, "view": "front", "frame": 720 },
+            { "index": 1, "column": 1, "row": 0, "x": 64, "y": 0, "width": 64, "height": 64, "cameraId": "camera-main" }
+        ]);
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 128,
+            "height": 64,
+            "png": "iVBORw0KGgo=",
+            "columns": 2,
+            "cells": cells,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["columns"], json!(2));
+        assert_eq!(structured(&result)["cells"], cells);
+        assert_eq!(structured(&result)["width"], json!(128));
+
+        for (field, bad) in [
+            ("cells", json!(3)),
+            ("cells", json!("x")),
+            ("columns", json!("x")),
+            ("columns", json!(true)),
+        ] {
+            {
+                let bad = bad;
+                let mut payload = json!({
+                    "ok": true,
+                    "revision": 7,
+                    "width": 32,
+                    "height": 24,
+                    "png": "iVBORw0KGgo=",
+                });
+                payload[field] = bad;
+                let malformed = render_result(payload);
+                assert_eq!(malformed.is_error, Some(true), "{field} must reject");
+                assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+            }
+        }
+        let bad_cell = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "cells": [3],
+        }));
+        assert_eq!(bad_cell.is_error, Some(true));
+        assert_eq!(structured(&bad_cell)["code"], codes::INCOMPATIBLE);
     }
 
     #[test]
@@ -5877,7 +6352,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 74);
+        assert_eq!(expected.len(), 79);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -6614,13 +7089,16 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 9, "registry covers the required families");
+        assert_eq!(examples.len(), 12, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"rotate-child-group"));
         assert!(names.contains(&"paint-cylinder-side"));
+        assert!(names.contains(&"emissive-engine"));
+        assert!(names.contains(&"unlit-bolts"));
+        assert!(names.contains(&"translucent-glass"));
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
@@ -6702,6 +7180,43 @@ mod tests {
         assert_eq!(applied.is_error, Some(false));
         let recorded = transport.batch.lock().unwrap().clone().unwrap();
         assert_eq!(recorded, batch, "transport executes the fetched batch verbatim");
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_material_recipes() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for (name, material_id, field) in [
+            ("emissive-engine", "example-engine-glow", "emissive"),
+            ("unlit-bolts", "example-bolt-metal", "unlit"),
+            ("translucent-glass", "example-glass", "alphaMode"),
+        ] {
+            let fetched = reference_command(
+                &server,
+                json!({ "topic": "examples", "name": name }),
+            )
+            .await;
+            assert_eq!(fetched.is_error, Some(false), "{name}");
+            let example = structured(&fetched).clone();
+            assert_eq!(example["name"], name);
+            assert!(compact_json(&example).len() <= 16 * 1024, "{name}");
+            let commands = example["batch"]["commands"].as_array().unwrap();
+            let types: Vec<&str> = commands
+                .iter()
+                .map(|command| command["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(types, ["add-part", "create-material", "assign-material"], "{name}");
+            let create = commands
+                .iter()
+                .find(|command| command["type"] == "create-material")
+                .unwrap();
+            assert_eq!(create["materialId"], material_id, "{name}");
+            assert!(create.get(field).is_some_and(|value| !value.is_null()), "{name}");
+            let assign = commands
+                .iter()
+                .find(|command| command["type"] == "assign-material")
+                .unwrap();
+            assert_eq!(assign["materialId"], material_id, "{name}");
+        }
     }
 
     #[tokio::test]

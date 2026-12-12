@@ -218,6 +218,8 @@ import {
   DELETE_MATERIAL_DECLARATION,
   DETACH_MATERIAL_DECLARATION,
   FACE_ORIENTATION_SIGN_VALUES,
+  MAX_DRAW_FACE_SHAPE_TEXEL_VISITS,
+  MAX_DRAW_FACE_SHAPES,
   MAX_FACE_SELECTOR_IDS,
   MAX_GRADIENT_STOPS,
   MAX_RECOLORED_FACES_PER_COMMAND,
@@ -236,11 +238,17 @@ import {
   CREATE_GROUP_DECLARATION,
   CREATE_SOCKET_DECLARATION,
   SAVE_CAMERA_DECLARATION,
+  SET_PRESENTATION_DECLARATION,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
   DELETE_PART_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
+  DRAW_FACE_SHAPES_DECLARATION,
   DRAW_FACE_SHAPE_KIND_VALUES,
+  PAINT_PATTERN_DECLARATION,
+  PAINT_PATTERN_VALUES,
+  MAX_PAINT_PATTERN_FACES,
+  MAX_PAINT_PATTERN_GRID_AXIS,
   DUPLICATE_PART_DECLARATION,
   EDIT_AXIS_VALUES,
   EDIT_BATCH_ENVELOPE_DECLARATION,
@@ -310,7 +318,9 @@ import {
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
   ALIGN_AXIS_DECLARATION,
+  DISTRIBUTE_ALONG_AXIS_DECLARATION,
   LOOK_AT_DECLARATION,
+  ROTATE_AROUND_POINT_DECLARATION,
   ATTACH_TO_NODE_DECLARATION,
   FIT_BETWEEN_DECLARATION,
   PLACE_ON_FACE_DECLARATION,
@@ -369,6 +379,11 @@ export {
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_GRADIENT_STOPS,
   MAX_STRIPE_COLORS,
+  MAX_DRAW_FACE_SHAPE_TEXEL_VISITS,
+  MAX_DRAW_FACE_SHAPES,
+  MAX_PAINT_PATTERN_FACES,
+  MAX_PAINT_PATTERN_GRID_AXIS,
+  PAINT_PATTERN_VALUES,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
@@ -873,6 +888,38 @@ export interface PlaceOnFaceCommand {
 }
 
 /**
+ * Distribute ordered nodes' pivots evenly between two world endpoints
+ * (N15 distribute-along-axis). The first node lands exactly on `from`
+ * and the last exactly on `to`; world rotation/scale are preserved.
+ */
+export interface DistributeAlongAxisCommand {
+  type: 'distribute-along-axis'
+  /** Ordered distinct existing part/group ids (2-64). */
+  nodeIds: string[]
+  /** First world endpoint (finite). */
+  from: Vec3
+  /** Second world endpoint (finite, distinct from `from`). */
+  to: Vec3
+}
+
+/**
+ * Orbit one node around a chosen world point (N16 rotate-around-point):
+ * both pivot position and orientation orbit about `axis` through
+ * `center`, preserving the pivot-to-center radius.
+ */
+export interface RotateAroundPointCommand {
+  type: 'rotate-around-point'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** World rotation axis through `center` (finite, non-zero; normalized here). */
+  axis: Vec3
+  /** Signed orbit angle in degrees (finite; normalized modulo 360). */
+  degrees: number
+  /** World hub point (finite). */
+  center: Vec3
+}
+
+/**
  * Rename an existing part and/or recolour every unmapped face.
  *
  * The stable part id and any animation track references are retained. Mapped
@@ -942,14 +989,14 @@ export interface CreateSocketCommand {
  */
 export interface SaveCameraCommand {
   type: 'save-camera'
-  /** New stable camera id, unused among saved cameras. */
+  /** Stable camera id; must be unused unless `replace` is true. */
   cameraId: string
-  /** Nonblank display name of at most 120 code points. */
-  name: string
-  /** Absolute camera position (finite). */
-  position: Vec3
-  /** Absolute look-at target (finite, differs from position). */
-  target: Vec3
+  /** Nonblank display name of at most 120 code points. Required unless `remove`. */
+  name?: string
+  /** Absolute camera position (finite). Required unless `remove`. */
+  position?: Vec3
+  /** Absolute look-at target (finite, differs from position). Required unless `remove`. */
+  target?: Vec3
   /** Camera up hint (finite, nonzero, not parallel to the view). */
   up?: Vec3
   /** 'perspective' (default when orthoHeight absent) or 'orthographic'. */
@@ -958,6 +1005,25 @@ export interface SaveCameraCommand {
   fovDegrees?: number
   /** Orthographic only: frustum height in world units, finite and >0. */
   orthoHeight?: number
+  /** Replace the whole record when cameraId exists instead of rejecting duplicate-id. */
+  replace?: boolean
+  /** Remove the named camera (pose/lens fields must be omitted; id must exist). */
+  remove?: boolean
+}
+
+/**
+ * Patch project presentation defaults (R12): omitted fields preserve,
+ * explicit null clears that field to its legacy default. At least one
+ * field must be present.
+ */
+export interface SetPresentationCommand {
+  type: 'set-presentation'
+  /** Opaque [r,g,b] clear color or 'transparent'; null clears to legacy transparent. */
+  background?: readonly [number, number, number] | 'transparent' | null
+  /** Dithered lighting; null clears to the legacy default (true). */
+  ditheredLighting?: boolean | null
+  /** Antialiasing; null clears to the legacy default (true). */
+  antialias?: boolean | null
 }
 
 export interface SetPartCommand {
@@ -1277,6 +1343,68 @@ export interface DrawFaceShapeCommand {
   color: Rgba
   /** Endpoint space; defaults to image. */
   space?: EditCoordinateSpace
+}
+
+/** One ordered primitive inside a `draw-face-shapes` batch (P01). */
+export interface DrawFaceShapeEntry {
+  /** Line, one-texel outline or filled shape. */
+  kind: DrawFaceShapeKind
+  start: EditPoint
+  end: EditPoint
+  /** Integer sRGB paint colour with alpha, each channel 0-255. */
+  color: Rgba
+  /** Endpoint space; defaults to image. */
+  space?: EditCoordinateSpace
+}
+
+/**
+ * Paint 1..256 ordered draw primitives onto one face in a single command
+ * (P01), reusing the `draw-face-shape` rasterizer and clipping. Later
+ * shapes overdraw earlier ones. Count, endpoints and the candidate-texel
+ * budget preflight before any texel is written, so a failing shape
+ * discards the whole command (indexed issue paths per shape).
+ */
+export interface DrawFaceShapesCommand {
+  type: 'draw-face-shapes'
+  /** Exact stored id of a globally unique face. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic primitive face reference, mutually exclusive with `faceId`. */
+  faceRef?: FaceRef
+  /** Ordered shapes, at least one and at most MAX_DRAW_FACE_SHAPES. */
+  shapes: DrawFaceShapeEntry[]
+}
+
+/** Pattern kinds accepted by `paint-pattern`. */
+export type PaintPatternKind = (typeof PAINT_PATTERN_VALUES)[number]
+const PAINT_PATTERN_KINDS: readonly PaintPatternKind[] = PAINT_PATTERN_VALUES
+
+/**
+ * Paint a named pattern onto mapped faces in one atomic command (P02).
+ * Exactly one target mode is supplied: an explicit face (`faceId` XOR
+ * `faceRef`) or a bounded `selector` resolving to at most 64 faces.
+ * `window-grid` fills the even-parity (shifted by `phase`) cells of a
+ * `columns` x `rows` grid centred in each face with `color`; alternating
+ * cells keep their texels. Every resolved face must be mapped and
+ * unlocked — anything else aborts the command before any write.
+ */
+export interface PaintPatternCommand {
+  type: 'paint-pattern'
+  /** Exact stored id of a globally unique face. Mutually exclusive with faceRef/selector. */
+  faceId?: string
+  /** Semantic primitive face reference. Mutually exclusive with faceId/selector. */
+  faceRef?: FaceRef
+  /** Bounded existing face selector. Mutually exclusive with faceId/faceRef. */
+  selector?: FaceSelector
+  /** Pattern kind; only `window-grid` exists in this slice. */
+  pattern: PaintPatternKind
+  /** Integer sRGB pane colour with alpha, each channel 0-255. */
+  color: Rgba
+  /** Grid columns across the face, 1..64. Defaults to 2. */
+  columns?: number
+  /** Grid rows down the face, 1..64. Defaults to `columns`. */
+  rows?: number
+  /** Parity phase 0 or 1: which alternating cells are filled. Defaults to 0. */
+  phase?: number
 }
 
 /**
@@ -2310,6 +2438,10 @@ export interface CreateMaterialCommand {
   alphaMode?: AlphaMode | null
   /** MASK cutoff (M5); only valid with resulting alphaMode MASK. */
   alphaCutoff?: number | null
+  /** Physical metallic factor (M02), finite in [0,1]; absent = matte default 0. */
+  metallic?: number | null
+  /** Physical roughness factor (M02), finite in [0,1]; absent = matte default 1. */
+  roughness?: number | null
 }
 
 /**
@@ -2335,6 +2467,10 @@ export interface UpdateMaterialCommand {
   alphaMode?: AlphaMode | null
   /** Patch alphaCutoff (M5): omitted preserves, null clears (MASK default 0.5). */
   alphaCutoff?: number | null
+  /** Patch metallic (M02): omitted preserves, null clears to matte default 0. */
+  metallic?: number | null
+  /** Patch roughness (M02): omitted preserves, null clears to matte default 1. */
+  roughness?: number | null
 }
 
 /**
@@ -2473,12 +2609,15 @@ export type EditCommand =
   | FitBetweenCommand
   | AttachToNodeCommand
   | PlaceOnFaceCommand
+  | DistributeAlongAxisCommand
+  | RotateAroundPointCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
   | SetAssetProfileCommand
   | CreateSocketCommand
   | SaveCameraCommand
+  | SetPresentationCommand
   | SetPivotCommand
   | DeletePartCommand
   | DuplicatePartCommand
@@ -2491,6 +2630,8 @@ export type EditCommand =
   | DeleteKeyCommand
   | MakeFacePaintableCommand
   | DrawFaceShapeCommand
+  | DrawFaceShapesCommand
+  | PaintPatternCommand
   | SetGroupPivotCommand
   | CaptureSharedRigCommand
   | ClearSharedRigCommand
@@ -2551,6 +2692,13 @@ export interface EditBatchRequest {
    * byte-identical; a non-boolean value is `invalid-compact-result`.
    */
   includeCompactResult?: boolean
+  /**
+   * Optional preview digest (V08): lowercase hex SHA-256 over generation,
+   * base revision and the ordered validated commands, as returned by a
+   * previewBatch render. Recomputed before commit; a mismatch rejects
+   * with `digest-mismatch` and nothing is applied.
+   */
+  previewDigest?: string
   /** Ordered commands; at least one and at most MAX_BATCH_COMMANDS. */
   commands: EditCommand[]
 }
@@ -3105,6 +3253,38 @@ export interface SpatialInspectionQuery {
   frame?: number
   /** Rows-mode page cursor, bound to revision, frame and clip (N06). */
   cursor?: SpatialPageCursor
+}
+
+/**
+ * Screen-layout query (V01): normalized top-left screen rectangles for
+ * explicit node ids under one fixed physical camera (saved `cameraId`
+ * xor explicit `camera`). `width`/`height` are the sample size the
+ * aspect is derived from (default 512x512); rectangles are normalized
+ * so only the aspect matters. Pose sampling follows spatial rules.
+ */
+export interface ScreenLayoutInspectionQuery {
+  kind: 'screen-layout'
+  /** Ordered distinct existing part/group ids to measure (1-64). */
+  nodeIds: string[]
+  /** Saved camera id to resolve; exactly one of `cameraId`/`camera`. */
+  cameraId?: string
+  /** Explicit fixed camera pose/lens; exactly one of `cameraId`/`camera`. */
+  camera?: {
+    position: Vec3
+    target: Vec3
+    up?: Vec3
+    projection?: 'perspective' | 'orthographic'
+    fovDegrees?: number
+    orthoHeight?: number
+  }
+  /** Sample width in pixels (16-1024, default 512). */
+  width?: number
+  /** Sample height in pixels (16-1024, default 512). */
+  height?: number
+  /** Committed clip to sample; requires `frame`. */
+  clipId?: string
+  /** Exact frame to sample (render semantics when clipId is omitted). */
+  frame?: number
 }
 
 /** Page cursor for spatial rows, bound to the sampled frame/clip (N06). */
@@ -3812,6 +3992,7 @@ export type SceneInspectionQuery =
   | ExportBudgetInspectionQuery
   | NodeMetadataInspectionQuery
   | SpatialInspectionQuery
+  | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
@@ -4099,6 +4280,10 @@ export interface MaterialInspectionRow {
   alphaMode: AlphaMode | null
   /** Effective cutoff: MASK ? (stored ?? 0.5) : (stored ?? null). */
   alphaCutoff: number | null
+  /** Effective metallic factor (M02): stored value, else matte default 0. */
+  metallic: number
+  /** Effective roughness factor (M02): stored value, else matte default 1. */
+  roughness: number
   faceCount: number
   partCount: number
 }
@@ -4204,6 +4389,34 @@ export interface SpatialNodeRow {
   bounds: SpatialNodeBounds | null
 }
 
+/** Normalized top-left screen rectangle (V01). */
+export interface ScreenLayoutRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** One measured node in a screen-layout result (V01). */
+export interface ScreenLayoutRow {
+  nodeId: string
+  nodeKind: 'part' | 'group'
+  /** Normalized clipped rectangle, or null when nothing survives the frustum (behind camera / empty). */
+  rect: ScreenLayoutRect | null
+  /** True when any vertex lay outside the frustum (partially clipped or fully behind). */
+  clipped: boolean
+}
+
+/** Result of a screen-layout query (V01). */
+export interface ScreenLayoutInspectionResult {
+  kind: 'screen-layout'
+  revision: ProjectRevision
+  sampleSize: { width: number; height: number }
+  clipId: string | null
+  frame: number | null
+  items: ScreenLayoutRow[]
+}
+
 /** Single-node spatial result: the node row plus its sampled clip/frame echo (N06). */
 export interface SpatialInspectionResult extends SpatialNodeRow {
   kind: 'spatial'
@@ -4254,6 +4467,7 @@ export type SceneInspectionQueryResult =
   | IntersectionsInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
+  | ScreenLayoutInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
@@ -4263,6 +4477,7 @@ export type InspectionErrorCode =
   | 'unknown-group'
   | 'unknown-node'
   | 'unknown-part'
+  | 'unknown-camera'
   | 'missing-texture'
   | 'stale-revision'
   | 'simplify-scope-too-large'
@@ -4317,6 +4532,8 @@ export type EditDslIssueCode =
   | 'invalid-revision'
   | 'invalid-label'
   | 'invalid-compact-result'
+  | 'invalid-digest'
+  | 'digest-mismatch'
   | 'empty-batch'
   | 'batch-too-large'
   | 'invalid-command'
@@ -4343,6 +4560,7 @@ export type EditDslIssueCode =
   | 'invalid-role'
   | 'duplicate-socket-name'
   | 'duplicate-id'
+  | 'unknown-camera'
   | 'unknown-group'
   | 'invalid-parent'
   | 'reparent-cycle'
@@ -4352,6 +4570,9 @@ export type EditDslIssueCode =
   | 'singular-parent'
   | 'reparent-shear'
   | 'invalid-shape'
+  | 'invalid-draw-shapes'
+  | 'paint-cost-exceeded'
+  | 'invalid-paint-pattern'
   | 'invalid-coordinate-space'
   | 'invalid-pixel-coordinate'
   | 'unknown-primitive'
@@ -4369,6 +4590,7 @@ export type EditDslIssueCode =
   | 'material-in-use'
   | 'invalid-material-update'
   | 'invalid-material-appearance'
+  | 'invalid-presentation'
   | 'unknown-node'
   | 'frame-out-of-range'
   | 'missing-key'
@@ -4421,6 +4643,7 @@ export type EditDslIssueCode =
   | 'ineligible-bevel'
   | 'unsupported-paint-mapping'
   | 'invalid-part-ids'
+  | 'invalid-node-ids'
   | 'transform-not-representable'
   | 'not-siblings'
   | 'invalid-destination'
@@ -4540,6 +4763,9 @@ const CREATE_SOCKET_FIELDS = CREATE_SOCKET_DECLARATION.fields.map(
 const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_PRESENTATION_FIELDS = SET_PRESENTATION_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -4571,6 +4797,12 @@ const ATTACH_TO_NODE_FIELDS = ATTACH_TO_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const PLACE_ON_FACE_FIELDS = PLACE_ON_FACE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DISTRIBUTE_ALONG_AXIS_FIELDS = DISTRIBUTE_ALONG_AXIS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ROTATE_AROUND_POINT_FIELDS = ROTATE_AROUND_POINT_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
@@ -4659,6 +4891,13 @@ const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DRAW_FACE_SHAPE_FIELDS = DRAW_FACE_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DRAW_FACE_SHAPES_FIELDS = DRAW_FACE_SHAPES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DRAW_FACE_SHAPE_ENTRY_FIELDS = ['kind', 'start', 'end', 'color', 'space']
+const PAINT_PATTERN_FIELDS = PAINT_PATTERN_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_GROUP_PIVOT_FIELDS = SET_GROUP_PIVOT_DECLARATION.fields.map(
@@ -6309,6 +6548,240 @@ function validatePlaceOnFace(
   }
 }
 
+function validateDistributeAlongAxis(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    DISTRIBUTE_ALONG_AXIS_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  if (!('nodeIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.nodeIds`,
+        commandIndex,
+        'nodeIds',
+        'missing nodeIds',
+      ),
+    )
+  } else if (!Array.isArray(command.nodeIds)) {
+    issues.push(
+      issue(
+        'invalid-node-ids',
+        `${path}.nodeIds`,
+        commandIndex,
+        'nodeIds',
+        'expected an array of stored node id strings',
+      ),
+    )
+  } else {
+    const nodeIds = command.nodeIds
+    if (nodeIds.length < 2) {
+      issues.push(
+        issue(
+          'invalid-node-ids',
+          `${path}.nodeIds`,
+          commandIndex,
+          'nodeIds',
+          'expected at least two node ids',
+        ),
+      )
+    } else if (nodeIds.length > MAX_ALIGN_PARTS) {
+      issues.push(
+        issue(
+          'invalid-node-ids',
+          `${path}.nodeIds`,
+          commandIndex,
+          'nodeIds',
+          `expected at most ${MAX_ALIGN_PARTS} node ids`,
+        ),
+      )
+    }
+    const seen = new Set<string>()
+    nodeIds.forEach((nodeId, memberIndex) => {
+      validateReferenceId(
+        nodeId,
+        `${path}.nodeIds[${memberIndex}]`,
+        commandIndex,
+        'nodeIds',
+        issues,
+      )
+      if (typeof nodeId === 'string') {
+        if (seen.has(nodeId)) {
+          issues.push(
+            issue(
+              'invalid-node-ids',
+              `${path}.nodeIds[${memberIndex}]`,
+              commandIndex,
+              'nodeIds',
+              `duplicate node id "${nodeId}"`,
+            ),
+          )
+        }
+        seen.add(nodeId)
+      }
+    })
+  }
+
+  const finitePoint = (field: 'from' | 'to'): Record<string, unknown> | null => {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+      return null
+    }
+    const value = command[field]
+    const valid = isRecord(value)
+      && Number.isFinite(value.x)
+      && Number.isFinite(value.y)
+      && Number.isFinite(value.z)
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-target',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a finite ${field} point`,
+        ),
+      )
+      return null
+    }
+    return value
+  }
+  const from = finitePoint('from')
+  const to = finitePoint('to')
+  if (from !== null && to !== null) {
+    const distance = Math.hypot(
+      (to.x as number) - (from.x as number),
+      (to.y as number) - (from.y as number),
+      (to.z as number) - (from.z as number),
+    )
+    if (!(distance > 1e-12)) {
+      issues.push(
+        issue(
+          'invalid-target',
+          `${path}.to`,
+          commandIndex,
+          'to',
+          'coincident endpoints: from and to must differ',
+        ),
+      )
+    }
+  }
+}
+
+function validateRotateAroundPoint(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    ROTATE_AROUND_POINT_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'missing axis',
+      ),
+    )
+  } else {
+    const axis = command.axis
+    const valid = isRecord(axis)
+      && Number.isFinite(axis.x)
+      && Number.isFinite(axis.y)
+      && Number.isFinite(axis.z)
+      && Math.hypot(axis.x as number, axis.y as number, axis.z as number) > 0
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.axis`,
+          commandIndex,
+          'axis',
+          'expected a finite non-zero axis vector',
+        ),
+      )
+    }
+  }
+
+  if (!('degrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.degrees`,
+        commandIndex,
+        'degrees',
+        'missing degrees',
+      ),
+    )
+  } else if (typeof command.degrees !== 'number' || !Number.isFinite(command.degrees)) {
+    issues.push(
+      issue(
+        'invalid-degrees',
+        `${path}.degrees`,
+        commandIndex,
+        'degrees',
+        'expected a finite number of degrees',
+      ),
+    )
+  }
+
+  if (!('center' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.center`,
+        commandIndex,
+        'center',
+        'missing center',
+      ),
+    )
+  } else {
+    const center = command.center
+    const valid = isRecord(center)
+      && Number.isFinite(center.x)
+      && Number.isFinite(center.y)
+      && Number.isFinite(center.z)
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-target',
+          `${path}.center`,
+          commandIndex,
+          'center',
+          'expected a finite center point',
+        ),
+      )
+    }
+  }
+}
+
 function validateResizePart(
   command: Record<string, unknown>,
   path: string,
@@ -6620,6 +7093,69 @@ function validateSaveCamera(
     validateStableId(command.cameraId, `${path}.cameraId`, commandIndex, 'cameraId', issues)
   }
 
+  let remove = false
+  if ('remove' in command) {
+    if (typeof command.remove !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.remove`,
+          commandIndex,
+          'remove',
+          'expected a boolean remove value',
+        ),
+      )
+    } else {
+      remove = command.remove
+    }
+  }
+  if ('replace' in command && typeof command.replace !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.replace`,
+        commandIndex,
+        'replace',
+        'expected a boolean replace value',
+      ),
+    )
+  }
+  if (remove && command.replace === true) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.remove`,
+        commandIndex,
+        'remove',
+        'remove and replace are mutually exclusive',
+      ),
+    )
+  }
+  if (remove) {
+    for (const field of [
+      'name',
+      'position',
+      'target',
+      'up',
+      'projection',
+      'fovDegrees',
+      'orthoHeight',
+    ] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} must be omitted when remove is true`,
+          ),
+        )
+      }
+    }
+    return
+  }
+
   if (!('name' in command)) {
     issues.push(
       issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
@@ -6787,6 +7323,67 @@ function validateSaveCamera(
         ),
       )
     }
+  }
+}
+
+function validateSetPresentation(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_PRESENTATION_FIELDS, path, commandIndex, issues)
+  let present = false
+  if ('background' in command) {
+    present = true
+    const background = command.background
+    const valid =
+      background === null ||
+      background === 'transparent' ||
+      (Array.isArray(background) &&
+        background.length === 3 &&
+        background.every(
+          (channel) =>
+            Number.isSafeInteger(channel) && channel >= 0 && channel <= 255,
+        ))
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-presentation',
+          `${path}.background`,
+          commandIndex,
+          'background',
+          "background must be 'transparent', an [r, g, b] array of integers 0-255, or null",
+        ),
+      )
+    }
+  }
+  for (const field of ['ditheredLighting', 'antialias'] as const) {
+    if (field in command) {
+      present = true
+      if (command[field] !== null && typeof command[field] !== 'boolean') {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            'expected a boolean or null',
+          ),
+        )
+      }
+    }
+  }
+  if (!present) {
+    issues.push(
+      issue(
+        'invalid-presentation',
+        path,
+        commandIndex,
+        'background',
+        'set-presentation requires at least one of background, ditheredLighting, antialias',
+      ),
+    )
   }
 }
 
@@ -7992,6 +8589,221 @@ function validateDrawFaceShape(
     )
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+function validateDrawFaceShapes(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DRAW_FACE_SHAPES_FIELDS, path, commandIndex, issues)
+
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
+
+  if (!('shapes' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.shapes`, commandIndex, 'shapes', 'missing shapes'),
+    )
+    return
+  }
+  const shapes = command.shapes
+  if (!Array.isArray(shapes) || shapes.length < 1 || shapes.length > MAX_DRAW_FACE_SHAPES) {
+    issues.push(
+      issue(
+        'invalid-draw-shapes',
+        `${path}.shapes`,
+        commandIndex,
+        'shapes',
+        `expected between 1 and ${MAX_DRAW_FACE_SHAPES} shapes`,
+      ),
+    )
+    return
+  }
+
+  shapes.forEach((entry, shapeIndex) => {
+    const entryPath = `${path}.shapes[${shapeIndex}]`
+    if (!isRecord(entry)) {
+      issues.push(
+        issue(
+          'invalid-draw-shapes',
+          entryPath,
+          commandIndex,
+          'shapes',
+          'expected a shape object with kind, start, end and color',
+        ),
+      )
+      return
+    }
+    validateKnownFields(entry, DRAW_FACE_SHAPE_ENTRY_FIELDS, entryPath, commandIndex, issues)
+
+    if (!('kind' in entry)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.kind`, commandIndex, 'kind', 'missing kind'),
+      )
+    } else if (
+      typeof entry.kind !== 'string'
+      || !DRAW_FACE_SHAPE_KINDS.includes(entry.kind as DrawFaceShapeKind)
+    ) {
+      issues.push(
+        issue(
+          'invalid-shape',
+          `${entryPath}.kind`,
+          commandIndex,
+          'kind',
+          'expected "line", "rectangle", "filled-rectangle" or "filled-ellipse"',
+        ),
+      )
+    }
+
+    let space: EditCoordinateSpace = 'image'
+    if ('space' in entry) {
+      if (
+        typeof entry.space === 'string'
+        && EDIT_COORDINATE_SPACES.includes(entry.space as EditCoordinateSpace)
+      ) {
+        space = entry.space as EditCoordinateSpace
+      } else {
+        issues.push(
+          issue(
+            'invalid-coordinate-space',
+            `${entryPath}.space`,
+            commandIndex,
+            'space',
+            'expected "image" or "face"',
+          ),
+        )
+      }
+    }
+
+    for (const field of ['start', 'end'] as const) {
+      if (!(field in entry)) {
+        issues.push(
+          issue(
+            'missing-field',
+            `${entryPath}.${field}`,
+            commandIndex,
+            field,
+            `missing ${field}`,
+          ),
+        )
+      } else {
+        validatePoint(entry[field], `${entryPath}.${field}`, commandIndex, field, space, issues)
+      }
+    }
+
+    if (!('color' in entry)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.color`, commandIndex, 'color', 'missing color'),
+      )
+    } else {
+      validateColor(entry.color, `${entryPath}.color`, commandIndex, issues)
+    }
+  })
+}
+
+function validatePaintPatternGridField(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: 'columns' | 'rows',
+  issues: EditDslIssue[],
+): void {
+  if (!(field in command)) return
+  const value = command[field]
+  if (
+    typeof value !== 'number'
+    || !Number.isSafeInteger(value)
+    || value < 1
+    || value > MAX_PAINT_PATTERN_GRID_AXIS
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        `expected a safe integer ${field} in the 1-${MAX_PAINT_PATTERN_GRID_AXIS} range`,
+      ),
+    )
+  }
+}
+
+function validatePaintPattern(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PAINT_PATTERN_FIELDS, path, commandIndex, issues)
+
+  const hasFaceId = 'faceId' in command
+  const hasFaceRef = 'faceRef' in command
+  const hasSelector = 'selector' in command
+  if (hasSelector && (hasFaceId || hasFaceRef)) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        `${path}.selector`,
+        commandIndex,
+        'selector',
+        'selector is mutually exclusive with faceId/faceRef; supply exactly one target mode',
+      ),
+    )
+  } else if (hasSelector) {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  } else {
+    validateFaceTarget(command, path, commandIndex, issues, (value) => {
+      validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+    })
+  }
+
+  if (!('pattern' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.pattern`, commandIndex, 'pattern', 'missing pattern'),
+    )
+  } else if (
+    typeof command.pattern !== 'string'
+    || !PAINT_PATTERN_KINDS.includes(command.pattern as PaintPatternKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-paint-pattern',
+        `${path}.pattern`,
+        commandIndex,
+        'pattern',
+        `expected one of ${PAINT_PATTERN_KINDS.join(', ')}`,
+      ),
+    )
+  }
+
+  if (!('color' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.color`, commandIndex, 'color', 'missing color'),
+    )
+  } else {
+    validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+
+  validatePaintPatternGridField(command, path, commandIndex, 'columns', issues)
+  validatePaintPatternGridField(command, path, commandIndex, 'rows', issues)
+
+  if ('phase' in command) {
+    const phase = command.phase
+    if (typeof phase !== 'number' || !Number.isSafeInteger(phase) || (phase !== 0 && phase !== 1)) {
+      issues.push(
+        issue(
+          'invalid-paint-pattern',
+          `${path}.phase`,
+          commandIndex,
+          'phase',
+          'expected a parity phase of 0 or 1',
+        ),
+      )
+    }
   }
 }
 
@@ -11375,6 +12187,29 @@ function validateMaterialAppearanceFields(
       )
     }
   }
+  for (const field of ['metallic', 'roughness'] as const) {
+    if (field in command) {
+      present = true
+      const value = command[field]
+      if (
+        value !== null &&
+        (typeof value !== 'number' ||
+          !Number.isFinite(value) ||
+          value < 0 ||
+          value > 1)
+      ) {
+        issues.push(
+          issue(
+            'invalid-material-appearance',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            'expected a finite number in [0, 1] or null',
+          ),
+        )
+      }
+    }
+  }
   return present
 }
 
@@ -11642,6 +12477,12 @@ function validateCommand(
     case 'place-on-face':
       validatePlaceOnFace(value, path, index, issues)
       return
+    case 'distribute-along-axis':
+      validateDistributeAlongAxis(value, path, index, issues)
+      return
+    case 'rotate-around-point':
+      validateRotateAroundPoint(value, path, index, issues)
+      return
     case 'resize-part':
       validateResizePart(value, path, index, issues)
       return
@@ -11659,6 +12500,9 @@ function validateCommand(
       return
     case 'save-camera':
       validateSaveCamera(value, path, index, issues)
+      return
+    case 'set-presentation':
+      validateSetPresentation(value, path, index, issues)
       return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)
@@ -11743,6 +12587,12 @@ function validateCommand(
       return
     case 'draw-face-shape':
       validateDrawFaceShape(value, path, index, issues)
+      return
+    case 'draw-face-shapes':
+      validateDrawFaceShapes(value, path, index, issues)
+      return
+    case 'paint-pattern':
+      validatePaintPattern(value, path, index, issues)
       return
     case 'set-group-pivot':
       validateSetGroupPivot(value, path, index, issues)
@@ -11919,6 +12769,22 @@ export function validateEditBatch(value: unknown): EditDslIssue[] {
         null,
         'includeCompactResult',
         'expected a boolean includeCompactResult opt-in',
+      ),
+    )
+  }
+
+  if (
+    'previewDigest' in value
+    && (typeof value.previewDigest !== 'string'
+      || !/^[0-9a-f]{64}$/.test(value.previewDigest))
+  ) {
+    issues.push(
+      issue(
+        'invalid-digest',
+        'previewDigest',
+        null,
+        'previewDigest',
+        'expected a lowercase hex SHA-256 preview digest',
       ),
     )
   }
@@ -12665,6 +13531,242 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
               'faceRef.name',
               'faceRef.name',
               'expected a nonblank primitive face suffix without whitespace',
+            ),
+          )
+        }
+      }
+      return issues
+    }
+    case 'screen-layout': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'nodeIds', 'cameraId', 'camera', 'width', 'height', 'clipId', 'frame'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('nodeIds' in value)) {
+        issues.push(
+          inspectionQueryIssue('nodeIds', 'nodeIds', 'missing nodeIds'),
+        )
+      } else if (!Array.isArray(value.nodeIds)) {
+        issues.push(
+          inspectionQueryIssue(
+            'nodeIds',
+            'nodeIds',
+            'expected an array of stored node id strings',
+          ),
+        )
+      } else {
+        if (value.nodeIds.length < 1) {
+          issues.push(
+            inspectionQueryIssue(
+              'nodeIds',
+              'nodeIds',
+              'expected at least one node id',
+            ),
+          )
+        } else if (value.nodeIds.length > 64) {
+          issues.push(
+            inspectionQueryIssue(
+              'nodeIds',
+              'nodeIds',
+              'expected at most 64 node ids',
+            ),
+          )
+        }
+        const seen = new Set<string>()
+        value.nodeIds.forEach((nodeId, memberIndex) => {
+          validateInspectionReference(
+            nodeId,
+            `nodeIds[${memberIndex}]`,
+            'nodeIds',
+            issues,
+          )
+          if (typeof nodeId === 'string') {
+            if (seen.has(nodeId)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `nodeIds[${memberIndex}]`,
+                  'nodeIds',
+                  `duplicate node id "${nodeId}"`,
+                ),
+              )
+            }
+            seen.add(nodeId)
+          }
+        })
+      }
+      const hasCameraId = 'cameraId' in value
+      const hasCamera = 'camera' in value
+      if (hasCameraId && hasCamera) {
+        issues.push(
+          inspectionQueryIssue(
+            'camera',
+            'camera',
+            'cameraId and camera are mutually exclusive; supply exactly one',
+          ),
+        )
+      } else if (!hasCameraId && !hasCamera) {
+        issues.push(
+          inspectionQueryIssue('camera', 'camera', 'missing camera or cameraId'),
+        )
+      }
+      if (hasCameraId) {
+        validateInspectionReference(value.cameraId, 'cameraId', 'cameraId', issues)
+      }
+      if (hasCamera) {
+        const camera = value.camera
+        if (!isRecord(camera)) {
+          issues.push(
+            inspectionQueryIssue('camera', 'camera', 'expected a camera object'),
+          )
+        } else {
+          for (const field of Object.keys(camera)) {
+            if (!['position', 'target', 'up', 'projection', 'fovDegrees', 'orthoHeight'].includes(field)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `camera.${field}`,
+                  field,
+                  `unknown camera field "${field}"`,
+                ),
+              )
+            }
+          }
+          const finiteVec = (field: 'position' | 'target' | 'up', required: boolean) => {
+            if (!(field in camera)) {
+              if (required) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `camera.${field}`,
+                    `camera.${field}`,
+                    `missing camera.${field}`,
+                  ),
+                )
+              }
+              return
+            }
+            const vec = camera[field]
+            const valid = isRecord(vec)
+              && Number.isFinite(vec.x)
+              && Number.isFinite(vec.y)
+              && Number.isFinite(vec.z)
+            if (!valid) {
+              issues.push(
+                inspectionQueryIssue(
+                  `camera.${field}`,
+                  `camera.${field}`,
+                  `expected a finite camera.${field} vector`,
+                ),
+              )
+            }
+          }
+          finiteVec('position', true)
+          finiteVec('target', true)
+          finiteVec('up', false)
+          if (
+            'projection' in camera
+            && camera.projection !== 'perspective'
+            && camera.projection !== 'orthographic'
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                'camera.projection',
+                'camera.projection',
+                "camera.projection must be 'perspective' or 'orthographic'",
+              ),
+            )
+          }
+          if ('fovDegrees' in camera) {
+            const fov = camera.fovDegrees
+            if (typeof fov !== 'number' || !Number.isFinite(fov) || fov <= 0 || fov >= 180) {
+              issues.push(
+                inspectionQueryIssue(
+                  'camera.fovDegrees',
+                  'camera.fovDegrees',
+                  'camera.fovDegrees must be finite and > 0 and < 180',
+                ),
+              )
+            }
+          }
+          if ('orthoHeight' in camera) {
+            const height = camera.orthoHeight
+            if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
+              issues.push(
+                inspectionQueryIssue(
+                  'camera.orthoHeight',
+                  'camera.orthoHeight',
+                  'camera.orthoHeight must be finite and > 0',
+                ),
+              )
+            }
+          }
+          if ('fovDegrees' in camera && 'orthoHeight' in camera) {
+            issues.push(
+              inspectionQueryIssue(
+                'camera.orthoHeight',
+                'camera.orthoHeight',
+                'camera.fovDegrees is incompatible with camera.orthoHeight',
+              ),
+            )
+          } else if ('fovDegrees' in camera && camera.projection === 'orthographic') {
+            issues.push(
+              inspectionQueryIssue(
+                'camera.fovDegrees',
+                'camera.fovDegrees',
+                'camera.fovDegrees is incompatible with camera.projection orthographic',
+              ),
+            )
+          } else if ('orthoHeight' in camera && camera.projection === 'perspective') {
+            issues.push(
+              inspectionQueryIssue(
+                'camera.orthoHeight',
+                'camera.orthoHeight',
+                'camera.orthoHeight is incompatible with camera.projection perspective',
+              ),
+            )
+          }
+        }
+      }
+      for (const field of ['width', 'height'] as const) {
+        if (field in value) {
+          const dimension = value[field]
+          if (
+            typeof dimension !== 'number'
+            || !Number.isSafeInteger(dimension)
+            || dimension < 16
+            || dimension > 1024
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                field,
+                field,
+                `expected a safe integer ${field} from 16 to 1024`,
+              ),
+            )
+          }
+        }
+      }
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+        if (!('frame' in value)) {
+          issues.push(
+            inspectionQueryIssue('frame', 'frame', 'missing frame for clipId'),
+          )
+        }
+      }
+      if ('frame' in value) {
+        const frame = value.frame
+        if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+          issues.push(
+            inspectionQueryIssue(
+              'frame',
+              'frame',
+              'expected a nonnegative safe integer frame',
             ),
           )
         }

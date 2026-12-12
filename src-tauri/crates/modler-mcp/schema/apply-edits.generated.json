@@ -14,6 +14,8 @@
     "fit-between",
     "attach-to-node",
     "place-on-face",
+    "distribute-along-axis",
+    "rotate-around-point",
     "align-axis",
     "resize-part",
     "set-part",
@@ -74,7 +76,10 @@
     "set-asset-profile",
     "set-sheet-layout",
     "create-socket",
-    "save-camera"
+    "save-camera",
+    "set-presentation",
+    "draw-face-shapes",
+    "paint-pattern"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -107,6 +112,11 @@
       "includeCompactResult": {
         "type": "boolean",
         "description": "Opt-in compact result: when true, a successful batch also returns a compact block with the new revision, bounded created/removed id references, exact added/removed counts, the signed face delta and the new scene totals counted from the applied before/after diff. Omitted or false keeps the legacy result shape unchanged; a rejected batch never carries compact counts."
+      },
+      "previewDigest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "description": "Optional preview digest (V08): SHA-256 hex over generation, base revision and the ordered validated commands (label and result verbosity excluded), as returned by a previewBatch render. When present, the digest is recomputed before commit and a mismatch rejects digest-mismatch without applying; it grants no authority beyond the ordinary commit checks. Omitted keeps the legacy commit path."
       },
       "commands": {
         "type": "array",
@@ -152,6 +162,12 @@
             },
             {
               "$ref": "#/$defs/placeOnFace"
+            },
+            {
+              "$ref": "#/$defs/distributeAlongAxis"
+            },
+            {
+              "$ref": "#/$defs/rotateAroundPoint"
             },
             {
               "$ref": "#/$defs/alignAxis"
@@ -335,6 +351,15 @@
             },
             {
               "$ref": "#/$defs/saveCamera"
+            },
+            {
+              "$ref": "#/$defs/setPresentation"
+            },
+            {
+              "$ref": "#/$defs/drawFaceShapes"
+            },
+            {
+              "$ref": "#/$defs/paintPattern"
             }
           ]
         }
@@ -1047,6 +1072,68 @@
             ]
           }
         ]
+      },
+      "distributeAlongAxis": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeIds",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "type": {
+            "const": "distribute-along-axis"
+          },
+          "nodeIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Ordered distinct part/group ids to distribute (2-64); nodeIds[0] lands on from and the last on to."
+          },
+          "from": {
+            "$ref": "#/$defs/vec3",
+            "description": "First world endpoint (finite); the first node pivot lands exactly here."
+          },
+          "to": {
+            "$ref": "#/$defs/vec3",
+            "description": "Second world endpoint (finite, distinct from from); the last node pivot lands exactly here."
+          }
+        }
+      },
+      "rotateAroundPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeId",
+          "axis",
+          "degrees",
+          "center"
+        ],
+        "properties": {
+          "type": {
+            "const": "rotate-around-point"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "axis": {
+            "$ref": "#/$defs/vec3",
+            "description": "World rotation axis through the center (finite, non-zero; normalized by the handler)."
+          },
+          "degrees": {
+            "type": "number",
+            "description": "Signed orbit angle in degrees (finite; normalized modulo 360; negative reverses the orbit)."
+          },
+          "center": {
+            "$ref": "#/$defs/vec3",
+            "description": "World hub point the node orbits (finite). The pivot distance to this point (orbit radius) is preserved."
+          }
+        }
       },
       "alignAxis": {
         "type": "object",
@@ -2851,9 +2938,35 @@
               }
             ],
             "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
+          },
+          "metallic": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Physical metallic factor (M02), finite in [0,1]; absent defaults to matte 0. Null clears on update."
+          },
+          "roughness": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update."
           }
         },
-        "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance."
+        "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance. Optional metallic/roughness unit scalars (M02, finite in [0,1]) store physical factors; absent keeps matte defaults (metallic 0, roughness 1)."
       },
       "updateMaterial": {
         "type": "object",
@@ -2948,6 +3061,32 @@
               }
             ],
             "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
+          },
+          "metallic": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Physical metallic factor (M02), finite in [0,1]; absent defaults to matte 0. Null clears on update."
+          },
+          "roughness": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update."
           }
         },
         "anyOf": [
@@ -2985,9 +3124,19 @@
             "required": [
               "alphaCutoff"
             ]
+          },
+          {
+            "required": [
+              "metallic"
+            ]
+          },
+          {
+            "required": [
+              "roughness"
+            ]
           }
         ],
-        "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op."
+        "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op. Metallic/roughness patches (M02) accept finite values in [0,1]; explicit null clears to the matte default."
       },
       "deleteMaterial": {
         "type": "object",
@@ -4199,10 +4348,7 @@
         "additionalProperties": false,
         "required": [
           "type",
-          "cameraId",
-          "name",
-          "position",
-          "target"
+          "cameraId"
         ],
         "properties": {
           "type": {
@@ -4212,13 +4358,16 @@
             "$ref": "#/$defs/stableId"
           },
           "name": {
-            "$ref": "#/$defs/clipName"
+            "$ref": "#/$defs/clipName",
+            "description": "Display name; required unless remove is true."
           },
           "position": {
-            "$ref": "#/$defs/vec3"
+            "$ref": "#/$defs/vec3",
+            "description": "Absolute camera position; required unless remove is true."
           },
           "target": {
-            "$ref": "#/$defs/vec3"
+            "$ref": "#/$defs/vec3",
+            "description": "Absolute look-at target; required unless remove is true."
           },
           "up": {
             "$ref": "#/$defs/vec3"
@@ -4239,9 +4388,350 @@
             "type": "number",
             "minimum": 0,
             "description": "Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection."
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false)."
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Mutually exclusive with replace."
           }
         },
-        "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved. The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
+        "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place; remove:true instead deletes the record (pose fields must be omitted; unknown ids reject with unknown-camera). The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
+      },
+      "setPresentation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-presentation"
+          },
+          "background": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "transparent"
+              },
+              {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque [r,g,b] clear color (integers 0-255) or 'transparent'; null clears to the legacy transparent default."
+          },
+          "ditheredLighting": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ordered dither lighting; true (legacy default) or false for flat matte shading. Null clears to the default."
+          },
+          "antialias": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Antialiasing at renderer construction; true (legacy default) or false. Null clears to the default."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "background"
+            ]
+          },
+          {
+            "required": [
+              "ditheredLighting"
+            ]
+          },
+          {
+            "required": [
+              "antialias"
+            ]
+          }
+        ],
+        "description": "Patches project presentation defaults (background, ditheredLighting, antialias) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+      },
+      "drawFaceShapes": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "shapes"
+        ],
+        "properties": {
+          "type": {
+            "const": "draw-face-shapes"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "faceRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "partId",
+              "name"
+            ],
+            "properties": {
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S",
+                "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+              }
+            },
+            "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+          },
+          "shapes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "start",
+                    "end",
+                    "color"
+                  ],
+                  "description": "Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "line",
+                        "rectangle",
+                        "filled-rectangle",
+                        "filled-ellipse"
+                      ]
+                    },
+                    "start": {
+                      "$ref": "#/$defs/imagePoint"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/imagePoint"
+                    },
+                    "color": {
+                      "$ref": "#/$defs/color"
+                    },
+                    "space": {
+                      "const": "image"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "start",
+                    "end",
+                    "color",
+                    "space"
+                  ],
+                  "description": "Face-space endpoints: finite coordinates in the inclusive 0..1 range, with space spelled \"face\".",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "line",
+                        "rectangle",
+                        "filled-rectangle",
+                        "filled-ellipse"
+                      ]
+                    },
+                    "start": {
+                      "$ref": "#/$defs/facePoint"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/facePoint"
+                    },
+                    "color": {
+                      "$ref": "#/$defs/color"
+                    },
+                    "space": {
+                      "const": "face"
+                    }
+                  }
+                }
+              ]
+            },
+            "description": "Ordered draw primitives painted in sequence clipped to the face coverage and paint window. Later shapes overdraw earlier ones. At most 256 shapes; combined candidate texel visits are budgeted (paint-cost-exceeded) before painting."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "faceId"
+            ]
+          },
+          {
+            "required": [
+              "faceRef"
+            ]
+          }
+        ]
+      },
+      "paintPattern": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "pattern",
+          "color"
+        ],
+        "properties": {
+          "type": {
+            "const": "paint-pattern"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Explicit single-face target, mutually exclusive with faceRef and selector: exactly one target mode (faceId, faceRef, or selector) must be supplied."
+          },
+          "faceRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "partId",
+              "name"
+            ],
+            "properties": {
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "\\S",
+                "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+              }
+            },
+            "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+          },
+          "selector": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "includeDescendants": {
+                "type": "boolean"
+              },
+              "faceIndexRange": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
+              },
+              "orientation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "axis",
+                  "sign"
+                ],
+                "properties": {
+                  "axis": {
+                    "enum": [
+                      "x",
+                      "y",
+                      "z"
+                    ]
+                  },
+                  "sign": {
+                    "enum": [
+                      "positive",
+                      "negative"
+                    ]
+                  }
+                }
+              }
+            },
+            "description": "Bounded existing face selector (same shape as recolor-faces), mutually exclusive with faceId/faceRef. At most 64 faces may resolve, and every resolved face must be mapped and unlocked or the command aborts untouched."
+          },
+          "pattern": {
+            "enum": [
+              "window-grid"
+            ],
+            "description": "Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels)."
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "description": "Window-grid columns across the face. Defaults to 2."
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "description": "Window-grid rows down the face. Defaults to columns."
+          },
+          "phase": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0."
+          }
+        },
+        "description": "Paints the window-grid pattern onto the resolved mapped faces in one atomic command: panes are filled through the shared draw rasterizer clipped to each face coverage, alternating cells are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step."
       }
     }
   }

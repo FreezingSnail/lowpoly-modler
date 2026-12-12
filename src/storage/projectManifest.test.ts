@@ -1103,3 +1103,47 @@ describe('named cameras (R06)', () => {
     ).toThrow(ProjectManifestValidationError)
   })
 })
+
+describe('project presentation (R12)', () => {
+  it('round-trips presentation at version 14 and re-serializes identically', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      background: [0, 0, 0],
+      ditheredLighting: false,
+      antialias: false,
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(14)
+    expect(manifest.presentation).toEqual({
+      background: [0, 0, 0],
+      ditheredLighting: false,
+      antialias: false,
+    })
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual(document.presentation)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps camera-less presentation-less projects below version 14', () => {
+    const manifest = serializeProjectManifest(createRoundTripDocument())
+    expect(manifest).not.toHaveProperty('presentation')
+    expect(manifest.formatVersion).toBeLessThan(14)
+  })
+
+  it('rejects presentation in older manifest versions', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { background: [0, 0, 0] }
+    const manifest = serializeProjectManifest(document) as unknown as Record<
+      string,
+      unknown
+    >
+    manifest.formatVersion = 13
+    expect(validateProjectManifest(manifest).length).toBeGreaterThan(0)
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+})

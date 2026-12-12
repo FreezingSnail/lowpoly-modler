@@ -1186,6 +1186,233 @@ describe('spatial rows at an animation frame (N06)', () => {
   })
 })
 
+describe('screen-layout (V01)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function screenFixture(): ProjectDocument {
+    const box = (
+      id: string,
+      position: { x: number; y: number; z: number },
+      scale: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 },
+    ) =>
+      createPart({
+        id,
+        name: id,
+        transform: {
+          position, rotation: identity, scale, pivot: { x: 0, y: 0, z: 0 },
+        },
+        mesh: createBoxMesh({ idPrefix: id }),
+      })
+    return createProject({
+      id: 'p-screen',
+      name: 'Screen',
+      cameras: [{
+        id: 'camera-main',
+        name: 'Main',
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 90,
+      }],
+      parts: [
+        box('part-box', { x: 0, y: 0, z: 0 }),
+        box('part-near', { x: 0, y: 0, z: 9.9 }),
+        box('part-behind', { x: 0, y: 0, z: 20 }),
+        box('part-rotor', { x: 0, y: 0, z: -5 }, { x: 2, y: 1, z: 1 }),
+      ],
+      clips: [{
+        id: 'clip-spin',
+        name: 'Spin',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-rotor',
+          keys: [
+            { frame: 0, position: { x: 0, y: 0, z: -5 }, rotation: identity },
+            {
+              frame: 720, position: { x: 0, y: 0, z: -5 },
+              rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+            },
+          ],
+        }],
+      }],
+    })
+  }
+
+  const EXPLICIT_CAMERA = {
+    position: { x: 0, y: 0, z: 10 },
+    target: { x: 0, y: 0, z: 0 },
+    projection: 'perspective',
+    fovDegrees: 90,
+  }
+
+  type ScreenResult = {
+    kind: string
+    revision: number
+    sampleSize: { width: number; height: number }
+    clipId: string | null
+    frame: number | null
+    items: Array<{
+      nodeId: string
+      nodeKind: string
+      rect: { x: number; y: number; width: number; height: number } | null
+      clipped: boolean
+    }>
+  }
+
+  function screenPage(
+    api: LiveEditorApi,
+    query: Record<string, unknown>,
+  ): ScreenResult {
+    return api.inspectDetails(query) as unknown as ScreenResult
+  }
+
+  it('landmark box rect matches hand-projected NDC bounds', () => {
+    const api = apiFor(screenFixture())
+    const result = screenPage(api, {
+      kind: 'screen-layout',
+      nodeIds: ['part-box'],
+      camera: EXPLICIT_CAMERA,
+      width: 100,
+      height: 100,
+    })
+    expect(result.sampleSize).toEqual({ width: 100, height: 100 })
+    expect(result.items).toHaveLength(1)
+    const row = result.items[0]
+    expect(row.nodeKind).toBe('part')
+    expect(row.clipped).toBe(false)
+    // Front corners (±0.5,±0.5,0.5) at depth 9.5 dominate: half-NDC 0.5/9.5.
+    const half = 0.5 / 9.5
+    expect(row.rect).not.toBeNull()
+    expect(row.rect!.x).toBeCloseTo((1 - half) / 2, 9)
+    expect(row.rect!.y).toBeCloseTo((1 - half) / 2, 9)
+    expect(row.rect!.width).toBeCloseTo(half, 9)
+    expect(row.rect!.height).toBeCloseTo(half, 9)
+  })
+
+  it('near-plane-crossing object yields finite clipped bounds; behind-camera object has no rect', () => {
+    const api = apiFor(screenFixture())
+    const result = screenPage(api, {
+      kind: 'screen-layout',
+      nodeIds: ['part-near', 'part-behind'],
+      camera: EXPLICIT_CAMERA,
+      width: 100,
+      height: 100,
+    })
+    const near = result.items.find((row) => row.nodeId === 'part-near')!
+    expect(near.rect).not.toBeNull()
+    expect(near.clipped).toBe(true)
+    for (const value of [near.rect!.x, near.rect!.y, near.rect!.width, near.rect!.height]) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+    expect(near.rect!.x).toBeGreaterThanOrEqual(0)
+    expect(near.rect!.x + near.rect!.width).toBeLessThanOrEqual(1 + 1e-9)
+
+    const behind = result.items.find((row) => row.nodeId === 'part-behind')!
+    expect(behind.rect).toBeNull()
+  })
+
+  it('saved cameraId renders identically to the equivalent explicit camera, even after reopen', () => {
+    const doc = screenFixture()
+    const api = apiFor(doc)
+    const byId = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-main',
+      width: 100, height: 100,
+    })
+    const byExplicit = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], camera: EXPLICIT_CAMERA,
+      width: 100, height: 100,
+    })
+    expect(byId.items).toEqual(byExplicit.items)
+
+    const reopened = createProject({
+      ...doc,
+      cameras: doc.cameras?.map((camera) => ({
+        ...camera,
+        position: { ...camera.position },
+        target: { ...camera.target },
+      })),
+    })
+    const reopenedResult = screenPage(apiFor(reopened), {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-main',
+      width: 100, height: 100,
+    })
+    expect(reopenedResult.items).toEqual(byId.items)
+  })
+
+  it('pins revision and sampled pose: rotor rect changes by frame, session state intact', () => {
+    const doc = screenFixture()
+    const session = new EditorSession(doc)
+    const selection = { partIds: ['part-box'], groupIds: [], faceIds: [] }
+    const api = createLiveEditorApi({ session, getSelection: () => selection })
+
+    const at0 = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-rotor'],
+      camera: EXPLICIT_CAMERA, width: 100, height: 100,
+      clipId: 'clip-spin', frame: 0,
+    })
+    const at720 = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-rotor'],
+      camera: EXPLICIT_CAMERA, width: 100, height: 100,
+      clipId: 'clip-spin', frame: 720,
+    })
+    expect(at0.frame).toBe(0)
+    expect(at720.frame).toBe(720)
+    expect(at720.items[0].rect!.width).not.toBeCloseTo(at0.items[0].rect!.width, 3)
+    expect(session.revision).toBe(0)
+    expect(session.committedDocument).toBe(doc)
+    expect(selection).toEqual({ partIds: ['part-box'], groupIds: [], faceIds: [] })
+  })
+
+  it('rejects unknown cameras and invalid query shapes by field', () => {
+    const api = apiFor(screenFixture())
+    expectInspectionError(() => screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-missing',
+    }), 'unknown-camera')
+    expectInspectionError(() => screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-missing'], camera: EXPLICIT_CAMERA,
+    }), 'unknown-node')
+
+    expect(validateInspectionQuery({
+      kind: 'screen-layout', nodeIds: ['part-box'], camera: EXPLICIT_CAMERA,
+    })).toEqual([])
+    for (const query of [
+      { kind: 'screen-layout', nodeIds: ['part-box'] },
+      {
+        kind: 'screen-layout', nodeIds: ['part-box'],
+        cameraId: 'camera-main', camera: EXPLICIT_CAMERA,
+      },
+      { kind: 'screen-layout', nodeIds: [], camera: EXPLICIT_CAMERA },
+      { kind: 'screen-layout', nodeIds: ['part-box', 'part-box'], camera: EXPLICIT_CAMERA },
+      { kind: 'screen-layout', nodeIds: ['part-box'], camera: EXPLICIT_CAMERA, width: 0 },
+      { kind: 'screen-layout', nodeIds: ['part-box'], camera: EXPLICIT_CAMERA, clipId: 'clip-spin' },
+    ]) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+    }
+  })
+
+  it('orthographic explicit camera projects with the supplied height', () => {
+    const api = apiFor(screenFixture())
+    const result = screenPage(api, {
+      kind: 'screen-layout',
+      nodeIds: ['part-box'],
+      camera: {
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+      },
+      width: 100,
+      height: 100,
+    })
+    const row = result.items[0]
+    // Height 4 world units across the frame: unit box width = 1/4 of frame.
+    expect(row.rect!.width).toBeCloseTo(0.25, 9)
+    expect(row.rect!.x).toBeCloseTo(0.375, 9)
+    expect(row.clipped).toBe(false)
+  })
+})
+
 /**
  * Recorded UTF-8 byte lengths (structured result JSON and the complete MCP
  * envelope mirroring the Rust sidecar framing) for the large faces page,

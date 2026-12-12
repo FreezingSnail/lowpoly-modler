@@ -11,13 +11,15 @@
  * context is allocated. Omitted fields use the documented defaults.
  */
 
-import { encode as encodePng } from 'fast-png'
+import { decode as decodePng, encode as encodePng } from 'fast-png'
+import { namedCameras } from '../editor/document'
 import type { ProjectDocument, Vec3 } from '../editor/document'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
   resolveClipTracks,
   sampleClipPose,
 } from '../editor/animationPose'
+import { encodeSpriteSheetPng } from '../export/turntableSpriteSheet'
 import {
   deriveSceneClipRange,
   renderTurntableFrames,
@@ -31,6 +33,7 @@ import {
   visiblePosedBounds,
 } from '../export/turntableFraming'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
+import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
 
@@ -380,6 +383,8 @@ export type SceneRenderFailureCode =
   | 'empty-scene'
   | 'unknown-part'
   | 'unknown-group'
+  | 'unknown-camera'
+  | 'unknown-node'
   | 'render-failed'
   | 'scene-too-large'
 
@@ -442,13 +447,83 @@ export interface SceneRenderRequest {
    */
   antialias?: boolean
   /**
+   * Low-poly edge outlines (R11): when true, a bounded crease/boundary
+   * line overlay from mesh face-loop edges is drawn over the render.
+   * Omitted/false keeps the legacy raster byte-identical.
+   */
+  outline?: boolean
+  /**
+   * Visible-pixel counting (V09): explicit part/group ids (1-16) whose
+   * visible pixels are counted on a flat ID render against the entire
+   * visible depth buffer (unselected geometry still occludes). Sample
+   * size is capped at 256 on the longest side and reported. Absent =
+   * no ID render (legacy result shape unchanged).
+   */
+  visiblePixelTargets?: string[]
+  /**
    * Explicit fixed camera (R04): absolute pose + lens, fixed across
    * frames (clip samples never recenter it). Mutually exclusive with
    * `cameraMode`, `view`, explicit angles, fit targets, `padding`,
    * `zoom`, and the top-level `projection`/`fovDegrees` fit controls.
    */
   camera?: SceneRenderFixedCameraRequest
+  /**
+   * Named saved camera to render through (R07): resolved from the
+   * document's saved cameras and rendered exactly like an explicit
+   * fixed camera. Unknown ids fail `unknown-camera`. Incompatible with
+   * every fit control (cameraMode, camera, view, angles, targets,
+   * padding, zoom, top-level projection/fovDegrees).
+   */
+  cameraId?: string
+  /**
+   * Preview batch (V06): a normal edit envelope pinned to the render
+   * revision, applied to a discarded working copy for this render only.
+   * Only transform, additive (add-part/create-group), paint and clip-key
+   * commands are supported (V06/V07 allowlist in the live API); anything
+   * else rejects by command index. The committed document,
+   * revision, history, selection, playhead and dirty state are untouched.
+   * Stored raw here; the live API validates and evaluates it.
+   */
+  previewBatch?: unknown
+  /**
+   * Isolate subjects (V05): when supplied (physical rendering only —
+   * `cameraMode: 'physical'` or an explicit/saved camera), only these
+   * nodes' parts are drawn; framing is computed independently from the
+   * fit targets exactly as without isolation. Unknown ids fail
+   * `unknown-node`. Committed visibility state is untouched.
+   */
+  isolateNodeIds?: string[]
+  /**
+   * Contact sheet (V03): 1-9 ordered cells rendered row-major into one
+   * PNG at the fixed request cell size (`width` x `height` per cell).
+   * Each entry is exactly one named preset `view` or a saved `cameraId`.
+   * `columns` selects the grid width (default ceil(sqrt(count))); the
+   * composite may not exceed 1024 px per side. Mutually exclusive with
+   * the top-level `view`, explicit angles, `camera` and `cameraId`.
+   */
+  views?: SceneRenderViewRequest[]
+  /** Contact-sheet columns (V03); only accepted with `views`. */
+  columns?: number
+  /**
+   * Frame-comparison sheet (V04): 1-9 clip frame numbers, one cell per
+   * frame in row-major order at the fixed cell size, all under a single
+   * locked camera (explicit/saved camera when supplied, otherwise a fit
+   * over the union of the sampled poses). Alternative to `views`;
+   * incompatible with `views` and the single-render `frame`. Sampled
+   * through `clipId` when supplied, else every committed clip.
+   */
+  frames?: number[]
 }
+
+/** One contact-sheet cell request (V03): exactly one of view/cameraId. */
+export interface SceneRenderViewRequest {
+  view?: SceneRenderViewName
+  cameraId?: string
+}
+
+/** Contact-sheet limits (V03): cells per sheet and composite side cap. */
+export const MAX_CONTACT_SHEET_VIEWS = 9
+export const MAX_CONTACT_SHEET_SIDE = 1024
 
 /** Solid background: opaque RGB clear color or explicit transparency (R09). */
 export type SceneRenderBackground =
@@ -549,10 +624,76 @@ export interface SceneRenderSuccess {
    * the request supplied `camera` (and no internal camera override did).
    */
   fixedCamera?: SceneRenderFixedCamera
+  /** Saved camera id resolved for this render (R07), when `cameraId` was supplied. */
+  cameraId?: string
+  /** Isolated node ids actually applied (V05), when `isolateNodeIds` was supplied. */
+  isolatedNodeIds?: string[]
+  /**
+   * Preview digest (V08, additive): SHA-256 hex over generation, base
+   * revision and the ordered validated preview commands (label/result
+   * verbosity excluded), present only on previewBatch renders. Pass it
+   * as `previewDigest` on apply_edits to commit exactly the reviewed
+   * batch; it grants no authority beyond the ordinary commit checks.
+   */
+  previewDigest?: string
   /** Effective dithered lighting actually applied (R10; default true). */
   ditheredLighting: boolean
   /** Effective antialiasing the renderer actually provides (R10). */
   antialias: boolean
+  /** Whether the edge-outline overlay was rendered (R11; default false). */
+  outline: boolean
+  /**
+   * Visible-pixel counts per requested target (V09, additive): present
+   * only when `visiblePixelTargets` was supplied. Sample dimensions are
+   * capped at 256 on the longest side; counts are vs the whole scene.
+   */
+  visiblePixels?: {
+    sampleWidth: number
+    sampleHeight: number
+    counts: Record<string, number>
+    silhouettes: Record<string, number>
+    visibility: Record<
+      string,
+      {
+        visiblePixels: number
+        silhouettePixels: number
+        visibilityRatio: number | null
+        approximate: boolean
+      }
+    >
+    caveats: string[]
+  }
+  /** Contact-sheet grid columns actually used (V03), when `views` was supplied. */
+  columns?: number
+  /**
+   * Per-cell contact-sheet metadata in row-major order (V03): cell rect,
+   * the entry that produced it, and that cell's own camera/framing
+   * metadata. Top-level camera fields mirror the first cell.
+   */
+  cells?: SceneRenderContactCell[]
+}
+
+/** Per-cell metadata for one contact-sheet render (V03). */
+export interface SceneRenderContactCell {
+  index: number
+  column: number
+  row: number
+  x: number
+  y: number
+  width: number
+  height: number
+  view?: SceneRenderViewName
+  cameraId?: string
+  /** Sampled clip frame (V04), present on frame-comparison cells. */
+  frame?: number
+  framing: CameraFraming | OrthographicCameraFraming
+  camera?: SceneRenderPhysicalCamera
+  fixedCamera?: SceneRenderFixedCamera
+  isolatedNodeIds?: string[]
+  renderHeadingDegrees: number
+  rasterProjection: TurntableRenderResult['rasterProjection']
+  viewMatrix: number[]
+  projectionMatrix: number[]
 }
 
 export interface SceneRenderFailure {
@@ -587,6 +728,12 @@ export interface SceneRenderOptions {
   camera?: TurntablePerspectiveCameraOptions
   /** Internal fixed orthographic camera override (R04), passed through when supplied. */
   fixedOrthographicCamera?: TurntableFixedOrthographicCameraOptions
+  /**
+   * Internal locked framing bounds (V04): when supplied, every cell fits
+   * this one bounds box instead of its own sampled pose bounds, so a
+   * frame-comparison sheet shares one fit. Not a request field.
+   */
+  lockedFramingBounds?: THREE.Box3
 }
 
 const REQUEST_FIELDS = new Set([
@@ -606,17 +753,179 @@ const REQUEST_FIELDS = new Set([
   'fovDegrees',
   'cameraMode',
   'camera',
+  'cameraId',
+  'previewBatch',
+  'isolateNodeIds',
+  'views',
+  'columns',
+  'frames',
   'background',
   'ditheredLighting',
   'antialias',
+  'outline',
+  'visiblePixelTargets',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
 
+/** Visible-pixel targets (V09): 1-16 distinct non-blank ids. */
+export function requireVisiblePixelTargets(
+  value: unknown,
+): string[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.visiblePixelTargets must be an array of id strings.',
+    )
+  }
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.visiblePixelTargets entries must be non-empty id strings.',
+      )
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      ids.push(entry)
+    }
+  }
+  if (ids.length < 1 || ids.length > 16) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.visiblePixelTargets must name between 1 and 16 targets.',
+    )
+  }
+  return ids
+}
+
+/**
+ * Validate contact-sheet views (V03): 1-9 entries, each exactly one of a
+ * named preset `view` or a saved `cameraId`, no other fields.
+ */
+export function requireContactViews(
+  value: unknown,
+): SceneRenderViewRequest[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_CONTACT_SHEET_VIEWS) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.views must name between 1 and ${MAX_CONTACT_SHEET_VIEWS} views.`,
+    )
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.views[${index}] must be an object with view or cameraId.`,
+      )
+    }
+    for (const key of Object.keys(entry)) {
+      if (key !== 'view' && key !== 'cameraId') {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}] does not accept field "${key}".`,
+        )
+      }
+    }
+    const hasView = entry.view !== undefined
+    const hasCameraId = entry.cameraId !== undefined
+    if (hasView === hasCameraId) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.views[${index}] must supply exactly one of view or cameraId.`,
+      )
+    }
+    if (hasView) {
+      if (typeof entry.view !== 'string' || !VIEW_NAMES.has(entry.view)) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].view must be one of ${[...VIEW_NAMES].join(', ')}.`,
+        )
+      }
+      return { view: entry.view as SceneRenderViewName }
+    }
+    if (typeof entry.cameraId !== 'string' || entry.cameraId.trim().length === 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.views[${index}].cameraId must be a non-empty string.`,
+      )
+    }
+    return { cameraId: entry.cameraId }
+  })
+}
+
+/** Default contact-sheet columns: ceil(sqrt(cell count)) (V03). */
+export function defaultContactSheetColumns(viewCount: number): number {
+  return Math.ceil(Math.sqrt(viewCount))
+}
+
+/**
+ * Resolve and validate contact-sheet grid geometry (V03) before any
+ * rendering: columns within the view count, composite within the side cap.
+ */
+export function contactSheetLayout(
+  viewCount: number,
+  columns: number | undefined,
+  cellWidth: number,
+  cellHeight: number,
+): { columns: number; rows: number; width: number; height: number } {
+  const resolved = columns ?? defaultContactSheetColumns(viewCount)
+  if (!Number.isInteger(resolved) || resolved < 1 || resolved > viewCount) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.columns must be an integer from 1 to ${viewCount} when views are supplied.`,
+    )
+  }
+  const rows = Math.ceil(viewCount / resolved)
+  const width = resolved * cellWidth
+  const height = rows * cellHeight
+  if (width > MAX_CONTACT_SHEET_SIDE || height > MAX_CONTACT_SHEET_SIDE) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.views composite ${width}x${height} exceeds the ${MAX_CONTACT_SHEET_SIDE}px per-side limit.`,
+    )
+  }
+  return { columns: resolved, rows, width, height }
+}
+
+/**
+ * Validate frame-comparison frames (V04): 1-9 non-negative safe-integer
+ * clip frame numbers. Range against a named clip is checked at render
+ * time by the shared pose sampler, before any cell renders.
+ */
+export function requireContactFrames(value: unknown): number[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_CONTACT_SHEET_VIEWS) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.frames must name between 1 and ${MAX_CONTACT_SHEET_VIEWS} frames.`,
+    )
+  }
+  for (const entry of value) {
+    if (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frames entries must be non-negative safe-integer frame numbers.',
+      )
+    }
+  }
+  return [...value]
+}
+
 /** Validate an optional id list; entries are deduped preserving order. */
 export function requireIdList(
   value: unknown,
-  field: 'targetPartIds' | 'targetGroupIds',
+  field: 'targetPartIds' | 'targetGroupIds' | 'isolateNodeIds',
 ): string[] | undefined {
   if (value === undefined) {
     return undefined
@@ -737,7 +1046,7 @@ function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
 
 function requireRenderBoolean(
   value: unknown,
-  field: 'ditheredLighting' | 'antialias',
+  field: 'ditheredLighting' | 'antialias' | 'outline',
 ): boolean | undefined {
   if (value === undefined) {
     return undefined
@@ -1123,7 +1432,9 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
 
   const clipId = value.clipId === undefined ? undefined : requireClipId(value.clipId)
   const frame = value.frame === undefined ? undefined : requireFrame(value.frame)
-  if (clipId !== undefined && frame === undefined) {
+  // A frames sheet (V04) supplies the frame per cell, so clipId may stand
+  // without a top-level frame only in that case.
+  if (clipId !== undefined && frame === undefined && value.frames === undefined) {
     throw new SceneRenderError(
       'invalid-arguments',
       'render_scene.clipId and render_scene.frame must be supplied together.',
@@ -1134,6 +1445,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
   const background = requireBackground(value.background)
   const ditheredLighting = requireRenderBoolean(value.ditheredLighting, 'ditheredLighting')
   const antialias = requireRenderBoolean(value.antialias, 'antialias')
+  const outline = requireRenderBoolean(value.outline, 'outline')
+  const visiblePixelTargets = requireVisiblePixelTargets(value.visiblePixelTargets)
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
@@ -1161,6 +1474,13 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     throw new SceneRenderError(
       'invalid-arguments',
       'render_scene targetPartIds/targetGroupIds must name at least one target when supplied.',
+    )
+  }
+  const isolateNodeIds = requireIdList(value.isolateNodeIds, 'isolateNodeIds')
+  if (isolateNodeIds !== undefined && isolateNodeIds.length === 0) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.isolateNodeIds must name at least one node when supplied.',
     )
   }
 
@@ -1203,18 +1523,186 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     }
   }
 
+  let cameraId: string | undefined
+  if (value.cameraId !== undefined) {
+    if (typeof value.cameraId !== 'string' || value.cameraId.trim().length === 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.cameraId must be a non-empty string.',
+      )
+    }
+    cameraId = value.cameraId
+    const idConflicts: Array<[boolean, string]> = [
+      [cameraMode !== undefined, 'render_scene.cameraMode'],
+      [camera !== undefined, 'render_scene.camera'],
+      [view !== undefined, 'render_scene.view'],
+      [value.yawDegrees !== undefined, 'render_scene.yawDegrees'],
+      [value.tiltDegrees !== undefined, 'render_scene.tiltDegrees'],
+      [targetPartIds !== undefined, 'render_scene.targetPartIds'],
+      [targetGroupIds !== undefined, 'render_scene.targetGroupIds'],
+      [value.padding !== undefined, 'render_scene.padding'],
+      [value.zoom !== undefined, 'render_scene.zoom'],
+      [projection !== undefined, 'render_scene.projection'],
+      [fovDegrees !== undefined, 'render_scene.fovDegrees'],
+    ]
+    for (const [present, field] of idConflicts) {
+      if (present) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.cameraId is incompatible with ${field}; choose fit, explicit camera, or a named camera.`,
+        )
+      }
+    }
+  }
+
+  // Contact sheet (V03): per-cell view/cameraId replaces every top-level
+  // camera control; fit controls apply to preset cells only, so they
+  // reject when any saved-camera cell is present (mirroring cameraId).
+  // Frame-comparison sheet (V04): frames are the alternative to views and
+  // replace the single-render frame; shared camera controls (view/angles,
+  // camera/cameraId, fit fields) define the one locked camera.
+  const contactFrames = requireContactFrames(value.frames)
+  let framesColumns: number | undefined
+  if (contactFrames !== undefined) {
+    if (value.views !== undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frames is incompatible with render_scene.views; choose views or frames for a contact sheet.',
+      )
+    }
+    if (value.frame !== undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frames is incompatible with render_scene.frame; choose a single frame or a frames sheet.',
+      )
+    }
+    if (visiblePixelTargets !== undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frames is incompatible with render_scene.visiblePixelTargets.',
+      )
+    }
+    framesColumns = value.columns === undefined
+      ? defaultContactSheetColumns(contactFrames.length)
+      : value.columns as number
+    if (
+      typeof framesColumns !== 'number'
+      || !Number.isInteger(framesColumns)
+      || framesColumns < 1
+      || framesColumns > contactFrames.length
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.columns must be an integer from 1 to ${contactFrames.length} when frames are supplied.`,
+      )
+    }
+  }
+
+  const contactViews = requireContactViews(value.views)
+  let contactColumns: number | undefined
+  if (contactViews === undefined) {
+    if (value.columns !== undefined && contactFrames === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.columns requires render_scene.views.',
+      )
+    }
+  } else {
+    contactColumns = value.columns === undefined
+      ? defaultContactSheetColumns(contactViews.length)
+      : value.columns as number
+    if (
+      typeof contactColumns !== 'number'
+      || !Number.isInteger(contactColumns)
+      || contactColumns < 1
+      || contactColumns > contactViews.length
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.columns must be an integer from 1 to ${contactViews.length} when views are supplied.`,
+      )
+    }
+    const sheetConflicts: Array<[boolean, string]> = [
+      [view !== undefined, 'render_scene.view'],
+      [value.yawDegrees !== undefined, 'render_scene.yawDegrees'],
+      [value.tiltDegrees !== undefined, 'render_scene.tiltDegrees'],
+      [camera !== undefined, 'render_scene.camera'],
+      [cameraId !== undefined, 'render_scene.cameraId'],
+      [visiblePixelTargets !== undefined, 'render_scene.visiblePixelTargets'],
+    ]
+    for (const [present, field] of sheetConflicts) {
+      if (present) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views is incompatible with ${field}; choose a single render or a contact sheet.`,
+        )
+      }
+    }
+    if (contactViews.some((entry) => entry.cameraId !== undefined)) {
+      const cameraCellConflicts: Array<[boolean, string]> = [
+        [cameraMode !== undefined, 'render_scene.cameraMode'],
+        [targetPartIds !== undefined, 'render_scene.targetPartIds'],
+        [targetGroupIds !== undefined, 'render_scene.targetGroupIds'],
+        [value.padding !== undefined, 'render_scene.padding'],
+        [value.zoom !== undefined, 'render_scene.zoom'],
+        [projection !== undefined, 'render_scene.projection'],
+        [fovDegrees !== undefined, 'render_scene.fovDegrees'],
+      ]
+      for (const [present, field] of cameraCellConflicts) {
+        if (present) {
+          throw new SceneRenderError(
+            'invalid-arguments',
+            `render_scene.views cameraId entries are incompatible with ${field}; choose fit views or saved cameras.`,
+          )
+        }
+      }
+    }
+  }
+
+  if (
+    isolateNodeIds !== undefined
+    && cameraMode !== 'physical'
+    && camera === undefined
+    && cameraId === undefined
+    && !(contactViews !== undefined
+      && contactViews.every((entry) => entry.cameraId !== undefined))
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.isolateNodeIds requires physical rendering (cameraMode physical or an explicit/saved camera).',
+    )
+  }
+
+  let previewBatch: unknown
+  if (value.previewBatch !== undefined) {
+    if (
+      typeof value.previewBatch !== 'object'
+      || value.previewBatch === null
+      || Array.isArray(value.previewBatch)
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.previewBatch must be an edit batch object.',
+      )
+    }
+    previewBatch = value.previewBatch
+  }
+
+  const width = requireDimension(value.width, 'width', DEFAULT_SCENE_RENDER_WIDTH)
+  const height = requireDimension(value.height, 'height', DEFAULT_SCENE_RENDER_HEIGHT)
+  if (contactViews !== undefined) {
+    // Reject oversized composites at parse, before any rendering (V03).
+    contactSheetLayout(contactViews.length, contactColumns, width, height)
+  }
+  if (contactFrames !== undefined) {
+    // Same composite cap for frame sheets (V04), at parse time.
+    contactSheetLayout(contactFrames.length, framesColumns, width, height)
+  }
+
   return {
     baseRevision,
-    width: requireDimension(
-      value.width,
-      'width',
-      DEFAULT_SCENE_RENDER_WIDTH,
-    ),
-    height: requireDimension(
-      value.height,
-      'height',
-      DEFAULT_SCENE_RENDER_HEIGHT,
-    ),
+    width,
+    height,
     yawDegrees,
     tiltDegrees,
     padding: requirePadding(value.padding),
@@ -1228,9 +1716,19 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(fovDegrees === undefined ? {} : { fovDegrees }),
     ...(cameraMode === undefined ? {} : { cameraMode }),
     ...(camera === undefined ? {} : { camera }),
+    ...(cameraId === undefined ? {} : { cameraId }),
+    ...(previewBatch === undefined ? {} : { previewBatch }),
+    ...(isolateNodeIds === undefined ? {} : { isolateNodeIds }),
     ...(background === undefined ? {} : { background }),
     ...(ditheredLighting === undefined ? {} : { ditheredLighting }),
     ...(antialias === undefined ? {} : { antialias }),
+    ...(outline === undefined ? {} : { outline }),
+    ...(visiblePixelTargets === undefined ? {} : { visiblePixelTargets }),
+    ...(contactViews === undefined ? {} : { views: contactViews }),
+    ...(contactFrames === undefined ? {} : { frames: contactFrames }),
+    ...((contactColumns ?? framesColumns) === undefined
+      ? {}
+      : { columns: contactColumns ?? framesColumns }),
   }
 }
 
@@ -1255,6 +1753,260 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+/**
+ * Render a contact sheet (V03): every view is rendered through the single
+ * -frame path at the fixed cell size under one shared pose, then composed
+ * row-major through the turntable sprite compositor. Top-level camera
+ * metadata mirrors the first cell; per-cell metadata rides in `cells`.
+ */
+async function renderContactSheet(
+  document: ProjectDocument,
+  revision: number,
+  request: SceneRenderRequest,
+  options: SceneRenderOptions,
+  layout: { columns: number; rows: number; width: number; height: number },
+): Promise<SceneRenderSuccess> {
+  const views = request.views!
+  const rendered: SceneRenderSuccess[] = []
+  try {
+    for (const entry of views) {
+      const cellRequest: SceneRenderRequest = entry.view !== undefined
+        ? {
+            ...request,
+            views: undefined,
+            columns: undefined,
+            visiblePixelTargets: undefined,
+            camera: undefined,
+            cameraId: undefined,
+            view: entry.view,
+            // Presets are editor yaw; stored yaw is the render heading.
+            yawDegrees: -SCENE_RENDER_VIEW_PRESETS[entry.view].yawDegrees,
+            tiltDegrees: SCENE_RENDER_VIEW_PRESETS[entry.view].tiltDegrees,
+          }
+        : {
+            ...request,
+            views: undefined,
+            columns: undefined,
+            visiblePixelTargets: undefined,
+            camera: undefined,
+            cameraMode: undefined,
+            view: undefined,
+            cameraId: entry.cameraId,
+          }
+      rendered.push(await renderScenePng(document, revision, cellRequest, options))
+    }
+  } catch (error) {
+    if (error instanceof SceneRenderError) {
+      throw error
+    }
+    throw new SceneRenderError(
+      'render-failed',
+      error instanceof Error
+        ? `The renderer could not produce a PNG: ${error.message}`
+        : 'The renderer could not produce a PNG.',
+    )
+  }
+  const first = rendered[0]
+  let png: string
+  if (rendered.length === 1) {
+    // The turntable compositor requires at least two shots; one cell is
+    // the identity composition.
+    png = first.png
+  } else {
+    const frames = rendered.map((cell) => {
+      const decoded = decodePng(base64ToBytes(cell.png))
+      return { width: decoded.width, height: decoded.height, rgba: Uint8Array.from(decoded.data) }
+    })
+    png = bytesToBase64(encodeSpriteSheetPng(frames, {
+      shotCount: frames.length,
+      cellWidth: request.width,
+      cellHeight: request.height,
+      columns: layout.columns,
+      gap: 0,
+      startAngleDegrees: 0,
+    }))
+  }
+  const cells: SceneRenderContactCell[] = views.map((entry, index) => {
+    const cell = rendered[index]
+    const column = index % layout.columns
+    const row = Math.floor(index / layout.columns)
+    return {
+      index,
+      column,
+      row,
+      x: column * request.width,
+      y: row * request.height,
+      width: request.width,
+      height: request.height,
+      ...(entry.view === undefined ? {} : { view: entry.view }),
+      ...(entry.cameraId === undefined ? {} : { cameraId: entry.cameraId }),
+      framing: cell.framing,
+      ...(cell.camera === undefined ? {} : { camera: cell.camera }),
+      ...(cell.fixedCamera === undefined ? {} : { fixedCamera: cell.fixedCamera }),
+      ...(cell.isolatedNodeIds === undefined
+        ? {}
+        : { isolatedNodeIds: cell.isolatedNodeIds }),
+      renderHeadingDegrees: cell.renderHeadingDegrees,
+      rasterProjection: cell.rasterProjection,
+      viewMatrix: cell.viewMatrix,
+      projectionMatrix: cell.projectionMatrix,
+    }
+  })
+  return {
+    ...first,
+    width: layout.width,
+    height: layout.height,
+    png,
+    columns: layout.columns,
+    cells,
+  }
+}
+
+/**
+ * Render a frame-comparison sheet (V04): every requested clip frame is
+ * sampled through the shared pose sampler and rendered under one locked
+ * camera — the explicit/saved camera when supplied, otherwise one fit
+ * over the union of all sampled pose bounds (physical or legacy per the
+ * request mode). All frame ranges validate before any cell renders.
+ * Composed row-major exactly like a views sheet; top-level camera
+ * metadata mirrors the first cell.
+ */
+async function renderFramesSheet(
+  document: ProjectDocument,
+  revision: number,
+  request: SceneRenderRequest,
+  options: SceneRenderOptions,
+  layout: { columns: number; rows: number; width: number; height: number },
+): Promise<SceneRenderSuccess> {
+  const frames = request.frames!
+  // Validate every frame and accumulate the locked fit bounds first, so
+  // an invalid clip frame fails before any cell renders.
+  const hasTargets = (request.targetPartIds?.length ?? 0)
+    + (request.targetGroupIds?.length ?? 0) > 0
+  const targetPartIds = hasTargets
+    ? new Set(resolveTargetPartIds(
+      document,
+      request.targetPartIds ?? [],
+      request.targetGroupIds ?? [],
+    ))
+    : null
+  const union = new Box3()
+  let unionEmpty = true
+  for (const frameNumber of frames) {
+    const poseOverrides = clipPoseOverrides(document, { ...request, frame: frameNumber })
+    const bounds = targetPartIds === null
+      ? visiblePosedBounds(document, new Set<string>(), poseOverrides)
+      : posedBoundsForPartIds(document, targetPartIds, poseOverrides)
+    if (bounds === null) {
+      throw new SceneRenderError(
+        'empty-scene',
+        hasTargets
+          ? 'The render_scene targets contain no visible geometry to frame.'
+          : 'The committed project has no visible geometry to render.',
+      )
+    }
+    if (unionEmpty) {
+      union.copy(bounds)
+      unionEmpty = false
+    } else {
+      union.union(bounds)
+    }
+  }
+
+  const rendered: SceneRenderSuccess[] = []
+  try {
+    for (const frameNumber of frames) {
+      rendered.push(await renderScenePng(
+        document,
+        revision,
+        {
+          ...request,
+          views: undefined,
+          frames: undefined,
+          columns: undefined,
+          visiblePixelTargets: undefined,
+          clipId: request.clipId,
+          frame: frameNumber,
+        },
+        { ...options, lockedFramingBounds: union },
+      ))
+    }
+  } catch (error) {
+    if (error instanceof SceneRenderError) {
+      throw error
+    }
+    throw new SceneRenderError(
+      'render-failed',
+      error instanceof Error
+        ? `The renderer could not produce a PNG: ${error.message}`
+        : 'The renderer could not produce a PNG.',
+    )
+  }
+
+  const first = rendered[0]
+  let png: string
+  if (rendered.length === 1) {
+    png = first.png
+  } else {
+    const sheetFrames = rendered.map((cell) => {
+      const decoded = decodePng(base64ToBytes(cell.png))
+      return { width: decoded.width, height: decoded.height, rgba: Uint8Array.from(decoded.data) }
+    })
+    png = bytesToBase64(encodeSpriteSheetPng(sheetFrames, {
+      shotCount: sheetFrames.length,
+      cellWidth: request.width,
+      cellHeight: request.height,
+      columns: layout.columns,
+      gap: 0,
+      startAngleDegrees: 0,
+    }))
+  }
+  const cells: SceneRenderContactCell[] = frames.map((frameNumber, index) => {
+    const cell = rendered[index]
+    const column = index % layout.columns
+    const row = Math.floor(index / layout.columns)
+    return {
+      index,
+      column,
+      row,
+      x: column * request.width,
+      y: row * request.height,
+      width: request.width,
+      height: request.height,
+      ...(request.view === undefined ? {} : { view: request.view }),
+      ...(cell.cameraId === undefined ? {} : { cameraId: cell.cameraId }),
+      frame: frameNumber,
+      framing: cell.framing,
+      ...(cell.camera === undefined ? {} : { camera: cell.camera }),
+      ...(cell.fixedCamera === undefined ? {} : { fixedCamera: cell.fixedCamera }),
+      ...(cell.isolatedNodeIds === undefined
+        ? {}
+        : { isolatedNodeIds: cell.isolatedNodeIds }),
+      renderHeadingDegrees: cell.renderHeadingDegrees,
+      rasterProjection: cell.rasterProjection,
+      viewMatrix: cell.viewMatrix,
+      projectionMatrix: cell.projectionMatrix,
+    }
+  })
+  return {
+    ...first,
+    width: layout.width,
+    height: layout.height,
+    png,
+    columns: layout.columns,
+    cells,
+  }
+}
+
 /**
  * Render one committed frame and encode it as a base64 PNG.
  *
@@ -1267,12 +2019,52 @@ export async function renderScenePng(
   request: SceneRenderRequest,
   options: SceneRenderOptions = {},
 ): Promise<SceneRenderSuccess> {
+  if (request.views !== undefined && request.views.length > 0) {
+    if (request.views.length > MAX_CONTACT_SHEET_VIEWS) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.views must name between 1 and ${MAX_CONTACT_SHEET_VIEWS} views.`,
+      )
+    }
+    const layout = contactSheetLayout(
+      request.views.length,
+      request.columns,
+      request.width,
+      request.height,
+    )
+    return renderContactSheet(document, revision, request, options, layout)
+  }
+  if (request.frames !== undefined && request.frames.length > 0) {
+    if (request.frames.length > MAX_CONTACT_SHEET_VIEWS) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.frames must name between 1 and ${MAX_CONTACT_SHEET_VIEWS} frames.`,
+      )
+    }
+    const layout = contactSheetLayout(
+      request.frames.length,
+      request.columns,
+      request.width,
+      request.height,
+    )
+    return renderFramesSheet(document, revision, request, options, layout)
+  }
   const poseOverrides = clipPoseOverrides(document, request)
+  // Presentation resolution (R12): explicit per-render options win
+  // over saved project presentation, which wins over legacy defaults.
+  const effectiveBackground = request.background ?? document.presentation?.background
+  const effectiveDitheredLighting =
+    request.ditheredLighting ?? document.presentation?.ditheredLighting ?? true
+  const resolvedAntialias = request.antialias ?? document.presentation?.antialias
   const padding = request.padding ?? DEFAULT_SCENE_RENDER_PADDING
   const zoom = request.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
   const hasTargets = (request.targetPartIds?.length ?? 0) + (request.targetGroupIds?.length ?? 0) > 0
   let framingBounds: THREE.Box3 | null
-  if (hasTargets) {
+  if (options.lockedFramingBounds !== undefined) {
+    // Locked fit (V04): every frame-comparison cell fits the one union
+    // bounds computed by renderFramesSheet, never its own pose bounds.
+    framingBounds = options.lockedFramingBounds.clone()
+  } else if (hasTargets) {
     const partIds = resolveTargetPartIds(
       document,
       request.targetPartIds ?? [],
@@ -1393,12 +2185,36 @@ export async function renderScenePng(
   let fixedCamera: SceneRenderFixedCamera | undefined
   let fixedOrthographicCamera: TurntableFixedOrthographicCameraOptions | undefined =
     options.fixedOrthographicCamera
+  // Named camera resolution (R07): a saved record renders exactly like
+  // the equivalent explicit fixed camera; unknown ids fail by name.
+  let explicitCamera = request.camera
+  let resolvedCameraId: string | undefined
+  if (explicitCamera === undefined && request.cameraId !== undefined) {
+    const record = namedCameras(document).find(
+      (candidate) => candidate.id === request.cameraId,
+    )
+    if (record === undefined) {
+      throw new SceneRenderError(
+        'unknown-camera',
+        `unknown camera "${request.cameraId}"`,
+      )
+    }
+    explicitCamera = {
+      position: { ...record.position },
+      target: { ...record.target },
+      ...(record.up === undefined ? {} : { up: { ...record.up } }),
+      ...(record.projection === undefined ? {} : { projection: record.projection }),
+      ...(record.fovDegrees === undefined ? {} : { fovDegrees: record.fovDegrees }),
+      ...(record.orthoHeight === undefined ? {} : { orthoHeight: record.orthoHeight }),
+    }
+    resolvedCameraId = record.id
+  }
   if (
-    request.camera !== undefined
+    explicitCamera !== undefined
     && options.camera === undefined
     && options.fixedOrthographicCamera === undefined
   ) {
-    const requested = request.camera
+    const requested = explicitCamera
     const projection = requested.projection
       ?? (requested.orthoHeight !== undefined ? 'orthographic' : 'perspective')
     const aspect = request.width / request.height
@@ -1447,32 +2263,71 @@ export async function renderScenePng(
     }
   }
 
+  // Isolation (V05): filter drawing independently of framing above —
+  // framing bounds/camera were computed from the full fit targets, and
+  // only the capture snapshot's hidden set changes here.
+  let isolatedNodeIds: string[] | undefined
+  let snapshotHiddenPartIds = new Set<string>()
+  if (request.isolateNodeIds !== undefined && request.isolateNodeIds.length > 0) {
+    const keptPartIds = new Set<string>()
+    for (const isolateId of request.isolateNodeIds) {
+      const asPart = document.parts.some((part) => part.id === isolateId)
+      const asGroup = document.groups.some((group) => group.id === isolateId)
+      if (asPart && asGroup) {
+        throw new SceneRenderError(
+          'unknown-node',
+          `ambiguous isolate node "${isolateId}" matches both a part and a group`,
+        )
+      }
+      if (asPart) {
+        keptPartIds.add(isolateId)
+      } else if (asGroup) {
+        for (const partId of collectGroupPartIds(document, isolateId)) {
+          keptPartIds.add(partId)
+        }
+      } else {
+        throw new SceneRenderError(
+          'unknown-node',
+          `unknown isolate node "${isolateId}"`,
+        )
+      }
+    }
+    snapshotHiddenPartIds = new Set(
+      document.parts
+        .map((part) => part.id)
+        .filter((partId) => !keptPartIds.has(partId)),
+    )
+    isolatedNodeIds = [...request.isolateNodeIds]
+  }
+
   let frame: TurntableFrame
   let rasterProjection: TurntableRenderResult['rasterProjection']
   let viewMatrix: readonly number[]
   let projectionMatrix: readonly number[]
   let effectiveAntialias = false
+  let turntablePivot: Vec3 = { x: 0, y: 0, z: 0 }
   try {
     const result = await renderTurntableFrames(
       {
         document,
-        hiddenPartIds: new Set<string>(),
+        hiddenPartIds: snapshotHiddenPartIds,
         poseOverrides,
         headingDegrees,
         tiltDegrees: request.tiltDegrees,
         framingBounds,
         framingScale: zoom / (1 + padding),
-        ditheredLighting: request.ditheredLighting ?? true,
-        ...(request.antialias === undefined
+        ditheredLighting: effectiveDitheredLighting,
+        ...(resolvedAntialias === undefined
           ? {}
-          : { antialias: request.antialias }),
-        ...(request.background === undefined || request.background === 'transparent'
+          : { antialias: resolvedAntialias }),
+        ...(request.outline === undefined ? {} : { outline: request.outline }),
+        ...(effectiveBackground === undefined || effectiveBackground === 'transparent'
           ? {}
           : {
               clearColor: {
-                r: request.background[0],
-                g: request.background[1],
-                b: request.background[2],
+                r: effectiveBackground[0],
+                g: effectiveBackground[1],
+                b: effectiveBackground[2],
               },
             }),
         settings: {
@@ -1502,6 +2357,11 @@ export async function renderScenePng(
     viewMatrix = result.viewMatrix
     projectionMatrix = result.projectionMatrix
     effectiveAntialias = result.antialias
+    turntablePivot = {
+      x: result.framing.pivot.x,
+      y: result.framing.pivot.y,
+      z: result.framing.pivot.z,
+    }
   } catch (error) {
     if (error instanceof SceneRenderError) {
       throw error
@@ -1540,8 +2400,30 @@ export async function renderScenePng(
       ? { camera: physicalCamera }
       : {}),
     ...(fixedCamera !== undefined ? { fixedCamera } : {}),
-    ditheredLighting: request.ditheredLighting ?? true,
+    ...(isolatedNodeIds === undefined ? {} : { isolatedNodeIds }),
+    ...(fixedCamera !== undefined && resolvedCameraId !== undefined
+      ? { cameraId: resolvedCameraId }
+      : {}),
+    ditheredLighting: effectiveDitheredLighting,
     antialias: effectiveAntialias,
+    outline: request.outline ?? false,
+    ...(request.visiblePixelTargets === undefined
+      ? {}
+      : {
+          visiblePixels: countVisiblePixels(
+            document,
+            poseOverrides,
+            {
+              viewMatrix,
+              projectionMatrix,
+              pivot: turntablePivot,
+              angleDegrees: turntableAnglesDegrees[0] ?? 0,
+            },
+            request.visiblePixelTargets,
+            request.width,
+            request.height,
+          ),
+        }),
   }
 }
 
@@ -1645,3 +2527,320 @@ export interface RestoreViewSuccess {
 export type RestoreViewResult =
   | RestoreViewSuccess
   | { ok: false; code: FrameNodesFailureCode; message: string }
+
+// --- Visible-pixel counting (V09): flat ID rasterization against the
+// whole visible depth buffer. Kept in a separable region at EOF.
+
+interface ClipVertexV09 {
+  x: number
+  y: number
+  z: number
+  w: number
+}
+
+const FRUSTUM_PLANES_V09: ReadonlyArray<(p: ClipVertexV09) => number> = [
+  (p) => p.x + p.w,
+  (p) => -p.x + p.w,
+  (p) => p.y + p.w,
+  (p) => -p.y + p.w,
+  (p) => p.z + p.w,
+  (p) => -p.z + p.w,
+]
+
+function clipPolygonV09(polygon: ClipVertexV09[]): ClipVertexV09[] {
+  let current = polygon
+  for (const plane of FRUSTUM_PLANES_V09) {
+    if (current.length === 0) break
+    const clipped: ClipVertexV09[] = []
+    for (let index = 0; index < current.length; index += 1) {
+      const point = current[index]
+      const previous = current[(index + current.length - 1) % current.length]
+      const pointDistance = plane(point)
+      const previousDistance = plane(previous)
+      const pointInside = pointDistance >= 0
+      const previousInside = previousDistance >= 0
+      if (pointInside !== previousInside) {
+        const t = previousDistance / (previousDistance - pointDistance)
+        clipped.push({
+          x: previous.x + (point.x - previous.x) * t,
+          y: previous.y + (point.y - previous.y) * t,
+          z: previous.z + (point.z - previous.z) * t,
+          w: previous.w + (point.w - previous.w) * t,
+        })
+      }
+      if (pointInside) clipped.push(point)
+    }
+    current = clipped
+  }
+  return current
+}
+
+/**
+ * Count visible sample pixels per requested target (V09) by flat ID
+ * rasterization: every visible part's fan triangles are posed,
+ * pivot-rotated like the turntable capture, clipped in homogeneous
+ * space, and rasterized at the sample resolution with a depth buffer
+ * over the ENTIRE visible scene (unselected geometry occludes).
+ * Sample size is capped at 256 on the longest side.
+ */
+/** Rasterize posed triangles into a per-pixel owner buffer (V09/V02). */
+function rasterizeOwnersV09(
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  camera: {
+    viewMatrix: readonly number[]
+    projectionMatrix: readonly number[]
+    pivot: Vec3
+    angleDegrees: number
+  },
+  sampleWidth: number,
+  sampleHeight: number,
+  onlyParts: ReadonlySet<string> | null,
+): Int32Array {
+  const view = camera.viewMatrix
+  const proj = camera.projectionMatrix
+  const vp = new Array<number>(16).fill(0)
+  for (let col = 0; col < 4; col += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0
+      for (let k = 0; k < 4; k += 1) sum += proj[k * 4 + row] * view[col * 4 + k]
+      vp[col * 4 + row] = sum
+    }
+  }
+  const angleRad = (camera.angleDegrees * Math.PI) / 180
+  const cos = Math.cos(angleRad)
+  const sin = Math.sin(angleRad)
+  const pivot = camera.pivot
+  const pivotTransform = (p: Vec3): Vec3 => {
+    const rx = p.x - pivot.x
+    const rz = p.z - pivot.z
+    return {
+      x: pivot.x + rx * cos + rz * sin,
+      y: p.y,
+      z: pivot.z + (-rx * sin + rz * cos),
+    }
+  }
+  const owners = new Int32Array(sampleWidth * sampleHeight)
+  const depths = new Float32Array(sampleWidth * sampleHeight).fill(Number.POSITIVE_INFINITY)
+  const partIndexById = new Map(document.parts.map((part, index) => [part.id, index + 1]))
+
+  const rasterizeTriangle = (
+    a: ClipVertexV09,
+    b: ClipVertexV09,
+    c: ClipVertexV09,
+    owner: number,
+  ): void => {
+    if (!(a.w > 0) || !(b.w > 0) || !(c.w > 0)) return
+    const pts = [a, b, c].map((p) => ({ x: p.x / p.w, y: p.y / p.w, z: p.z / p.w }))
+    const minPx = Math.max(
+      0,
+      Math.floor(((Math.min(pts[0].x, pts[1].x, pts[2].x) + 1) / 2) * sampleWidth),
+    )
+    const maxPx = Math.min(
+      sampleWidth - 1,
+      Math.floor(((Math.max(pts[0].x, pts[1].x, pts[2].x) + 1) / 2) * sampleWidth),
+    )
+    const minPy = Math.max(
+      0,
+      Math.floor(((1 - Math.max(pts[0].y, pts[1].y, pts[2].y)) / 2) * sampleHeight),
+    )
+    const maxPy = Math.min(
+      sampleHeight - 1,
+      Math.floor(((1 - Math.min(pts[0].y, pts[1].y, pts[2].y)) / 2) * sampleHeight),
+    )
+    const [p0, p1, p2] = pts
+    const denom = (p1.y - p2.y) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.y - p2.y)
+    if (denom === 0) return
+    for (let py = minPy; py <= maxPy; py += 1) {
+      const ny = 1 - ((py + 0.5) * 2) / sampleHeight
+      for (let px = minPx; px <= maxPx; px += 1) {
+        const nx = ((px + 0.5) * 2) / sampleWidth - 1
+        const w0 = ((p1.y - p2.y) * (nx - p2.x) + (p2.x - p1.x) * (ny - p2.y)) / denom
+        const w1 = ((p2.y - p0.y) * (nx - p2.x) + (p0.x - p2.x) * (ny - p2.y)) / denom
+        const w2 = 1 - w0 - w1
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue
+        const depth = w0 * p0.z + w1 * p1.z + w2 * p2.z
+        const index = py * sampleWidth + px
+        if (depth < depths[index]) {
+          depths[index] = depth
+          owners[index] = owner
+        }
+      }
+    }
+  }
+
+  for (const part of document.parts) {
+    if (onlyParts !== null && !onlyParts.has(part.id)) continue
+    const owner = partIndexById.get(part.id) ?? 0
+    const matrix = createNodeWorldMatrix(part, document, poseOverrides)
+    const worldOf = (vertexId: string): Vec3 | null => {
+      const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
+      if (vertex === undefined) return null
+      const p = vertex.position
+      const wx =
+        matrix.elements[0] * p.x + matrix.elements[4] * p.y + matrix.elements[8] * p.z + matrix.elements[12]
+      const wy =
+        matrix.elements[1] * p.x + matrix.elements[5] * p.y + matrix.elements[9] * p.z + matrix.elements[13]
+      const wz =
+        matrix.elements[2] * p.x + matrix.elements[6] * p.y + matrix.elements[10] * p.z + matrix.elements[14]
+      return pivotTransform({ x: wx, y: wy, z: wz })
+    }
+    for (const face of part.mesh.faces) {
+      const loop: ClipVertexV09[] = []
+      let complete = true
+      for (const vertexId of face.vertexIds) {
+        const world = worldOf(vertexId)
+        if (world === null) {
+          complete = false
+          break
+        }
+        loop.push({
+          x: vp[0] * world.x + vp[4] * world.y + vp[8] * world.z + vp[12],
+          y: vp[1] * world.x + vp[5] * world.y + vp[9] * world.z + vp[13],
+          z: vp[2] * world.x + vp[6] * world.y + vp[10] * world.z + vp[14],
+          w: vp[3] * world.x + vp[7] * world.y + vp[11] * world.z + vp[15],
+        })
+      }
+      if (!complete || loop.length < 3) continue
+      const polygon = clipPolygonV09(loop)
+      for (let i = 1; i + 1 < polygon.length; i += 1) {
+        rasterizeTriangle(polygon[0], polygon[i], polygon[i + 1], owner)
+      }
+    }
+  }
+  return owners
+}
+
+function partHasAlphaApproximation(document: ProjectDocument, partId: string): boolean {
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) return false
+  return part.mesh.faces.some((face) => {
+    if (face.alphaCutoff !== undefined) return true
+    const materialId = face.materialId ?? null
+    if (materialId === null) return false
+    const record = (document.materials ?? []).find(
+      (candidate) => candidate.id === materialId,
+    )
+    return (
+      record?.alphaMode === 'BLEND' ||
+      record?.alphaMode === 'MASK' ||
+      record?.alphaCutoff !== undefined
+    )
+  })
+}
+
+export function countVisiblePixels(
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  camera: {
+    viewMatrix: readonly number[]
+    projectionMatrix: readonly number[]
+    pivot: Vec3
+    angleDegrees: number
+  },
+  targetIds: readonly string[],
+  width: number,
+  height: number,
+): {
+  sampleWidth: number
+  sampleHeight: number
+  counts: Record<string, number>
+  silhouettes: Record<string, number>
+  visibility: Record<
+    string,
+    {
+      visiblePixels: number
+      silhouettePixels: number
+      visibilityRatio: number | null
+      approximate: boolean
+    }
+  >
+  caveats: string[]
+} {
+  const targetParts = new Map<string, Set<string>>()
+  for (const id of targetIds) {
+    if (document.parts.some((part) => part.id === id)) {
+      targetParts.set(id, new Set([id]))
+    } else if (document.groups.some((group) => group.id === id)) {
+      targetParts.set(id, new Set(collectGroupPartIds(document, id)))
+    } else {
+      throw new SceneRenderError(
+        'unknown-part',
+        `render_scene visiblePixelTargets names unknown part "${id}".`,
+      )
+    }
+  }
+
+  const scale = Math.min(1, 256 / Math.max(width, height))
+  const sampleWidth = Math.max(1, Math.round(width * scale))
+  const sampleHeight = Math.max(1, Math.round(height * scale))
+  const partIdByIndex = new Map(
+    document.parts.map((part, index) => [index + 1, part.id]),
+  )
+  const countOwners = (owners: Int32Array): Record<string, number> => {
+    const result: Record<string, number> = {}
+    for (const id of targetIds) result[id] = 0
+    for (let index = 0; index < owners.length; index += 1) {
+      const owner = owners[index]
+      if (owner === 0) continue
+      const partId = partIdByIndex.get(owner)
+      if (partId === undefined) continue
+      for (const [targetId, partSet] of targetParts) {
+        if (partSet.has(partId)) result[targetId] += 1
+      }
+    }
+    return result
+  }
+
+  const counts = countOwners(
+    rasterizeOwnersV09(document, poseOverrides, camera, sampleWidth, sampleHeight, null),
+  )
+  // Isolated silhouettes: one pass per target with only its parts
+  // drawn, so fellow targets cannot occlude each other either.
+  const silhouettes: Record<string, number> = {}
+  for (const id of targetIds) {
+    const isolated = countOwners(
+      rasterizeOwnersV09(
+        document,
+        poseOverrides,
+        camera,
+        sampleWidth,
+        sampleHeight,
+        targetParts.get(id) ?? new Set<string>(),
+      ),
+    )
+    silhouettes[id] = isolated[id]
+  }
+
+  const visibility: Record<
+    string,
+    {
+      visiblePixels: number
+      silhouettePixels: number
+      visibilityRatio: number | null
+      approximate: boolean
+    }
+  > = {}
+  let alphaApproximated = false
+  let subpixel = false
+  for (const id of targetIds) {
+    const visiblePixels = counts[id]
+    const silhouettePixels = silhouettes[id]
+    const alpha = [...(targetParts.get(id) ?? [])].some((partId) =>
+      partHasAlphaApproximation(document, partId),
+    )
+    const approximate = alpha || (silhouettePixels > 0 && silhouettePixels < 4)
+    if (alpha) alphaApproximated = true
+    if (silhouettePixels > 0 && silhouettePixels < 4) subpixel = true
+    visibility[id] = {
+      visiblePixels,
+      silhouettePixels,
+      visibilityRatio: silhouettePixels === 0 ? null : visiblePixels / silhouettePixels,
+      approximate,
+    }
+  }
+  const caveats: string[] = []
+  if (alphaApproximated) caveats.push('alpha-approximated')
+  if (subpixel) caveats.push('subpixel-target')
+  return { sampleWidth, sampleHeight, counts, silhouettes, visibility, caveats }
+}

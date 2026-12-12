@@ -4,11 +4,13 @@ import {
   createProject,
   type ProjectDocument,
 } from '../editor/document'
+import { createSampleDocument } from '../editor/document.fixtures'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import { createPrimitivePart } from '../editor/primitives'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { exportProjectGlb } from '../export/exportGlb'
+import modelingExamples from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.json'
 import { createPartObject, partRenderKey } from '../viewport/sceneObjects'
 import {
   validateEditBatch,
@@ -414,5 +416,154 @@ describe('demo: lamp + cutout sign authored entirely through commands (M5)', () 
     expect(sign.alphaMode).toBe('MASK')
     expect(sign.alphaCutoff).toBeCloseTo(0.75, 6)
     expect(sign.emissiveFactor).toBeUndefined()
+  })
+})
+
+describe('metallic and roughness storage (M02)', () => {
+  it('create stores metallic/roughness; omitted stays absent with matte inspection defaults', () => {
+    const { session, api } = setup(createProject({ id: 'p-m02', name: 'M02' }))
+    const result = api.execute(batch(0, [
+      createMat({ metallic: 0.8, roughness: 0.2 }),
+      { type: 'create-material', materialId: 'mat-b', name: 'MatB', color: COLOR },
+    ]))
+    expect(result.ok).toBe(true)
+    const [a, b] = session.document.materials!
+    expect(a).toMatchObject({ metallic: 0.8, roughness: 0.2 })
+    expect(b).not.toHaveProperty('metallic')
+    expect(b).not.toHaveProperty('roughness')
+    const rows = materials(api).items
+    expect(rows[0]).toMatchObject({ metallic: 0.8, roughness: 0.2 })
+    expect(rows[1]).toMatchObject({ metallic: 0, roughness: 1 })
+  })
+
+  it('patch updates and null clears back to matte defaults', () => {
+    const { session, api } = setup(createProject({ id: 'p-m02-patch', name: 'M02 patch' }))
+    expect(api.execute(batch(0, [createMat({ metallic: 0.8, roughness: 0.2 })])).ok).toBe(true)
+    expect(api.execute(batch(1, [updateMat({ metallic: 0.1 })])).ok).toBe(true)
+    expect(session.document.materials![0]).toMatchObject({ metallic: 0.1, roughness: 0.2 })
+    expect(api.execute(batch(2, [updateMat({ metallic: null, roughness: null })])).ok).toBe(true)
+    const record = session.document.materials![0]
+    expect(record).not.toHaveProperty('metallic')
+    expect(record).not.toHaveProperty('roughness')
+    expect(materials(api).items[0]).toMatchObject({ metallic: 0, roughness: 1 })
+  })
+
+  it('round-trips through the native archive exactly and leaves legacy records untouched', () => {
+    const { session, api } = setup(createProject({ id: 'p-m02-rt', name: 'M02 round-trip' }))
+    expect(api.execute(batch(0, [
+      createMat({ metallic: 0.8, roughness: 0.2 }),
+      { type: 'create-material', materialId: 'mat-b', name: 'MatB', color: COLOR },
+    ])).ok).toBe(true)
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    expect(reopened.materials![0]).toMatchObject({ metallic: 0.8, roughness: 0.2 })
+    expect(reopened.materials![1]).not.toHaveProperty('metallic')
+    expect(reopened.materials![1]).not.toHaveProperty('roughness')
+  })
+
+  it('rejects invalid metallic/roughness values by field, atomically', () => {
+    const { session, api } = setup(createProject({ id: 'p-m02-invalid', name: 'M02 invalid' }))
+    expect(api.execute(batch(0, [createMat()])).ok).toBe(true)
+    const before = session.document
+    for (const [field, value] of [
+      ['metallic', 1.5],
+      ['metallic', -0.1],
+      ['metallic', Number.NaN],
+      ['roughness', 2],
+      ['roughness', 'matte'],
+    ] as const) {
+      const bad = batch(1, [updateMat({ [field]: value })])
+      const issues = validateEditBatch(bad)
+      expect(issues.some((i) => i.code === 'invalid-material-appearance' && i.field === field), `${field}=${String(value)}`).toBe(true)
+      expect(api.execute(bad).ok).toBe(false)
+      expect(session.document).toBe(before)
+      expect(session.revision).toBe(1)
+    }
+    const badCreate = batch(1, [createMat({ materialId: 'mat-c', metallic: 2 })])
+    expect(validateEditBatch(badCreate).some((i) => i.field === 'metallic')).toBe(true)
+    expect(api.execute(badCreate).ok).toBe(false)
+    expect(session.document).toBe(before)
+  })
+
+  it('patching physical factors never touches texture pixel data', () => {
+    const { session, api } = setup(createSampleDocument())
+    const texture = session.document.textures[0]
+    expect(texture).toBeDefined()
+    const pixelsBefore = texture.pixels
+    const bytesBefore = Uint8Array.from(pixelsBefore)
+    expect(api.execute(batch(0, [createMat({ metallic: 0.5, roughness: 0.5 })])).ok).toBe(true)
+    expect(api.execute(batch(1, [updateMat({ metallic: 0.8, roughness: 0.2 })])).ok).toBe(true)
+    expect(session.document.textures[0].pixels).toBe(pixelsBefore)
+    expect(session.document.textures[0].pixels).toEqual(bytesBefore)
+  })
+})
+
+describe('material recipes execute and export factors (M01)', () => {
+  const registry = modelingExamples as unknown as {
+    examples: Array<{ name: string; commands: unknown[] }>
+  }
+  const recipe = (name: string) => {
+    const found = registry.examples.find((example) => example.name === name)
+    expect(found, name).toBeDefined()
+    return found!
+  }
+  async function executeRecipe(name: string) {
+    const { session, api } = setup(createProject({ id: `p-${name}`, name }))
+    const result = api.execute(batch(0, recipe(name).commands))
+    expect(result.ok, name).toBe(true)
+    const json = parseGlbJson(await exportProjectGlb(session.document, { mode: 'model-only' }))
+    return { session, json }
+  }
+
+  it('emissive engine recipe: linear emissiveFactor survives execute + GLB export', async () => {
+    const { session, json } = await executeRecipe('emissive-engine')
+    const record = session.document.materials!.find((m) => m.id === 'example-engine-glow')!
+    expect(record.emissive).toEqual([1, 0.45, 0.1])
+    const material = json.materials.find((m: any) => m.name === 'Example engine glow')!
+    expect(material).toBeDefined()
+    expect(material.emissiveFactor).toEqual([1, 0.45, 0.1])
+    expect(material.extensions?.KHR_materials_unlit).toBeUndefined()
+  })
+
+  it('unlit bolts recipe: KHR_materials_unlit present, no emissiveFactor', async () => {
+    const { session, json } = await executeRecipe('unlit-bolts')
+    const record = session.document.materials!.find((m) => m.id === 'example-bolt-metal')!
+    expect(record.unlit).toBe(true)
+    expect(record).not.toHaveProperty('emissive')
+    const material = json.materials.find((m: any) => m.name === 'Example bolt metal')!
+    expect(material).toBeDefined()
+    expect(material.extensions.KHR_materials_unlit).toEqual({})
+    expect(material.emissiveFactor).toBeUndefined()
+  })
+
+  it('translucent glass recipe: BLEND alphaMode and alpha factor from the sRGB byte', async () => {
+    const { session, json } = await executeRecipe('translucent-glass')
+    const record = session.document.materials!.find((m) => m.id === 'example-glass')!
+    expect(record.alphaMode).toBe('BLEND')
+    expect(record.color).toEqual([120, 200, 255, 128])
+    const material = json.materials.find((m: any) => m.name === 'Example glass')!
+    expect(material).toBeDefined()
+    expect(material.alphaMode).toBe('BLEND')
+    expect(material.pbrMetallicRoughness.baseColorFactor[3]).toBeCloseTo(128 / 255, 3)
+  })
+
+  it('unlit plus nonblack emissive rejects at validation and execute; black is allowed', () => {
+    const bad = batch(0, [
+      createMat({ unlit: true, emissive: [1, 0, 0] }),
+    ])
+    const issues = validateEditBatch(bad)
+    expect(
+      issues.some((i) => i.code === 'invalid-material-appearance' && i.field === 'emissive'),
+    ).toBe(true)
+    const { session, api } = setup(createProject({ id: 'p-m01-conflict', name: 'M01 conflict' }))
+    const before = session.document
+    expect(api.execute(bad).ok).toBe(false)
+    expect(session.document).toBe(before)
+
+    expect(api.execute(batch(0, [
+      createMat({ unlit: true, emissive: [0, 0, 0] }),
+    ])).ok).toBe(true)
+    const record = session.document.materials![0]
+    expect(record.unlit).toBe(true)
+    expect(record).not.toHaveProperty('emissive')
   })
 })

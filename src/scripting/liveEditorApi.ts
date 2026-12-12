@@ -42,6 +42,7 @@ import type {
   ExportBudgetInspectionResult,
   MaterialsInspectionResult,
   NodeMetadataInspectionResult,
+  ScreenLayoutInspectionResult,
   SpatialInspectionResult,
   SpatialNodeRow,
   SpatialRowsInspectionResult,
@@ -84,6 +85,7 @@ import type {
   PrimitiveSegmentsPreviewRow,
   PrimitiveSegmentsSkipReason,
   SummaryInspectionResult,
+  DrawFaceShapeKind,
 } from './editDsl'
 import {
   FACE_INSPECTION_FIELDS,
@@ -97,6 +99,8 @@ import {
   MAX_ANIMATE_KEYS_PER_COMMAND,
   MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
+  MAX_DRAW_FACE_SHAPE_TEXEL_VISITS,
+  MAX_PAINT_PATTERN_FACES,
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_ROTATION_STEP_DEGREES,
@@ -133,6 +137,7 @@ import type {
   JsonRecord,
   PartRecord,
   ProjectDocument,
+  ProjectPresentation,
   Quaternion,
   Rgba,
   Transform,
@@ -142,6 +147,8 @@ import {
   cloneJsonRecord,
   cloneNamedCameraRecord,
   namedCameras,
+  resolveMetallic,
+  resolveRoughness,
   createGroup,
   validateAssetProfile,
   socketOf,
@@ -184,6 +191,7 @@ import {
 import {
   analyzeWorldMatrix,
   axisAlignedBounds,
+  axisAngleAboutPoint,
   axisExtentOfPoints,
   canonicalAxisIndex,
   createNodeLocalMatrix,
@@ -191,12 +199,14 @@ import {
   createNodeWorldMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
+  distributePoints,
   orientedBoundsFromPoints,
   rotateLocalRotation,
   rotateWorldRotation,
   leastAlignedCanonicalAxis,
   lookAtWorldRotation,
   polygonNormal,
+  projectTrianglesToScreenRect,
   shortestArcQuaternion,
   transformedAxisOffset,
   worldMatrixToLocalTransform,
@@ -303,6 +313,7 @@ import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
 import {
   computeCameraFraming,
+  DEFAULT_SCENE_RENDER_FOV_DEGREES,
   parseFrameNodesRequest,
   parseSceneRenderRequest,
   posedBoundsForPartIds,
@@ -312,6 +323,7 @@ import {
   type CameraFraming,
   type FrameNodesResult,
   type RestoreViewResult,
+  type SceneRenderFailure,
   type SceneRenderOptions,
   type SceneRenderResult,
 } from './sceneRender'
@@ -2624,7 +2636,7 @@ function computeSpatialRow(
  */
 function spatialPoseOverrides(
   document: ProjectDocument,
-  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
+  query: { readonly clipId?: string; readonly frame?: number },
 ): PoseOverrideMap | undefined {
   if (query.frame === undefined) {
     return undefined
@@ -2803,6 +2815,205 @@ function inspectSpatial(
   }
 }
 
+/**
+ * Screen-layout query (V01): normalized top-left rectangles for
+ * explicit node ids under one fixed camera (saved `cameraId` or
+ * explicit `camera`), with triangles clipped to the frustum in
+ * homogeneous space. Pose sampling reuses the spatial clip rules;
+ * clip planes derive from rest-pose scene depth so the camera is
+ * identical at every sampled frame. Read-only.
+ */
+function inspectScreenLayout(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'screen-layout' }>,
+): ScreenLayoutInspectionResult {
+  const width = query.width ?? 512
+  const height = query.height ?? 512
+  const aspect = width / height
+
+  let position: Vec3
+  let target: Vec3
+  let up: Vec3
+  let projection: 'perspective' | 'orthographic'
+  let fovDegrees: number | undefined
+  let orthoHeight: number | undefined
+  if (query.cameraId !== undefined) {
+    const record = namedCameras(document).find(
+      (candidate) => candidate.id === query.cameraId,
+    )
+    if (record === undefined) {
+      failInspection('unknown-camera', `unknown camera "${query.cameraId}"`)
+    }
+    position = { ...record!.position }
+    target = { ...record!.target }
+    up = record!.up === undefined ? { x: 0, y: 1, z: 0 } : { ...record!.up }
+    projection = record!.projection
+      ?? (record!.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+    fovDegrees = record!.fovDegrees
+    orthoHeight = record!.orthoHeight
+  } else {
+    const camera = query.camera!
+    position = { ...camera.position }
+    target = { ...camera.target }
+    up = camera.up === undefined ? { x: 0, y: 1, z: 0 } : { ...camera.up }
+    projection = camera.projection
+      ?? (camera.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+    fovDegrees = camera.fovDegrees
+    orthoHeight = camera.orthoHeight
+  }
+  if (projection === 'orthographic' && orthoHeight === undefined) {
+    failInspection(
+      'invalid-arguments',
+      'camera.orthoHeight is required for an orthographic camera',
+    )
+  }
+  const viewDirection = new THREE.Vector3(
+    target.x - position.x,
+    target.y - position.y,
+    target.z - position.z,
+  )
+  const distance = viewDirection.length()
+  if (!(distance > 1e-12)) {
+    failInspection(
+      'invalid-arguments',
+      'camera.target must differ from camera.position',
+    )
+  }
+  viewDirection.divideScalar(distance)
+  const upVector = new THREE.Vector3(up.x, up.y, up.z)
+  const upLength = upVector.length()
+  if (!(upLength > 1e-12)) {
+    failInspection('invalid-arguments', 'camera.up must be nonzero')
+  }
+  const parallel = new THREE.Vector3().crossVectors(
+    viewDirection,
+    upVector.clone().divideScalar(upLength),
+  )
+  if (parallel.length() <= 1e-9) {
+    failInspection(
+      'invalid-arguments',
+      'camera.up must not be parallel to the view direction',
+    )
+  }
+
+  // Clip from rest-pose VERTEX depths (not AABB corners, whose nearest
+  // corner can sit far behind an intra-scene near-crossing object):
+  // near = half the closest in-front vertex depth, far = twice the
+  // farthest — frame-invariant like the R04 derivation.
+  const restDepths: number[] = []
+  for (const part of document.parts) {
+    const restWorld = createNodeWorldMatrix(part, document)
+    for (const vertex of part.mesh.vertices) {
+      const point = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(restWorld)
+      const depth = new THREE.Vector3(
+        point.x - position.x,
+        point.y - position.y,
+        point.z - position.z,
+      ).dot(viewDirection)
+      if (depth > 0) {
+        restDepths.push(depth)
+      }
+    }
+  }
+  const clip = restDepths.length === 0
+    ? { near: 0.1, far: 1000 }
+    : {
+        near: Math.min(...restDepths) / 2,
+        far: Math.max(...restDepths) * 2,
+      }
+  const camera: THREE.OrthographicCamera | THREE.PerspectiveCamera =
+    projection === 'perspective'
+      ? new THREE.PerspectiveCamera(
+          fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES,
+          aspect,
+          clip.near,
+          clip.far,
+        )
+      : new THREE.OrthographicCamera(
+          (-orthoHeight! * aspect) / 2,
+          (orthoHeight! * aspect) / 2,
+          orthoHeight! / 2,
+          -orthoHeight! / 2,
+          clip.near,
+          clip.far,
+        )
+  camera.position.set(position.x, position.y, position.z)
+  camera.up.copy(upVector)
+  camera.lookAt(target.x, target.y, target.z)
+  camera.updateMatrixWorld(true)
+  camera.updateProjectionMatrix()
+  const viewProjection = new THREE.Matrix4().multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse,
+  )
+
+  const poseOverrides = spatialPoseOverrides(document, query)
+  const items = query.nodeIds.map((nodeId) => {
+    const node = resolveSpatialNode(document, nodeId)
+    const nodeKind: 'part' | 'group' = 'mesh' in node ? 'part' : 'group'
+    const measuredParts: PartRecord[] = nodeKind === 'part'
+      ? [node as PartRecord]
+      : collectGroupPartIds(document, node.id)
+          .map((partId) => document.parts.find((candidate) => candidate.id === partId))
+          .filter((candidate): candidate is PartRecord => candidate !== undefined)
+    const triangles: Array<readonly Vec3[]> = []
+    for (const measured of measuredParts) {
+      const world = createNodeWorldMatrix(measured, document, poseOverrides)
+      const worldOf = (vertexId: string) => {
+        const vertex = measured.mesh.vertices.find(
+          (candidate) => candidate.id === vertexId,
+        )
+        if (vertex === undefined) {
+          return null
+        }
+        const point = new THREE.Vector3(
+          vertex.position.x,
+          vertex.position.y,
+          vertex.position.z,
+        ).applyMatrix4(world)
+        return { x: point.x, y: point.y, z: point.z }
+      }
+      for (const face of measured.mesh.faces) {
+        if (face.vertexIds.length < 3) {
+          continue
+        }
+        const first = worldOf(face.vertexIds[0])
+        if (first === null) {
+          continue
+        }
+        for (let index = 1; index + 1 < face.vertexIds.length; index += 1) {
+          const second = worldOf(face.vertexIds[index])
+          const third = worldOf(face.vertexIds[index + 1])
+          if (second !== null && third !== null) {
+            triangles.push([first, second, third])
+          }
+        }
+      }
+    }
+    const projected = projectTrianglesToScreenRect(triangles, viewProjection)
+    return {
+      nodeId: node.id,
+      nodeKind,
+      rect: projected.rect,
+      clipped: projected.clipped,
+    }
+  })
+
+  return {
+    kind: 'screen-layout',
+    revision,
+    sampleSize: { width, height },
+    clipId: query.clipId ?? null,
+    frame: query.frame ?? null,
+    items,
+  }
+}
+
 /** Node-metadata query (B5): one node's cloned extras, or null when absent. */
 function inspectNodeMetadata(
   document: ProjectDocument,
@@ -2871,6 +3082,8 @@ function inspectMaterials(
         material.alphaMode === 'MASK'
           ? (material.alphaCutoff ?? 0.5)
           : (material.alphaCutoff ?? null),
+      metallic: resolveMetallic(material),
+      roughness: resolveRoughness(material),
       faceCount: counts?.faceCount ?? 0,
       partCount: counts?.partIds.size ?? 0,
     }
@@ -7175,6 +7388,363 @@ function applyPlaceOnFace(
   }
 }
 
+/**
+ * Distribute ordered nodes' pivots evenly between two world endpoints
+ * (N15 distribute-along-axis), reusing the transform-parts preflight
+ * pattern: every member is resolved, lock/hidden-checked, converted
+ * through the working hierarchy and reconstruction-verified (relative
+ * 1e-6) before anything is written, so any failure rejects the whole
+ * batch atomically. World rotation/scale are preserved per member.
+ */
+function applyDistributeAlongAxis(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'distribute-along-axis' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const targets = distributePoints(command.from, command.to, command.nodeIds.length)
+
+  interface PlannedMember {
+    readonly node: PartRecord | GroupRecord
+    readonly isPart: boolean
+    readonly local: { position: Vec3; rotation: Quaternion; scale: Vec3 }
+  }
+  const planned: PlannedMember[] = []
+  command.nodeIds.forEach((nodeId, memberIndex) => {
+    const memberPath = `${commandPath}.nodeIds[${memberIndex}]`
+    const part = working.parts.find((candidate) => candidate.id === nodeId)
+    const group = working.groups.find((candidate) => candidate.id === nodeId)
+    if (part !== undefined && group !== undefined) {
+      fail(
+        issue(
+          'unknown-node',
+          memberPath,
+          index,
+          'nodeIds',
+          `ambiguous node "${nodeId}" matches both a part and a group`,
+        ),
+      )
+    }
+    if (part === undefined && group === undefined) {
+      fail(
+        issue(
+          'unknown-node',
+          memberPath,
+          index,
+          'nodeIds',
+          `unknown node "${nodeId}"`,
+        ),
+      )
+    }
+    const isPart = part !== undefined
+    const node = part ?? group!
+    const lockBlock = isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState)
+    if (lockBlock !== null) {
+      fail(
+        issue('part-locked', memberPath, index, 'nodeIds', lockBlock.message),
+      )
+    }
+    if (isPart && isPartHidden(node.id, viewState)) {
+      fail(
+        issue(
+          'part-hidden',
+          memberPath,
+          index,
+          'nodeIds',
+          `part "${node.id}" is hidden`,
+        ),
+      )
+    }
+
+    const currentWorld = createNodeWorldMatrix(node, working)
+    const analysis = analyzeWorldMatrix(currentWorld)
+    if (analysis.trs === null) {
+      fail(
+        issue(
+          'transform-not-representable',
+          memberPath,
+          index,
+          'nodeIds',
+          `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+        ),
+      )
+    }
+    const target = targets[memberIndex]
+    const handleWorld = new THREE.Matrix4().compose(
+      new THREE.Vector3(target.x, target.y, target.z),
+      new THREE.Quaternion(
+        analysis.trs!.rotation.x,
+        analysis.trs!.rotation.y,
+        analysis.trs!.rotation.z,
+        analysis.trs!.rotation.w,
+      ),
+      new THREE.Vector3(
+        analysis.trs!.scale.x,
+        analysis.trs!.scale.y,
+        analysis.trs!.scale.z,
+      ),
+    )
+    const local = worldMatrixToLocalTransform(node, working, handleWorld)
+    const localValid =
+      Number.isFinite(local.position.x)
+      && Number.isFinite(local.position.y)
+      && Number.isFinite(local.position.z)
+      && Number.isFinite(local.rotation.x)
+      && Number.isFinite(local.rotation.y)
+      && Number.isFinite(local.rotation.z)
+      && Number.isFinite(local.rotation.w)
+      && Number.isFinite(local.scale.x)
+      && Number.isFinite(local.scale.y)
+      && Number.isFinite(local.scale.z)
+      && local.scale.x !== 0
+      && local.scale.y !== 0
+      && local.scale.z !== 0
+    if (!localValid) {
+      fail(
+        issue(
+          'transform-not-representable',
+          memberPath,
+          index,
+          'nodeIds',
+          `distributed pose for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+        ),
+      )
+    }
+    const candidate = {
+      ...node,
+      position: local.position,
+      rotation: local.rotation,
+      scale: local.scale,
+    }
+    const expectedWorld = handleWorld
+      .clone()
+      .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+    const actualWorld = createNodeWorldMatrix(candidate, working)
+    const magnification = Math.max(
+      1,
+      ...expectedWorld.elements.map((value) => Math.abs(value)),
+    )
+    const maxDifference = expectedWorld.elements.reduce(
+      (worst, value, elementIndex) =>
+        Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+      0,
+    )
+    if (!(maxDifference <= 1e-6 * magnification)) {
+      fail(
+        issue(
+          'transform-not-representable',
+          memberPath,
+          index,
+          'nodeIds',
+          `distributed pose for "${node.id}" is not representable in its parent space (shear)`,
+        ),
+      )
+    }
+    planned.push({ node, isPart, local })
+  })
+
+  let next = working
+  for (const member of planned) {
+    if (
+      vec3Equal(member.local.position, member.node.position)
+      && quaternionEqual(member.local.rotation, member.node.rotation)
+      && vec3Equal(member.local.scale, member.node.scale)
+    ) {
+      continue
+    }
+    recordAffected(affected, member.isPart ? 'part' : 'group', member.node.id)
+    const replacement = {
+      ...member.node,
+      position: member.local.position,
+      rotation: member.local.rotation,
+      scale: member.local.scale,
+    }
+    next = member.isPart
+      ? {
+          ...next,
+          parts: next.parts.map((entry) =>
+            entry.id === member.node.id ? (replacement as PartRecord) : entry,
+          ),
+        }
+      : {
+          ...next,
+          groups: next.groups.map((entry) =>
+            entry.id === member.node.id ? (replacement as GroupRecord) : entry,
+          ),
+        }
+  }
+  return next
+}
+
+/**
+ * Orbit one node around a chosen world point (N16 rotate-around-point):
+ * the world-space translated axis-angle variant — both pivot position
+ * and orientation orbit about `axis` through `center`, converted
+ * through the working hierarchy and verified by reconstruction
+ * (relative 1e-6) before anything is written.
+ */
+function applyRotateAroundPoint(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'rotate-around-point' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = part !== undefined
+  const node = part ?? group!
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+  const normalizedDegrees = ((command.degrees % 360) + 360) % 360
+  if (normalizedDegrees === 0) {
+    return working
+  }
+
+  const currentWorld = createNodeWorldMatrix(node, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const parentMatrix = createParentWorldMatrix(node, working)
+  const parentDeterminant = parentMatrix.determinant()
+  if (!(Number.isFinite(parentDeterminant) && parentDeterminant !== 0)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `parent transform of "${node.id}" is singular (degenerate local scale)`,
+      ),
+    )
+  }
+
+  const orbit = axisAngleAboutPoint(command.center, command.axis, command.degrees)
+  const currentHandle = currentWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(node.pivot.x, node.pivot.y, node.pivot.z))
+  const handleWorld = orbit.multiply(currentHandle)
+  const local = worldMatrixToLocalTransform(node, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `orbit for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = {
+    ...node,
+    position: local.position,
+    rotation: local.rotation,
+    scale: local.scale,
+  }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `orbit for "${node.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, node.position)
+    && quaternionEqual(local.rotation, node.rotation)
+    && vec3Equal(local.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((entry) =>
+          entry.id === node.id ? (candidate as PartRecord) : entry,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((entry) =>
+          entry.id === node.id ? (candidate as GroupRecord) : entry,
+        ),
+      }
+}
+
 function applyResizePart(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'resize-part' }>,
@@ -10182,6 +10752,8 @@ function applyCreateMaterial(
     mapTint: command.mapTint,
     alphaMode: command.alphaMode,
     alphaCutoff: command.alphaCutoff,
+    metallic: command.metallic,
+    roughness: command.roughness,
   })
   if (!result.ok) {
     fail(issue(result.code, `${commandPath}.${result.field}`, index, result.field, result.message))
@@ -10204,7 +10776,39 @@ function applySaveCamera(
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
   const cameras = working.cameras ?? []
-  if (cameras.some((camera) => camera.id === command.cameraId)) {
+  const existingIndex = cameras.findIndex(
+    (camera) => camera.id === command.cameraId,
+  )
+  if (command.remove === true) {
+    if (existingIndex === -1) {
+      fail(
+        issue(
+          'unknown-camera',
+          `${commandPath}.cameraId`,
+          index,
+          'cameraId',
+          `unknown camera "${command.cameraId}"`,
+        ),
+      )
+    }
+    recordAffected(affected, 'camera', command.cameraId)
+    return {
+      ...working,
+      cameras: cameras.filter((camera) => camera.id !== command.cameraId),
+    }
+  }
+  if (existingIndex === -1 && command.replace === true) {
+    fail(
+      issue(
+        'unknown-camera',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        `unknown camera "${command.cameraId}"`,
+      ),
+    )
+  }
+  if (existingIndex !== -1 && command.replace !== true) {
     fail(
       issue(
         'duplicate-id',
@@ -10217,16 +10821,65 @@ function applySaveCamera(
   }
   const record = cloneNamedCameraRecord({
     id: command.cameraId,
-    name: command.name,
-    position: command.position,
-    target: command.target,
+    name: command.name!,
+    position: command.position!,
+    target: command.target!,
     ...(command.up === undefined ? {} : { up: command.up }),
     ...(command.projection === undefined ? {} : { projection: command.projection }),
     ...(command.fovDegrees === undefined ? {} : { fovDegrees: command.fovDegrees }),
     ...(command.orthoHeight === undefined ? {} : { orthoHeight: command.orthoHeight }),
   })
   recordAffected(affected, 'camera', command.cameraId)
-  return { ...working, cameras: [...cameras, record] }
+  if (existingIndex === -1) {
+    return { ...working, cameras: [...cameras, record] }
+  }
+  return {
+    ...working,
+    cameras: cameras.map((camera, cameraIndex) =>
+      cameraIndex === existingIndex ? record : camera,
+    ),
+  }
+}
+
+/**
+ * `set-presentation`: patch project presentation defaults (R12).
+ * Omitted fields preserve; explicit null clears that field; clearing
+ * every field removes the presentation record entirely. No-op when
+ * the patch changes nothing.
+ */
+function applySetPresentation(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-presentation' }>,
+): ProjectDocument {
+  const current = working.presentation
+  const next: ProjectPresentation = { ...(current ?? {}) }
+  if ('background' in command) {
+    if (command.background === null) delete next.background
+    else next.background = command.background
+  }
+  if ('ditheredLighting' in command) {
+    if (command.ditheredLighting === null) delete next.ditheredLighting
+    else next.ditheredLighting = command.ditheredLighting
+  }
+  if ('antialias' in command) {
+    if (command.antialias === null) delete next.antialias
+    else next.antialias = command.antialias
+  }
+  const unchanged =
+    next.background === current?.background &&
+    next.ditheredLighting === current?.ditheredLighting &&
+    next.antialias === current?.antialias
+  if (unchanged) return working
+  const presentation =
+    next.background === undefined &&
+    next.ditheredLighting === undefined &&
+    next.antialias === undefined
+      ? undefined
+      : next
+  const result: ProjectDocument = { ...working }
+  if (presentation === undefined) delete result.presentation
+  else result.presentation = presentation
+  return result
 }
 
 /**
@@ -10256,6 +10909,8 @@ function applyUpdateMaterial(
       mapTint: command.mapTint,
       alphaMode: command.alphaMode,
       alphaCutoff: command.alphaCutoff,
+      metallic: command.metallic,
+      roughness: command.roughness,
     },
     viewState.lockedPartIds,
   )
@@ -10592,6 +11247,288 @@ function applyDrawFaceShape(
       candidateIndex === textureIndex
         ? { ...candidate, pixels: painted.pixels }
         : candidate,
+    ),
+  }
+}
+
+/**
+ * Exact candidate texel visits one resolved shape costs the rasterizer
+ * (P01 budget): outline shapes visit every Bresenham point per edge,
+ * filled shapes visit every texel of the rect clipped to the paint
+ * bounds — overdraw counted per shape, matching the kernel loops.
+ */
+function drawShapeCandidateVisits(
+  kind: DrawFaceShapeKind,
+  start: PixelPoint,
+  end: PixelPoint,
+  bounds: { x: number; y: number; width: number; height: number } | null,
+): number {
+  const dx = Math.abs(end.x - start.x)
+  const dy = Math.abs(end.y - start.y)
+  if (kind === 'line') {
+    return Math.max(dx, dy) + 1
+  }
+  if (kind === 'rectangle') {
+    return 2 * (dx + 1) + 2 * (dy + 1)
+  }
+  if (bounds === null) {
+    return 0
+  }
+  const left = Math.max(Math.min(start.x, end.x), bounds.x)
+  const right = Math.min(Math.max(start.x, end.x), bounds.x + bounds.width - 1)
+  const top = Math.max(Math.min(start.y, end.y), bounds.y)
+  const bottom = Math.min(Math.max(start.y, end.y), bounds.y + bounds.height - 1)
+  return Math.max(0, right - left + 1) * Math.max(0, bottom - top + 1)
+}
+
+/**
+ * `draw-face-shapes` (P01): paint up to 256 ordered shapes onto one face
+ * through the shared `drawShapePixels` kernel. Every shape's endpoints
+ * and the summed candidate-texel budget preflight before the first
+ * texel is written (indexed failures), so an invalid or over-budget
+ * shape discards the whole command with no pixels changed.
+ */
+function applyDrawFaceShapes(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'draw-face-shapes' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const target = resolveFaceTarget(working, command, commandPath, index)
+  const { face, textureIndex } = requireMappedFaceTexture(
+    working,
+    target.faceId,
+    commandPath,
+    index,
+    { path: target.path, field: target.field },
+  )
+  requireUnlocked(
+    faceLockedBlock(working, face.id, viewState),
+    commandPath,
+    index,
+    target.field,
+  )
+  const texture = working.textures[textureIndex]
+  const paintBounds = facePaintBounds(texture, face)
+
+  // Preflight: resolve every endpoint and total the raster cost before
+  // writing anything (indexed by shape).
+  const resolved: Array<{
+    kind: DrawFaceShapeKind
+    start: PixelPoint
+    end: PixelPoint
+    color: Rgba
+  }> = []
+  let candidateVisits = 0
+  command.shapes.forEach((shape, shapeIndex) => {
+    const entryPath = `${commandPath}.shapes[${shapeIndex}]`
+    let start: PixelPoint
+    let end: PixelPoint
+    if ((shape.space ?? 'image') === 'image') {
+      requireImageEndpointInsideTexture(shape.start, 'start', texture, entryPath, index)
+      requireImageEndpointInsideTexture(shape.end, 'end', texture, entryPath, index)
+      start = { x: shape.start.x, y: shape.start.y }
+      end = { x: shape.end.x, y: shape.end.y }
+    } else {
+      if (paintBounds === null) {
+        // Mirrors the single-shape no-op for unmappable face coverage.
+        return
+      }
+      start = mapFaceEndpoint(shape.start, paintBounds)
+      end = mapFaceEndpoint(shape.end, paintBounds)
+    }
+    candidateVisits += drawShapeCandidateVisits(shape.kind, start, end, paintBounds)
+    resolved.push({ kind: shape.kind, start, end, color: shape.color })
+  })
+  if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+    fail(
+      issue(
+        'paint-cost-exceeded',
+        `${commandPath}.shapes`,
+        index,
+        'shapes',
+        `draw-face-shapes candidate texel visits ${candidateVisits} exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+      ),
+    )
+  }
+
+  let current = texture
+  let changed = false
+  for (const shape of resolved) {
+    const painted = drawShapePixels(current, face, shape)
+    if (painted.changed) {
+      changed = true
+      current = { ...current, pixels: painted.pixels }
+    }
+  }
+  if (!changed) {
+    return working
+  }
+  recordAffected(affected, 'face', face.id)
+  recordAffected(affected, 'texture', texture.id)
+  return {
+    ...working,
+    textures: working.textures.map((candidate, candidateIndex) =>
+      candidateIndex === textureIndex ? current : candidate,
+    ),
+  }
+}
+
+/**
+ * `paint-pattern` (P02): expand the window-grid pattern onto the
+ * resolved mapped faces through the shared shape rasterizer. Targets are
+ * explicit — one faceId/faceRef, or a bounded selector resolving to at
+ * most MAX_PAINT_PATTERN_FACES faces — and every member preflights
+ * (unlocked, mapped) plus the summed candidate-texel budget before any
+ * texel is written, so a locked or unmapped member aborts all writes.
+ * Panes are centred in each grid cell; only cells whose
+ * (column+row+phase) parity is even are filled.
+ */
+function applyPaintPattern(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'paint-pattern' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const columns = command.columns ?? 2
+  const rows = command.rows ?? columns
+  const phase = command.phase ?? 0
+
+  interface PatternMember {
+    faceId: string
+    reportPath: string
+    reportField: string
+  }
+  let members: PatternMember[]
+  if (command.selector !== undefined) {
+    const matches = resolveFaceSelector(working, command.selector, commandPath, index)
+    if (matches.length > MAX_PAINT_PATTERN_FACES) {
+      fail(
+        issue(
+          'face-selector-too-large',
+          `${commandPath}.selector`,
+          index,
+          'selector',
+          `selector matched ${matches.length} faces, exceeding the cap of ${MAX_PAINT_PATTERN_FACES}`,
+        ),
+      )
+    }
+    members = matches.map((match) => ({
+      faceId: match.faceId,
+      reportPath: `${commandPath}.selector`,
+      reportField: 'selector',
+    }))
+  } else {
+    const target = resolveFaceTarget(working, command, commandPath, index)
+    members = [{
+      faceId: target.faceId,
+      reportPath: target.path,
+      reportField: target.field,
+    }]
+  }
+  if (members.length === 0) {
+    return working
+  }
+
+  // Preflight every member and total the raster cost before painting.
+  interface ResolvedPatternFace {
+    face: MappedFace
+    textureIndex: number
+    shapes: Array<{ start: PixelPoint; end: PixelPoint }>
+  }
+  const resolved: ResolvedPatternFace[] = []
+  let candidateVisits = 0
+  for (const member of members) {
+    requireUnlocked(
+      faceLockedBlock(working, member.faceId, viewState),
+      commandPath,
+      index,
+      member.reportField,
+    )
+    const { face, textureIndex } = requireMappedFaceTexture(
+      working,
+      member.faceId,
+      commandPath,
+      index,
+      { path: member.reportPath, field: member.reportField },
+    )
+    const texture = working.textures[textureIndex]
+    const bounds = facePaintBounds(texture, face)
+    const shapes: ResolvedPatternFace['shapes'] = []
+    if (bounds !== null) {
+      for (let row = 0; row < rows; row += 1) {
+        for (let column = 0; column < columns; column += 1) {
+          if ((column + row + phase) % 2 !== 0) continue
+          const start = mapFaceEndpoint({
+            x: (column + 0.25) / columns,
+            y: (row + 0.25) / rows,
+          }, bounds)
+          const end = mapFaceEndpoint({
+            x: (column + 0.75) / columns,
+            y: (row + 0.75) / rows,
+          }, bounds)
+          candidateVisits += drawShapeCandidateVisits('filled-rectangle', start, end, bounds)
+          if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+            fail(
+              issue(
+                'paint-cost-exceeded',
+                `${commandPath}.pattern`,
+                index,
+                'pattern',
+                `paint-pattern candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+              ),
+            )
+          }
+          shapes.push({ start, end })
+        }
+      }
+    }
+    resolved.push({ face, textureIndex, shapes })
+  }
+
+  // Paint in member order through the shared kernel, chaining the
+  // copy-on-write texture record per texture so faces sharing a page
+  // compose without ever mutating the committed record.
+  const currentByTexture = new Map<number, ProjectDocument['textures'][number]>()
+  const changedFaceIds: string[] = []
+  for (const target of resolved) {
+    let changed = false
+    let current = currentByTexture.get(target.textureIndex)
+      ?? working.textures[target.textureIndex]
+    for (const shape of target.shapes) {
+      const painted = drawShapePixels(current, target.face, {
+        kind: 'filled-rectangle',
+        start: shape.start,
+        end: shape.end,
+        color: command.color,
+      })
+      if (painted.changed) {
+        changed = true
+        current = { ...current, pixels: painted.pixels }
+      }
+    }
+    if (changed) {
+      currentByTexture.set(target.textureIndex, current)
+      changedFaceIds.push(target.face.id)
+    }
+  }
+  if (changedFaceIds.length === 0) {
+    return working
+  }
+  for (const faceId of changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const textureIndex of [...currentByTexture.keys()].sort((a, b) => a - b)) {
+    recordAffected(affected, 'texture', working.textures[textureIndex].id)
+  }
+  return {
+    ...working,
+    textures: working.textures.map((candidate, candidateIndex) =>
+      currentByTexture.get(candidateIndex) ?? candidate,
     ),
   }
 }
@@ -14039,6 +14976,10 @@ function applyPlannedCommand(
       return applyAttachToNode(working, command, index, viewState, affected)
     case 'place-on-face':
       return applyPlaceOnFace(working, command, index, viewState, affected)
+    case 'distribute-along-axis':
+      return applyDistributeAlongAxis(working, command, index, viewState, affected)
+    case 'rotate-around-point':
+      return applyRotateAroundPoint(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':
@@ -14067,6 +15008,10 @@ function applyPlannedCommand(
       return applyMakeFacePaintable(working, command, index, viewState, affected)
     case 'draw-face-shape':
       return applyDrawFaceShape(working, command, index, viewState, affected)
+    case 'draw-face-shapes':
+      return applyDrawFaceShapes(working, command, index, viewState, affected)
+    case 'paint-pattern':
+      return applyPaintPattern(working, command, index, viewState, affected)
     case 'set-group-pivot':
       return applySetGroupPivot(working, command, index, viewState, affected)
     case 'capture-shared-rig':
@@ -14135,6 +15080,8 @@ function applyPlannedCommand(
       return applyCreateMaterial(working, command, index, affected)
     case 'save-camera':
       return applySaveCamera(working, command, index, affected)
+    case 'set-presentation':
+      return applySetPresentation(working, command)
     case 'update-material':
       return applyUpdateMaterial(working, command, index, viewState, affected)
     case 'delete-material':
@@ -14420,6 +15367,209 @@ async function planBatchAsync(
       commands.findIndex((command) => command.type === 'set-sheet-layout'),
     ),
   )
+}
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+/** Synchronous SHA-256 hex digest (preview digests must verify in the sync execute path). */
+export function sha256HexDigest(message: string): string {
+  const bytes = new TextEncoder().encode(message)
+  const bitLength = bytes.length * 8
+  const paddedLength = (((bytes.length + 8) >> 6) + 1) << 6
+  const padded = new Uint8Array(paddedLength)
+  padded.set(bytes)
+  padded[bytes.length] = 0x80
+  const view = new DataView(padded.buffer)
+  view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000))
+  view.setUint32(paddedLength - 4, bitLength >>> 0)
+  const rotr = (value: number, shift: number) =>
+    (value >>> shift) | (value << (32 - shift))
+  const hash = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]
+  const w = new Array<number>(64).fill(0)
+  for (let chunk = 0; chunk < paddedLength; chunk += 64) {
+    for (let index = 0; index < 16; index += 1) {
+      w[index] = view.getUint32(chunk + index * 4)
+    }
+    for (let index = 16; index < 64; index += 1) {
+      const s0 = rotr(w[index - 15], 7) ^ rotr(w[index - 15], 18) ^ (w[index - 15] >>> 3)
+      const s1 = rotr(w[index - 2], 17) ^ rotr(w[index - 2], 19) ^ (w[index - 2] >>> 10)
+      w[index] = (w[index - 16] + s0 + w[index - 7] + s1) >>> 0
+    }
+    let [a, b, c, d, e, f, g, h] = hash
+    for (let index = 0; index < 64; index += 1) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + s1 + ch + SHA256_K[index] + w[index]) >>> 0
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (s0 + maj) >>> 0
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (temp1 + temp2) >>> 0
+    }
+    hash[0] = (hash[0] + a) >>> 0
+    hash[1] = (hash[1] + b) >>> 0
+    hash[2] = (hash[2] + c) >>> 0
+    hash[3] = (hash[3] + d) >>> 0
+    hash[4] = (hash[4] + e) >>> 0
+    hash[5] = (hash[5] + f) >>> 0
+    hash[6] = (hash[6] + g) >>> 0
+    hash[7] = (hash[7] + h) >>> 0
+  }
+  return hash.map((value) => value.toString(16).padStart(8, '0')).join('')
+}
+
+/** Sorted-key JSON serialization for preview digests (V08 normalization). */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    return `{${entries
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/**
+ * Preview digest (V08): SHA-256 over generation, base revision and the
+ * ordered validated commands (label/result verbosity excluded), per the
+ * design's canonical sorted-key serialization.
+ */
+function previewDigestFor(
+  generation: number,
+  revision: number,
+  commands: readonly unknown[],
+): string {
+  return sha256HexDigest(canonicalJson({ generation, revision, commands }))
+}
+
+type PreviewOutcome =
+  | { readonly ok: true; readonly document: ProjectDocument; readonly digest: string }
+  | { readonly ok: false; readonly failure: SceneRenderFailure }
+
+/**
+ * Previewable command types (V06 transforms, extended by V07): pure
+ * synchronous add, paint and key operations only. The canonical planner
+ * is copy-on-write for these families (paint slices texture pixels,
+ * clip/key writes clone clips, adds append fresh parts), so planning on
+ * the committed document can never leak pixels, keys or ids into the
+ * session — a later failing command discards the whole working copy.
+ * Everything else (deletes, geometry generation, materials, settings,
+ * external/worker operations such as weld-parts) rejects by index.
+ */
+const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
+  'transform-part',
+  'transform-group',
+  'add-part',
+  'create-group',
+  'fill-face',
+  'draw-face-shape',
+  'draw-face-shapes',
+  'paint-pattern',
+  'make-face-paintable',
+  'recolor-faces',
+  'paint-gradient',
+  'paint-stripes',
+  'create-clip',
+  'update-clip',
+  'set-key',
+  'move-key',
+  'delete-key',
+  'animate-rotation',
+  'animate-orbit',
+  'animate-oscillate',
+  'animate-pulse',
+])
+
+/**
+ * Evaluate a render preview batch (V06, extended by V07) on a discarded
+ * working copy: a normal edit envelope pinned to the render revision,
+ * restricted to `PREVIEW_COMMAND_TYPES`, planned through the canonical
+ * `planBatch` path without touching the session. Unsupported commands
+ * reject by index; planner failures report their issue path.
+ */
+function previewRenderDocument(
+  document: ProjectDocument,
+  revision: number,
+  previewBatch: unknown,
+  viewState: PartViewState,
+  isEditing: boolean,
+  generation: number,
+): PreviewOutcome {
+  const fail = (code: SceneRenderFailure['code'], message: string): PreviewOutcome => ({
+    ok: false,
+    failure: { ok: false, code, message },
+  })
+  const schemaIssues = validateEditBatch(previewBatch)
+  if (schemaIssues.length > 0) {
+    return fail(
+      'invalid-arguments',
+      `${schemaIssues[0].path}: ${schemaIssues[0].message}`,
+    )
+  }
+  const batch = previewBatch as EditBatchRequest
+  if (batch.baseRevision !== revision) {
+    return fail(
+      'stale-revision',
+      'previewBatch.baseRevision is stale; inspect the scene and retry with the current revision.',
+    )
+  }
+  if (isEditing) {
+    return fail(
+      'invalid-arguments',
+      'previewBatch cannot run while the editor is busy with an active transaction.',
+    )
+  }
+  for (let index = 0; index < batch.commands.length; index += 1) {
+    const type = batch.commands[index].type
+    if (!PREVIEW_COMMAND_TYPES.has(type)) {
+      return fail(
+        'invalid-arguments',
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, paint and key commands only)`,
+      )
+    }
+  }
+  try {
+    const planned = planBatch(document, batch.commands, batch.baseRevision, viewState)
+    return {
+      ok: true,
+      document: planned.document,
+      digest: previewDigestFor(generation, batch.baseRevision, batch.commands),
+    }
+  } catch (error) {
+    if (error instanceof EditPlanError) {
+      return fail(
+        'invalid-arguments',
+        `${error.issue.path}: ${error.issue.message}`,
+      )
+    }
+    return fail(
+      'invalid-arguments',
+      error instanceof Error ? error.message : 'previewBatch failed to plan.',
+    )
+  }
 }
 
 /** Whether this batch uses any command family added by the epic. */
@@ -14970,6 +16120,8 @@ export function createLiveEditorApi(
           return inspectNodeMetadata(document, revision, query)
         case 'spatial':
           return inspectSpatial(document, revision, query)
+        case 'screen-layout':
+          return inspectScreenLayout(document, revision, query)
         case 'materials':
           return inspectMaterials(document, revision, query)
         case 'primitive-segments-preview':
@@ -15029,6 +16181,7 @@ export function createLiveEditorApi(
       }
 
       const revision = session.revision
+      const generation = session.generation
       const document = session.committedDocument
       if (request.baseRevision !== revision) {
         return {
@@ -15038,13 +16191,48 @@ export function createLiveEditorApi(
         }
       }
 
-      try {
-        return await renderScenePng(
+      // Preview batch (V06): evaluate on a discarded working copy and
+      // render that; the session is never touched.
+      let renderDocument = document
+      let renderRequest = request
+      let previewDigest: string | undefined
+      if (request.previewBatch !== undefined) {
+        const preview = previewRenderDocument(
           document,
           revision,
-          request,
+          request.previewBatch,
+          getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          session.isEditing,
+          generation,
+        )
+        if (!preview.ok) {
+          return preview.failure
+        }
+        renderDocument = preview.document
+        renderRequest = { ...request, previewBatch: undefined }
+        previewDigest = preview.digest
+      }
+
+      try {
+        const rendered = await renderScenePng(
+          renderDocument,
+          revision,
+          renderRequest,
           options.renderOptions,
         )
+        if (
+          request.previewBatch !== undefined
+          && (session.revision !== revision || session.generation !== generation)
+        ) {
+          return {
+            ok: false,
+            code: 'stale-revision',
+            message: 'previewBatch scene changed during rendering; discard and retry.',
+          }
+        }
+        return previewDigest === undefined
+          ? rendered
+          : { ...rendered, previewDigest }
       } catch (error) {
         if (error instanceof SceneRenderError) {
           return { ok: false, code: error.code, message: error.message }
@@ -16272,6 +17460,27 @@ export function createLiveEditorApi(
         }
       }
 
+      if (
+        batch.previewDigest !== undefined
+        && previewDigestFor(session.generation, batch.baseRevision, batch.commands)
+          !== batch.previewDigest
+      ) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            issue(
+              'digest-mismatch',
+              'previewDigest',
+              null,
+              'previewDigest',
+              'preview digest does not match generation, revision and commands; re-preview before committing',
+            ),
+          ],
+        }
+      }
+
       const weldIndex = batch.commands.findIndex(
         (command) => command.type === 'weld-parts',
       )
@@ -16416,6 +17625,27 @@ export function createLiveEditorApi(
               null,
               '$',
               'the editor is busy with an active transaction',
+            ),
+          ],
+        }
+      }
+
+      if (
+        batch.previewDigest !== undefined
+        && previewDigestFor(session.generation, batch.baseRevision, batch.commands)
+          !== batch.previewDigest
+      ) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [
+            issue(
+              'digest-mismatch',
+              'previewDigest',
+              null,
+              'previewDigest',
+              'preview digest does not match generation, revision and commands; re-preview before committing',
             ),
           ],
         }

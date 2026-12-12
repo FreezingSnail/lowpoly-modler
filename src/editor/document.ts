@@ -95,6 +95,30 @@ export interface MaterialRecord {
   alphaMode?: AlphaMode
   /** Explicit MASK cutoff when stored; resolution defaults MASK to 0.5. */
   alphaCutoff?: number
+  /**
+   * Physical metallic factor (M02) in [0,1]; absent means the matte
+   * default 0. Stored verbatim when supplied (including 0).
+   */
+  metallic?: number
+  /**
+   * Physical roughness factor (M02) in [0,1]; absent means the matte
+   * default 1. Stored verbatim when supplied (including 1).
+   */
+  roughness?: number
+}
+
+/** Effective metallic factor: stored value, else matte default 0 (M02). */
+export function resolveMetallic(
+  record: Pick<MaterialRecord, 'metallic'> | undefined,
+): number {
+  return record?.metallic ?? 0
+}
+
+/** Effective roughness factor: stored value, else matte default 1 (M02). */
+export function resolveRoughness(
+  record: Pick<MaterialRecord, 'roughness'> | undefined,
+): number {
+  return record?.roughness ?? 1
 }
 
 /** Explicit glTF alpha modes preserved on records/faces (M4). */
@@ -796,6 +820,21 @@ export interface NamedCameraRecord {
   orthoHeight?: number
 }
 
+/**
+ * Project presentation defaults (R12): saved background, dither and
+ * antialias preferences resolved under explicit per-render overrides
+ * and above legacy defaults (transparent, dithered, antialiased).
+ * Each field is independently optional; absence means legacy default.
+ */
+export interface ProjectPresentation {
+  /** Opaque RGB clear color [r,g,b] 0-255, or explicit transparency. */
+  background?: readonly [number, number, number] | 'transparent'
+  /** PS1-style ordered dither lighting; absent = true (legacy). */
+  ditheredLighting?: boolean
+  /** Antialiasing at renderer construction; absent = true (legacy). */
+  antialias?: boolean
+}
+
 export interface ProjectDocument {
   id: string
   name: string
@@ -835,6 +874,12 @@ export interface ProjectDocument {
    * root `asset.extras` on export. Absent means none.
    */
   assetExtras?: JsonRecord
+  /**
+   * Project presentation defaults (R12). Omitted in older projects and
+   * when no field differs from legacy defaults at the field level;
+   * only version 14 manifests carry it.
+   */
+  presentation?: ProjectPresentation
 }
 
 export interface CreateProjectOptions {
@@ -850,6 +895,7 @@ export interface CreateProjectOptions {
   clips?: AnimationClip[]
   sharedRig?: SharedRigDefinition
   assetExtras?: JsonRecord
+  presentation?: ProjectPresentation
 }
 
 export interface CreateNodeOptions {
@@ -896,6 +942,12 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           ...(material.alphaCutoff === undefined
             ? {}
             : { alphaCutoff: material.alphaCutoff }),
+          ...(material.metallic === undefined
+            ? {}
+            : { metallic: material.metallic }),
+          ...(material.roughness === undefined
+            ? {}
+            : { roughness: material.roughness }),
         }))
       : [],
     textureSize: {
@@ -911,6 +963,31 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.assetExtras === undefined
       ? {}
       : { assetExtras: cloneJsonRecord(options.assetExtras) }),
+    ...(options.presentation === undefined
+      ? {}
+      : { presentation: cloneProjectPresentation(options.presentation) }),
+  }
+}
+
+/** Deep-copy one project presentation record (background tuple cloned). */
+export function cloneProjectPresentation(
+  presentation: ProjectPresentation,
+): ProjectPresentation {
+  return {
+    ...(presentation.background === undefined
+      ? {}
+      : {
+          background:
+            presentation.background === 'transparent'
+              ? ('transparent' as const)
+              : ([...presentation.background] as [number, number, number]),
+        }),
+    ...(presentation.ditheredLighting === undefined
+      ? {}
+      : { ditheredLighting: presentation.ditheredLighting }),
+    ...(presentation.antialias === undefined
+      ? {}
+      : { antialias: presentation.antialias }),
   }
 }
 
@@ -1932,7 +2009,63 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         validateEmissiveTriple(material.mapTint, `${path}.mapTint`, issues)
       }
       validateAlphaFields(material, path, issues)
+      for (const field of ['metallic', 'roughness'] as const) {
+        const value = material[field]
+        if (
+          value !== undefined &&
+          (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+        ) {
+          pushIssue(
+            issues,
+            `${path}.${field}`,
+            'expected a finite number in [0, 1]',
+          )
+        }
+      }
     })
+  }
+
+  // Project presentation (R12) is optional in older documents; when
+  // present each field must be a valid background/dither/antialias value.
+  if (value.presentation !== undefined) {
+    const presentationPath = 'presentation'
+    if (!isRecord(value.presentation)) {
+      pushIssue(issues, presentationPath, 'expected a presentation object')
+    } else {
+      const presentation = value.presentation
+      if (presentation.background !== undefined && presentation.background !== 'transparent') {
+        const background = presentation.background
+        if (
+          !Array.isArray(background) ||
+          background.length !== 3 ||
+          background.some(
+            (channel) =>
+              typeof channel !== 'number' ||
+              !Number.isSafeInteger(channel) ||
+              channel < 0 ||
+              channel > 255,
+          )
+        ) {
+          pushIssue(
+            issues,
+            `${presentationPath}.background`,
+            "expected 'transparent' or an [r, g, b] array of integers 0-255",
+          )
+        }
+      }
+      for (const field of ['ditheredLighting', 'antialias'] as const) {
+        if (
+          presentation[field] !== undefined &&
+          typeof presentation[field] !== 'boolean'
+        ) {
+          pushIssue(
+            issues,
+            `${presentationPath}.${field}`,
+            'expected a boolean',
+          )
+        }
+      }
+    }
   }
 
   // Named cameras (R06) are optional in older documents (absence means

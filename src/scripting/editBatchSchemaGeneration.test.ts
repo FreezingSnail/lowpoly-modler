@@ -234,14 +234,21 @@ describe('generated MCP apply_edits schema', () => {
     ).toBe(0)
 
     // A catalog whose apply schema region was edited fails the drift check.
-    writeFileSync(tempCatalog, once.replace('"maxItems": 64', '"maxItems": 63'))
+    // Mutate the first maxItems inside the apply_edits region specifically:
+    // earlier tools in the catalog also carry `"maxItems": 64`.
+    const applyStart = once.indexOf('"name": "apply_edits"')
+    expect(applyStart).toBeGreaterThan(-1)
+    const mutated =
+      once.slice(0, applyStart) +
+      once.slice(applyStart).replace('"maxItems": 64', '"maxItems": 63')
+    writeFileSync(tempCatalog, mutated)
     const checked = runGenerator(['--check', '--catalog', tempCatalog])
     expect(checked.status).toBe(1)
     expect(checked.stderr).toContain('catalog')
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 70 defs', () => {
+  it('is the full published apply schema, envelope and all 91 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -265,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 64 command defs, in declaration order after the shared set.
+    // 12 shared defs + 79 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -290,6 +297,17 @@ describe('generated MCP apply_edits schema', () => {
       'create-group',
       'reparent-node',
       'transform-group',
+      'set-world-transform',
+      'rotate-group',
+      'rotate-node',
+      'look-at',
+      'offset-along-axis',
+      'fit-between',
+      'attach-to-node',
+      'place-on-face',
+      'distribute-along-axis',
+      'rotate-around-point',
+      'align-axis',
       'resize-part',
       'set-part',
       'set-pivot',
@@ -349,6 +367,10 @@ describe('generated MCP apply_edits schema', () => {
       'set-asset-profile',
       'set-sheet-layout',
       'create-socket',
+      'save-camera',
+      'set-presentation',
+      'draw-face-shapes',
+      'paint-pattern',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1352,6 +1374,112 @@ describe('generated MCP apply_edits schema', () => {
           rotation: { x: 0, y: 0, z: 0, w: 1 },
           spanM: 1.2,
         },
+        {
+          type: 'set-world-transform',
+          nodeId: 'part-sign',
+          position: { x: 1, y: 2, z: 3 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        {
+          type: 'rotate-group',
+          groupId: 'group-sign',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'rotate-node',
+          nodeId: 'part-sign',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'look-at',
+          nodeId: 'part-sign',
+          forward: { x: 1, y: 0, z: 0 },
+          targetNodeId: 'part-wall',
+        },
+        {
+          type: 'offset-along-axis',
+          nodeId: 'part-sign',
+          axis: { x: 1, y: 0, z: 0 },
+          distance: 1.5,
+        },
+        {
+          type: 'fit-between',
+          nodeId: 'part-sign',
+          axis: { x: 0, y: 1, z: 0 },
+          from: { x: -3, y: 0, z: -4 },
+          to: { x: 3, y: 0, z: 4 },
+        },
+        {
+          type: 'attach-to-node',
+          nodeId: 'part-sign',
+          parentGroupId: 'group-sign',
+          offset: { x: 1, y: 0, z: 0 },
+        },
+        {
+          type: 'place-on-face',
+          nodeId: 'part-sign',
+          faceRef: { partId: 'part-wall', name: 'top' },
+          axis: { x: 0, y: -1, z: 0 },
+          gap: 0.25,
+        },
+        {
+          type: 'distribute-along-axis',
+          nodeIds: ['part-sign', 'part-wall'],
+          from: { x: 0, y: 0, z: 0 },
+          to: { x: 4, y: 0, z: 0 },
+        },
+        {
+          type: 'rotate-around-point',
+          nodeId: 'part-sign',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 90,
+          center: { x: 5, y: 0, z: 0 },
+        },
+        {
+          type: 'align-axis',
+          nodeId: 'part-sign',
+          axis: { x: 0, y: 1, z: 0 },
+          target: { x: 0, y: -1, z: 0 },
+        },
+        {
+          type: 'save-camera',
+          cameraId: 'camera-front',
+          name: 'Front',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+        {
+          type: 'set-presentation',
+          background: [0, 0, 0],
+          ditheredLighting: false,
+          antialias: false,
+        },
+        {
+          type: 'draw-face-shapes',
+          faceId: 'part-sign-face-front',
+          shapes: [
+            {
+              kind: 'filled-rectangle',
+              space: 'face',
+              start: { x: 0.1, y: 0.1 },
+              end: { x: 0.5, y: 0.5 },
+              color: [255, 255, 255, 255],
+            },
+          ],
+        },
+        {
+          type: 'paint-pattern',
+          selector: { faceIds: ['face-a', 'face-b'] },
+          pattern: 'window-grid',
+          color: [240, 200, 60, 255],
+          columns: 2,
+          rows: 2,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -1361,7 +1489,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 64
+    // The generated catalog describes the same batch: the demo covers all 79
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -354,7 +354,15 @@ describe('MCP scene tool schema', () => {
       'background',
       'ditheredLighting',
       'antialias',
+      'outline',
       'camera',
+      'cameraId',
+      'previewBatch',
+      'isolateNodeIds',
+      'visiblePixelTargets',
+      'views',
+      'columns',
+      'frames',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -420,8 +428,78 @@ describe('MCP scene tool schema', () => {
       },
     ])
     expect(render.description).toContain('background')
+    expect(object(properties.cameraId)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      pattern: '\\S',
+    })
+    expect(object(properties.previewBatch)).toMatchObject({ type: 'object' })
+    expect(object(properties.previewBatch).description).toContain(
+      'add-part/create-group',
+    )
+    expect(object(properties.previewBatch).description).toContain('previewDigest')
+    expect(object(properties.previewBatch).description).toContain(
+      'transform-part/transform-group, additive',
+    )
+    expect(object(properties.previewBatch).description).not.toContain(
+      'transform-part/transform-group only',
+    )
+    expect(object(properties.previewBatch).description).not.toContain(
+      'Pure synchronous transform,',
+    )
+    expect(render.description).toContain(
+      'transform-part/transform-group, add, paint and key',
+    )
+    expect(render.description).not.toContain('pure synchronous transform, add')
+    expect(object(properties.isolateNodeIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+    })
+    expect(
+      object(object(properties.isolateNodeIds).items),
+    ).toMatchObject({ type: 'string', minLength: 1, pattern: '\\S' })
+    expect(properties.isolateNodeIds).not.toHaveProperty('maxItems')
+    expect(render.description).toContain('isolateNodeIds')
+    expect(object(properties.views)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 9,
+    })
+    expect(object(object(properties.views).items).anyOf).toEqual([
+      { required: ['view'] },
+      { required: ['cameraId'] },
+    ])
+    expect(object(properties.columns)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+    })
+    expect(object(properties.frames)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 9,
+    })
+    expect(object(object(properties.frames).items)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.frames).description).toContain('locked camera')
+    expect(render.description).toContain('views')
+    expect(render.description).toContain('frames')
+    expect(object(properties.visiblePixelTargets)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 16,
+    })
+    expect(
+      object(object(properties.visiblePixelTargets).items),
+    ).toMatchObject({ type: 'string', minLength: 1, pattern: '\\S' })
+    expect(render.description).toContain('previewBatch')
+    expect(render.description).toContain('cameraId')
     expect(object(properties.ditheredLighting)).toMatchObject({ type: 'boolean' })
     expect(object(properties.antialias)).toMatchObject({ type: 'boolean' })
+    expect(object(properties.outline)).toMatchObject({ type: 'boolean' })
+    expect(render.description).toContain('outline')
     const fixedCamera = object(properties.camera)
     expect(fixedCamera.type).toBe('object')
     expect(fixedCamera.additionalProperties).toBe(false)
@@ -498,6 +576,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/materialsQuery',
       '#/$defs/spatialQuery',
       '#/$defs/camerasQuery',
+      '#/$defs/screenLayoutQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -809,6 +888,61 @@ describe('MCP scene tool schema', () => {
       'kind',
       'cursor',
     ])
+    const screenLayoutQuery = object(definitions.screenLayoutQuery)
+    expect(screenLayoutQuery.required).toEqual(['kind', 'nodeIds'])
+    expect(screenLayoutQuery.additionalProperties).toBe(false)
+    expect(screenLayoutQuery.anyOf).toEqual([
+      { required: ['cameraId'] },
+      { required: ['camera'] },
+    ])
+    expect(object(object(screenLayoutQuery.properties).kind).const).toBe(
+      'screen-layout',
+    )
+    expect(object(object(screenLayoutQuery.properties).nodeIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 64,
+    })
+    expect(
+      object(object(object(screenLayoutQuery.properties).nodeIds).items).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(object(object(screenLayoutQuery.properties).cameraId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    const screenCamera = object(object(screenLayoutQuery.properties).camera)
+    expect(screenCamera.required).toEqual(['position', 'target'])
+    expect(screenCamera.additionalProperties).toBe(false)
+    expect(object(object(screenCamera.properties).position).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(screenCamera.properties).projection).enum).toEqual([
+      'perspective',
+      'orthographic',
+    ])
+    expect(object(object(screenLayoutQuery.properties).width)).toMatchObject({
+      type: 'integer',
+      minimum: 16,
+      maximum: 1024,
+      default: 512,
+    })
+    expect(object(object(screenLayoutQuery.properties).height)).toMatchObject({
+      type: 'integer',
+      minimum: 16,
+      maximum: 1024,
+      default: 512,
+    })
+    expect(Object.keys(object(screenLayoutQuery.properties))).toEqual([
+      'kind',
+      'nodeIds',
+      'cameraId',
+      'camera',
+      'width',
+      'height',
+      'clipId',
+      'frame',
+    ])
+    expect(screenLayoutQuery.properties).not.toHaveProperty('cursor')
+    expect(screenLayoutQuery.description).toContain('normalized')
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
@@ -924,6 +1058,11 @@ describe('MCP scene tool schema', () => {
     expect(compactResult.type).toBe('boolean')
     expect(compactResult.description).toContain('compact')
 
+    const previewDigest = object(properties.previewDigest)
+    expect(previewDigest.type).toBe('string')
+    expect(previewDigest.pattern).toBe('^[0-9a-f]{64}$')
+    expect(previewDigest.description).toContain('recomputed')
+
     const commands = object(properties.commands)
     expect(commands.type).toBe('array')
     expect(commands.minItems).toBe(1)
@@ -945,6 +1084,8 @@ describe('MCP scene tool schema', () => {
       'fitBetween',
       'attachToNode',
       'placeOnFace',
+      'distributeAlongAxis',
+      'rotateAroundPoint',
       'alignAxis',
       'resizePart',
       'setPart',
@@ -1006,6 +1147,9 @@ describe('MCP scene tool schema', () => {
       'setSheetLayout',
       'createSocket',
       'saveCamera',
+      'setPresentation',
+      'drawFaceShapes',
+      'paintPattern',
     ])
 
     const definitions = schemaDefinitions()
@@ -1873,7 +2017,10 @@ describe('MCP scene tool schema', () => {
     const registry = modelingExamples as unknown as {
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBe(9)
+    expect(registry.examples.length).toBe(12)
+    for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
+      expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
+    }
     expect(registry.examples.map((example) => example.name)).toContain(
       'paint-cylinder-side',
     )

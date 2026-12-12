@@ -576,6 +576,171 @@ export function polygonNormal(points: readonly Vec3[]): Vec3 | null {
   return { x: x / length, y: y / length, z: z / length }
 }
 
+/**
+ * Equally spaced points from `from` to `to` inclusive (N15
+ * distribute-along-axis): the first/last entries are exact copies of
+ * the endpoints, interior points lerp by index/(count-1).
+ */
+export function distributePoints(
+  from: Vec3,
+  to: Vec3,
+  count: number,
+): Vec3[] {
+  if (!Number.isSafeInteger(count) || count < 2) {
+    throw new RangeError(`Distribute count must be an integer >= 2; received ${count}.`)
+  }
+  const points: Vec3[] = []
+  for (let index = 0; index < count; index += 1) {
+    if (index === 0) {
+      points.push({ ...from })
+    } else if (index === count - 1) {
+      points.push({ ...to })
+    } else {
+      const t = index / (count - 1)
+      points.push({
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+        z: from.z + (to.z - from.z) * t,
+      })
+    }
+  }
+  return points
+}
+
+/**
+ * World matrix rotating about the axis through `center` (N16 orbit):
+ * `T(center) * R(axis, degrees) * T(-center)`. Points keep their
+ * distance to `center` (the orbit radius is invariant).
+ */
+export function axisAngleAboutPoint(
+  center: Vec3,
+  axis: Vec3,
+  degrees: number,
+): THREE.Matrix4 {
+  const turn = axisAngleQuaternion(axis, degrees)
+  const rotation = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
+  return new THREE.Matrix4()
+    .makeTranslation(center.x, center.y, center.z)
+    .multiply(new THREE.Matrix4().makeRotationFromQuaternion(rotation))
+    .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
+}
+
+/** Normalized top-left screen rectangle from projected bounds (V01). */
+export interface ScreenRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** One homogeneous clip-space vertex. */
+export interface ClipVertex {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly w: number
+}
+
+const FRUSTUM_PLANES: ReadonlyArray<(v: ClipVertex) => number> = [
+  (v) => v.x + v.w,
+  (v) => v.w - v.x,
+  (v) => v.y + v.w,
+  (v) => v.w - v.y,
+  (v) => v.z + v.w,
+  (v) => v.w - v.z,
+]
+
+function clipPolygonToFrustum(
+  polygon: ClipVertex[],
+): ClipVertex[] {
+  let current = polygon
+  for (const plane of FRUSTUM_PLANES) {
+    if (current.length === 0) {
+      break
+    }
+    const clipped: ClipVertex[] = []
+    for (let index = 0; index < current.length; index += 1) {
+      const point = current[index]
+      const previous = current[(index + current.length - 1) % current.length]
+      const pointDistance = plane(point)
+      const previousDistance = plane(previous)
+      const pointInside = pointDistance >= 0
+      const previousInside = previousDistance >= 0
+      if (pointInside !== previousInside) {
+        const t = previousDistance / (previousDistance - pointDistance)
+        clipped.push({
+          x: previous.x + (point.x - previous.x) * t,
+          y: previous.y + (point.y - previous.y) * t,
+          z: previous.z + (point.z - previous.z) * t,
+          w: previous.w + (point.w - previous.w) * t,
+        })
+      }
+      if (pointInside) {
+        clipped.push(point)
+      }
+    }
+    current = clipped
+  }
+  return current
+}
+
+/**
+ * Project world triangles to a normalized top-left screen rectangle
+ * (V01 screen-layout): triangles are transformed by `viewProjection`,
+ * clipped against the homogeneous frustum BEFORE dividing by w (so
+ * near-plane-crossing geometry stays finite), then bounds are taken in
+ * NDC and mapped to top-left origin. `clipped` is true when any input
+ * vertex lay outside the frustum or geometry was clipped away entirely
+ * (behind camera → `rect: null`); `rect: null` with `clipped: false`
+ * means the input had no triangles.
+ */
+export function projectTrianglesToScreenRect(
+  triangles: readonly (readonly Vec3[])[],
+  viewProjection: THREE.Matrix4,
+): { rect: ScreenRect | null; clipped: boolean } {
+  let clipped = false
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  let anySurviving = false
+  for (const triangle of triangles) {
+    const clipPoints: ClipVertex[] = triangle.map((point) => {
+      const projected = new THREE.Vector4(point.x, point.y, point.z, 1)
+        .applyMatrix4(viewProjection)
+      return { x: projected.x, y: projected.y, z: projected.z, w: projected.w }
+    })
+    if (clipPoints.some((point) => FRUSTUM_PLANES.some((plane) => plane(point) < 0))) {
+      clipped = true
+    }
+    const polygon = clipPolygonToFrustum(clipPoints)
+    for (const point of polygon) {
+      if (!(point.w > 0)) {
+        continue
+      }
+      anySurviving = true
+      const ndcX = point.x / point.w
+      const ndcY = point.y / point.w
+      minX = Math.min(minX, ndcX)
+      maxX = Math.max(maxX, ndcX)
+      minY = Math.min(minY, ndcY)
+      maxY = Math.max(maxY, ndcY)
+    }
+  }
+  if (!anySurviving) {
+    return { rect: null, clipped: triangles.length > 0 ? true : clipped }
+  }
+  return {
+    rect: {
+      x: (minX + 1) / 2,
+      y: (1 - maxY) / 2,
+      width: (maxX - minX) / 2,
+      height: (maxY - minY) / 2,
+    },
+    clipped,
+  }
+}
+
 export function lookAtWorldRotation(args: {
   readonly currentRotation: Quaternion
   readonly forward: Vec3

@@ -40,7 +40,8 @@
               { "$ref": "#/$defs/assetCheckQuery" },
               { "$ref": "#/$defs/materialsQuery" },
               { "$ref": "#/$defs/spatialQuery" },
-              { "$ref": "#/$defs/camerasQuery" }
+              { "$ref": "#/$defs/camerasQuery" },
+              { "$ref": "#/$defs/screenLayoutQuery" }
             ]
           }
         },
@@ -345,6 +346,67 @@
               "cursor": { "$ref": "#/$defs/spatialPageCursor" }
             }
           },
+          "screenLayoutQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "nodeIds"],
+            "anyOf": [
+              { "required": ["cameraId"] },
+              { "required": ["camera"] }
+            ],
+            "description": "Measure normalized top-left screen rectangles for explicit node ids under one fixed physical camera (saved cameraId xor explicit camera with position/target/up and perspective fovDegrees or orthographic orthoHeight); triangles clip to the frustum in homogeneous space, behind-camera nodes return rect null and crossing nodes report clipped. Optional clipId+frame sampling pins the pose. Read-only.",
+            "properties": {
+              "kind": { "const": "screen-layout" },
+              "nodeIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": { "$ref": "#/$defs/referenceId" }
+              },
+              "cameraId": { "$ref": "#/$defs/referenceId" },
+              "camera": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["position", "target"],
+                "properties": {
+                  "position": { "$ref": "#/$defs/vec3" },
+                  "target": { "$ref": "#/$defs/vec3" },
+                  "up": { "$ref": "#/$defs/vec3" },
+                  "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
+                  "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+                  "orthoHeight": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 1024,
+                "default": 512
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 1024,
+                "default": 512
+              },
+              "clipId": { "$ref": "#/$defs/referenceId" },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "vec3": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "z"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" }
+            }
+          },
           "spatialPageCursor": {
             "type": "object",
             "additionalProperties": false,
@@ -469,6 +531,11 @@
             "type": "boolean",
             "description": "Opt-in compact result: when true, a successful batch also returns a compact block with the new revision, bounded created/removed id references, exact added/removed counts, the signed face delta and the new scene totals counted from the applied before/after diff. Omitted or false keeps the legacy result shape unchanged; a rejected batch never carries compact counts."
           },
+          "previewDigest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional preview digest (V08): SHA-256 hex over generation, base revision and the ordered validated commands (label and result verbosity excluded), as returned by a previewBatch render. When present, the digest is recomputed before commit and a mismatch rejects digest-mismatch without applying; it grants no authority beyond the ordinary commit checks. Omitted keeps the legacy commit path."
+          },
           "commands": {
             "type": "array",
             "minItems": 1,
@@ -513,6 +580,12 @@
                 },
                 {
                   "$ref": "#/$defs/placeOnFace"
+                },
+                {
+                  "$ref": "#/$defs/distributeAlongAxis"
+                },
+                {
+                  "$ref": "#/$defs/rotateAroundPoint"
                 },
                 {
                   "$ref": "#/$defs/alignAxis"
@@ -696,6 +769,15 @@
                 },
                 {
                   "$ref": "#/$defs/saveCamera"
+                },
+                {
+                  "$ref": "#/$defs/setPresentation"
+                },
+                {
+                  "$ref": "#/$defs/drawFaceShapes"
+                },
+                {
+                  "$ref": "#/$defs/paintPattern"
                 }
               ]
             }
@@ -1408,6 +1490,68 @@
                 ]
               }
             ]
+          },
+          "distributeAlongAxis": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeIds",
+              "from",
+              "to"
+            ],
+            "properties": {
+              "type": {
+                "const": "distribute-along-axis"
+              },
+              "nodeIds": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Ordered distinct part/group ids to distribute (2-64); nodeIds[0] lands on from and the last on to."
+              },
+              "from": {
+                "$ref": "#/$defs/vec3",
+                "description": "First world endpoint (finite); the first node pivot lands exactly here."
+              },
+              "to": {
+                "$ref": "#/$defs/vec3",
+                "description": "Second world endpoint (finite, distinct from from); the last node pivot lands exactly here."
+              }
+            }
+          },
+          "rotateAroundPoint": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "axis",
+              "degrees",
+              "center"
+            ],
+            "properties": {
+              "type": {
+                "const": "rotate-around-point"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "World rotation axis through the center (finite, non-zero; normalized by the handler)."
+              },
+              "degrees": {
+                "type": "number",
+                "description": "Signed orbit angle in degrees (finite; normalized modulo 360; negative reverses the orbit)."
+              },
+              "center": {
+                "$ref": "#/$defs/vec3",
+                "description": "World hub point the node orbits (finite). The pivot distance to this point (orbit radius) is preserved."
+              }
+            }
           },
           "alignAxis": {
             "type": "object",
@@ -3212,9 +3356,35 @@
                   }
                 ],
                 "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
+              },
+              "metallic": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Physical metallic factor (M02), finite in [0,1]; absent defaults to matte 0. Null clears on update."
+              },
+              "roughness": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update."
               }
             },
-            "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance."
+            "description": "Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance. Optional metallic/roughness unit scalars (M02, finite in [0,1]) store physical factors; absent keeps matte defaults (metallic 0, roughness 1)."
           },
           "updateMaterial": {
             "type": "object",
@@ -3309,6 +3479,32 @@
                   }
                 ],
                 "description": "Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears."
+              },
+              "metallic": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Physical metallic factor (M02), finite in [0,1]; absent defaults to matte 0. Null clears on update."
+              },
+              "roughness": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update."
               }
             },
             "anyOf": [
@@ -3346,9 +3542,19 @@
                 "required": [
                   "alphaCutoff"
                 ]
+              },
+              {
+                "required": [
+                  "metallic"
+                ]
+              },
+              {
+                "required": [
+                  "roughness"
+                ]
               }
             ],
-            "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op."
+            "description": "Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op. Metallic/roughness patches (M02) accept finite values in [0,1]; explicit null clears to the matte default."
           },
           "deleteMaterial": {
             "type": "object",
@@ -4560,10 +4766,7 @@
             "additionalProperties": false,
             "required": [
               "type",
-              "cameraId",
-              "name",
-              "position",
-              "target"
+              "cameraId"
             ],
             "properties": {
               "type": {
@@ -4573,13 +4776,16 @@
                 "$ref": "#/$defs/stableId"
               },
               "name": {
-                "$ref": "#/$defs/clipName"
+                "$ref": "#/$defs/clipName",
+                "description": "Display name; required unless remove is true."
               },
               "position": {
-                "$ref": "#/$defs/vec3"
+                "$ref": "#/$defs/vec3",
+                "description": "Absolute camera position; required unless remove is true."
               },
               "target": {
-                "$ref": "#/$defs/vec3"
+                "$ref": "#/$defs/vec3",
+                "description": "Absolute look-at target; required unless remove is true."
               },
               "up": {
                 "$ref": "#/$defs/vec3"
@@ -4600,9 +4806,350 @@
                 "type": "number",
                 "minimum": 0,
                 "description": "Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection."
+              },
+              "replace": {
+                "type": "boolean",
+                "description": "Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false)."
+              },
+              "remove": {
+                "type": "boolean",
+                "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Mutually exclusive with replace."
               }
             },
-            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved. The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
+            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place; remove:true instead deletes the record (pose fields must be omitted; unknown ids reject with unknown-camera). The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
+          },
+          "setPresentation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-presentation"
+              },
+              "background": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "const": "transparent"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Opaque [r,g,b] clear color (integers 0-255) or 'transparent'; null clears to the legacy transparent default."
+              },
+              "ditheredLighting": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Ordered dither lighting; true (legacy default) or false for flat matte shading. Null clears to the default."
+              },
+              "antialias": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Antialiasing at renderer construction; true (legacy default) or false. Null clears to the default."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "background"
+                ]
+              },
+              {
+                "required": [
+                  "ditheredLighting"
+                ]
+              },
+              {
+                "required": [
+                  "antialias"
+                ]
+              }
+            ],
+            "description": "Patches project presentation defaults (background, ditheredLighting, antialias) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+          },
+          "drawFaceShapes": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "shapes"
+            ],
+            "properties": {
+              "type": {
+                "const": "draw-face-shapes"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "shapes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "start",
+                        "end",
+                        "color"
+                      ],
+                      "description": "Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image.",
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "line",
+                            "rectangle",
+                            "filled-rectangle",
+                            "filled-ellipse"
+                          ]
+                        },
+                        "start": {
+                          "$ref": "#/$defs/imagePoint"
+                        },
+                        "end": {
+                          "$ref": "#/$defs/imagePoint"
+                        },
+                        "color": {
+                          "$ref": "#/$defs/color"
+                        },
+                        "space": {
+                          "const": "image"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "start",
+                        "end",
+                        "color",
+                        "space"
+                      ],
+                      "description": "Face-space endpoints: finite coordinates in the inclusive 0..1 range, with space spelled \"face\".",
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "line",
+                            "rectangle",
+                            "filled-rectangle",
+                            "filled-ellipse"
+                          ]
+                        },
+                        "start": {
+                          "$ref": "#/$defs/facePoint"
+                        },
+                        "end": {
+                          "$ref": "#/$defs/facePoint"
+                        },
+                        "color": {
+                          "$ref": "#/$defs/color"
+                        },
+                        "space": {
+                          "const": "face"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "description": "Ordered draw primitives painted in sequence clipped to the face coverage and paint window. Later shapes overdraw earlier ones. At most 256 shapes; combined candidate texel visits are budgeted (paint-cost-exceeded) before painting."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "faceId"
+                ]
+              },
+              {
+                "required": [
+                  "faceRef"
+                ]
+              }
+            ]
+          },
+          "paintPattern": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "pattern",
+              "color"
+            ],
+            "properties": {
+              "type": {
+                "const": "paint-pattern"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Explicit single-face target, mutually exclusive with faceRef and selector: exactly one target mode (faceId, faceRef, or selector) must be supplied."
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "selector": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "faceIndexRange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "orientation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "axis",
+                      "sign"
+                    ],
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "sign": {
+                        "enum": [
+                          "positive",
+                          "negative"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded existing face selector (same shape as recolor-faces), mutually exclusive with faceId/faceRef. At most 64 faces may resolve, and every resolved face must be mapped and unlocked or the command aborts untouched."
+              },
+              "pattern": {
+                "enum": [
+                  "window-grid"
+                ],
+                "description": "Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels)."
+              },
+              "color": {
+                "$ref": "#/$defs/color"
+              },
+              "columns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64,
+                "description": "Window-grid columns across the face. Defaults to 2."
+              },
+              "rows": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64,
+                "description": "Window-grid rows down the face. Defaults to columns."
+              },
+              "phase": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0."
+              }
+            },
+            "description": "Paints the window-grid pattern onto the resolved mapped faces in one atomic command: panes are filled through the shared draw rasterizer clipped to each face coverage, alternating cells are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step."
           }
         }
       }
@@ -4610,7 +5157,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up and a perspective fovDegrees or orthographic orthoHeight) that stays fixed across sampled frames and returns additive fixedCamera metadata; it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply cameraId to render through a saved named camera exactly like an explicit fixed camera (unknown ids fail unknown-camera; the result echoes cameraId). Optionally supply previewBatch (a normal edit envelope pinned to baseRevision) to preview pure synchronous transform-part/transform-group, add, paint and key commands on a discarded working copy for this render only (everything else rejects by commands[i].type index) — the committed document, revision, history, selection and dirty state are untouched on success and failure, and passing the returned previewDigest to apply_edits commits exactly that batch. Optionally supply isolateNodeIds with physical rendering to draw only those subjects (groups include descendants) at the same framing; unknown ids fail unknown-node. Optionally supply visiblePixelTargets (1-16 part/group ids) to count visible pixels per target on a flat ID render against the whole scene (sample capped at 256 on the longest side; unselected occluders still hide pixels). Optionally supply views (1-9 preset or saved-camera cells, row-major) with columns to render one composite contact sheet at fixed cell size (composites capped at 1024px per side); per-cell cameras ride in cells[]. Optionally supply frames (1-9 clip frames) instead of views to compare poses under one locked camera at the same fixed cell size. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Optionally supply outline true for a bounded crease and boundary edge overlay (capture-only; no lines are exported). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up and a perspective fovDegrees or orthographic orthoHeight) that stays fixed across sampled frames and returns additive fixedCamera metadata; it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4737,6 +5284,11 @@
             "type": "boolean",
             "description": "Antialiasing at renderer construction (R10): true (default) requests MSAA; false disables it. The result reports the effective setting the renderer actually provides, so an unsupported request reports false instead of claiming antialiasing."
           },
+          "outline": {
+            "type": "boolean",
+            "default": false,
+            "description": "Low-poly edge outlines (R11): when true, a bounded crease/boundary line overlay from mesh face-loop edges is drawn over the render (no triangulation diagonals); omitted/false keeps the legacy raster byte-identical and no lines are exported."
+          },
           "camera": {
             "type": "object",
             "additionalProperties": false,
@@ -4750,6 +5302,59 @@
               "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
               "orthoHeight": { "type": "number", "exclusiveMinimum": 0 }
             }
+          },
+          "cameraId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Named saved camera to render through exactly like an explicit fixed camera (pose fixed across sampled frames, clip derived from rest-pose scene depth); unknown ids fail unknown-camera. Incompatible with cameraMode, camera, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees."
+          },
+          "previewBatch": {
+            "type": "object",
+            "description": "Edit-batch preview (V06, extended by V07): a normal edit envelope pinned to baseRevision, applied to a discarded working copy for this render only. Pure synchronous transform-part/transform-group, additive (add-part/create-group), paint (fill-face, draw-face-shape, make-face-paintable, recolor-faces, paint-gradient, paint-stripes) and clip-key (create/update-clip, set/move/delete-key, animate-*) commands are previewable; all other commands (including other transforms such as set-world-transform, rotate-*, align-axis, look-at, offset-along-axis, fit-between, attach-to-node, place-on-face, distribute-along-axis and transform-parts; deletes, generation, materials and worker operations such as weld-parts/simplify-parts) reject by commands[i].type index. The committed document, revision, history, selection and dirty state are untouched on success and failure. Pass the returned previewDigest to apply_edits to commit exactly this batch."
+          },
+          "isolateNodeIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Isolate subjects (V05): when supplied with physical rendering (cameraMode 'physical' or an explicit/saved camera), only these nodes' parts are drawn — groups include descendants — while framing is computed independently from the fit targets exactly as without isolation. Unknown ids fail unknown-node; committed visibility state is untouched. Omitted keeps the legacy render."
+          },
+          "visiblePixelTargets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Visible-pixel counting (V09): 1-16 part/group ids whose visible pixels are counted on a flat ID render against the entire visible depth buffer (unselected occluders still hide pixels). Sample size is capped at 256 on the longest side and reported with per-target counts in visiblePixels, including isolated silhouette counts and visibility ratios (visible/silhouette, null for an empty silhouette; alpha or subpixel targets are flagged approximate). Unknown ids fail unknown-part/unknown-group."
+          },
+          "views": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "anyOf": [
+                { "required": ["view"] },
+                { "required": ["cameraId"] }
+              ],
+              "properties": {
+                "view": { "type": "string", "enum": ["front", "back", "left", "right", "three-quarter", "top"] },
+                "cameraId": { "type": "string", "minLength": 1, "pattern": "\\S" }
+              }
+            },
+            "description": "Contact sheet (V03): 1-9 cells in row-major order, each exactly one preset view or saved cameraId, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. Omitted keeps the legacy single render."
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Contact-sheet columns (V03, requires views or frames; default ceil(sqrt(cell count)), 1..cell count). Result width/height are the composite dimensions; per-cell cameras ride in cells[]."
+          },
+          "frames": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "description": "Frame comparison sheet (V04): 1-9 clip frame numbers, one cell per frame in row-major order at the fixed width x height cell size, all under ONE locked camera (explicit/saved camera when supplied, otherwise a single fit over the union of the sampled poses). Alternative to views (supplying both rejects); incompatible with top-level frame and visiblePixelTargets. Frames are sampled through clipId when supplied. Out-of-range frames for a named clip reject before rendering. Columns follow the shared contact-sheet rule; composites beyond 1024px per side reject."
           }
         },
         "$defs": {

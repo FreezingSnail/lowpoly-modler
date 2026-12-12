@@ -23,6 +23,8 @@ import {
   type GroupRecord,
   type ImportedImageMetadata,
   type MaterialRecord,
+  cloneProjectPresentation,
+  type ProjectPresentation,
   type Mesh,
   type NodeRecord,
   type PartRecord,
@@ -72,13 +74,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * per-texture paint layouts (record `layout`); older versions omit and
  * reject those fields explicitly. Version 12 adds named saved cameras
  * (`cameras`, R06); older versions omit and reject the field explicitly.
+ * Version 13 adds physical metallic/roughness factors on material
+ * records (M02); older versions omit and reject those fields explicitly.
+ * Version 14 adds project presentation defaults (`presentation`, R12);
+ * older versions omit and reject the field explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 12
+export const PROJECT_FORMAT_VERSION = 14
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -130,6 +136,11 @@ export interface ProjectManifest {
    * codec carry it; older versions reject the field explicitly.
    */
   cameras?: NamedCameraRecord[]
+  /**
+   * Project presentation defaults (R12). Only version 14 manifests
+   * written by this codec carry it; older versions reject the field.
+   */
+  presentation?: ProjectPresentation
   /**
    * Imported glTF `asset.extras` source contract. Only version 7 manifests
    * written by this codec carry it; older versions reject the field.
@@ -829,6 +840,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 8 ||
     formatVersion === 9 ||
     formatVersion === 10 ||
+    formatVersion === 11 ||
+    formatVersion === 12 ||
+    formatVersion === 13 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -960,6 +974,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 8 ||
     formatVersion === 9 ||
     formatVersion === 10 ||
+    formatVersion === 11 ||
+    formatVersion === 12 ||
+    formatVersion === 13 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1043,6 +1060,25 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         issues,
         knownFormatVersion ? formatVersion : undefined,
       )
+      for (const field of ['metallic', 'roughness'] as const) {
+        const value = material[field]
+        if (value !== undefined) {
+          if (knownFormatVersion && formatVersion < 13) {
+            pushIssue(
+              issues,
+              `${path}.${field}`,
+              `${field} factors require formatVersion 13, received ${formatVersion}`,
+            )
+          }
+          if (!isFiniteNumber(value) || value < 0 || value > 1) {
+            pushIssue(
+              issues,
+              `${path}.${field}`,
+              'expected a finite number in [0, 1]',
+            )
+          }
+        }
+      }
       if (material.unlit !== undefined) {
         if (typeof material.unlit !== 'boolean') {
           pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
@@ -1055,6 +1091,47 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         }
       }
     })
+  }
+
+  if (value.presentation !== undefined) {
+    if (knownFormatVersion && formatVersion < 14) {
+      pushIssue(
+        issues,
+        'presentation',
+        `project presentation requires formatVersion 14, received ${formatVersion}`,
+      )
+    }
+    if (!isRecord(value.presentation)) {
+      pushIssue(issues, 'presentation', 'expected a presentation object')
+    } else {
+      const presentation = value.presentation
+      if (
+        presentation.background !== undefined &&
+        presentation.background !== 'transparent' &&
+        !(
+          Array.isArray(presentation.background) &&
+          presentation.background.length === 3 &&
+          presentation.background.every(
+            (channel) =>
+              Number.isSafeInteger(channel) && channel >= 0 && channel <= 255,
+          )
+        )
+      ) {
+        pushIssue(
+          issues,
+          'presentation.background',
+          "expected 'transparent' or an [r, g, b] array of integers 0-255",
+        )
+      }
+      for (const field of ['ditheredLighting', 'antialias'] as const) {
+        if (
+          presentation[field] !== undefined &&
+          typeof presentation[field] !== 'boolean'
+        ) {
+          pushIssue(issues, `presentation.${field}`, 'expected a boolean')
+        }
+      }
+    }
   }
 
   if (value.cameras !== undefined) {
@@ -1297,7 +1374,21 @@ export function serializeProjectManifest(
 
   const hasCameras = (document.cameras?.length ?? 0) > 0
 
-  const formatVersion: ProjectFormatVersion = hasCameras
+  const hasPhysicalFactors = (document.materials ?? []).some(
+    (material) => material.metallic !== undefined || material.roughness !== undefined,
+  )
+
+  const hasPresentation =
+    document.presentation !== undefined &&
+    (document.presentation.background !== undefined ||
+      document.presentation.ditheredLighting !== undefined ||
+      document.presentation.antialias !== undefined)
+
+  const formatVersion: ProjectFormatVersion = hasPresentation
+    ? 14
+    : hasPhysicalFactors
+    ? 13
+    : hasCameras
     ? 12
     : hasAlpha || hasLayout
     ? 11
@@ -1393,7 +1484,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1410,14 +1501,19 @@ export function serializeProjectManifest(
             !(material.mapTint[0] === 1 && material.mapTint[1] === 1 && material.mapTint[2] === 1)
               ? { mapTint: [...material.mapTint] as [number, number, number] }
               : {}),
+            ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
+            ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
           })),
         }
       : {}),
-    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12) && document.assetExtras !== undefined
+    ...(formatVersion >= 7 && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
-    ...(formatVersion === 12
+    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14
       ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
+      : {}),
+    ...(formatVersion === 14 && document.presentation !== undefined
+      ? { presentation: cloneProjectPresentation(document.presentation) }
       : {}),
   }
 }
@@ -1518,6 +1614,8 @@ export function parseProjectManifest(
         : { mapTint: [...material.mapTint] as [number, number, number] }),
       ...(material.alphaMode === undefined ? {} : { alphaMode: material.alphaMode }),
       ...(material.alphaCutoff === undefined ? {} : { alphaCutoff: material.alphaCutoff }),
+      ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
+      ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
     })),
     textures,
     textureSize: {
@@ -1536,6 +1634,9 @@ export function parseProjectManifest(
     ...(manifest.cameras === undefined
       ? {}
       : { cameras: manifest.cameras.map(cloneNamedCameraRecord) }),
+    ...(manifest.presentation === undefined
+      ? {}
+      : { presentation: cloneProjectPresentation(manifest.presentation) }),
   }
 
   const documentIssues = validateProjectDocument(document)

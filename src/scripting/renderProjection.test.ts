@@ -6,8 +6,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decode as decodePng } from 'fast-png'
 import * as THREE from 'three'
-import { createBoxMesh } from '../editor/primitives'
-import { createPart, createProject, type ProjectDocument } from '../editor/document'
+import { createBoxMesh, createPrimitiveMesh } from '../editor/primitives'
+import { createGroup, createPart, createProject, type ProjectDocument } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
 import type { AnimationClip } from '../editor/animationTypes'
 import {
@@ -36,15 +36,42 @@ class FrameRenderer {
   outputColorSpace = ''
   signature = 0
   camera: THREE.Camera | null = null
+  lineSegments: Array<Array<{ x: number; y: number; z: number }>> = []
   setPixelRatio(): void {}
   setSize(): void {}
   setClearColor(_color?: unknown, _alpha?: number): void {}
   setRenderTarget(): void {}
   clear(): void {}
+  partMatrices: Map<string, number[]> = new Map()
+  partMatrixHistory: Array<Map<string, number[]>> = []
+  cameras: THREE.Camera[] = []
   render(scene: THREE.Scene, camera?: THREE.Camera): void {
     this.camera = camera ?? null
+    if (camera !== undefined) this.cameras.push(camera)
+    scene.updateMatrixWorld(true)
+    this.partMatrices = new Map(
+      scene.children.flatMap((child) => {
+        const found: Array<[string, number[]]> = []
+        child.traverse((object) => {
+          const partId = object.userData.partId
+          if (typeof partId === 'string' && object instanceof THREE.Mesh) {
+            found.push([partId, [...object.matrixWorld.elements]])
+          }
+        })
+        return found
+      }),
+    )
+    this.partMatrixHistory.push(new Map(this.partMatrices))
     let signature = 0
     scene.traverse((object) => {
+      if (object instanceof THREE.LineSegments) {
+        const positions = (object.geometry.getAttribute('position')) as THREE.BufferAttribute
+        const points: Array<{ x: number; y: number; z: number }> = []
+        for (let i = 0; i < positions.count; i += 1) {
+          points.push({ x: positions.getX(i), y: positions.getY(i), z: positions.getZ(i) })
+        }
+        this.lineSegments.push(points)
+      }
       if (object instanceof THREE.Mesh) {
         const materials = Array.isArray(object.material) ? object.material : [object.material]
         for (const candidate of materials) {
@@ -999,6 +1026,1282 @@ describe('physical cameraMode (R02)', () => {
   })
 })
 
+describe('named camera render (R07)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function spinnerDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-named-camera',
+      name: 'Named camera',
+      parts: [boxPart('part-spinner', { x: 2, y: 1, z: 0 })],
+      clips: [{
+        id: 'clip-spin',
+        name: 'Spin',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-spinner',
+          keys: [
+            {
+              frame: 0, position: { x: 2, y: 1, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 720, position: { x: 2, y: 1, z: 0 },
+              rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+            },
+          ],
+        }],
+      }],
+    })
+  }
+
+  const SAVE_MAIN = {
+    type: 'save-camera',
+    cameraId: 'camera-main',
+    name: 'Main',
+    position: { x: 2, y: 1, z: 10 },
+    target: { x: 2, y: 1, z: 0 },
+    projection: 'perspective',
+    fovDegrees: 40,
+  }
+
+  it('renders by saved cameraId before and after archive reopen, identical', async () => {
+    stubCanvas()
+    const doc = spinnerDocument()
+    const session = new EditorSession(doc)
+    const capture = capturingFactory()
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capture.factory },
+    })
+
+    const saved = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [SAVE_MAIN],
+    })
+    expect(saved).toMatchObject({ ok: true, revision: 1 })
+
+    const before = await api.renderScene({
+      baseRevision: 1, width: 64, height: 64,
+      clipId: 'clip-spin', frame: 0, cameraId: 'camera-main',
+    })
+    expect(before.ok).toBe(true)
+    if (!before.ok) return
+    expect(before.rasterProjection).toBe('perspective')
+    expect(before.cameraId).toBe('camera-main')
+    expect(before.fixedCamera).toMatchObject({
+      mode: 'explicit',
+      projection: 'perspective',
+      fovDegrees: 40,
+      position: { x: 2, y: 1, z: 10 },
+    })
+
+    // Reopen through the native archive and render again by id.
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    const reopenedSession = new EditorSession(reopened)
+    const reopenedApi = createLiveEditorApi({
+      session: reopenedSession,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const afterReopen = await reopenedApi.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      clipId: 'clip-spin', frame: 0, cameraId: 'camera-main',
+    })
+    expect(afterReopen.ok).toBe(true)
+    if (!afterReopen.ok) return
+    expect(afterReopen.fixedCamera).toEqual(before.fixedCamera)
+    expect(afterReopen.viewMatrix).toEqual(before.viewMatrix)
+    expect(afterReopen.projectionMatrix).toEqual(before.projectionMatrix)
+    expect(afterReopen.png).toBe(before.png)
+  })
+
+  it('replace updates subsequent renders; remove makes the id unknown-camera', async () => {
+    stubCanvas()
+    const session = new EditorSession(spinnerDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0, commands: [SAVE_MAIN],
+    })).toMatchObject({ ok: true, revision: 1 })
+
+    const replaced = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        ...SAVE_MAIN,
+        replace: true,
+        position: { x: 12, y: 1, z: 0 },
+        target: { x: 2, y: 1, z: 0 },
+      }],
+    })
+    expect(replaced).toMatchObject({ ok: true, revision: 2 })
+    const afterReplace = await api.renderScene({
+      baseRevision: 2, width: 64, height: 64,
+      clipId: 'clip-spin', frame: 0, cameraId: 'camera-main',
+    })
+    expect(afterReplace.ok).toBe(true)
+    if (!afterReplace.ok) return
+    expect(afterReplace.fixedCamera!.position).toEqual({ x: 12, y: 1, z: 0 })
+
+    const removed = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [{
+        type: 'save-camera',
+        cameraId: 'camera-main',
+        remove: true,
+      }],
+    })
+    expect(removed).toMatchObject({ ok: true, revision: 3 })
+
+    const gone = await api.renderScene({
+      baseRevision: 3, width: 64, height: 64, cameraId: 'camera-main',
+    })
+    expect(gone).toMatchObject({ ok: false, code: 'unknown-camera' })
+    if (!gone.ok) expect(gone.message).toContain('camera-main')
+
+    const removeUnknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [{
+        type: 'save-camera',
+        cameraId: 'camera-main',
+        remove: true,
+      }],
+    })
+    expect(removeUnknown.ok ? [] : removeUnknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-camera',
+        path: 'commands[0].cameraId',
+        commandIndex: 0,
+        field: 'cameraId',
+      }),
+    )
+
+    // Replace requires an existing record: replacing the removed id
+    // rejects unknown-camera and rolls back the whole batch.
+    const docBeforeReplaceUnknown = session.document
+    const replaceUnknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [
+        {
+          type: 'save-camera',
+          cameraId: 'camera-other',
+          name: 'Other',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+        { ...SAVE_MAIN, replace: true },
+      ],
+    })
+    expect(replaceUnknown.ok ? [] : replaceUnknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-camera',
+        path: 'commands[1].cameraId',
+        commandIndex: 1,
+        field: 'cameraId',
+      }),
+    )
+    expect(session.document).toBe(docBeforeReplaceUnknown)
+    expect(session.revision).toBe(3)
+  })
+
+  it('rejects cameraId mixed with fit controls at parse', () => {
+    for (const raw of [
+      { baseRevision: 0, cameraId: 'camera-main', cameraMode: 'physical' },
+      { baseRevision: 0, cameraId: 'camera-main', view: 'front' },
+      { baseRevision: 0, cameraId: 'camera-main', yawDegrees: 10 },
+      {
+        baseRevision: 0,
+        cameraId: 'camera-main',
+        camera: {
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      },
+    ]) {
+      try {
+        parseSceneRenderRequest(raw)
+        expect.unreachable('expected cameraId conflict rejection')
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+      }
+    }
+    expect(parseSceneRenderRequest({
+      baseRevision: 0, cameraId: 'camera-main',
+    })).toMatchObject({ cameraId: 'camera-main' })
+  })
+})
+
+describe('edge outlines (R11)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function outlineDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-outline',
+      name: 'Outline',
+      parts: [
+        boxPart('part-box', { x: 0, y: 0.5, z: 0 }),
+        {
+          ...createPart({
+            id: 'part-drum',
+            name: 'Drum',
+            mesh: createPrimitiveMesh('cylinder', { idPrefix: 'part-drum' }),
+            transform: {
+              position: { x: 4, y: 0.5, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              scale: { x: 1, y: 1, z: 1 },
+              pivot: { x: 0, y: 0, z: 0 },
+            },
+          }),
+        },
+      ],
+    })
+  }
+
+  it('outline on: crease/boundary segments present, no quad diagonals; omitted/false legacy identical', async () => {
+    stubCanvas()
+    const doc = outlineDocument()
+    const base = { baseRevision: 0, width: 64, height: 64 }
+
+    const outlinedCapture = capturingFactory()
+    const outlined = await renderScenePng(
+      doc, 0, parseSceneRenderRequest({ ...base, outline: true }),
+      { rendererFactory: outlinedCapture.factory },
+    )
+    expect(outlined.ok).toBe(true)
+    if (!outlined.ok) return
+    expect(outlined.outline).toBe(true)
+
+    const segments = outlinedCapture.renderer.lineSegments
+    expect(segments.length).toBeGreaterThan(0)
+    const endpoints = segments.flat()
+    expect(endpoints.length).toBeGreaterThan(0)
+    expect(endpoints.length % 2).toBe(0)
+    // Octagonal rim present: some segment lies purely along X or Z at drum top height.
+    const hasHorizontalSegment = segments.some((segment) =>
+      segment.some((point, i) =>
+        i + 1 < segment.length
+        && Math.abs(point.y - segment[i + 1].y) < 1e-9
+        && Math.hypot(point.x - segment[i + 1].x, point.z - segment[i + 1].z) > 0.1
+        && point.y > 0.9))
+    expect(hasHorizontalSegment).toBe(true)
+    // No diagonal across the box top quad: the (±.5,.5,±.5) corner pair
+    // must never appear as one segment's two endpoints.
+    const hasDiagonal = segments.some((segment) => {
+      for (let i = 0; i + 1 < segment.length; i += 2) {
+        const a = segment[i]
+        const b = segment[i + 1]
+        const isTopPair =
+          Math.abs(Math.abs(a.x) - 0.5) < 1e-9
+          && Math.abs(Math.abs(a.z) - 0.5) < 1e-9
+          && Math.abs(a.y - 1) < 1e-9
+          && Math.abs(Math.abs(b.x) - 0.5) < 1e-9
+          && Math.abs(Math.abs(b.z) - 0.5) < 1e-9
+          && Math.abs(b.y - 1) < 1e-9
+        if (isTopPair && Math.abs(a.x - b.x) > 0.9 && Math.abs(a.z - b.z) > 0.9) {
+          return true
+        }
+      }
+      return false
+    })
+    expect(hasDiagonal).toBe(false)
+
+    // Omitted and explicit false: no line objects, legacy PNG identical.
+    for (const extra of [{}, { outline: false }]) {
+      const capture = capturingFactory()
+      const plain = await renderScenePng(
+        doc, 0, parseSceneRenderRequest({ ...base, ...extra }),
+        { rendererFactory: capture.factory },
+      )
+      expect(plain.ok).toBe(true)
+      if (!plain.ok) return
+      expect(plain.outline).toBe(false)
+      expect(capture.renderer.lineSegments).toEqual([])
+      expect(plain.png).toBe(outlined.png)
+    }
+  })
+
+  it('rejects non-boolean outline at parse', () => {
+    try {
+      parseSceneRenderRequest({ baseRevision: 0, outline: 'yes' })
+      expect.unreachable('expected outline boolean rejection')
+    } catch (error) {
+      expect(error).toBeInstanceOf(SceneRenderError)
+      expect((error as SceneRenderError).code).toBe('invalid-arguments')
+      expect((error as SceneRenderError).message).toContain('outline')
+    }
+  })
+})
+
+describe('previewBatch render (V06)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function hingeDocument(): ProjectDocument {
+    const door = createPart({
+      id: 'part-door',
+      name: 'Door',
+      transform: {
+        position: { x: 0, y: 1, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-door' }),
+    })
+    return createProject({
+      id: 'project-hinge',
+      name: 'Hinge',
+      parts: [door, boxPart('part-frame', { x: 3, y: 0.5, z: 0 })],
+    })
+  }
+
+  function hingePreview(degrees: number, extra: object[] = []) {
+    const half = (degrees * Math.PI) / 360
+    return {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-door',
+          rotation: { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) },
+        },
+        ...extra,
+      ],
+    }
+  }
+
+  it('renders two hinge angles at identical revision without touching the session', async () => {
+    stubCanvas()
+    const doc = hingeDocument()
+    const session = new EditorSession(doc)
+    const selection = { partIds: ['part-frame'], groupIds: [], faceIds: [] }
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const committedCapture = capturingFactory()
+    const committedApi = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: committedCapture.factory },
+    })
+    void api
+
+    const committed = await committedApi.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+    })
+    expect(committed.ok).toBe(true)
+    const committedMatrix = committedCapture.renderer.partMatrices.get('part-door')!
+    expect(committedMatrix).toBeDefined()
+
+    const capture45 = capturingFactory()
+    const api45 = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      renderOptions: { rendererFactory: capture45.factory },
+    })
+    const preview45 = await api45.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: hingePreview(45),
+    })
+    expect(preview45.ok).toBe(true)
+    if (preview45.ok) expect(preview45.revision).toBe(0)
+    const matrix45 = capture45.renderer.partMatrices.get('part-door')!
+    expect(matrix45).toBeDefined()
+    expect(matrix45).not.toEqual(committedMatrix)
+
+    const capture90 = capturingFactory()
+    const api90 = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      renderOptions: { rendererFactory: capture90.factory },
+    })
+    const preview90 = await api90.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: hingePreview(90),
+    })
+    expect(preview90.ok).toBe(true)
+    const matrix90 = capture90.renderer.partMatrices.get('part-door')!
+    expect(matrix90).not.toEqual(matrix45)
+    expect(matrix90).not.toEqual(committedMatrix)
+
+    // Discarded working copy: committed document, revision, history and
+    // selection are untouched after both previews.
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(selection).toEqual({ partIds: ['part-frame'], groupIds: [], faceIds: [] })
+    const inspected = api45.inspect()
+    expect(inspected.parts.find((part) => part.id === 'part-door')?.rotation)
+      .toEqual({ x: 0, y: 0, z: 0, w: 1 })
+  })
+
+  it('rejects unsupported preview commands by index and stale preview envelopes', async () => {
+    stubCanvas()
+    const doc = hingeDocument()
+    const session = new EditorSession(doc)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+
+    const unsupported = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      // V07 widened the allowlist (add-part is now previewable); a
+      // destructive command remains the unsupported-by-index example.
+      previewBatch: hingePreview(45, [{
+        type: 'delete-part',
+        partId: 'part-frame',
+      }]),
+    })
+    expect(unsupported).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!unsupported.ok) expect(unsupported.message).toContain('commands[1].type')
+
+    const stale = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: { ...hingePreview(45), baseRevision: 99 },
+    })
+    expect(stale).toMatchObject({ ok: false, code: 'stale-revision' })
+
+    const unknownPart = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [{
+          type: 'transform-part',
+          partId: 'part-missing',
+          position: { x: 1, y: 0, z: 0 },
+        }],
+      },
+    })
+    expect(unknownPart.ok).toBe(false)
+    if (!unknownPart.ok) expect(unknownPart.message).toContain('commands[0].partId')
+
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('preview additive paint and keys (V07)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function paintedDocument(): ProjectDocument {
+    return {
+      ...createSampleDocument(),
+      clips: [{
+        id: 'clip-preview',
+        name: 'Preview',
+        endFrame: 2880,
+        loop: false,
+        tracks: [],
+      }],
+    }
+  }
+
+  const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
+
+  function additiveBatch() {
+    return {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          partId: 'part-preview-added',
+          primitive: 'box',
+          position: { x: 0, y: 1, z: 2 },
+        },
+        {
+          type: 'fill-face',
+          faceId: 'face-wall-front',
+          color: [9, 9, 9, 255],
+        },
+        {
+          type: 'set-key',
+          clipId: 'clip-preview',
+          nodeId: 'part-wall',
+          frame: 720,
+          position: { x: 5, y: 0, z: 0 },
+          rotation: IDENTITY,
+        },
+      ],
+    }
+  }
+
+  it('add-part, fill-face and set-key appear in the preview render only', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const texture = doc.textures[0]
+    const pixelsBefore = Uint8Array.from(texture.pixels)
+    const capture = capturingFactory()
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capture.factory },
+    })
+
+    // Committed sampled pose at frame 720 (no keys yet): wall at rest.
+    const committedCapture = capturingFactory()
+    const committedApi = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: committedCapture.factory },
+    })
+    const committed = await committedApi.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      clipId: 'clip-preview', frame: 720,
+    })
+    expect(committed.ok).toBe(true)
+    const restMatrix = committedCapture.renderer.partMatrices.get('part-wall')!
+    expect(restMatrix).toBeDefined()
+
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      clipId: 'clip-preview', frame: 720,
+      previewBatch: additiveBatch(),
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const digest = preview.previewDigest!
+    expect(digest).toMatch(/^[0-9a-f]{64}$/)
+    // Additive geometry drawn; sampled preview key moves the wall.
+    expect(capture.renderer.partMatrices.has('part-preview-added')).toBe(true)
+    const previewMatrix = capture.renderer.partMatrices.get('part-wall')!
+    expect(previewMatrix).not.toEqual(restMatrix)
+    expect(Math.abs(previewMatrix[12] - 5)).toBeLessThan(0.01)
+
+    // Committed state untouched: same document object, pixels, clip, revision.
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(doc.textures[0].pixels).toBe(texture.pixels)
+    expect(Array.from(doc.textures[0].pixels)).toEqual(Array.from(pixelsBefore))
+    expect(doc.clips[0].tracks).toHaveLength(0)
+    expect(doc.parts.some((part) => part.id === 'part-preview-added')).toBe(false)
+
+    // The reviewed batch commits through the ordinary digest path: the
+    // same planner paint now lands on the committed texture.
+    const committedBatch = api.execute({
+      ...additiveBatch(),
+      previewDigest: digest,
+    })
+    expect(committedBatch.ok).toBe(true)
+    const painted = session.document.textures[0].pixels
+    const hasFill = [...painted].some((_, i) => i % 4 === 0
+      && painted[i] === 9 && painted[i + 1] === 9 && painted[i + 2] === 9)
+    expect(hasFill).toBe(true)
+  })
+
+  it('a failing last edit leaks no prior pixels or ids', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const texture = doc.textures[0]
+    const pixelsBefore = Uint8Array.from(texture.pixels)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+
+    const rejected = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'add-part',
+            partId: 'part-leaked',
+            primitive: 'box',
+            position: { x: 0, y: 1, z: 2 },
+          },
+          {
+            type: 'fill-face',
+            faceId: 'face-wall-front',
+            color: [250, 0, 250, 255],
+          },
+          {
+            type: 'transform-part',
+            partId: 'part-missing',
+            position: { x: 1, y: 0, z: 0 },
+          },
+        ],
+      },
+    })
+    expect(rejected).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!rejected.ok) expect(rejected.message).toContain('commands[2].partId')
+
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(doc.textures[0].pixels).toBe(texture.pixels)
+    expect(Array.from(doc.textures[0].pixels)).toEqual(Array.from(pixelsBefore))
+    expect(doc.parts.some((part) => part.id === 'part-leaked')).toBe(false)
+  })
+
+  it('animate-rotation keys sample in preview; non-allowlisted commands reject by index', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const capture = capturingFactory()
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capture.factory },
+    })
+
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      clipId: 'clip-preview', frame: 144,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [{
+          type: 'animate-rotation',
+          clipId: 'clip-preview',
+          nodeId: 'part-wall',
+          axis: 'y',
+          turns: 1,
+          startFrame: 0,
+          endFrame: 288,
+        }],
+      },
+    })
+    expect(preview.ok).toBe(true)
+    const matrix = capture.renderer.partMatrices.get('part-wall')!
+    // Half a turn at frame 144: the wall's local +X axis now points -X.
+    expect(matrix[0]).toBeLessThan(-0.9)
+    expect(doc.clips[0].tracks).toHaveLength(0)
+    expect(session.document).toBe(doc)
+
+    const excluded = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'transform-part',
+            partId: 'part-wall',
+            position: { x: 1, y: 0, z: 0 },
+          },
+          {
+            type: 'delete-part',
+            partId: 'part-sign',
+          },
+        ],
+      },
+    })
+    expect(excluded).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!excluded.ok) expect(excluded.message).toContain('commands[1].type')
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+  })
+
+  it('draw-face-shapes previews paint only and commits via its digest (P01)', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const pixelsBefore = Uint8Array.from(doc.textures[0].pixels)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const batch = {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'draw-face-shapes',
+        faceId: 'face-wall-front',
+        shapes: [
+          {
+            kind: 'filled-rectangle',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            color: [8, 8, 8, 255],
+          },
+          {
+            kind: 'line',
+            start: { x: 0, y: 0 },
+            end: { x: 1, y: 1 },
+            color: [7, 7, 7, 255],
+          },
+        ],
+      }],
+    }
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: batch,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(session.document).toBe(doc)
+    expect(Array.from(doc.textures[0].pixels)).toEqual(Array.from(pixelsBefore))
+
+    const committed = api.execute({ ...batch, previewDigest: preview.previewDigest })
+    expect(committed.ok).toBe(true)
+    const painted = session.document.textures[0].pixels
+    const hasTexel = (r: number) => [...painted]
+      .some((_, i) => i % 4 === 0 && painted[i] === r && painted[i + 1] === r)
+    expect(hasTexel(8)).toBe(true)
+    expect(hasTexel(7)).toBe(true)
+  })
+
+  it('paint-pattern previews window-grid paint only and commits via digest (P02)', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const pixelsBefore = Uint8Array.from(doc.textures[0].pixels)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const batch = {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'paint-pattern',
+        faceId: 'face-wall-front',
+        pattern: 'window-grid',
+        color: [6, 6, 6, 255],
+        columns: 1,
+        rows: 1,
+      }],
+    }
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: batch,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(session.document).toBe(doc)
+    expect(Array.from(doc.textures[0].pixels)).toEqual(Array.from(pixelsBefore))
+
+    const committed = api.execute({ ...batch, previewDigest: preview.previewDigest })
+    expect(committed.ok).toBe(true)
+    const painted = session.document.textures[0].pixels
+    const hasTexel = [...painted]
+      .some((_, i) => i % 4 === 0 && painted[i] === 6 && painted[i + 1] === 6)
+    expect(hasTexel).toBe(true)
+  })
+})
+
+describe('isolate subjects (V05)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function frigateDocument(): ProjectDocument {
+    const hull = createPart({
+      id: 'part-hull',
+      name: 'Hull',
+      parentGroupId: 'g-frigate',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 4, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-hull' }),
+    })
+    const wing = createPart({
+      id: 'part-wing',
+      name: 'Wing',
+      parentGroupId: 'g-frigate',
+      transform: {
+        position: { x: 0, y: 0.5, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 2 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-wing' }),
+    })
+    return createProject({
+      id: 'project-isolate',
+      name: 'Isolate',
+      groups: [createGroup({ id: 'g-frigate', name: 'Frigate' })],
+      parts: [
+        hull,
+        wing,
+        boxPart('part-rock', { x: 0, y: 0, z: 5 }),
+        boxPart('part-distant', { x: 30, y: 0, z: -30 }),
+      ],
+    })
+  }
+
+  const FRAMED = {
+    baseRevision: 0,
+    width: 64,
+    height: 64,
+    cameraMode: 'physical',
+    targetGroupIds: ['g-frigate'],
+  }
+
+  it('isolates the frigate at the same framing with surroundings drawn otherwise', async () => {
+    stubCanvas()
+    const session = new EditorSession(frigateDocument())
+
+    const surroundings = capturingFactory()
+    const surroundingsApi = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: surroundings.factory },
+    })
+    const framed = await surroundingsApi.renderScene({ ...FRAMED })
+    expect(framed.ok).toBe(true)
+    if (!framed.ok) return
+    expect([...surroundings.renderer.partMatrices.keys()].sort()).toEqual([
+      'part-distant',
+      'part-hull',
+      'part-rock',
+      'part-wing',
+    ])
+    expect(framed.isolatedNodeIds).toBeUndefined()
+
+    const isolatedCapture = capturingFactory()
+    const isolatedApi = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: isolatedCapture.factory },
+    })
+    const isolated = await isolatedApi.renderScene({
+      ...FRAMED,
+      isolateNodeIds: ['g-frigate'],
+    })
+    expect(isolated.ok).toBe(true)
+    if (!isolated.ok) return
+    expect([...isolatedCapture.renderer.partMatrices.keys()].sort()).toEqual([
+      'part-hull',
+      'part-wing',
+    ])
+    // Framing/camera are identical: isolation filters drawing only.
+    expect(isolated.framing).toEqual(framed.framing)
+    expect(isolated.camera).toEqual(framed.camera)
+    expect(isolated.viewMatrix).toEqual(framed.viewMatrix)
+    expect(isolated.isolatedNodeIds).toEqual(['g-frigate'])
+
+    // Session state untouched by either render.
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects unknown isolate ids and non-physical isolation by name', async () => {
+    stubCanvas()
+    const session = new EditorSession(frigateDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const unknown = await api.renderScene({
+      ...FRAMED,
+      isolateNodeIds: ['part-missing'],
+    })
+    expect(unknown).toMatchObject({ ok: false, code: 'unknown-node' })
+    if (!unknown.ok) expect(unknown.message).toContain('part-missing')
+    expect(session.revision).toBe(0)
+
+    try {
+      parseSceneRenderRequest({
+        baseRevision: 0, isolateNodeIds: ['g-frigate'],
+      })
+      expect.unreachable('expected physical-mode requirement')
+    } catch (error) {
+      expect(error).toBeInstanceOf(SceneRenderError)
+      expect((error as SceneRenderError).message).toContain('isolateNodeIds')
+    }
+    try {
+      parseSceneRenderRequest({
+        baseRevision: 0, cameraMode: 'physical', isolateNodeIds: [],
+      })
+      expect.unreachable('expected non-empty isolateNodeIds')
+    } catch (error) {
+      expect(error).toBeInstanceOf(SceneRenderError)
+      expect((error as SceneRenderError).message).toContain('isolateNodeIds')
+    }
+  })
+})
+
+describe('contact sheet views (V03)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function sheetDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-sheet',
+      name: 'Sheet',
+      cameras: [{
+        id: 'camera-main',
+        name: 'Main',
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 60,
+      }],
+      parts: [boxPart('part-box', { x: 0, y: 0.5, z: 0 })],
+    })
+  }
+
+  it('returns one PNG for front/three-quarter/right/top in row-major order', async () => {
+    stubCanvas()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      sheetDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        views: [
+          { view: 'front' },
+          { view: 'three-quarter' },
+          { view: 'right' },
+          { view: 'top' },
+        ],
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.width).toBe(128)
+    expect(result.height).toBe(128)
+    expect(result.columns).toBe(2)
+    expect(result.cells).toHaveLength(4)
+    expect(result.cells!.map((cell) => cell.view)).toEqual([
+      'front',
+      'three-quarter',
+      'right',
+      'top',
+    ])
+    expect(result.cells!.map((cell) => [cell.x, cell.y])).toEqual([
+      [0, 0],
+      [64, 0],
+      [0, 64],
+      [64, 64],
+    ])
+    // Composite decodes to the sheet dimensions.
+    const decoded = decodePng(Uint8Array.from(Buffer.from(result.png, 'base64')))
+    expect([decoded.width, decoded.height]).toEqual([128, 128])
+    // Four cell renders were captured in order. Legacy preset cells share
+    // the fixed tilt camera and differ by pivot heading, so front/right
+    // (both tilt 0) share a camera position while headings differ.
+    expect(capture.renderer.cameras).toHaveLength(4)
+    const positions = capture.renderer.cameras.map((camera) => [...camera.position.toArray()])
+    expect(new Set(positions.map((p) => p.join(','))).size).toBe(3)
+    expect(result.cells!.map((cell) => cell.renderHeadingDegrees)).toEqual([0, -45, 90, 0])
+    expect(result.cells!.map((cell) => cell.framing.tiltDegrees)).toEqual([0, -20, 0, -90])
+    expect(result.cells!.map((cell) => cell.framing.yawDegrees)).toEqual([0, 45, -90, 0])
+    // Per-cell pivot headings are visible in the captured part matrices:
+    // three-quarter and right rotate the subject, front/top (heading 0)
+    // coincide in world matrices and differ only by camera tilt above.
+    const matrices = capture.renderer.partMatrixHistory
+      .map((entry) => entry.get('part-box')!.join(','))
+    expect(new Set(matrices).size).toBe(3)
+    expect(matrices[0]).toBe(matrices[3])
+    expect(matrices[1]).not.toBe(matrices[0])
+    expect(matrices[2]).not.toBe(matrices[0])
+    // Per-cell metadata mirrors its own render.
+    expect(result.cells![0].viewMatrix).toEqual(result.viewMatrix)
+  })
+
+  it('saved cameraId view entry renders through the fixed camera', async () => {
+    stubCanvas()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      sheetDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        views: [{ cameraId: 'camera-main' }],
+        columns: 1,
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.width).toBe(64)
+    expect(result.cells).toHaveLength(1)
+    expect(result.cells![0].cameraId).toBe('camera-main')
+    expect(result.cells![0].fixedCamera).toMatchObject({
+      mode: 'explicit',
+      projection: 'perspective',
+      fovDegrees: 60,
+    })
+    expect(result.fixedCamera).toEqual(result.cells![0].fixedCamera)
+  })
+
+  it('rejects too many views and oversized composites before rendering', () => {
+    const tenViews = Array.from({ length: 10 }, () => ({ view: 'front' }))
+    const cases: Array<{ raw: Record<string, unknown>; message: string }> = [
+      {
+        raw: { baseRevision: 0, views: tenViews },
+        message: 'views',
+      },
+      {
+        raw: {
+          baseRevision: 0, width: 600, height: 64,
+          views: [{ view: 'front' }, { view: 'right' }], columns: 2,
+        },
+        message: 'views',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          views: [{ view: 'front', cameraId: 'camera-main' }],
+        },
+        message: 'views',
+      },
+      {
+        raw: {
+          baseRevision: 0, view: 'front',
+          views: [{ view: 'front' }],
+        },
+        message: 'view',
+      },
+      {
+        raw: {
+          baseRevision: 0, columns: 0,
+          views: [{ view: 'front' }],
+        },
+        message: 'columns',
+      },
+    ]
+    for (const { raw, message } of cases) {
+      try {
+        parseSceneRenderRequest(raw)
+        expect.unreachable(`expected rejection containing ${message}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+        expect((error as SceneRenderError).message).toContain(message)
+      }
+    }
+  })
+
+  it('omitted views keeps the legacy single render (no cells metadata)', async () => {
+    stubCanvas()
+    const result = await renderScenePng(
+      sheetDocument(), 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 64, height: 64 }),
+      { rendererFactory: capturingFactory().factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.cells).toBeUndefined()
+    expect(result.width).toBe(64)
+  })
+})
+
+describe('clip frame comparison sheet (V04)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function moverDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-frames',
+      name: 'Frames',
+      parts: [
+        boxPart('part-marker', { x: -3, y: 0.5, z: 0 }),
+        {
+          ...boxPart('part-mover', { x: -2, y: 1, z: 0 }),
+          scale: { x: 2, y: 1, z: 1 },
+        },
+      ],
+      clips: [{
+        id: 'clip-mover',
+        name: 'Mover',
+        endFrame: 2880,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-mover',
+          keys: [
+            {
+              frame: 0, position: { x: -2, y: 1, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 2880, position: { x: 2, y: 1, z: 0 },
+              rotation: {
+                x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2,
+              },
+            },
+          ],
+        }],
+      }],
+    })
+  }
+
+  it('frames 0/720/1440/2880 align under one locked physical camera', async () => {
+    stubCanvas()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      moverDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        cameraMode: 'physical',
+        clipId: 'clip-mover',
+        frames: [0, 720, 1440, 2880],
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect([result.width, result.height, result.columns]).toEqual([128, 128, 2])
+    expect(result.cells).toHaveLength(4)
+    expect(result.cells!.map((cell) => cell.frame)).toEqual([0, 720, 1440, 2880])
+    expect(result.cells!.map((cell) => [cell.x, cell.y])).toEqual([
+      [0, 0], [64, 0], [0, 64], [64, 64],
+    ])
+    // One locked camera: every cell reports identical camera/framing/matrices.
+    const [first, ...rest] = result.cells!
+    for (const cell of rest) {
+      expect(cell.camera).toEqual(first.camera)
+      expect(cell.framing).toEqual(first.framing)
+      expect(cell.viewMatrix).toEqual(first.viewMatrix)
+      expect(cell.projectionMatrix).toEqual(first.projectionMatrix)
+    }
+    expect(result.camera).toEqual(first.camera)
+    // Static marker stays registered; the mover pose differs at every frame.
+    expect(capture.renderer.partMatrixHistory).toHaveLength(4)
+    const markerMatrices = capture.renderer.partMatrixHistory
+      .map((entry) => entry.get('part-marker')!.join(','))
+    expect(new Set(markerMatrices).size).toBe(1)
+    const moverMatrices = capture.renderer.partMatrixHistory
+      .map((entry) => entry.get('part-mover')!.join(','))
+    expect(new Set(moverMatrices).size).toBe(4)
+  })
+
+  it('explicit camera locks across frames; invalid clip frame fails before rendering', async () => {
+    stubCanvas()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      moverDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        clipId: 'clip-mover',
+        frames: [0, 2880],
+        camera: {
+          position: { x: 0, y: 1, z: 10 },
+          target: { x: 0, y: 1, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 40,
+        },
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.cells).toHaveLength(2)
+    expect(result.cells![0].fixedCamera).toEqual(result.cells![1].fixedCamera)
+    expect(result.cells![0].viewMatrix).toEqual(result.cells![1].viewMatrix)
+    expect(result.cells![0].projectionMatrix).toEqual(result.cells![1].projectionMatrix)
+    const moverMatrices = capture.renderer.partMatrixHistory
+      .map((entry) => entry.get('part-mover')!.join(','))
+    expect(new Set(moverMatrices).size).toBe(2)
+
+    const rendersBefore = capture.renderer.partMatrixHistory.length
+    await expect(renderScenePng(
+      moverDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        clipId: 'clip-mover',
+        frames: [0, 2881],
+      }),
+      { rendererFactory: capture.factory },
+    )).rejects.toThrow(/frame/)
+    expect(capture.renderer.partMatrixHistory).toHaveLength(rendersBefore)
+  })
+
+  it('rejects frames combined with views, top-level frame, and oversized lists', () => {
+    const cases: Array<{ raw: Record<string, unknown>; message: string }> = [
+      {
+        raw: {
+          baseRevision: 0, clipId: 'clip-mover',
+          frames: [0, 720], views: [{ view: 'front' }],
+        },
+        message: 'views',
+      },
+      {
+        raw: {
+          baseRevision: 0, clipId: 'clip-mover', frame: 0,
+          frames: [0, 720],
+        },
+        message: 'frame',
+      },
+      {
+        raw: {
+          baseRevision: 0, clipId: 'clip-mover',
+          frames: Array.from({ length: 10 }, (_, i) => i * 100),
+        },
+        message: 'frames',
+      },
+      {
+        raw: {
+          baseRevision: 0, clipId: 'clip-mover',
+          frames: [0, -1],
+        },
+        message: 'frames',
+      },
+      {
+        raw: {
+          baseRevision: 0, clipId: 'clip-mover',
+          frames: [0, 720], columns: 3,
+        },
+        message: 'columns',
+      },
+    ]
+    for (const { raw, message } of cases) {
+      try {
+        parseSceneRenderRequest(raw)
+        expect.unreachable(`expected rejection containing ${message}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+        expect((error as SceneRenderError).message).toContain(message)
+      }
+    }
+  })
+})
+
 describe('legacy raster metadata (R01)', () => {
   it('legacy omitted settings pinned; PNG byte-identical across fit modes', async () => {
     stubCanvas()
@@ -1309,5 +2612,316 @@ describe('flat rendering controls (R10)', () => {
     expect(explicit.png).toBe(omitted.png)
     expect(explicit.ditheredLighting).toBe(omitted.ditheredLighting)
     expect(explicit.antialias).toBe(omitted.antialias)
+  })
+})
+
+describe('project presentation resolution (R12)', () => {
+  class PresentationRenderer extends FrameRenderer {
+    clearHex = 0x000000
+    clearAlpha = 0
+    override setClearColor(color: unknown, alpha?: number): void {
+      this.clearHex =
+        typeof color === 'number'
+          ? color
+          : (color as THREE.Color | undefined)?.getHex?.() ?? 0
+      this.clearAlpha = alpha ?? 1
+    }
+    getClearColor(target?: THREE.Color): THREE.Color {
+      const color = target ?? new THREE.Color()
+      return color.setHex(this.clearHex)
+    }
+    getClearAlpha(): number {
+      return this.clearAlpha
+    }
+    override readRenderTargetPixels(
+      _t: unknown, _x: number, _y: number, width: number, height: number, out: Uint8Array,
+    ): void {
+      const r = (this.clearHex >> 16) & 255
+      const g = (this.clearHex >> 8) & 255
+      const b = this.clearHex & 255
+      const a = Math.round(this.clearAlpha * 255)
+      for (let i = 0; i < width * height; i += 1) {
+        const o = i * 4
+        out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = a
+      }
+    }
+  }
+
+  function cornerOf(pngBase64: string): [number, number, number, number] {
+    const binary = atob(pngBase64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const image = decodePng(bytes)
+    return [image.data[0], image.data[1], image.data[2], image.data[3]]
+  }
+
+  it('saved black presentation renders opaque by default and a transparent override does not persist', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    doc.presentation = { background: [0, 0, 0], ditheredLighting: false }
+    const factory = () => new PresentationRenderer() as unknown as THREE.WebGLRenderer
+
+    const savedDefault = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: factory },
+    )
+    expect(cornerOf(savedDefault.png)).toEqual([0, 0, 0, 255])
+    expect(savedDefault.ditheredLighting).toBe(false)
+
+    const override = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 32, height: 32, background: 'transparent',
+      }),
+      { rendererFactory: factory },
+    )
+    expect(cornerOf(override.png)).toEqual([0, 0, 0, 0])
+    expect(doc.presentation).toEqual({ background: [0, 0, 0], ditheredLighting: false })
+
+    const again = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: factory },
+    )
+    expect(cornerOf(again.png)).toEqual([0, 0, 0, 255])
+  })
+})
+
+describe('visible pixel counting (V09)', () => {
+  function overlapDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-v09',
+      name: 'V09 overlap',
+      parts: [
+        boxPart('part-front', { x: 0, y: 0, z: 2 }),
+        boxPart('part-rear', { x: 0.5, y: 0, z: -2 }),
+      ],
+    })
+  }
+
+  const orthoCamera = {
+    position: { x: 0, y: 0, z: 10 },
+    target: { x: 0, y: 0, z: 0 },
+    projection: 'orthographic' as const,
+    orthoHeight: 4,
+  }
+
+  /** Independent pixel-center coverage loop for axis-aligned front faces. */
+  function expectedCounts(sampleWidth: number, sampleHeight: number) {
+    const covers = (
+      cx: number, cy: number,
+      rect: { x0: number; x1: number; y0: number; y1: number },
+    ) => cx >= rect.x0 && cx < rect.x1 && cy >= rect.y0 && cy < rect.y1
+    let front = 0
+    let rearVisible = 0
+    for (let py = 0; py < sampleHeight; py += 1) {
+      for (let px = 0; px < sampleWidth; px += 1) {
+        // Ortho frustum half-extents are 2 (height) by 2*aspect (width).
+        const halfW = 2 * (sampleWidth / sampleHeight)
+        const wx = -halfW + ((px + 0.5) * 2 * halfW) / sampleWidth
+        const wy = 2 - ((py + 0.5) * 4) / sampleHeight
+        const inFront = covers(wx, wy, { x0: -0.5, x1: 0.5, y0: -0.5, y1: 0.5 })
+        const inRear = covers(wx, wy, { x0: 0, x1: 1, y0: -0.5, y1: 0.5 })
+        if (inFront) front += 1
+        else if (inRear) rearVisible += 1
+      }
+    }
+    return { front, rearVisible }
+  }
+
+  it('counts overlapping opaque boxes exactly against the whole depth buffer', async () => {
+    stubCanvas()
+    const doc = overlapDocument()
+    const request = parseSceneRenderRequest({
+      baseRevision: 0, width: 64, height: 64,
+      camera: orthoCamera,
+      visiblePixelTargets: ['part-front', 'part-rear'],
+    })
+    const result = await renderScenePng(doc, 0, request, { rendererFactory: renderOptions.rendererFactory })
+    const expected = expectedCounts(64, 64)
+    expect(expected).toEqual({ front: 256, rearVisible: 128 })
+    expect(result.visiblePixels).toEqual({
+      sampleWidth: 64,
+      sampleHeight: 64,
+      counts: { 'part-front': expected.front, 'part-rear': expected.rearVisible },
+      silhouettes: { 'part-front': 256, 'part-rear': 256 },
+      visibility: {
+        'part-front': {
+          visiblePixels: 256, silhouettePixels: 256, visibilityRatio: 1, approximate: false,
+        },
+        'part-rear': {
+          visiblePixels: 128, silhouettePixels: 256, visibilityRatio: 0.5, approximate: false,
+        },
+      },
+      caveats: [],
+    })
+    // Read-only: document identity and revision inputs unchanged.
+    expect(doc.parts.map((part) => part.id)).toEqual(['part-front', 'part-rear'])
+  })
+
+  it('an unselected blocker still occludes; sample dims scale to 256 on the longest side', async () => {
+    stubCanvas()
+    const doc = overlapDocument()
+    const rearOnly = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        camera: orthoCamera,
+        visiblePixelTargets: ['part-rear'],
+      }),
+      { rendererFactory: renderOptions.rendererFactory },
+    )
+    expect(rearOnly.visiblePixels).toEqual({
+      sampleWidth: 64,
+      sampleHeight: 64,
+      counts: { 'part-rear': 128 },
+      silhouettes: { 'part-rear': 256 },
+      visibility: {
+        'part-rear': {
+          visiblePixels: 128, silhouettePixels: 256, visibilityRatio: 0.5, approximate: false,
+        },
+      },
+      caveats: [],
+    })
+
+    const scaled = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 512, height: 256,
+        camera: orthoCamera,
+        visiblePixelTargets: ['part-front'],
+      }),
+      { rendererFactory: renderOptions.rendererFactory },
+    )
+    expect(scaled.visiblePixels?.sampleWidth).toBe(256)
+    expect(scaled.visiblePixels?.sampleHeight).toBe(128)
+    expect(scaled.visiblePixels?.counts['part-front']).toBeGreaterThan(0)
+  })
+
+  it('rejects oversized/unknown target lists by name', async () => {
+    stubCanvas()
+    expect(() =>
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        visiblePixelTargets: Array.from({ length: 17 }, (_, i) => `part-${i}`),
+      }),
+    ).toThrowError(/visiblePixelTargets/)
+    const doc = overlapDocument()
+    await expect(
+      renderScenePng(
+        doc, 0,
+        parseSceneRenderRequest({
+          baseRevision: 0, width: 64, height: 64,
+          camera: orthoCamera,
+          visiblePixelTargets: ['part-missing'],
+        }),
+        { rendererFactory: renderOptions.rendererFactory },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown-part' })
+  })
+})
+
+describe('visibility ratios (V02)', () => {
+  const orthoCameraV02 = {
+    position: { x: 0, y: 0, z: 10 },
+    target: { x: 0, y: 0, z: 0 },
+    projection: 'orthographic' as const,
+    orthoHeight: 4,
+  }
+
+  it('foreground covering half the rear box yields ratio 0.5; front ratio 1', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-v02',
+      name: 'V02',
+      parts: [
+        boxPart('part-front', { x: 0, y: 0, z: 2 }),
+        boxPart('part-rear', { x: 0.5, y: 0, z: -2 }),
+      ],
+    })
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        camera: orthoCameraV02,
+        visiblePixelTargets: ['part-front', 'part-rear'],
+      }),
+      { rendererFactory: renderOptions.rendererFactory },
+    )
+    expect(result.visiblePixels?.visibility).toEqual({
+      'part-front': {
+        visiblePixels: 256, silhouettePixels: 256, visibilityRatio: 1, approximate: false,
+      },
+      'part-rear': {
+        visiblePixels: 128, silhouettePixels: 256, visibilityRatio: 0.5, approximate: false,
+      },
+    })
+  })
+
+  it('a fully hidden fighter scores zero; an empty silhouette has no ratio', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-v02-hidden',
+      name: 'V02 hidden',
+      parts: [
+        boxPart('part-wall', { x: 0, y: 0, z: 2 }),
+        boxPart('part-fighter', { x: 0, y: 0, z: -2 }),
+        {
+          ...boxPart('part-empty'),
+          mesh: { vertices: [], faces: [] },
+        },
+      ],
+    })
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        camera: orthoCameraV02,
+        visiblePixelTargets: ['part-fighter', 'part-empty'],
+      }),
+      { rendererFactory: renderOptions.rendererFactory },
+    )
+    expect(result.visiblePixels?.visibility).toEqual({
+      'part-fighter': {
+        visiblePixels: 0, silhouettePixels: 256, visibilityRatio: 0, approximate: false,
+      },
+      'part-empty': {
+        visiblePixels: 0, silhouettePixels: 0, visibilityRatio: null, approximate: false,
+      },
+    })
+    expect(result.visiblePixels?.silhouettes).toEqual({
+      'part-fighter': 256,
+      'part-empty': 0,
+    })
+  })
+
+  it('flags alpha/masked targets as approximated in entry and caveats', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-v02-alpha',
+      name: 'V02 alpha',
+      materials: [
+        { id: 'mat-glass', name: 'Glass', color: [10, 20, 30, 255], alphaMode: 'BLEND' },
+      ],
+      parts: [boxPart('part-glass', { x: 0, y: 0, z: 0 })],
+    })
+    const face = doc.parts[0].mesh.faces[0]
+    doc.parts[0].mesh.faces = doc.parts[0].mesh.faces.map((candidate) => ({
+      ...candidate,
+      materialId: 'mat-glass',
+    }))
+    expect(face.materialId).toBeUndefined()
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        camera: orthoCameraV02,
+        visiblePixelTargets: ['part-glass'],
+      }),
+      { rendererFactory: renderOptions.rendererFactory },
+    )
+    expect(result.visiblePixels?.visibility?.['part-glass'].approximate).toBe(true)
+    expect(result.visiblePixels?.caveats).toContain('alpha-approximated')
   })
 })

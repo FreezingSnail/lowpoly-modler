@@ -24,6 +24,19 @@ export interface MaterialPatch {
   mapTint?: [number, number, number] | null
   alphaMode?: AlphaMode | null
   alphaCutoff?: number | null
+  metallic?: number | null
+  roughness?: number | null
+}
+
+function unitScalarFailure(
+  field: 'metallic' | 'roughness',
+  value: number | null | undefined,
+): { field: string; message: string } | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    return { field, message: `${field} must be a finite number in [0, 1]` }
+  }
+  return null
 }
 
 export type MaterialOpFailureCode =
@@ -100,6 +113,8 @@ export function createMaterialDocument(
     mapTint?: [number, number, number] | null
     alphaMode?: AlphaMode | null
     alphaCutoff?: number | null
+    metallic?: number | null
+    roughness?: number | null
   },
 ): MaterialOpResult {
   const materials = document.materials ?? []
@@ -116,6 +131,12 @@ export function createMaterialDocument(
   const alphaMode = input.alphaMode ?? undefined
   const alphaCutoff =
     alphaMode === 'MASK' ? (input.alphaCutoff ?? undefined) : undefined
+  for (const field of ['metallic', 'roughness'] as const) {
+    const invalid = unitScalarFailure(field, input[field])
+    if (invalid !== null) {
+      return { ok: false, code: 'invalid-material-appearance', ...invalid }
+    }
+  }
   const combo = comboFailure({
     ...(input.unlit === true ? { unlit: true } : {}),
     ...(emissive === undefined ? {} : { emissive }),
@@ -138,6 +159,8 @@ export function createMaterialDocument(
     ...(mapTint === undefined ? {} : { mapTint }),
     ...(alphaMode === undefined ? {} : { alphaMode }),
     ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+    ...(input.metallic == null ? {} : { metallic: input.metallic }),
+    ...(input.roughness == null ? {} : { roughness: input.roughness }),
   }
   return {
     ok: true,
@@ -193,6 +216,20 @@ export function patchMaterialDocument(
     patch.alphaCutoff === undefined
       ? material.alphaCutoff
       : (patch.alphaCutoff ?? undefined)
+  for (const field of ['metallic', 'roughness'] as const) {
+    const invalid = unitScalarFailure(field, patch[field])
+    if (invalid !== null) {
+      return { ok: false, code: 'invalid-material-appearance', ...invalid }
+    }
+  }
+  const metallic =
+    patch.metallic === undefined
+      ? material.metallic
+      : (patch.metallic ?? undefined)
+  const roughness =
+    patch.roughness === undefined
+      ? material.roughness
+      : (patch.roughness ?? undefined)
 
   const combo = comboFailure({
     ...(unlit === true ? { unlit: true } : {}),
@@ -214,7 +251,9 @@ export function patchMaterialDocument(
     !triplesEqual(emissive, normalizeEmissiveField(material.emissive)) ||
     !triplesEqual(mapTint, normalizeMapTintField(material.mapTint)) ||
     alphaMode !== material.alphaMode ||
-    alphaCutoff !== material.alphaCutoff
+    alphaCutoff !== material.alphaCutoff ||
+    metallic !== material.metallic ||
+    roughness !== material.roughness
   if (!changed) {
     return { ok: true, changed: false, document }
   }
@@ -245,6 +284,10 @@ export function patchMaterialDocument(
   else next.alphaMode = alphaMode
   if (alphaCutoff === undefined) delete next.alphaCutoff
   else next.alphaCutoff = alphaCutoff
+  if (metallic === undefined) delete next.metallic
+  else next.metallic = metallic
+  if (roughness === undefined) delete next.roughness
+  else next.roughness = roughness
 
   return {
     ok: true,

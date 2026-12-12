@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { encode as encodePng } from 'fast-png'
 import {
@@ -42,6 +42,7 @@ import {
   LIVE_EDITOR_API_PROPERTY,
   createLiveEditorApi,
   installLiveEditorApi,
+  sha256HexDigest,
   type LiveEditorApi,
   type LiveEditorSelection,
 } from './liveEditorApi'
@@ -6736,6 +6737,652 @@ describe('live editor api place-on-face (N14)', () => {
   })
 })
 
+describe('live editor api distribute-along-axis (N15)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+  const roll45 = {
+    x: 0,
+    y: 0,
+    z: Math.sin(Math.PI / 8),
+    w: Math.cos(Math.PI / 8),
+  }
+
+  function bandsFixture(): ProjectDocument {
+    const band = (id: string, x: number) =>
+      createPart({
+        id,
+        name: id,
+        parentGroupId: 'g-span',
+        transform: {
+          position: { x, y: 0, z: 0 }, rotation: identity,
+          scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+        },
+        mesh: createBoxMesh({ idPrefix: id }),
+      })
+    return createProject({
+      id: 'project-distribute',
+      name: 'Distribute',
+      groups: [
+        createGroup({
+          id: 'g-span', name: 'Span', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: roll45,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        band('band-0', 10),
+        band('band-1', 20),
+        band('band-2', 30),
+        band('band-3', 40),
+      ],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  const BAND_IDS = ['band-0', 'band-1', 'band-2', 'band-3']
+  const FROM = { x: 0, y: 0, z: 0 }
+  const TO = { x: 3, y: 3, z: 0 }
+
+  it('spaces four bands over a tilted span with exact endpoints', () => {
+    const session = new EditorSession(bandsFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: BAND_IDS,
+        from: FROM,
+        to: TO,
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: BAND_IDS },
+    })
+
+    BAND_IDS.forEach((bandId, index) => {
+      const row = spatialOf(api, bandId)
+      const expected = {
+        x: FROM.x + ((TO.x - FROM.x) * index) / 3,
+        y: FROM.y + ((TO.y - FROM.y) * index) / 3,
+        z: 0,
+      }
+      expect(row.worldPivot.x).toBeCloseTo(expected.x, 9)
+      expect(row.worldPivot.y).toBeCloseTo(expected.y, 9)
+      expect(row.worldPivot.z).toBeCloseTo(expected.z, 9)
+      // Rotation/scale preserved: local identity rotation under the
+      // rotated parent comes back as the authored identity (to fp noise).
+      expect(row.local.rotation.x).toBeCloseTo(0, 9)
+      expect(row.local.rotation.y).toBeCloseTo(0, 9)
+      expect(row.local.rotation.z).toBeCloseTo(0, 9)
+      expect(row.local.rotation.w).toBeCloseTo(1, 9)
+      expect(row.local.scale).toEqual({ x: 1, y: 1, z: 1 })
+    })
+    // Endpoints are the explicit span ends.
+    expect(spatialOf(api, 'band-0').worldPivot.x).toBeCloseTo(FROM.x, 9)
+    expect(spatialOf(api, 'band-3').worldPivot.x).toBeCloseTo(TO.x, 9)
+    expect(spatialOf(api, 'band-3').worldPivot.y).toBeCloseTo(TO.y, 9)
+  })
+
+  it('rejects duplicates, single members, coincident endpoints, unknown and locked members atomically', () => {
+    const start = bandsFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['band-2'] }),
+    })
+
+    const duplicate = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: ['band-0', 'band-1', 'band-1'],
+        from: FROM,
+        to: TO,
+      }],
+    })
+    expect(duplicate.ok ? [] : duplicate.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-node-ids',
+        path: 'commands[0].nodeIds[2]',
+        commandIndex: 0,
+        field: 'nodeIds',
+      }),
+    )
+
+    const single = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: ['band-0'],
+        from: FROM,
+        to: TO,
+      }],
+    })
+    expect(single.ok ? [] : single.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-node-ids',
+        path: 'commands[0].nodeIds',
+        commandIndex: 0,
+        field: 'nodeIds',
+      }),
+    )
+
+    const coincident = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: BAND_IDS,
+        from: FROM,
+        to: FROM,
+      }],
+    })
+    expect(coincident.ok ? [] : coincident.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].to',
+        commandIndex: 0,
+        field: 'to',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: ['band-0', 'band-missing'],
+        from: FROM,
+        to: TO,
+      }],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeIds[1]',
+        commandIndex: 0,
+        field: 'nodeIds',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'distribute-along-axis',
+        nodeIds: BAND_IDS,
+        from: FROM,
+        to: TO,
+      }],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].nodeIds[2]',
+        commandIndex: 0,
+        field: 'nodeIds',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api rotate-around-point (N16)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+  const yaw45 = {
+    x: 0,
+    y: Math.sin(Math.PI / 8),
+    z: 0,
+    w: Math.cos(Math.PI / 8),
+  }
+
+  function orbitFixture(): ProjectDocument {
+    const mast = createPart({
+      id: 'part-mast',
+      name: 'Mast',
+      parentGroupId: 'g-rot',
+      transform: {
+        position: { x: 2, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-mast' }),
+    })
+    const other = createPart({
+      id: 'part-other',
+      name: 'Other',
+      transform: {
+        position: { x: 9, y: 9, z: 9 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-other' }),
+    })
+    return createProject({
+      id: 'project-orbit',
+      name: 'Orbit',
+      groups: [
+        createGroup({
+          id: 'g-rot', name: 'Rot', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw45,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [mast, other],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function orbitCommand(degrees: number, overrides: Record<string, unknown> = {}) {
+    return {
+      type: 'rotate-around-point',
+      nodeId: 'part-mast',
+      axis: { x: 0, y: 1, z: 0 },
+      degrees,
+      center: { x: 5, y: 0, z: 0 },
+      ...overrides,
+    }
+  }
+
+  function radiusFromHub(
+    pivot: { x: number; y: number; z: number },
+  ): number {
+    return Math.hypot(pivot.x - 5, pivot.y, pivot.z)
+  }
+
+  it('orbits a mast about a remote hub: radius fixed, inverse restores, undo restores', () => {
+    const start = orbitFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-mast')
+    expect(radiusFromHub(before.worldPivot)).toBeCloseTo(2, 9)
+
+    const orbited = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(180)],
+    })
+    expect(orbited).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-mast'] },
+    })
+    const after = spatialOf(api, 'part-mast')
+    // Ry180 about hub (5,0,0): radius still 2, pivot swung to the far side.
+    expect(radiusFromHub(after.worldPivot)).toBeCloseTo(2, 9)
+    expect(after.worldPivot.x).toBeCloseTo(10 - before.worldPivot.x, 9)
+    expect(after.worldPivot.z).toBeCloseTo(-before.worldPivot.z, 9)
+    expect(after.worldPivot.y).toBeCloseTo(0, 9)
+    // Orientation orbited too: world rotation Ry45 * Ry180 premultiplied
+    // gives Ry225, so basis.x = (cos225, 0, -sin225) = (-0.707, 0, 0.707).
+    expect(after.basis.x!.x).toBeCloseTo(-Math.SQRT1_2, 9)
+    expect(after.basis.x!.z).toBeCloseTo(Math.SQRT1_2, 9)
+
+    const restored = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [orbitCommand(-180)],
+    })
+    expect(restored).toMatchObject({ ok: true, revision: 2 })
+    const back = spatialOf(api, 'part-mast')
+    expect(back.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(back.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(back.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+    for (let i = 0; i < 16; i += 1) {
+      expect(back.worldMatrix[i]).toBeCloseTo(before.worldMatrix[i], 9)
+    }
+
+    // Undo both orbits: the original document object comes back.
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('360 degrees is a no-op and axis need not be normalized', () => {
+    const start = orbitFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(360, { axis: { x: 0, y: 5, z: 0 } })],
+    })
+    expect(noop).toMatchObject({ ok: true, revision: 0 })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects zero axis, non-finite degrees/center, unknown and locked targets atomically', () => {
+    const start = orbitFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-mast'] }),
+    })
+
+    const zeroAxis = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(90, { axis: { x: 0, y: 0, z: 0 } })],
+    })
+    expect(zeroAxis.ok ? [] : zeroAxis.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const badDegrees = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(Number.NaN)],
+    })
+    expect(badDegrees.ok ? [] : badDegrees.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-degrees',
+        path: 'commands[0].degrees',
+        commandIndex: 0,
+        field: 'degrees',
+      }),
+    )
+
+    const badCenter = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(90, { center: { x: Number.POSITIVE_INFINITY, y: 0, z: 0 } })],
+    })
+    expect(badCenter.ok ? [] : badCenter.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].center',
+        commandIndex: 0,
+        field: 'center',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [orbitCommand(90, { nodeId: 'part-missing' })],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-other',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        orbitCommand(90),
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api preview digest commit (V08)', () => {
+  class DigestStubRenderer {
+    outputColorSpace = ''
+    setPixelRatio(): void {}
+    setSize(): void {}
+    setClearColor(): void {}
+    setRenderTarget(): void {}
+    clear(): void {}
+    render(): void {}
+    readRenderTargetPixels(
+      _t: unknown, _x: number, _y: number, width: number, height: number, out: Uint8Array,
+    ): void {
+      for (let i = 0; i < width * height; i += 1) {
+        const o = i * 4
+        out[o] = 9; out[o + 1] = 9; out[o + 2] = 9; out[o + 3] = 255
+      }
+    }
+    dispose(): void {}
+    forceContextLoss(): void {}
+  }
+
+  function stubCanvas(): void {
+    vi.stubGlobal('document', { createElement: () => ({}) })
+  }
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  function hingeFixture(): ProjectDocument {
+    const door = createPart({
+      id: 'part-door',
+      name: 'Door',
+      transform: {
+        position: { x: 0, y: 1, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-door' }),
+    })
+    return createProject({
+      id: 'project-digest',
+      name: 'Digest',
+      parts: [door],
+    })
+  }
+
+  function hingeBatch(degrees: number, extra: Record<string, unknown> = {}) {
+    const half = (degrees * Math.PI) / 360
+    return {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'transform-part',
+        partId: 'part-door',
+        rotation: { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) },
+      }],
+      ...extra,
+    }
+  }
+
+  function digestApi(session: EditorSession) {
+    return createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+      renderOptions: {
+        rendererFactory: () => new DigestStubRenderer() as unknown as THREE.WebGLRenderer,
+      },
+    })
+  }
+
+  it('sha256 helper matches published test vectors', () => {
+    expect(sha256HexDigest('')).toBe(
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    )
+    expect(sha256HexDigest('abc')).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    )
+    expect(sha256HexDigest('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')).toBe(
+      '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+    )
+  })
+
+  it('preview digest commits the reviewed batch as one undo step', async () => {
+    stubCanvas()
+    const start = hingeFixture()
+    const session = new EditorSession(start)
+    const api = digestApi(session)
+
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: hingeBatch(45),
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const digest = preview.previewDigest
+    expect(digest).toMatch(/^[0-9a-f]{64}$/)
+    // Preview left the session untouched.
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+
+    const committed = api.execute({
+      ...hingeBatch(45),
+      previewDigest: digest,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    const door = findPart(session.document, 'part-door')
+    expect(Math.abs(door.rotation.y)).toBeCloseTo(Math.sin(Math.PI / 8), 9)
+
+    // Exactly one undo step returns the original document object.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('digest is stable across label and key order, and rejects tampering atomically', async () => {
+    stubCanvas()
+    const start = hingeFixture()
+    const session = new EditorSession(start)
+    const api = digestApi(session)
+
+    const first = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: { ...hingeBatch(45), label: 'first look' },
+    })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const reordered = JSON.parse(
+      '{"commands":[{"rotation":{"w":0.9238795325112867,"z":0,"y":0.3826834323650898,"x":0},"partId":"part-door","type":"transform-part"}],"baseRevision":0,"dslVersion":1,"label":"second look"}',
+    ) as unknown
+    const second = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: reordered,
+    })
+    expect(second.ok).toBe(true)
+    if (!second.ok) return
+    expect(second.previewDigest).toBe(first.previewDigest)
+
+    const tampered = api.execute({
+      ...hingeBatch(90),
+      previewDigest: first.previewDigest,
+    })
+    expect(tampered.ok ? [] : tampered.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'digest-mismatch',
+        path: 'previewDigest',
+        commandIndex: null,
+        field: 'previewDigest',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('intervening edits and project replacement invalidate the digest', async () => {
+    stubCanvas()
+    const start = hingeFixture()
+    const session = new EditorSession(start)
+    const api = digestApi(session)
+
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: hingeBatch(45),
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const digest = preview.previewDigest!
+
+    // Intervening ordinary edit bumps the revision: stale wins.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-part',
+        partId: 'part-door',
+        name: 'Renamed door',
+      }],
+    })).toMatchObject({ ok: true, revision: 1 })
+    const afterEdit = api.execute({ ...hingeBatch(45), previewDigest: digest })
+    expect(afterEdit).toMatchObject({ ok: false, code: 'stale-revision' })
+
+    // Replacement bumps generation (and revision): even repricing the
+    // envelope onto the new revision cannot reuse the old digest.
+    session.replaceDocument(hingeFixture())
+    const afterReplace = api.execute({
+      ...hingeBatch(45),
+      baseRevision: session.revision,
+      previewDigest: digest,
+    })
+    expect(afterReplace.ok ? [] : afterReplace.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'digest-mismatch',
+        path: 'previewDigest',
+        field: 'previewDigest',
+      }),
+    )
+  })
+
+  it('rejects malformed previewDigest values at validation', () => {
+    const session = new EditorSession(hingeFixture())
+    const api = digestApi(session)
+    const malformed = api.execute({
+      ...hingeBatch(45),
+      previewDigest: 'not-a-digest',
+    })
+    expect(malformed.ok ? [] : malformed.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-digest',
+        path: 'previewDigest',
+        field: 'previewDigest',
+      }),
+    )
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -12649,5 +13296,96 @@ describe('save-camera (R06)', () => {
     })
     expect(session.document).toBe(before)
     expect(session.revision).toBe(1)
+  })
+})
+
+// --- R12 set-presentation (completion hunk; split from R07/N15 regions) ---
+describe('set-presentation (R12)', () => {
+  it('patches, preserves omission, clears with null, and undoes as one step', () => {
+    const start = createProject({ id: 'project-r12', name: 'R12' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const set = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-presentation',
+          background: [0, 0, 0],
+          ditheredLighting: false,
+          antialias: false,
+        },
+      ],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation).toEqual({
+      background: [0, 0, 0],
+      ditheredLighting: false,
+      antialias: false,
+    })
+
+    const patch = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'set-presentation', antialias: true }],
+    })
+    expect(patch.ok).toBe(true)
+    expect(session.document.presentation).toEqual({
+      background: [0, 0, 0],
+      ditheredLighting: false,
+      antialias: true,
+    })
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [
+        {
+          type: 'set-presentation',
+          background: null,
+          ditheredLighting: null,
+          antialias: null,
+        },
+      ],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation).toEqual({
+      background: [0, 0, 0],
+      ditheredLighting: false,
+      antialias: true,
+    })
+  })
+
+  it('rejects malformed presentation values field-named and atomically', () => {
+    const start = createProject({ id: 'project-r12-bad', name: 'R12 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    for (const [field, value] of [
+      ['background', [256, 0, 0]],
+      ['background', 'red'],
+      ['ditheredLighting', 'off'],
+      ['antialias', 1],
+    ] as const) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [{ type: 'set-presentation', [field]: value }],
+      })
+      expect(result.ok, `${field}`).toBe(false)
+      expect(JSON.stringify(result)).toContain(field)
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+    const emptyPatch = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation' }],
+    })
+    expect(emptyPatch.ok).toBe(false)
+    expect(session.document).toBe(start)
   })
 })

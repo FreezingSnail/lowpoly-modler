@@ -384,6 +384,23 @@ export const MAX_TRANSFORM_UV_SCALE = 1000
 
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
+
+/** Ordered shapes in one `draw-face-shapes` command (P01). */
+export const MAX_DRAW_FACE_SHAPES = 256
+/**
+ * Candidate texel-visit budget for one `draw-face-shapes` command (P01,
+ * design P): exact kernel visit counts (outline points / clipped filled
+ * rect texels, overdraw included) are preflighted before any painting.
+ */
+export const MAX_DRAW_FACE_SHAPE_TEXEL_VISITS = 1_048_576
+
+/** Pattern kinds accepted by `paint-pattern` (P02 first pattern). */
+export const PAINT_PATTERN_VALUES = ['window-grid'] as const
+
+/** Most mapped faces one `paint-pattern` command may resolve (P02). */
+export const MAX_PAINT_PATTERN_FACES = 64
+/** Largest window-grid axis (columns/rows) one pattern may declare (P02). */
+export const MAX_PAINT_PATTERN_GRID_AXIS = 64
 export const MIN_STRIPE_COLORS = 2
 export const MAX_STRIPE_COLORS = 32
 
@@ -414,6 +431,7 @@ export type EditFieldSchemaKind =
   | 'color'
   | 'imagePoint'
   | 'facePoint'
+  | 'drawShapeList'
   | 'rigNamespace'
   | 'vertexIdPair'
   | 'vertexIdList'
@@ -438,6 +456,8 @@ export type EditFieldSchemaKind =
   | 'nullableLinearTriple'
   | 'nullableAlphaMode'
   | 'nullableAlphaCutoff'
+  | 'nullableUnitScalar'
+  | 'nullableBackground'
   | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
@@ -488,6 +508,7 @@ export const EDIT_BATCH_ENVELOPE_DECLARATION = {
     'baseRevision',
     'label',
     'includeCompactResult',
+    'previewDigest',
     'commands',
   ] as const,
   required: ['dslVersion', 'baseRevision', 'commands'] as const,
@@ -588,6 +609,102 @@ export const DRAW_FACE_SHAPE_DECLARATION: EditCommandDeclaration = {
     },
   ],
   atLeastOneOf: [['faceId'], ['faceRef']],
+}
+
+/**
+ * `draw-face-shapes` (P01): one face target plus 1..256 ordered existing
+ * draw primitives (each its own kind/start/end/color/space, image space
+ * by default), painted in order with the shared clipping rasterizer.
+ * The whole command preflights (count at validation; endpoints and the
+ * candidate-texel budget at planning) before any texel is written, so a
+ * failing shape discards every shape in the command.
+ */
+export const DRAW_FACE_SHAPES_DECLARATION: EditCommandDeclaration = {
+  type: 'draw-face-shapes',
+  schemaName: 'drawFaceShapes',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'draw-face-shapes' },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
+    {
+      name: 'shapes',
+      required: true,
+      kind: 'drawShapeList',
+      description:
+        'Ordered draw primitives painted in sequence clipped to the face coverage and paint window. Later shapes overdraw earlier ones. At most 256 shapes; combined candidate texel visits are budgeted (paint-cost-exceeded) before painting.',
+    },
+  ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
+}
+
+/**
+ * `paint-pattern` (P02): expand the first pattern, `window-grid`, onto
+ * one explicit face (`faceId`/`faceRef`) or a bounded existing face
+ * selector (at most 64 mapped faces), through the shared shape
+ * rasterizer. Panes are centred in each grid cell; cells whose
+ * (column+row+phase) parity is even are filled with `color`, the rest
+ * keep their texels (alternating windows). Targets are explicit: every
+ * resolved face must already be mapped and unlocked — a locked or
+ * unmapped member aborts the whole command before any write, and the
+ * summed candidate-texel budget (paint-cost-exceeded) preflights too.
+ */
+export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
+  type: 'paint-pattern',
+  schemaName: 'paintPattern',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'paint-pattern' },
+    {
+      name: 'faceId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Explicit single-face target, mutually exclusive with faceRef and selector: exactly one target mode (faceId, faceRef, or selector) must be supplied.',
+    },
+    FACE_REF_FIELD,
+    {
+      name: 'selector',
+      required: false,
+      kind: 'faceSelector',
+      description:
+        'Bounded existing face selector (same shape as recolor-faces), mutually exclusive with faceId/faceRef. At most 64 faces may resolve, and every resolved face must be mapped and unlocked or the command aborts untouched.',
+    },
+    {
+      name: 'pattern',
+      required: true,
+      kind: 'enum',
+      values: PAINT_PATTERN_VALUES,
+      description:
+        'Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels).',
+    },
+    { name: 'color', required: true, kind: 'color' },
+    {
+      name: 'columns',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_PAINT_PATTERN_GRID_AXIS,
+      description: 'Window-grid columns across the face. Defaults to 2.',
+    },
+    {
+      name: 'rows',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_PAINT_PATTERN_GRID_AXIS,
+      description: 'Window-grid rows down the face. Defaults to columns.',
+    },
+    {
+      name: 'phase',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0.',
+    },
+  ],
+  description:
+    'Paints the window-grid pattern onto the resolved mapped faces in one atomic command: panes are filled through the shared draw rasterizer clipped to each face coverage, alternating cells are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step.',
 }
 
 /** Optional `parentGroupId` means the scene root; null means the same. */
@@ -977,6 +1094,72 @@ export const PLACE_ON_FACE_DECLARATION: EditCommandDeclaration = {
     },
   ],
   atLeastOneOf: [['faceId'], ['faceRef']],
+}
+
+/**
+ * `distribute-along-axis`: space ordered nodes' pivots evenly between
+ * two explicit world endpoints (N15).
+ */
+export const DISTRIBUTE_ALONG_AXIS_DECLARATION: EditCommandDeclaration = {
+  type: 'distribute-along-axis',
+  schemaName: 'distributeAlongAxis',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'distribute-along-axis' },
+    {
+      name: 'nodeIds',
+      required: true,
+      kind: 'referenceIdList',
+      description:
+        'Ordered distinct part/group ids to distribute (2-64); nodeIds[0] lands on from and the last on to.',
+    },
+    {
+      name: 'from',
+      required: true,
+      kind: 'vec3',
+      description: 'First world endpoint (finite); the first node pivot lands exactly here.',
+    },
+    {
+      name: 'to',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Second world endpoint (finite, distinct from from); the last node pivot lands exactly here.',
+    },
+  ],
+}
+
+/**
+ * `rotate-around-point`: orbit a node about a chosen world point (N16),
+ * the world-space translated axis-angle variant of rotate-node.
+ */
+export const ROTATE_AROUND_POINT_DECLARATION: EditCommandDeclaration = {
+  type: 'rotate-around-point',
+  schemaName: 'rotateAroundPoint',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'rotate-around-point' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'vec3',
+      description:
+        'World rotation axis through the center (finite, non-zero; normalized by the handler).',
+    },
+    {
+      name: 'degrees',
+      required: true,
+      kind: 'number',
+      description:
+        'Signed orbit angle in degrees (finite; normalized modulo 360; negative reverses the orbit).',
+    },
+    {
+      name: 'center',
+      required: true,
+      kind: 'vec3',
+      description:
+        'World hub point the node orbits (finite). The pivot distance to this point (orbit radius) is preserved.',
+    },
+  ],
 }
 
 /** `set-part`: existing part plus at least one of name or baseColor. */
@@ -2195,6 +2378,18 @@ const MATERIAL_APPEARANCE_FIELDS: readonly EditFieldDeclaration[] = [
     kind: 'nullableAlphaCutoff',
     description: 'Finite nonnegative MASK cutoff (M4); only valid with resulting alphaMode MASK. Null clears.',
   },
+  {
+    name: 'metallic',
+    required: false,
+    kind: 'nullableUnitScalar',
+    description: 'Physical metallic factor (M02), finite in [0,1]; absent defaults to matte 0. Null clears on update.',
+  },
+  {
+    name: 'roughness',
+    required: false,
+    kind: 'nullableUnitScalar',
+    description: 'Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update.',
+  },
 ]
 
 /** `create-material`: new stable material id, display name and solid colour. */
@@ -2209,7 +2404,7 @@ export const CREATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     ...MATERIAL_APPEARANCE_FIELDS,
   ],
   description:
-    'Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance.',
+    'Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance. Optional metallic/roughness unit scalars (M02, finite in [0,1]) store physical factors; absent keeps matte defaults (metallic 0, roughness 1).',
 }
 
 /** `update-material`: existing material plus at least one patchable field. */
@@ -2223,9 +2418,9 @@ export const UPDATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     { name: 'color', required: false, kind: 'color' },
     ...MATERIAL_APPEARANCE_FIELDS,
   ],
-  atLeastOneOf: [['name'], ['color'], ['unlit'], ['emissive'], ['mapTint'], ['alphaMode'], ['alphaCutoff']],
+  atLeastOneOf: [['name'], ['color'], ['unlit'], ['emissive'], ['mapTint'], ['alphaMode'], ['alphaCutoff'], ['metallic'], ['roughness']],
   description:
-    'Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op.',
+    'Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op. Metallic/roughness patches (M02) accept finite values in [0,1]; explicit null clears to the matte default.',
 }
 
 /** `delete-material`: remove one material; referenced materials reject. */
@@ -2795,16 +2990,32 @@ export const CREATE_SOCKET_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-3vw.2 create-socket command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
-/** `save-camera`: append one named camera record with a validated explicit pose (R06). */
+/** `save-camera`: save/replace/remove one named camera record (R06, R07 options). */
 export const SAVE_CAMERA_DECLARATION: EditCommandDeclaration = {
   type: 'save-camera',
   schemaName: 'saveCamera',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'save-camera' },
     { name: 'cameraId', required: true, kind: 'stableId' },
-    { name: 'name', required: true, kind: 'clipName' },
-    { name: 'position', required: true, kind: 'vec3' },
-    { name: 'target', required: true, kind: 'vec3' },
+    {
+      name: 'name',
+      required: false,
+      kind: 'clipName',
+      description:
+        'Display name; required unless remove is true.',
+    },
+    {
+      name: 'position',
+      required: false,
+      kind: 'vec3',
+      description: 'Absolute camera position; required unless remove is true.',
+    },
+    {
+      name: 'target',
+      required: false,
+      kind: 'vec3',
+      description: 'Absolute look-at target; required unless remove is true.',
+    },
     { name: 'up', required: false, kind: 'vec3' },
     {
       name: 'projection',
@@ -2829,9 +3040,54 @@ export const SAVE_CAMERA_DECLARATION: EditCommandDeclaration = {
       description:
         'Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection.',
     },
+    {
+      name: 'replace',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false).',
+    },
+    {
+      name: 'remove',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Mutually exclusive with replace.',
+    },
   ],
   description:
-    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved. The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step.',
+    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place; remove:true instead deletes the record (pose fields must be omitted; unknown ids reject with unknown-camera). The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step.',
+}
+
+/** `set-presentation`: patch project presentation defaults (R12). */
+export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
+  type: 'set-presentation',
+  schemaName: 'setPresentation',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-presentation' },
+    {
+      name: 'background',
+      required: false,
+      kind: 'nullableBackground',
+      description:
+        "Opaque [r,g,b] clear color (integers 0-255) or 'transparent'; null clears to the legacy transparent default.",
+    },
+    {
+      name: 'ditheredLighting',
+      required: false,
+      kind: 'nullableBoolean',
+      description: 'Ordered dither lighting; true (legacy default) or false for flat matte shading. Null clears to the default.',
+    },
+    {
+      name: 'antialias',
+      required: false,
+      kind: 'nullableBoolean',
+      description: 'Antialiasing at renderer construction; true (legacy default) or false. Null clears to the default.',
+    },
+  ],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias']],
+  description:
+    'Patches project presentation defaults (background, ditheredLighting, antialias) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2848,6 +3104,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   FIT_BETWEEN_DECLARATION,
   ATTACH_TO_NODE_DECLARATION,
   PLACE_ON_FACE_DECLARATION,
+  DISTRIBUTE_ALONG_AXIS_DECLARATION,
+  ROTATE_AROUND_POINT_DECLARATION,
   ALIGN_AXIS_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
@@ -2909,6 +3167,9 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_SHEET_LAYOUT_DECLARATION,
   CREATE_SOCKET_DECLARATION,
   SAVE_CAMERA_DECLARATION,
+  SET_PRESENTATION_DECLARATION,
+  DRAW_FACE_SHAPES_DECLARATION,
+  PAINT_PATTERN_DECLARATION,
 ]
 
 /**
@@ -2996,6 +3257,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'place-on-face',
     rule: 'nodeId must name an existing part (unknown-part; a group id is the wrong kind) and exactly one face target must be supplied: faceId naming an existing face, or faceRef {partId, name} resolving by exact primitive suffix membership on that part (unknown-face; both forms reject with invalid-face-reference, as in fill-face); the face owner must differ from the moving part (invalid-target self-target); axis (when present) must be a finite non-zero vector (invalid-axis) and gap a finite number >= 0 (invalid-distance); degenerate faces (zero area/collinear) reject unsupported-geometry; the part is rotated about its pivot so the contact axis aligns anti-parallel to the world face normal and translated so the measured contact extent sits gap above the facet plane, converted through the working hierarchy and verified by reconstruction within relative 1e-6 (transform-not-representable for sheared/degenerate chains); locked parts reject with part-locked.',
+  },
+  {
+    command: 'distribute-along-axis',
+    rule: 'nodeIds must hold 2-64 distinct existing part/group ids in distribution order (invalid-node-ids; unknown-node per invalid member, ambiguous part/group ids reject); from/to must be finite distinct world points (invalid-target); every member is preflighted like transform-parts (locked members part-locked and hidden parts part-hidden at nodeIds[i]) and converted through the working hierarchy preserving world rotation/scale, verified by reconstruction within relative 1e-6 (transform-not-representable for sheared/degenerate members) — any failure rejects the whole batch with no partial edits; first/last pivots land exactly on from/to.',
+  },
+  {
+    command: 'rotate-around-point',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis must be a finite non-zero world vector (invalid-axis) and degrees a finite number (invalid-degrees), normalized modulo 360, and center a finite world point (invalid-target); the node pivot and orientation both orbit about the axis through center (world-space translated axis-angle), preserving pivot-to-center radius and world scale, converted through the working hierarchy and verified by reconstruction within relative 1e-6 (transform-not-representable for sheared/degenerate parent chains); locked targets reject with part-locked.',
   },
   {
     command: 'resize-part',
@@ -3240,6 +3509,22 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-sheet-layout',
     rule: 'textureId must name an existing texture (missing-texture). regions must hold at most 64 unique nonblank names (invalid-sheet-layout) of exact {name,x,y,width,height} records with integer x,y >= 0 and width,height >= 1 (invalid-paint-region) lying fully inside the texture (invalid-paint-region on regions[i] at planning); overlaps are allowed. locked must be boolean; locked:true with empty regions rejects (invalid-sheet-layout). When the current layout is locked, only a pure unlock (identical regions, locked:false) is accepted — region changes, re-locking with different regions, or bundling an unlock with other edits to the same texture reject with layout-locked. regions:[] with locked:false clears the layout field. The shared before/after guard (findLayoutViolations) runs on every planned batch: any geometry/UV/dimension/topology change to a texture whose layout was locked in the original document rejects the whole batch with layout-locked, exempting only planner-authorized pure unlocks recorded in the batch (digest must still match). Pixel-only edits never trip the guard (the digest excludes pixels and the lock flag). Identical layout re-application is a no-op.',
+  },
+  {
+    command: 'save-camera',
+    rule: 'cameraId is a caller-supplied stable id stored on the document cameras list: a duplicate id without replace:true rejects duplicate-id; remove:true or replace:true naming an unknown id rejects unknown-camera at commands[i].cameraId. Pose/lens shape validity is enforced by the DSL validator before planning.',
+  },
+  {
+    command: 'set-presentation',
+    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution.',
+  },
+  {
+    command: 'draw-face-shapes',
+    rule: 'The target face must resolve to a mapped, unlocked face (same resolution failures as draw-face-shape). Every shape preflights before any texel is written: image-space endpoints must lie inside the texture (invalid-pixel-coordinate at the commands[i].shapes[j] path) and the summed candidate texel visits over 1048576 reject paint-cost-exceeded at commands[i].shapes. Painting clips to the face coverage and paint window; later shapes overdraw earlier ones.',
+  },
+  {
+    command: 'paint-pattern',
+    rule: 'Explicit targets only (exactly one of faceId, faceRef or selector; no slot is allocated): a selector resolving more than 64 faces, or any resolved face that is locked or unmapped, aborts the whole command before any write, and the summed candidate texel visits over budget reject paint-cost-exceeded. Alternating (parity) cells keep their texels.',
   },
 ]
 
@@ -3522,6 +3807,47 @@ function gradientStopListSchema(): Record<string, unknown> {
   }
 }
 
+/** Ordered shape list schema used by the `draw-face-shapes` shapes field (P01). */
+function drawShapeListSchema(): Record<string, unknown> {
+  const shapeProperties = (pointKind: 'imagePoint' | 'facePoint') => ({
+    kind: { enum: [...DRAW_FACE_SHAPE_KIND_VALUES] },
+    start: refSchema(pointKind),
+    end: refSchema(pointKind),
+    color: refSchema('color'),
+  })
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_DRAW_FACE_SHAPES,
+    items: {
+      anyOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'start', 'end', 'color'],
+          description:
+            'Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image.',
+          properties: {
+            ...shapeProperties('imagePoint'),
+            space: { const: 'image' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'start', 'end', 'color', 'space'],
+          description:
+            'Face-space endpoints: finite coordinates in the inclusive 0..1 range, with space spelled "face".',
+          properties: {
+            ...shapeProperties('facePoint'),
+            space: { const: 'face' },
+          },
+        },
+      ],
+    },
+  }
+}
+
 /** RGBA palette list schema used by the `paint-stripes` colors field. */
 function colorListSchema(): Record<string, unknown> {
   return {
@@ -3714,6 +4040,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'gradientStopList':
         schema = gradientStopListSchema()
         break
+      case 'drawShapeList':
+        schema = drawShapeListSchema()
+        break
       case 'colorList':
         schema = colorListSchema()
         break
@@ -3751,6 +4080,28 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'nullableAlphaCutoff':
         schema = {
           oneOf: [{ type: 'number', minimum: 0 }, { type: 'null' }],
+        }
+        break
+      case 'nullableUnitScalar':
+        schema = {
+          oneOf: [
+            { type: 'number', minimum: 0, maximum: 1 },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableBackground':
+        schema = {
+          oneOf: [
+            { type: 'string', const: 'transparent' },
+            {
+              type: 'array',
+              minItems: 3,
+              maxItems: 3,
+              items: { type: 'integer', minimum: 0, maximum: 255 },
+            },
+            { type: 'null' },
+          ],
         }
         break
       case 'vertexIdPair':
@@ -3997,6 +4348,12 @@ export function buildGeneratedApplyEditsSchema(): Record<string, unknown> {
           type: 'boolean',
           description:
             'Opt-in compact result: when true, a successful batch also returns a compact block with the new revision, bounded created/removed id references, exact added/removed counts, the signed face delta and the new scene totals counted from the applied before/after diff. Omitted or false keeps the legacy result shape unchanged; a rejected batch never carries compact counts.',
+        },
+        previewDigest: {
+          type: 'string',
+          pattern: '^[0-9a-f]{64}$',
+          description:
+            'Optional preview digest (V08): SHA-256 hex over generation, base revision and the ordered validated commands (label and result verbosity excluded), as returned by a previewBatch render. When present, the digest is recomputed before commit and a mismatch rejects digest-mismatch without applying; it grants no authority beyond the ordinary commit checks. Omitted keeps the legacy commit path.',
         },
         commands: {
           type: 'array',
