@@ -1641,6 +1641,22 @@ UV signature change ends the external link via the coordinator's
 existing observe/invalidate path after commit; rejections leave the
 signature and link intact.
 
+`transform-uv` numerically transforms UV loops of faces already
+arbitrarily mapped onto one same sheet: continuous pixel coords
+`p=(u·texW−0.5, v·texH−0.5)` are scaled about `pivotPx`, rotated
+`quarterTurns` clockwise in screen coords (`(dx,dy)→(−dy,dx)` per
+turn, normalized mod 4), then translated by integer `offsetPx`, and
+converted back at pixel centres. Eligibility mirrors `project-uv`
+inverted (solid faces reject): every face must exist on the unlocked
+part and share one imported sheet (`mismatched-sheet` /
+`missing-texture` otherwise). Resulting UVs outside [0,1] reject with
+`uv-out-of-bounds` naming every offender (selected faces' pre-existing
+out-of-bounds UVs must be brought back inside; unselected faces are
+untouched); overlaps are allowed. Only UV loops change — texture
+record/pixels and geometry are untouched and the texture is never
+reported affected — and the same coordinator observe protocol ends a
+live link after commit while rejections leave it intact.
+
 `recolor-faces` resolves its reusable `FaceSelector` through the exported
 pure helper `resolveFaceSelector(document, selector, commandPath, index)`
 in `liveEditorApi.ts` — explicit lists keep their order, scoped matches

@@ -1020,6 +1020,25 @@
           }
         ]
       }
+    },
+    {
+      "name": "transform-uv-door-island",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Scale, quarter-turn and offset the door island UVs on the cabinet sheet",
+        "commands": [
+          {
+            "type": "transform-uv",
+            "partId": "part-wall",
+            "faceIds": ["face-wall-front"],
+            "pivotPx": { "x": 256, "y": 128 },
+            "scale": { "x": 1.5, "y": 0.5 },
+            "quarterTurns": 1,
+            "offsetPx": { "x": 2, "y": -3 }
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2692,6 +2711,25 @@
             "textureId": "sheet-cabinet",
             "plane": "YZ",
             "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "transform-uv-negative-scale",
+      "expectedCodes": ["invalid-transform"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "transform-uv",
+            "partId": "part-wall",
+            "faceIds": ["face-wall-front"],
+            "pivotPx": { "x": 256, "y": 128 },
+            "scale": { "x": -1, "y": 1 },
+            "quarterTurns": 0,
+            "offsetPx": { "x": 0, "y": 0 }
           }
         ]
       }

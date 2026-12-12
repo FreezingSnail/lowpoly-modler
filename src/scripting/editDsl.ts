@@ -68,6 +68,9 @@
  * - `project-uv` reprojects 1-256 solid or same-sheet faces of one part
  *   into one continuous UV rectangle on a sheet via a shared projected
  *   AABB, preserving pixels and corner order.
+ * - `transform-uv` numerically scales, quarter-turn rotates and offsets
+ *   the UV loops of faces already on one sheet (pixel-centre coords,
+ *   resultant out-of-bounds rejects naming faces; overlaps allowed).
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -176,7 +179,9 @@ import {
   CREATE_PAINT_SHEET_DECLARATION,
   PROJECT_UV_DECLARATION,
   PROJECT_UV_PLANE_VALUES,
+  TRANSFORM_UV_DECLARATION,
   MAX_PROJECT_FACES,
+  MAX_TRANSFORM_UV_SCALE,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_LOFT_POINTS,
@@ -334,6 +339,7 @@ export {
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_PROJECT_FACES,
+  MAX_TRANSFORM_UV_SCALE,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -1191,6 +1197,39 @@ export interface UvRect {
  * solid or already arbitrarily mapped onto the target sheet; texture
  * pixels are never touched.
  */
+/** Continuous pixel-space point for `transform-uv` pivot/scale/offset. */
+export interface UvPixelPoint {
+  x: number
+  y: number
+}
+
+/**
+ * Numerically transform UV loops of faces already mapped onto one sheet.
+ *
+ * Per corner, in continuous pixel coords `p = (u·texW − 0.5, v·texH − 0.5)`
+ * (texel-centre convention): scale about `pivotPx`, then rotate
+ * `quarterTurns` clockwise in screen coords ((dx,dy) → (−dy,dx) per
+ * turn, normalized mod 4), then translate by integer `offsetPx`, and
+ * convert back at pixel centres. Any resulting UV outside [0,1]
+ * rejects naming the offending faces; overlapping results are allowed.
+ * Pixels, geometry and corner order are untouched.
+ */
+export interface TransformUvCommand {
+  type: 'transform-uv'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** One to MAX_PROJECT_FACES distinct face ids on the part, all on one sheet. */
+  faceIds: string[]
+  /** Pivot in sheet pixel coordinates (upper-left origin). */
+  pivotPx: UvPixelPoint
+  /** Per-axis scale factors, each finite and in (0, MAX_TRANSFORM_UV_SCALE]. */
+  scale: UvPixelPoint
+  /** Clockwise quarter turns about the pivot; normalized mod 4. */
+  quarterTurns: number
+  /** Integer pixel translation applied last. */
+  offsetPx: UvPixelPoint
+}
+
 export interface ProjectUvCommand {
   type: 'project-uv'
   /** Exact stored id of an existing part. */
@@ -2157,6 +2196,7 @@ export type EditCommand =
   | SetDimensionsCommand
   | CreatePaintSheetCommand
   | ProjectUvCommand
+  | TransformUvCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3686,6 +3726,7 @@ export type EditDslIssueCode =
   | 'collapsed-face'
   | 'mismatched-sheet'
   | 'atlas-texture-target'
+  | 'uv-out-of-bounds'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3886,6 +3927,9 @@ const CREATE_PAINT_SHEET_FIELDS = CREATE_PAINT_SHEET_DECLARATION.fields.map(
   (field) => field.name,
 )
 const PROJECT_UV_FIELDS = PROJECT_UV_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const TRANSFORM_UV_FIELDS = TRANSFORM_UV_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -8576,6 +8620,158 @@ function validateProjectUv(
   }
 }
 
+function validateTransformUv(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TRANSFORM_UV_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('faceIds' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.faceIds`, commandIndex, 'faceIds', 'missing faceIds'),
+    )
+  } else if (!Array.isArray(command.faceIds) || command.faceIds.length === 0) {
+    issues.push(
+      issue(
+        'invalid-face-ids',
+        `${path}.faceIds`,
+        commandIndex,
+        'faceIds',
+        'expected a nonempty array of stored face id strings',
+      ),
+    )
+  } else if (command.faceIds.length > MAX_PROJECT_FACES) {
+    issues.push(
+      issue(
+        'invalid-face-ids',
+        `${path}.faceIds`,
+        commandIndex,
+        'faceIds',
+        `expected at most ${MAX_PROJECT_FACES} face ids, received ${command.faceIds.length}`,
+      ),
+    )
+  } else {
+    const seen = new Set<string>()
+    command.faceIds.forEach((faceId, faceIndex) => {
+      validateReferenceId(
+        faceId,
+        `${path}.faceIds[${faceIndex}]`,
+        commandIndex,
+        'faceIds',
+        issues,
+      )
+      if (typeof faceId === 'string') {
+        if (seen.has(faceId)) {
+          issues.push(
+            issue(
+              'invalid-face-ids',
+              `${path}.faceIds[${faceIndex}]`,
+              commandIndex,
+              'faceIds',
+              `duplicate face id "${faceId}"`,
+            ),
+          )
+        }
+        seen.add(faceId)
+      }
+    })
+  }
+
+  const validatePoint = (
+    field: 'pivotPx' | 'scale' | 'offsetPx',
+    check: (value: number, axis: 'x' | 'y') => boolean,
+    expectation: (axis: 'x' | 'y') => string,
+  ): void => {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+      return
+    }
+    const value = command[field]
+    if (!isRecord(value)) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a { x, y } ${field} object`,
+        ),
+      )
+      return
+    }
+    for (const key of Object.keys(value)) {
+      if (key !== 'x' && key !== 'y') {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${field}.${key}`,
+            commandIndex,
+            field,
+            `unknown field "${key}"`,
+          ),
+        )
+      }
+    }
+    for (const axis of ['x', 'y'] as const) {
+      if (!(axis in value) || typeof value[axis] !== 'number' || !check(value[axis] as number, axis)) {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.${field}.${axis}`,
+            commandIndex,
+            field,
+            expectation(axis),
+          ),
+        )
+      }
+    }
+  }
+
+  validatePoint(
+    'pivotPx',
+    (value) => Number.isFinite(value),
+    (axis) => `expected pivotPx.${axis} to be a finite number`,
+  )
+  validatePoint(
+    'scale',
+    (value) => Number.isFinite(value) && value > 0 && value <= MAX_TRANSFORM_UV_SCALE,
+    (axis) => `expected scale.${axis} to be a finite number in (0, ${MAX_TRANSFORM_UV_SCALE}]`,
+  )
+  validatePoint(
+    'offsetPx',
+    (value) => Number.isSafeInteger(value),
+    (axis) => `expected offsetPx.${axis} to be a safe integer`,
+  )
+
+  if (!('quarterTurns' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.quarterTurns`,
+        commandIndex,
+        'quarterTurns',
+        'missing quarterTurns',
+      ),
+    )
+  } else if (!Number.isSafeInteger(command.quarterTurns)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.quarterTurns`,
+        commandIndex,
+        'quarterTurns',
+        'expected quarterTurns to be a safe integer',
+      ),
+    )
+  }
+}
+
 function validateLoftProfile(
   command: Record<string, unknown>,
   path: string,
@@ -9393,6 +9589,9 @@ function validateCommand(
       return
     case 'project-uv':
       validateProjectUv(value, path, index, issues)
+      return
+    case 'transform-uv':
+      validateTransformUv(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

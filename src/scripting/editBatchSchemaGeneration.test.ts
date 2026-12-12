@@ -69,6 +69,8 @@ import {
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
   PROJECT_UV_DECLARATION,
+  TRANSFORM_UV_DECLARATION,
+  MAX_TRANSFORM_UV_SCALE,
   MAX_PROJECT_FACES,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
@@ -262,7 +264,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 60 command defs, in declaration order after the shared set.
+    // 12 shared defs + 61 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -342,6 +344,7 @@ describe('generated MCP apply_edits schema', () => {
       'create-paint-sheet',
       'set-metadata',
       'project-uv',
+      'transform-uv',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -548,6 +551,36 @@ describe('generated MCP apply_edits schema', () => {
       type: 'integer',
       minimum: 1,
     })
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(TRANSFORM_UV_DECLARATION)
+    const transformUvSchema = object(
+      generatedDefs().transformUv,
+      'transformUv',
+    )
+    expect(transformUvSchema.required).toEqual([
+      'type',
+      'partId',
+      'faceIds',
+      'pivotPx',
+      'scale',
+      'quarterTurns',
+      'offsetPx',
+    ])
+    expect(object(object(transformUvSchema.properties).type).const).toBe(
+      'transform-uv',
+    )
+    expect(object(object(transformUvSchema.properties).scale)).toMatchObject({
+      type: 'object',
+    })
+    expect(
+      object(object(object(transformUvSchema.properties).scale).properties).x,
+    ).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: MAX_TRANSFORM_UV_SCALE,
+    })
+    expect(
+      object(object(transformUvSchema.properties).offsetPx).type,
+    ).toBe('object')
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1258,11 +1291,20 @@ describe('generated MCP apply_edits schema', () => {
           rect: { x: 0, y: 0, width: 512, height: 256 },
           flipV: true,
         },
+        {
+          type: 'transform-uv',
+          partId: 'part-wall',
+          faceIds: ['face-wall-front'],
+          pivotPx: { x: 256, y: 128 },
+          scale: { x: 1.5, y: 0.5 },
+          quarterTurns: 1,
+          offsetPx: { x: 2, y: -3 },
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 59
+    // The generated catalog describes the same batch: the demo covers all 61
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

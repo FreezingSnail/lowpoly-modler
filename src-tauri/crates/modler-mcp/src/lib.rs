@@ -38,7 +38,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 60 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 61 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -1892,7 +1892,8 @@ mod tests {
                 "loft-profile",
                 "create-paint-sheet",
                 "set-metadata",
-                "project-uv"
+                "project-uv",
+                "transform-uv"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1908,13 +1909,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 60 command defs.
+        // envelope and all 61 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 72);
+        assert_eq!(generated_defs.len(), 73);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -2264,6 +2265,39 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("mismatched-sheet"));
+        let transform_uv = &generated_defs["transformUv"];
+        assert_eq!(
+            transform_uv["properties"]["type"]["const"],
+            json!("transform-uv")
+        );
+        assert_eq!(
+            transform_uv["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("partId"),
+                json!("faceIds"),
+                json!("pivotPx"),
+                json!("scale"),
+                json!("quarterTurns"),
+                json!("offsetPx")
+            ]
+        );
+        assert_eq!(
+            transform_uv["properties"]["scale"]["properties"]["x"]["exclusiveMinimum"],
+            json!(0)
+        );
+        assert_eq!(
+            transform_uv["properties"]["scale"]["properties"]["x"]["maximum"],
+            json!(1000)
+        );
+        assert_eq!(
+            transform_uv["properties"]["quarterTurns"]["type"],
+            json!("integer")
+        );
+        assert!(transform_uv["description"]
+            .as_str()
+            .unwrap()
+            .contains("uv-out-of-bounds"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

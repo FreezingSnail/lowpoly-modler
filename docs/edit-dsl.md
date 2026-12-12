@@ -2218,6 +2218,50 @@ ends through the coordinator's existing observe/invalidate protocol
 after commit; a rejected batch leaves the signature (and link)
 untouched.
 
+### `transform-uv`
+
+Numerically transform the UV loops of 1–256 faces that are already
+arbitrarily mapped onto one same sheet: scale about a pivot, rotate by
+clockwise quarter turns, then translate by integer pixels — all in
+continuous pixel coordinates. Geometry, pixels and corner order never
+change; only the selected faces' UV loops move. Overlapping results
+are allowed (islands may cover each other or unselected faces).
+
+```json
+{
+  "type": "transform-uv",
+  "partId": "part-wall",
+  "faceIds": ["face-wall-front"],
+  "pivotPx": { "x": 256, "y": 128 },
+  "scale": { "x": 1.5, "y": 0.5 },
+  "quarterTurns": 1,
+  "offsetPx": { "x": 2, "y": -3 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` / `faceIds` | Existing part (group ids are `unknown-part`; locked is `part-locked`) and 1–256 distinct face ids on it. Every face must already be arbitrarily mapped onto one same sheet: solid faces, atlas-slot faces, other-texture faces and mixed sheets reject with `mismatched-sheet`; a face whose texture record is gone rejects with `missing-texture`. |
+| `pivotPx` | Exact finite `{x, y}` pixel pivot (upper-left origin); scale and rotation act about it. |
+| `scale` | Exact `{x, y}` factors, each finite and in `(0, 1000]`; otherwise `invalid-transform`. Applied first. |
+| `quarterTurns` | Safe integer, normalized mod 4 (negative values allowed, `-1 ≡ 3`). One clockwise turn in screen coords maps `(dx, dy) → (−dy, dx)`. |
+| `offsetPx` | Exact `{x, y}` safe-integer translation, applied last. |
+
+**Formula (pinned).** Per corner, with texel-centre continuous pixel
+coords `p = (u·texW − 0.5, v·texH − 0.5)`: `p1 = pivot + scale ⊙ (p −
+pivot)`; `p2 = pivot + CW^turns(p1 − pivot)`; `p3 = p2 + offsetPx`;
+`uv' = ((p3.x + 0.5) / texW, (p3.y + 0.5) / texH)`. The transform is
+applied once per loop from each corner's own UVs, so shared corners
+with agreed UVs stay agreed exactly. If any resulting UV falls outside
+`[0, 1]`, the batch rejects with `uv-out-of-bounds` naming every
+offending face id (pre-existing out-of-bounds UVs on selected faces
+must be brought back inside by the transform; out-of-bounds UVs on
+unselected faces are untouched and remain readable). The result
+reports the part and transformed face ids — never the texture, whose
+record and pixels are unchanged. A linked sheet's live link ends via
+the coordinator's observe/invalidate protocol after a successful
+commit; rejected batches leave it intact.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
