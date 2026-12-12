@@ -1894,8 +1894,56 @@ export const SIMPLIFY_PARTS_DECLARATION: EditCommandDeclaration = {
     'Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step.',
 }
 
+/** `set-primitive-segments`: in-place round-primitive resolution change pinned to a preview revision. */
+export const SET_PRIMITIVE_SEGMENTS_DECLARATION: EditCommandDeclaration = {
+  type: 'set-primitive-segments',
+  schemaName: 'setPrimitiveSegments',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-primitive-segments' },
+    {
+      name: 'groupId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId.',
+    },
+    {
+      name: 'partId',
+      required: false,
+      kind: 'referenceId',
+      description: 'Optional exact stored part id scope. Mutually exclusive with groupId.',
+    },
+    {
+      name: 'includeDescendants',
+      required: false,
+      kind: 'boolean',
+      description:
+        'With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects.',
+    },
+    {
+      name: 'segments',
+      required: true,
+      kind: 'enum',
+      values: ROUND_PRIMITIVE_SEGMENT_VALUES,
+      description:
+        'Target radial segments: 8, 16 or 32, the builder-supported set shared by cylinder, tube and sphere. Any other value rejects with invalid-segments at runtime. Missing rejects with missing-field.',
+    },
+    {
+      name: 'previewRevision',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+      description:
+        'Revision returned by the matching primitive-segments-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision).',
+    },
+  ],
+  description:
+    'Changes the tessellation resolution of eligible round primitives (cylinder, tube, sphere) in place at the target segment count (8, 16 or 32), preserving part ids, names, parents, transforms, pivots, shading, animation keys and shared-rig membership; face and vertex ids are regenerated from the part id and are not preserved. Parts store no primitive descriptor, so eligibility is rebuild-recognition: the mesh must deep-equal builder output for its current parameters (geometry, topology, shading flags) with uniform solid paint (one base colour, preserved) and one uniform material assignment (reaapplied to every new face). Scope mirrors the primitive-segments-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, mapped paint, nonuniform material or base colour, edited mesh, or a non-round primitive), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Parts already at the target count are untouched no-ops; an all-unchanged or empty scope is a successful no-op. previewRevision must equal the batch baseRevision/current revision. One undo step. Segment mapping per kind: cylinder radial segments change with caps staying single ngons; tube radial segments change on both walls together; sphere width segments change with latitude rings derived as segments/2-1 (the builder coupling).',
+}
+
 /**
- * All 50 command declarations in published `oneOf` order (the order the
+ * All 51 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1913,7 +1961,8 @@ export const SIMPLIFY_PARTS_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.15 baked-spin animate-rotation command, then the
  * lowpoly-modler-1p3.16 animate-orbit / animate-oscillate / animate-pulse
  * multi-target motion commands, then the lowpoly-modler-1p3.18 revision-pinned
- * simplify-parts command).
+ * simplify-parts command, then the lowpoly-modler-1p3.19
+ * set-primitive-segments command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1967,6 +2016,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ANIMATE_OSCILLATE_DECLARATION,
   ANIMATE_PULSE_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
+  SET_PRIMITIVE_SEGMENTS_DECLARATION,
 ]
 
 /**
@@ -2198,6 +2248,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'simplify-parts',
     rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-simplify-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with simplify-scope-too-large. previewRevision is required and must be a nonnegative safe integer (missing-field / invalid-preview-revision at shape validation); at planning it must equal the batch baseRevision/current revision — an older previewRevision rejects with stale-preview and one ahead of baseRevision with invalid-preview-revision, both on previewRevision. The command re-derives the simplify-preview classification against the working document deterministically; if any scoped part is skipped (hidden, locked, nonuniform-material, unsupported) the whole batch rejects with simplify-part-skipped naming the first skipped part and reason. Unchanged parts are untouched; all-unchanged and empty scopes are no-ops. Merges follow the editor simplifyModel rules (clean two-face coplanar seams only; equal solid colours, shared affine UV maps, or uniform legacy slot paint; nonmanifold seams, split shells without clean seams, holes and differing paint stay separate at component level). A uniform materialId across every face a merge consumes is restored onto the surviving face (the join helpers drop it); conflicting materialIds skip the part. Simplification never deletes a part.',
+  },
+  {
+    command: 'set-primitive-segments',
+    rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-primitive-segments-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with primitive-segments-scope-too-large. segments is required and must be 8, 16 or 32 (missing-field / invalid-segments at shape validation) — the builder-supported set shared by cylinder, tube and sphere, so no per-kind range check reaches planning. previewRevision rules mirror simplify-parts (missing-field / invalid-preview-revision at shape validation; stale-preview / invalid-preview-revision at planning). Recognition is by rebuild-compare (parts store no primitive descriptor): a round candidate is identified by vertex/face counts, then the mesh must deep-equal builder output (vertex positions in order, face loops as index sequences, smooth/two-sided flags) for some segments and smoothShading; a count-matched round candidate that fails content comparison skips as edited-mesh, a mesh matching no round candidate skips as unsupported-kind. Paint guards precede recognition: any mapped face skips as mapped-paint, more than one distinct materialId as nonuniform-material, more than one distinct base colour as painted-mesh; hidden/locked host state precedes all. A uniform materialId is reapplied to every rebuilt face; a uniform base colour (a builder parameter) is passed to the builder. STRICT: any skipped scoped part rejects the whole batch with primitive-segments-part-skipped naming the first skipped part and reason. Parts already at the target count are untouched; all-unchanged and empty scopes are no-ops. The replacement mesh is fresh builder output with idPrefix = part id.',
   },
 ]
 

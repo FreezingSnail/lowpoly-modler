@@ -200,6 +200,28 @@
       "query": { "kind": "simplify-preview" }
     },
     {
+      "name": "primitive-segments-preview-whole-scene",
+      "query": { "kind": "primitive-segments-preview", "segments": 8 }
+    },
+    {
+      "name": "primitive-segments-preview-group-descendants",
+      "query": {
+        "kind": "primitive-segments-preview",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "segments": 16
+      }
+    },
+    {
+      "name": "primitive-segments-preview-one-part-next-page",
+      "query": {
+        "kind": "primitive-segments-preview",
+        "partId": "part-wall",
+        "segments": 32,
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
       "name": "simplify-preview-group-descendants",
       "query": {
         "kind": "simplify-preview",
@@ -217,6 +239,16 @@
     }
   ],
   "invalid": [
+    {
+      "name": "primitive-segments-preview-missing-segments",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "primitive-segments-preview" }
+    },
+    {
+      "name": "primitive-segments-preview-invalid-segments",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "primitive-segments-preview", "segments": 12 }
+    },
     {
       "name": "summary-extra-field",
       "expectedCodes": ["invalid-arguments"],

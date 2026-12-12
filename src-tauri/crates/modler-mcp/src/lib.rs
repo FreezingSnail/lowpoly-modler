@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 50 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 51 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -579,6 +579,11 @@ impl ServerHandler for SceneServer {
                  simplify-preview queries report read-only per-part before/after \
                  seam-merge counts with skip reasons, and simplify-parts applies \
                  them pinned by previewRevision (never deletes a part); \
+                 primitive-segments-preview queries forecast changing round \
+                 primitive resolution (8, 16 or 32 segments) in place with \
+                 eligibility and skip reasons, and set-primitive-segments \
+                 applies them pinned by previewRevision, preserving part ids, \
+                 transforms, keys and rig membership; \
                  changes queries return the bounded delta since a cached revision \
                  (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
@@ -807,6 +812,7 @@ mod tests {
                 "#/$defs/changesQuery",
                 "#/$defs/geometryQuery",
                 "#/$defs/simplifyPreviewQuery",
+                "#/$defs/primitiveSegmentsPreviewQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -993,6 +999,40 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("simplify-preview query"));
+        let primitive_segments_preview = &defs["primitiveSegmentsPreviewQuery"];
+        assert_eq!(
+            primitive_segments_preview["properties"]["kind"]["const"],
+            "primitive-segments-preview"
+        );
+        assert_eq!(primitive_segments_preview["additionalProperties"], false);
+        assert_eq!(
+            primitive_segments_preview["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("segments")]
+        );
+        assert_eq!(
+            primitive_segments_preview["properties"]["segments"]["enum"],
+            json!([8, 16, 32])
+        );
+        assert_eq!(
+            primitive_segments_preview["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            primitive_segments_preview["properties"]["partId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            primitive_segments_preview["properties"]["includeDescendants"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            primitive_segments_preview["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("primitive-segments-preview query"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();
@@ -1064,7 +1104,8 @@ mod tests {
                 "animate-orbit",
                 "animate-oscillate",
                 "animate-pulse",
-                "simplify-parts"
+                "simplify-parts",
+                "set-primitive-segments"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1080,13 +1121,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 50 command defs.
+        // envelope and all 51 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 61);
+        assert_eq!(generated_defs.len(), 62);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -1162,6 +1203,27 @@ mod tests {
             json!(9007199254740991u64)
         );
         assert!(simplify_parts["properties"]["previewRevision"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("stale-preview"));
+        let set_primitive_segments = &generated_defs["setPrimitiveSegments"];
+        assert_eq!(
+            set_primitive_segments["properties"]["type"]["const"],
+            json!("set-primitive-segments")
+        );
+        assert_eq!(
+            set_primitive_segments["required"].as_array().unwrap(),
+            &vec![json!("type"), json!("segments"), json!("previewRevision")]
+        );
+        assert_eq!(
+            set_primitive_segments["properties"]["segments"]["enum"],
+            json!([8, 16, 32])
+        );
+        assert_eq!(
+            set_primitive_segments["properties"]["previewRevision"]["maximum"],
+            json!(9007199254740991u64)
+        );
+        assert!(set_primitive_segments["properties"]["previewRevision"]["description"]
             .as_str()
             .unwrap()
             .contains("stale-preview"));

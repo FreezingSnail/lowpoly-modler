@@ -823,6 +823,23 @@
           }
         ]
       }
+    },
+    {
+      "name": "set-primitive-segments-group-preview-pinned",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Reduce the building group cylinders to eight segments after a preview at revision 7",
+        "commands": [
+          {
+            "type": "set-primitive-segments",
+            "groupId": "group-building",
+            "includeDescendants": true,
+            "segments": 8,
+            "previewRevision": 7
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2203,6 +2220,69 @@
             "type": "simplify-parts",
             "groupId": "group-building",
             "partId": "part-wall",
+            "previewRevision": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-primitive-segments-missing-preview-revision",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "set-primitive-segments",
+            "partId": "part-wall",
+            "segments": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-primitive-segments-missing-segments",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "set-primitive-segments",
+            "partId": "part-wall",
+            "previewRevision": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-primitive-segments-invalid-segments",
+      "expectedCodes": ["invalid-segments"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "set-primitive-segments",
+            "partId": "part-wall",
+            "segments": 12,
+            "previewRevision": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-primitive-segments-both-group-and-part-scope",
+      "expectedCodes": ["invalid-primitive-segments-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "set-primitive-segments",
+            "groupId": "group-building",
+            "partId": "part-wall",
+            "segments": 8,
             "previewRevision": 7
           }
         ]

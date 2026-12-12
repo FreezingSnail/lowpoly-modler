@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The twelve strict query
+`inspectDetails(query)` returns one committed page. The thirteen strict query
 objects are:
 
 ```ts
@@ -60,6 +60,7 @@ objects are:
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
 { kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
+{ kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
@@ -315,6 +316,83 @@ The intended route is geometry (find the budget) → simplify-preview
 `previewRevision` set to this result's `revision` (apply, one undo
 step). The apply re-derives the classification and does not consume
 preview pages.
+
+### primitive-segments-preview
+
+```json
+{ "query": { "kind": "primitive-segments-preview", "groupId": "group-building", "includeDescendants": true, "segments": 8 } }
+```
+
+Returns one page of a read-only forecast for changing round-primitive
+resolution in place, for the same scope as the parts/faces/geometry/
+simplify-preview queries (unknown group/part scopes are
+`unknown-group`/`unknown-part`): `{ kind: 'primitive-segments-preview',
+revision, scope, rows, totals, nextCursor }`. `segments` is REQUIRED
+and must be 8, 16 or 32 — the builder-supported set shared by
+cylinder, tube and sphere (missing/invalid values are
+`invalid-arguments` at query validation). Semantics are pinned by
+`primitiveSegments.test.ts`:
+
+- Parts store no primitive descriptor (`PartRecord` is node fields
+  plus `mesh` only), so eligibility is **rebuild-recognition**: the
+  mesh's (vertex, face) counts identify at most one round candidate —
+  cylinder: `2·S` vertices / `S+2` faces at `S` radial segments; tube:
+  `4·S` / `4·S`; sphere: `2 + S·(S/2−1)` / `2·S + (S/2−2)·S` — and the
+  structural signature (exact vertex positions in order, face loops
+  as index sequences, smooth/two-sided flags per face; ids, colour,
+  texture and material excluded) must deep-equal builder output at
+  that candidate for some `segments`/`smoothShading`. Results are
+  cached by signature; nothing is mutated (classification builds
+  candidate meshes on copies only). At most 512 scoped parts
+  (`MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS`); over the cap the query
+  fails with the typed `primitive-segments-scope-too-large` error.
+- Segment mapping is the builder's single `segments` parameter per
+  kind: cylinder radial segments (caps stay single ngons), tube
+  radial segments on both walls together, sphere width segments with
+  latitude rings derived as `segments/2−1`. There are no separate
+  height/tubular parameters on these builders, so nothing else is
+  preserved-or-scaled.
+- Rows are in document order: `partId`, `name`, `status`
+  (`eligible` / `skipped` / `unchanged`), optional `skipReason`,
+  `primitiveKind` and `currentSegments` when a primitive topology was
+  recognized, `before`, `after` (absent only for skipped parts) and
+  `savedTriangles`. Counts are `{ polygons, triangles, vertices }`
+  with the same per-face `max(0, vertexCount − 2)` triangle counting
+  as the geometry query (matching GLB triangulation of these convex
+  faces). `savedTriangles` is `before.triangles − after.triangles` —
+  negative when increasing resolution (e.g. 8 → 32). `unchanged`
+  means the target equals the recognized current segments.
+- Skip reasons, in precedence order: `hidden` (host view state),
+  `locked` (host view state), `mapped-paint` (any face carries a
+  texture mapping), `nonuniform-material` (more than one distinct
+  `materialId`, null included — a uniform assignment, even one id on
+  every face, is eligible and is reapplied to every rebuilt face),
+  `painted-mesh` (more than one distinct solid base colour — a
+  *uniform* base colour is a builder parameter and is preserved
+  through the rebuild), `unsupported-kind` (no round topology matches
+  by count; a mesh deep-equal to a non-round builder such as box
+  names that kind), `edited-mesh` (round counts match a builder but
+  content differs — moved vertices, changed topology or shading
+  flags), and `segments-out-of-range` (defined for enum closure;
+  unreachable while every round kind shares {8, 16, 32} and the
+  validator enforces that set globally).
+- `totals` cover the full scope on every page over the non-skipped
+  parts: `beforeTriangles`, `afterTriangles`, `savedTriangles`,
+  `eligibleCount`, `skippedCount`, `unchangedCount`. Rows page in
+  document order (64 rows / 4,000 UTF-8 bytes,
+  `MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES`) with a revision-pinned cursor;
+  stale cursors are `stale-revision`, out-of-range offsets
+  `invalid-arguments`.
+
+The intended route is geometry (find the budget) → simplify-preview
+(seam-merge savings) → primitive-segments-preview (resolution
+savings) → `set-primitive-segments` with `previewRevision` set to
+this result's `revision`. The apply re-derives recognition, is
+strict (any skipped scoped part rejects the whole batch), preserves
+part ids, names, parents, transforms, pivots, shading, animation keys
+(same node id) and shared-rig membership, and regenerates
+face/vertex ids from the part id — node identity is preserved,
+mesh-element identity is not. One undo step.
 
 ### changes
 

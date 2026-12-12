@@ -25,6 +25,8 @@ import {
   MAX_RESIZE_FACTOR,
   MAX_SIMPLIFY_PAGE_BYTES,
   MAX_SIMPLIFY_PREVIEW_PARTS,
+  MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
+  MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS,
   MAX_STABLE_ID_LENGTH,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
@@ -251,6 +253,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/changesQuery',
       '#/$defs/geometryQuery',
       '#/$defs/simplifyPreviewQuery',
+      '#/$defs/primitiveSegmentsPreviewQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -470,6 +473,44 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.description).toContain('simplify-preview')
     expect(MAX_SIMPLIFY_PREVIEW_PARTS).toBe(512)
     expect(MAX_SIMPLIFY_PAGE_BYTES).toBe(4000)
+    expect(MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS).toBe(512)
+    expect(MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES).toBe(4000)
+    const primitiveSegmentsPreviewQuery = object(
+      definitions.primitiveSegmentsPreviewQuery,
+    )
+    expect(primitiveSegmentsPreviewQuery.required).toEqual(['kind', 'segments'])
+    expect(primitiveSegmentsPreviewQuery.additionalProperties).toBe(false)
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).kind).const,
+    ).toBe('primitive-segments-preview')
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).groupId).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).partId).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).includeDescendants)
+        .type,
+    ).toBe('boolean')
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).segments).enum,
+    ).toEqual([8, 16, 32])
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).cursor).$ref,
+    ).toBe('#/$defs/inspectionCursor')
+    expect(Object.keys(object(primitiveSegmentsPreviewQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'segments',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('primitive-segments-preview')
+    expect(inspect.inputSchema.description).toContain(
+      'primitive-segments-preview',
+    )
     expect(MAX_GEOMETRY_CANDIDATES).toBe(64)
     expect(MAX_GEOMETRY_PAGE_BYTES).toBe(4000)
     expect(MAX_GEOMETRY_PAIR_CHECKS).toBe(100_000)
@@ -574,6 +615,7 @@ describe('MCP scene tool schema', () => {
       'animateOscillate',
       'animatePulse',
       'simplifyParts',
+      'setPrimitiveSegments',
     ])
 
     const definitions = schemaDefinitions()
@@ -1397,6 +1439,7 @@ describe('MCP scene tool schema', () => {
       'set-key',
       'set-part',
       'set-pivot',
+      'set-primitive-segments',
       'simplify-parts',
       'sweep-profile',
       'transform-group',

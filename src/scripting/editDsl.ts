@@ -239,6 +239,7 @@ import {
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
+  SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
   TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -376,6 +377,21 @@ export const MAX_SIMPLIFY_PREVIEW_PARTS = 512
  * one row. Totals are computed over the full scope on every page.
  */
 export const MAX_SIMPLIFY_PAGE_BYTES = 4000
+
+/**
+ * Maximum scoped parts one primitive-segments preview (or one
+ * `set-primitive-segments` command) may classify. Aligned with
+ * {@link MAX_SIMPLIFY_PREVIEW_PARTS}; over the cap the preview fails with
+ * the distinct typed `primitive-segments-scope-too-large` inspection
+ * error and the command rejects with the same code.
+ */
+export const MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS = 512
+
+/**
+ * UTF-8 byte budget for the `rows` array of one primitive-segments
+ * preview page (shared 64-row cap still applies).
+ */
+export const MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES = 4000
 
 /**
  * Maximum rows in each created/removed id list of an opt-in compact edit
@@ -1745,6 +1761,37 @@ export interface SimplifyPartsCommand {
   previewRevision: number
 }
 
+/**
+ * Change the tessellation resolution of eligible round primitives
+ * (cylinder, tube, sphere) in place. Part ids, names, parents,
+ * transforms, pivots, shading, keys and rig membership survive; the
+ * mesh is replaced with fresh builder output at the target segment
+ * count (face/vertex ids are regenerated from the part id and are NOT
+ * preserved). Eligibility is by rebuild-recognition: parts store no
+ * primitive descriptor, so a mesh must deep-equal builder output for
+ * its current parameters (geometry, topology, shading flags) with
+ * uniform solid paint (any single base colour, which is itself a
+ * builder parameter and is preserved) and a uniform material
+ * assignment. Scope mirrors `simplify-parts`; at most
+ * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} parts. STRICT: any
+ * skipped scoped part rejects the whole batch untouched naming the
+ * first skipped part and reason. Parts already at the target count
+ * are untouched no-ops. `previewRevision` rules mirror `simplify-parts`.
+ */
+export interface SetPrimitiveSegmentsCommand {
+  type: 'set-primitive-segments'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Target radial segments: 8, 16 or 32 (the builder's supported set for every round kind). */
+  segments: RoundPrimitiveSegments
+  /** Revision of the matching primitive-segments preview; must equal `baseRevision`. */
+  previewRevision: number
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1821,6 +1868,7 @@ export type EditCommand =
   | AnimateOscillateCommand
   | AnimatePulseCommand
   | SimplifyPartsCommand
+  | SetPrimitiveSegmentsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2677,6 +2725,123 @@ export interface SimplifyPreviewResult {
 }
 
 /**
+ * Read-only primitive-segments preview for one scope. Scope and paging
+ * mirror `simplify-preview` (at most
+ * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} scoped parts, else
+ * `primitive-segments-scope-too-large`; 64 rows /
+ * {@link MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES} bytes per page, totals
+ * full-scope on every page). `segments` is REQUIRED and must be 8, 16
+ * or 32 — the builder's supported set, identical for cylinder, tube
+ * and sphere, so the per-part `segments-out-of-range` skip is
+ * unreachable through validated queries and exists only to keep the
+ * reason enum closed if builder ranges ever diverge. Classification
+ * runs rebuild-recognition on copies; nothing is mutated.
+ */
+export interface PrimitiveSegmentsPreviewQuery {
+  kind: 'primitive-segments-preview'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Target radial segments: 8, 16 or 32. */
+  segments: RoundPrimitiveSegments
+  cursor?: SceneInspectionCursor
+}
+
+/**
+ * Why a scoped part is skipped by a primitive-segments preview (and
+ * strict-rejected by a `set-primitive-segments` apply), in precedence
+ * order: host hidden/locked first, then paint guards
+ * (`mapped-paint`, `nonuniform-material`, `painted-mesh`), then
+ * recognition (`unsupported-kind` when no primitive topology matches,
+ * `edited-mesh` when a round-primitive topology matches by count but
+ * not by content).
+ */
+export type PrimitiveSegmentsSkipReason =
+  /** Host view-state hidden flag (`PartViewState.hiddenPartIds`). */
+  | 'hidden'
+  /** Host view-state lock (`PartViewState.lockedPartIds`). */
+  | 'locked'
+  /** Any face carries a texture mapping; paint cannot remap safely. */
+  | 'mapped-paint'
+  /** Faces carry more than one distinct `materialId` (null counts). */
+  | 'nonuniform-material'
+  /** Solid faces carry more than one distinct base colour. */
+  | 'painted-mesh'
+  /** Mesh matches no known primitive topology (recognized non-round kinds included). */
+  | 'unsupported-kind'
+  /** Round-primitive counts match a builder, but content differs (edited geometry/topology/flags). */
+  | 'edited-mesh'
+  /**
+   * Target segments outside the kind's builder-supported range.
+   * Unreachable while every round kind shares {8, 16, 32} and the
+   * validator enforces that set globally; kept for enum closure.
+   */
+  | 'segments-out-of-range'
+
+/** Before/after mesh aggregates for one primitive-segments preview row. */
+export interface PrimitiveSegmentsPartCounts {
+  /** Face count (polygons). */
+  polygons: number
+  /** Sum of per-face `max(0, vertexCount - 2)` — the fan-equivalent rendered trianglecount, matching GLB triangulation. */
+  triangles: number
+  /** Mesh vertex count. */
+  vertices: number
+}
+
+/**
+ * One scoped part's primitive-segments preview row, in document order.
+ * `primitiveKind` is the recognized builder kind when one was
+ * identified (round kinds for eligible/unchanged/edited rows, the
+ * matched non-round kind for `unsupported-kind` rows where counts
+ * identify one); `currentSegments` is present for round kinds.
+ * `after` is present unless skipped. `savedTriangles` is
+ * `before.triangles - after.triangles` (negative when increasing
+ * resolution, 0 for skipped rows).
+ */
+export interface PrimitiveSegmentsPreviewRow {
+  partId: string
+  name: string
+  status: 'eligible' | 'skipped' | 'unchanged'
+  /** Present only when `status` is `'skipped'`. */
+  skipReason?: PrimitiveSegmentsSkipReason
+  /** Present when a primitive topology was recognized. */
+  primitiveKind?: PrimitiveKind
+  /** Present for recognized round kinds. */
+  currentSegments?: RoundPrimitiveSegments
+  before: PrimitiveSegmentsPartCounts
+  /** Present unless `status` is `'skipped'`. */
+  after?: PrimitiveSegmentsPartCounts
+  savedTriangles: number
+}
+
+/**
+ * Full-scope primitive-segments totals, identical on every page.
+ * Triangle sums cover the non-skipped parts only.
+ */
+export interface PrimitiveSegmentsPreviewTotals {
+  beforeTriangles: number
+  afterTriangles: number
+  /** `beforeTriangles - afterTriangles` (negative when increasing). */
+  savedTriangles: number
+  eligibleCount: number
+  skippedCount: number
+  unchangedCount: number
+}
+
+/** Result of a primitive-segments-preview query. Read-only. */
+export interface PrimitiveSegmentsPreviewResult {
+  kind: 'primitive-segments-preview'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  rows: PrimitiveSegmentsPreviewRow[]
+  totals: PrimitiveSegmentsPreviewTotals
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
  * Read the bounded journal delta since a revision the caller already holds.
  *
  * `sinceRevision` is the revision of the caller's cache. `generation` is
@@ -2880,6 +3045,7 @@ export type SceneInspectionQuery =
   | FacesInspectionQuery
   | GeometryInspectionQuery
   | SimplifyPreviewQuery
+  | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
@@ -3032,6 +3198,7 @@ export type SceneInspectionQueryResult =
   | FacesInspectionResult
   | GeometryInspectionResult
   | SimplifyPreviewResult
+  | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
@@ -3051,6 +3218,7 @@ export type InspectionErrorCode =
   | 'missing-texture'
   | 'stale-revision'
   | 'simplify-scope-too-large'
+  | 'primitive-segments-scope-too-large'
 
 /** Machine-readable inspection failure payload. */
 export interface InspectionFailure {
@@ -3245,6 +3413,9 @@ export type EditDslIssueCode =
   | 'simplify-scope-too-large'
   | 'simplify-part-skipped'
   | 'invalid-simplify-scope'
+  | 'primitive-segments-scope-too-large'
+  | 'primitive-segments-part-skipped'
+  | 'invalid-primitive-segments-scope'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -3332,6 +3503,8 @@ const ANIMATE_PULSE_FIELDS = ANIMATE_PULSE_DECLARATION.fields.map(
 const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_PRIMITIVE_SEGMENTS_FIELDS =
+  SET_PRIMITIVE_SEGMENTS_DECLARATION.fields.map((field) => field.name)
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5365,6 +5538,103 @@ function validateSimplifyParts(
         ),
       )
     }
+  }
+
+  if (!('previewRevision' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'missing previewRevision',
+      ),
+    )
+  } else if (!isRevision(command.previewRevision)) {
+    issues.push(
+      issue(
+        'invalid-preview-revision',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'expected a nonnegative safe integer previewRevision',
+      ),
+    )
+  }
+}
+
+function validateSetPrimitiveSegments(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    SET_PRIMITIVE_SEGMENTS_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  if ('groupId' in command) {
+    validateReferenceId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+  if ('partId' in command) {
+    validateReferenceId(command.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+  if ('groupId' in command && 'partId' in command) {
+    issues.push(
+      issue(
+        'invalid-primitive-segments-scope',
+        `${path}.partId`,
+        commandIndex,
+        'partId',
+        'groupId and partId scopes are mutually exclusive',
+      ),
+    )
+  }
+  if ('includeDescendants' in command) {
+    if (typeof command.includeDescendants !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-primitive-segments-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!('groupId' in command)) {
+      issues.push(
+        issue(
+          'invalid-primitive-segments-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+
+  if (!('segments' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'),
+    )
+  } else if (
+    typeof command.segments !== 'number' ||
+    !(ROUND_PRIMITIVE_SEGMENT_VALUES as readonly number[]).includes(command.segments)
+  ) {
+    issues.push(
+      issue(
+        'invalid-segments',
+        `${path}.segments`,
+        commandIndex,
+        'segments',
+        `expected segments to be one of ${ROUND_PRIMITIVE_SEGMENT_VALUES.join(', ')}`,
+      ),
+    )
   }
 
   if (!('previewRevision' in command)) {
@@ -7941,6 +8211,9 @@ function validateCommand(
     case 'simplify-parts':
       validateSimplifyParts(value, path, index, issues)
       return
+    case 'set-primitive-segments':
+      validateSetPrimitiveSegments(value, path, index, issues)
+      return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
       return
@@ -8435,6 +8708,26 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'simplify-preview': {
       validateScopedInspectionQuery(value, null, issues)
+      return issues
+    }
+    case 'primitive-segments-preview': {
+      validateScopedInspectionQuery(value, null, issues, ['segments'])
+      if (!('segments' in value)) {
+        issues.push(
+          inspectionQueryIssue('segments', 'segments', 'missing segments'),
+        )
+      } else if (
+        typeof value.segments !== 'number' ||
+        !(ROUND_PRIMITIVE_SEGMENT_VALUES as readonly number[]).includes(value.segments)
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'segments',
+            'segments',
+            `expected segments to be one of ${ROUND_PRIMITIVE_SEGMENT_VALUES.join(', ')}`,
+          ),
+        )
+      }
       return issues
     }
     case 'changes': {

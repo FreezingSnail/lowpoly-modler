@@ -95,6 +95,7 @@ import {
   SET_EDGE_LENGTH_DECLARATION,
   SET_FACE_SHADING_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
+  SET_PRIMITIVE_SEGMENTS_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
@@ -248,7 +249,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 50 command defs, in declaration order after the shared set.
+    // 11 shared defs + 51 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -317,6 +318,7 @@ describe('generated MCP apply_edits schema', () => {
       'animate-oscillate',
       'animate-pulse',
       'simplify-parts',
+      'set-primitive-segments',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -350,6 +352,27 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(ASSIGN_MATERIAL_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(DETACH_MATERIAL_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SIMPLIFY_PARTS_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_PRIMITIVE_SEGMENTS_DECLARATION)
+    const setPrimitiveSegmentsSchema = object(
+      generatedDefs().setPrimitiveSegments,
+      'setPrimitiveSegments',
+    )
+    expect(setPrimitiveSegmentsSchema.required).toEqual([
+      'type',
+      'segments',
+      'previewRevision',
+    ])
+    expect(object(object(setPrimitiveSegmentsSchema.properties).type).const).toBe(
+      'set-primitive-segments',
+    )
+    expect(object(object(setPrimitiveSegmentsSchema.properties).segments).enum).toEqual([
+      8, 16, 32,
+    ])
+    expect(object(object(setPrimitiveSegmentsSchema.properties).previewRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
     const simplifyPartsSchema = object(
       generatedDefs().simplifyParts,
       'simplifyParts',
@@ -957,11 +980,18 @@ describe('generated MCP apply_edits schema', () => {
           includeDescendants: true,
           previewRevision: 7,
         },
+        {
+          type: 'set-primitive-segments',
+          groupId: 'group-sign',
+          includeDescendants: true,
+          segments: 8,
+          previewRevision: 7,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 50
+    // The generated catalog describes the same batch: the demo covers all 51
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

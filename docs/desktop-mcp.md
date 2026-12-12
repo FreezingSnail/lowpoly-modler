@@ -1067,6 +1067,56 @@ envelope, which is `stale-revision`), a preview ahead of
 pivots, paint and uniform material assignments survive the merge, and
 the apply is one undo step: one Undo restores the original meshes.
 
+When the waste is tessellation rather than redundant seams, forecast
+a resolution change the same way with a read-only
+`primitive-segments-preview` query (`segments` is required: 8, 16 or
+32), then apply it pinned to the preview revision:
+
+```json
+{ "query": { "kind": "primitive-segments-preview", "groupId": "group-building", "includeDescendants": true, "segments": 8 } }
+```
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-primitive-segments", "groupId": "group-round", "segments": 8, "previewRevision": 7 }] }
+```
+
+The route is geometry → simplify-preview → primitive-segments-preview
+→ apply. The preview uses the same scope rules (at most 512 scoped
+parts, else the typed `primitive-segments-scope-too-large` error) and
+returns `{ kind: 'primitive-segments-preview', revision, scope, rows,
+totals, nextCursor }`: one row per scoped part in document order with
+`status` (`eligible` / `skipped` / `unchanged`), a `skipReason` for
+skipped parts (`hidden`, `locked`, `mapped-paint`,
+`nonuniform-material`, `painted-mesh`, `unsupported-kind`,
+`edited-mesh`, `segments-out-of-range`), the recognized
+`primitiveKind`/`currentSegments`, before/after
+`{ polygons, triangles, vertices }` counts (`after` absent for
+skipped parts) and `savedTriangles` (negative when increasing
+resolution), plus full-scope `totals` (`beforeTriangles`,
+`afterTriangles`, `savedTriangles`, `eligibleCount`, `skippedCount`,
+`unchangedCount`) on every 64-row / 4,000-byte page. Parts store no
+primitive descriptor, so eligibility is rebuild-recognition: only
+meshes deep-equal to builder output for their current parameters
+(cylinder, tube or sphere at 8/16/32 segments), with uniform solid
+paint and one uniform material assignment, are eligible; edited
+meshes, painted or mapped faces, and non-round primitives (a box
+reports `unsupported-kind`) skip with their reason. The preview runs
+on copies only — document, revision, selection and undo history are
+unchanged. The `set-primitive-segments` apply re-derives the
+classification and is strict: if any scoped part is skipped, the
+whole batch rejects untouched (`primitive-segments-part-skipped`,
+naming the first skipped part and reason) until the scope is narrowed
+to the eligible subgroup and re-previewed; parts already at the
+target count are untouched no-ops. `previewRevision` must equal
+`baseRevision` (`stale-preview` / `invalid-preview-revision`, exactly
+as `simplify-parts`). Part ids, names, parents, transforms, pivots,
+shading, animation keys and shared-rig membership survive the
+rebuild (same node id); face/vertex ids are regenerated from the
+part id. Reducing a set of 32-segment cylinders to eight segments is
+one batch and one undo step, and the geometry totals and exported
+GLB triangle counts after the apply match the preview's `after`
+counts.
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last

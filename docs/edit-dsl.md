@@ -1818,6 +1818,78 @@ pre-simplify meshes exactly, and Redo reapplies them. See
 [live-editor-api.md](./live-editor-api.md#simplify-preview) for the
 preview result shape and totals semantics.
 
+### `set-primitive-segments` (preview, then apply)
+
+Change the tessellation resolution of eligible round primitives
+(cylinder, tube, sphere) **in place**, pinned to a prior read-only
+`primitive-segments-preview` query. The mesh is replaced with fresh
+builder output at the target count; the part record is preserved
+verbatim apart from `mesh` — part id, name, parent, position,
+rotation, scale and pivot all survive, so animation keys (keyed by
+node id) and shared-rig membership are untouched. Face and vertex
+ids are regenerated deterministically from the part id by the
+builder and are **not** preserved (node identity is; mesh-element
+identity is not). Shading comes from the recognized builder
+`smoothShading` parameter (cylinder/tube sides smooth, caps/rims
+flat; whole sphere smooth). A uniform `materialId` is reapplied to
+every rebuilt face; a uniform base colour is passed to the builder
+as its `baseColor` parameter.
+
+```json
+{ "type": "set-primitive-segments", "groupId": "group-building", "includeDescendants": true, "segments": 8, "previewRevision": 7 }
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` / `partId` | Optional scope exactly as the scoped reads (omit both for the whole scene). Mutually exclusive (`invalid-primitive-segments-scope`); unknown ids are `unknown-group` / `unknown-part`. |
+| `includeDescendants` | Group scopes only (otherwise `invalid-primitive-segments-scope`); defaults to false. |
+| `segments` | Required; must be 8, 16 or 32 (`missing-field` / `invalid-segments`). This is the builder's supported set for every round kind, so no per-kind range check reaches planning: cylinder radial (caps stay single ngons), tube radial on both walls together, sphere width with latitude rings derived as `segments/2−1`. |
+| `previewRevision` | Required nonnegative safe integer (`missing-field` / `invalid-preview-revision`). Must equal the batch `baseRevision`: an older value rejects with `stale-preview`, a value ahead of `baseRevision` with `invalid-preview-revision` (both on `previewRevision`), exactly as `simplify-parts`. |
+
+Parts store no primitive descriptor, so eligibility is
+**rebuild-recognition**: (vertex, face) counts identify at most one
+round candidate `{cylinder, tube, sphere} × {8, 16, 32}`, then the
+mesh must deep-equal builder output for its current parameters
+(exact vertex positions in order, face loops as index sequences,
+smooth/two-sided flags per face) with uniform solid paint and one
+uniform material assignment. The preview reports the recognized
+`primitiveKind`/`currentSegments` even for skipped round parts.
+
+| Skip reason | Meaning | Apply effect |
+| --- | --- | --- |
+| `hidden` | Part is hidden in the host `PartViewState`. | Strict reject (below). |
+| `locked` | Part is locked in the host `PartViewState`. | Strict reject. |
+| `mapped-paint` | Any face carries a texture mapping; paint cannot remap to new topology. | Strict reject. |
+| `nonuniform-material` | More than one distinct `materialId` (null counts). A uniform assignment is reapplied to every rebuilt face instead. | Strict reject. |
+| `painted-mesh` | More than one distinct solid base colour. (A single uniform colour is a builder parameter and is preserved.) | Strict reject. |
+| `unsupported-kind` | Mesh matches no round-primitive topology by count (a mesh deep-equal to a non-round builder, e.g. box, names that kind in `primitiveKind`). | Strict reject. |
+| `edited-mesh` | Round-primitive counts match a builder but content differs (moved vertices, changed topology or shading flags). | Strict reject. |
+| `segments-out-of-range` | Target outside the kind's builder-supported range. Unreachable while all round kinds share {8, 16, 32} and the validator enforces that set. | Strict reject. |
+
+**Strict apply rule.** Classification is re-derived deterministically
+against the working document (the apply never consumes preview
+pages). If any scoped part classifies as `skipped`, the whole batch
+rejects untouched with `primitive-segments-part-skipped`, naming the
+first skipped part and its reason — narrow the scope to the eligible
+subgroup and re-preview. Parts already at the target count are
+`unchanged`: left untouched and never failing the command; an
+all-unchanged or empty scope is a successful no-op (same revision,
+empty affected lists). More than 512 scoped parts rejects with
+`primitive-segments-scope-too-large`.
+
+Changed parts are recorded in `affected.partIds` with their new
+face/vertex ids (and parent groups); the compact result's `faceDelta`
+(after − before face totals) reconciles with the preview totals, and
+the journal reports the part as modified with the dropped face ids
+removed (builder ids overlap across resolutions — e.g. `side-0..7`
+persist from 32 → 8 while `side-8..31` are removed). The whole
+command is one undo step: one Undo restores the pre-edit document
+deep-equal, and Redo reapplies. See
+[live-editor-api.md](./live-editor-api.md#primitive-segments-preview)
+for the preview result shape, totals semantics and the
+geometry → simplify-preview → primitive-segments-preview → apply
+route.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -2441,6 +2513,7 @@ part is `unknown-part`.
 - `{ "kind": "faces", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "partId" | "baseColor" | "textureId" | "paintable"], "cursor"?: { ... } }`
 - `{ "kind": "geometry", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "rankBy"?: "triangles" | "polygons" | "vertices", "cursor"?: { ... } }` — ranked per-part/group polygon, triangle, vertex and unique-edge budgets plus bounded redundant-mesh candidates, with the same scope rules as `parts`/`faces`. Read-only; see [live-editor-api.md](./live-editor-api.md#geometry).
 - `{ "kind": "simplify-preview", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — read-only per-part before/after seam-merge counts with skip reasons and full-scope totals (at most 512 scoped parts), with the same scope rules as `parts`/`faces`. Echo its `revision` as `previewRevision` on `simplify-parts`; see [live-editor-api.md](./live-editor-api.md#simplify-preview) and [`simplify-parts`](#simplify-parts-preview-then-apply-simplify-parts).
+- `{ "kind": "primitive-segments-preview", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "segments": 8 | 16 | 32, "cursor"?: { ... } }` — read-only per-part round-primitive before/after polygon/triangle/vertex counts with eligibility (`eligible` / `skipped` + `skipReason` / `unchanged`), recognized `primitiveKind`/`currentSegments`, and full-scope totals (at most 512 scoped parts), with the same scope rules as `parts`/`faces`. Echo its `revision` as `previewRevision` on `set-primitive-segments`; see [live-editor-api.md](./live-editor-api.md#primitive-segments-preview) and [`set-primitive-segments`](#set-primitive-segments-preview-then-apply-set-primitive-segments).
 - `{ "kind": "changes", "sinceRevision": n, "generation"?: "...", "cursor"?: { ... } }` — bounded net delta (created/modified/removed part, group, clip, face and texture ids, `paintChanges`, per-target key-frame touches, exact `totals`) since the cached revision, paged by a flattened row cursor (64 rows / 4,000 bytes per page). Identity is `(generation, revision)`: a replaced project, evicted journal history (128 entries / 256 KiB, 64 KiB per entry) or a future `sinceRevision` returns `resyncRequired: true` with `reason` (`project-replaced` / `evicted-history` / `unknown-revision`) and empty lists instead of leaking ids; a stale cursor with a retained window stays `stale-revision`. See [live-editor-api.md](./live-editor-api.md#changes).
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`

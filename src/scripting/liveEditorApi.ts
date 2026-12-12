@@ -69,6 +69,9 @@ import type {
   SimplifyPreviewResult,
   SimplifyPreviewRow,
   SimplifySkipReason,
+  PrimitiveSegmentsPreviewResult,
+  PrimitiveSegmentsPreviewRow,
+  PrimitiveSegmentsSkipReason,
   SummaryInspectionResult,
 } from './editDsl'
 import {
@@ -101,6 +104,8 @@ import {
   MAX_SCATTER_SEED,
   MAX_SIMPLIFY_PAGE_BYTES,
   MAX_SIMPLIFY_PREVIEW_PARTS,
+  MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
+  MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS,
   MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   PART_INSPECTION_FIELDS,
@@ -182,8 +187,13 @@ import {
   createArcPart,
   createLathePart,
   createSweepPart,
+  createPrimitiveMesh,
   createPrimitivePart,
+  ROUND_PRIMITIVE_KINDS,
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
   type PrimitiveKind,
+  type RoundPrimitiveKind,
+  type RoundPrimitiveSegments,
 } from '../editor/primitives'
 import {
   closeLoop,
@@ -2337,6 +2347,330 @@ function inspectSimplifyPreview(
   const nextOffset = offset + pageCount
   return {
     kind: 'simplify-preview',
+    revision,
+    scope: scopedEcho(query),
+    rows: rows.slice(offset, nextOffset),
+    totals,
+    nextCursor: nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/** Per-part mesh aggregates for primitive-segments rows (same triangle counting as geometry). */
+function primitiveSegmentsPartCounts(
+  part: PartRecord,
+): PrimitiveSegmentsPreviewRow['before'] {
+  let triangles = 0
+  for (const face of part.mesh.faces) {
+    triangles += Math.max(0, face.vertexIds.length - 2)
+  }
+  return {
+    polygons: part.mesh.faces.length,
+    triangles,
+    vertices: part.mesh.vertices.length,
+  }
+}
+
+/**
+ * Structural signature for rebuild-recognition: exact vertex positions
+ * in mesh order, face loops as vertex-index sequences, and authored
+ * smooth-shading/two-sided flags per face. Ids, base colour, texture
+ * mapping and material assignment are excluded (paint guards classify
+ * those separately).
+ */
+function primitiveMeshStructureSignature(mesh: PartRecord['mesh']): string {
+  const indexByVertexId = new Map(
+    mesh.vertices.map((vertex, index) => [vertex.id, index] as const),
+  )
+  const vertices = mesh.vertices
+    .map(
+      (vertex) =>
+        `${geometryNumberKey(vertex.position.x)},${geometryNumberKey(vertex.position.y)},${geometryNumberKey(vertex.position.z)}`,
+    )
+    .join(';')
+  const faces = mesh.faces
+    .map((face) => {
+      const loop = face.vertexIds
+        .map((vertexId) => {
+          const index = indexByVertexId.get(vertexId)
+          return index === undefined ? `?${vertexId}` : String(index)
+        })
+        .join('.')
+      const shading = isFaceSmoothShading(face) ? 's' : 'f'
+      const sidedness = isFaceTwoSided(face) ? 't' : 'o'
+      return `${loop}#${shading}${sidedness}`
+    })
+    .join(';')
+  return `v[${vertices}]f[${faces}]`
+}
+
+interface PrimitiveRecognition {
+  /** Recognized primitive kind by count candidate, when identified. */
+  candidateKind: PrimitiveKind | null
+  /** Round candidate current segments, when a round topology matches by count. */
+  roundSegments: RoundPrimitiveSegments | null
+  /** Smooth-shading builder parameter that structurally matches, when recognized. */
+  smoothShading: boolean | null
+}
+
+const primitiveRecognitionCache = new Map<string, PrimitiveRecognition>()
+
+function roundCandidateForCounts(
+  vertexCount: number,
+  faceCount: number,
+): { kind: RoundPrimitiveKind; segments: RoundPrimitiveSegments } | null {
+  for (const kind of ROUND_PRIMITIVE_KINDS) {
+    for (const segments of ROUND_PRIMITIVE_SEGMENT_VALUES) {
+      const probe = createPrimitiveMesh(kind, {
+        idPrefix: 'probe',
+        segments,
+        smoothShading: false,
+      })
+      if (probe.vertices.length === vertexCount && probe.faces.length === faceCount) {
+        return { kind, segments }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Recognize a part mesh against builder output. Parts store no
+ * primitive descriptor (PartRecord is node fields + mesh only), so
+ * recognition is rebuild-compare: the (vertex, face) counts identify
+ * at most one round candidate (segments ∈ {8,16,32} for every round
+ * kind — cylinder radial with ngon caps, tube radial on both walls,
+ * sphere width with rings = segments/2−1), and the structural
+ * signature must then deep-equal builder output at that candidate for
+ * smoothShading ∈ {false, true}. A count-matched round candidate with
+ * no structural match is an edited mesh; a mesh matching a non-round
+ * builder exactly (or no candidate at all) is an unsupported kind.
+ * Results are cached by structural signature (builders are pure).
+ */
+function recognizePrimitivePart(part: PartRecord): PrimitiveRecognition {
+  const signature = primitiveMeshStructureSignature(part.mesh)
+  const cached = primitiveRecognitionCache.get(signature)
+  if (cached !== undefined) {
+    return cached
+  }
+
+  const round = roundCandidateForCounts(
+    part.mesh.vertices.length,
+    part.mesh.faces.length,
+  )
+  let result: PrimitiveRecognition
+  if (round !== null) {
+    let matchedSmooth: boolean | null = null
+    for (const smoothShading of [false, true] as const) {
+      const built = createPrimitiveMesh(round.kind, {
+        idPrefix: 'probe',
+        segments: round.segments,
+        smoothShading,
+      })
+      if (primitiveMeshStructureSignature(built) === signature) {
+        matchedSmooth = smoothShading
+        break
+      }
+    }
+    result = {
+      candidateKind: round.kind,
+      roundSegments: round.segments,
+      smoothShading: matchedSmooth,
+    }
+  } else {
+    let candidateKind: PrimitiveKind | null = null
+    for (const kind of [
+      'box',
+      'chamfered-box',
+      'plane',
+      'wedge',
+      'pyramid',
+      'car-body',
+    ] as const) {
+      const built = createPrimitiveMesh(kind, { idPrefix: 'probe' })
+      if (
+        built.vertices.length === part.mesh.vertices.length &&
+        built.faces.length === part.mesh.faces.length &&
+        primitiveMeshStructureSignature(built) === signature
+      ) {
+        candidateKind = kind
+        break
+      }
+    }
+    result = { candidateKind, roundSegments: null, smoothShading: null }
+  }
+  primitiveRecognitionCache.set(signature, result)
+  return result
+}
+
+/** Classification of one scoped part, shared by preview and `set-primitive-segments`. */
+interface PrimitiveSegmentsClassification {
+  row: PrimitiveSegmentsPreviewRow
+  /** Rebuilt part copy (material reapplied); present only when `eligible`. */
+  rebuiltPart: PartRecord | null
+}
+
+function skippedSegmentsClassification(
+  part: PartRecord,
+  before: PrimitiveSegmentsPreviewRow['before'],
+  skipReason: PrimitiveSegmentsSkipReason,
+  recognition: PrimitiveRecognition,
+): PrimitiveSegmentsClassification {
+  return {
+    row: {
+      partId: part.id,
+      name: part.name,
+      status: 'skipped',
+      skipReason,
+      ...(recognition.candidateKind !== null
+        ? { primitiveKind: recognition.candidateKind }
+        : {}),
+      ...(recognition.roundSegments !== null
+        ? { currentSegments: recognition.roundSegments }
+        : {}),
+      before,
+      savedTriangles: 0,
+    },
+    rebuiltPart: null,
+  }
+}
+
+/**
+ * Classify one part for a primitive-segments preview/apply at the
+ * target segment count. Precedence: hidden, locked, mapped-paint,
+ * nonuniform-material, painted-mesh, unsupported-kind, edited-mesh.
+ * Eligible rebuilds use the recognized smooth-shading parameter, the
+ * part's uniform base colour and uniform material assignment; the
+ * rebuilt mesh is fresh builder output with `idPrefix = part.id`.
+ */
+function classifyPrimitiveSegmentsPart(
+  part: PartRecord,
+  targetSegments: RoundPrimitiveSegments,
+  viewState: PartViewState,
+): PrimitiveSegmentsClassification {
+  const before = primitiveSegmentsPartCounts(part)
+  const recognition = recognizePrimitivePart(part)
+
+  if (isPartHidden(part.id, viewState)) {
+    return skippedSegmentsClassification(part, before, 'hidden', recognition)
+  }
+  if (isPartLocked(part.id, viewState)) {
+    return skippedSegmentsClassification(part, before, 'locked', recognition)
+  }
+  if (part.mesh.faces.some((face) => face.textureId !== null)) {
+    return skippedSegmentsClassification(part, before, 'mapped-paint', recognition)
+  }
+  const materialIds = new Set(part.mesh.faces.map((face) => faceMaterialId(face)))
+  if (materialIds.size > 1) {
+    return skippedSegmentsClassification(part, before, 'nonuniform-material', recognition)
+  }
+  const colorKeys = new Set(
+    part.mesh.faces.map((face) => face.baseColor.join(',')),
+  )
+  if (colorKeys.size > 1) {
+    return skippedSegmentsClassification(part, before, 'painted-mesh', recognition)
+  }
+  if (recognition.roundSegments === null) {
+    return skippedSegmentsClassification(part, before, 'unsupported-kind', recognition)
+  }
+  if (recognition.smoothShading === null || recognition.candidateKind === null) {
+    return skippedSegmentsClassification(part, before, 'edited-mesh', recognition)
+  }
+
+  const kind = recognition.candidateKind as RoundPrimitiveKind
+  const currentSegments = recognition.roundSegments
+  const baseRow = {
+    partId: part.id,
+    name: part.name,
+    primitiveKind: kind,
+    currentSegments,
+    before,
+  }
+  if (targetSegments === currentSegments) {
+    return {
+      row: { ...baseRow, status: 'unchanged', after: before, savedTriangles: 0 },
+      rebuiltPart: null,
+    }
+  }
+
+  const uniformColor = part.mesh.faces[0]?.baseColor ?? [200, 200, 200, 255]
+  const uniformMaterialId = [...materialIds][0] ?? null
+  const builtMesh = createPrimitiveMesh(kind, {
+    idPrefix: part.id,
+    baseColor: [...uniformColor] as typeof uniformColor,
+    segments: targetSegments,
+    smoothShading: recognition.smoothShading,
+  })
+  const faces =
+    uniformMaterialId === null
+      ? builtMesh.faces
+      : builtMesh.faces.map((face) => ({ ...face, materialId: uniformMaterialId }))
+  const rebuiltPart: PartRecord = {
+    ...part,
+    mesh: { vertices: builtMesh.vertices, faces },
+  }
+  const after = primitiveSegmentsPartCounts(rebuiltPart)
+  return {
+    row: {
+      ...baseRow,
+      status: 'eligible',
+      after,
+      savedTriangles: before.triangles - after.triangles,
+    },
+    rebuiltPart,
+  }
+}
+
+/**
+ * Read-only primitive-segments preview. Scope, paging and totals
+ * mirror `simplify-preview`; classification is rebuild-recognition on
+ * copies, so nothing mutates.
+ */
+function inspectPrimitiveSegmentsPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'primitive-segments-preview' }>,
+  partViewState: PartViewState,
+): PrimitiveSegmentsPreviewResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  if (scoped.length > MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS) {
+    failInspection(
+      'primitive-segments-scope-too-large',
+      `primitive-segments preview scope has ${scoped.length} parts, exceeding the cap of ${MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS}`,
+    )
+  }
+
+  const rows = scoped.map(
+    (part) => classifyPrimitiveSegmentsPart(part, query.segments, partViewState).row,
+  )
+  const totals: PrimitiveSegmentsPreviewResult['totals'] = {
+    beforeTriangles: 0,
+    afterTriangles: 0,
+    savedTriangles: 0,
+    eligibleCount: 0,
+    skippedCount: 0,
+    unchangedCount: 0,
+  }
+  for (const row of rows) {
+    if (row.status === 'skipped') {
+      totals.skippedCount += 1
+      continue
+    }
+    totals.beforeTriangles += row.before.triangles
+    totals.afterTriangles += row.after!.triangles
+    if (row.status === 'eligible') {
+      totals.eligibleCount += 1
+    } else {
+      totals.unchangedCount += 1
+    }
+  }
+  totals.savedTriangles = totals.beforeTriangles - totals.afterTriangles
+
+  const offset = pageOffset(query.cursor, rows.length)
+  const pageCount = geometryFittingCount(rows, offset, MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES)
+  const nextOffset = offset + pageCount
+  return {
+    kind: 'primitive-segments-preview',
     revision,
     scope: scopedEcho(query),
     rows: rows.slice(offset, nextOffset),
@@ -9005,6 +9339,163 @@ function applySimplifyParts(
   return next
 }
 
+/**
+ * Resolve a `set-primitive-segments` scope against the working
+ * document with planner issue codes. Mirrors the scoped-query
+ * semantics and cap of `simplify-parts`.
+ */
+function resolvePrimitiveSegmentsScope(
+  document: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-primitive-segments' }>,
+  commandPath: string,
+  index: number,
+): PartRecord[] {
+  let scoped: PartRecord[]
+  let scopeField = 'type'
+  if (command.partId !== undefined) {
+    scopeField = 'partId'
+    const part = document.parts.find((candidate) => candidate.id === command.partId)
+    if (part === undefined) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `unknown part "${command.partId}"`,
+        ),
+      )
+    }
+    scoped = [part]
+  } else if (command.groupId !== undefined) {
+    scopeField = 'groupId'
+    const group = document.groups.find((candidate) => candidate.id === command.groupId)
+    if (group === undefined) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `unknown group "${command.groupId}"`,
+        ),
+      )
+    }
+    if (command.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, command.groupId)
+      scoped = document.parts.filter(
+        (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+      )
+    } else {
+      scoped = document.parts.filter((part) => part.parentGroupId === command.groupId)
+    }
+  } else {
+    scoped = [...document.parts]
+  }
+  if (scoped.length > MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS) {
+    fail(
+      issue(
+        'primitive-segments-scope-too-large',
+        `${commandPath}.${scopeField}`,
+        index,
+        scopeField,
+        `set-primitive-segments scope has ${scoped.length} parts, exceeding the cap of ${MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS}`,
+      ),
+    )
+  }
+  return scoped
+}
+
+/**
+ * Plan one `set-primitive-segments` command: pin `previewRevision`,
+ * re-derive recognition classification in the working document, and
+ * splice rebuilt part copies in (part record preserved verbatim
+ * apart from `mesh`). STRICT: the first skipped scoped part rejects
+ * the whole batch untouched. Unchanged parts are left alone; an
+ * all-unchanged or empty scope returns the working document
+ * unwritten (a planner no-op).
+ */
+function applySetPrimitiveSegments(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-primitive-segments' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  if (command.previewRevision > baseRevision) {
+    fail(
+      issue(
+        'invalid-preview-revision',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is ahead of baseRevision ${baseRevision}; run a primitive-segments-preview at the current revision first`,
+      ),
+    )
+  }
+  if (command.previewRevision < baseRevision) {
+    fail(
+      issue(
+        'stale-preview',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is stale; the preview was taken at an older revision than baseRevision ${baseRevision} — re-run primitive-segments-preview`,
+      ),
+    )
+  }
+
+  const scoped = resolvePrimitiveSegmentsScope(working, command, commandPath, index)
+  const scopeField = command.partId !== undefined
+    ? 'partId'
+    : command.groupId !== undefined
+      ? 'groupId'
+      : 'type'
+
+  let next = working
+  for (const scopedPart of scoped) {
+    const currentPart = next.parts.find((candidate) => candidate.id === scopedPart.id)!
+    const classification = classifyPrimitiveSegmentsPart(
+      currentPart,
+      command.segments,
+      viewState,
+    )
+    if (classification.row.status === 'skipped') {
+      fail(
+        issue(
+          'primitive-segments-part-skipped',
+          `${commandPath}.${scopeField}`,
+          index,
+          scopeField,
+          `part "${currentPart.id}" (${currentPart.name}) is skipped: ${classification.row.skipReason}; narrow the set-primitive-segments scope or fix the part, then re-preview`,
+        ),
+      )
+    }
+    if (classification.row.status !== 'eligible') {
+      continue
+    }
+    const rebuiltPart = classification.rebuiltPart!
+    next = {
+      ...next,
+      parts: next.parts.map((part) => (part.id === rebuiltPart.id ? rebuiltPart : part)),
+    }
+    recordAffected(affected, 'part', rebuiltPart.id)
+    for (const face of rebuiltPart.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+    for (const vertex of rebuiltPart.mesh.vertices) {
+      recordAffected(affected, 'vertex', vertex.id)
+    }
+    if (rebuiltPart.parentGroupId !== null) {
+      recordAffected(affected, 'group', rebuiltPart.parentGroupId)
+    }
+  }
+  return next
+}
+
 /** Plan one synchronous command against the candidate document. */
 function applyPlannedCommand(
   working: ProjectDocument,
@@ -9123,6 +9614,8 @@ function applyPlannedCommand(
       return applyDetachMaterial(working, command, index, viewState, affected)
     case 'simplify-parts':
       return applySimplifyParts(working, command, index, baseRevision, viewState, affected)
+    case 'set-primitive-segments':
+      return applySetPrimitiveSegments(working, command, index, baseRevision, viewState, affected)
   }
 }
 
@@ -9762,6 +10255,13 @@ export function createLiveEditorApi(
           // snapshot like the summary selection above. The document record
           // itself carries no hidden flag.
           return inspectGeometry(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
+        case 'primitive-segments-preview':
+          return inspectPrimitiveSegmentsPreview(
             document,
             revision,
             query,
