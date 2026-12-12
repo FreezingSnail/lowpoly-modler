@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 50 commands (migrated in
+ * command-field metadata of all 52 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -330,6 +330,14 @@ export const MAX_RECOLORED_FACES_PER_COMMAND = 4096
  * small while still covering stepped ramps and multi-colour cycles. The
  * matched-face cap is the shared `MAX_RECOLORED_FACES_PER_COMMAND`.
  */
+/**
+ * `move-vertices` selection cap (lowpoly-modler-e9n.1). One command moves at
+ * most 256 distinct vertices of a single part by one shared part-local delta,
+ * so one command's wire size and affected-id list stay bounded while a
+ * windshield pair or a whole cap ring fits comfortably.
+ */
+export const MAX_MOVE_VERTICES = 256
+
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
 export const MIN_STRIPE_COLORS = 2
@@ -363,6 +371,7 @@ export type EditFieldSchemaKind =
   | 'facePoint'
   | 'rigNamespace'
   | 'vertexIdPair'
+  | 'vertexIdList'
   | 'referenceIdList'
   | 'enum'
   | 'const'
@@ -1942,8 +1951,34 @@ export const SET_PRIMITIVE_SEGMENTS_DECLARATION: EditCommandDeclaration = {
     'Changes the tessellation resolution of eligible round primitives (cylinder, tube, sphere) in place at the target segment count (8, 16 or 32), preserving part ids, names, parents, transforms, pivots, shading, animation keys and shared-rig membership; face and vertex ids are regenerated from the part id and are not preserved. Parts store no primitive descriptor, so eligibility is rebuild-recognition: the mesh must deep-equal builder output for its current parameters (geometry, topology, shading flags) with uniform solid paint (one base colour, preserved) and one uniform material assignment (reaapplied to every new face). Scope mirrors the primitive-segments-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, mapped paint, nonuniform material or base colour, edited mesh, or a non-round primitive), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Parts already at the target count are untouched no-ops; an all-unchanged or empty scope is a successful no-op. previewRevision must equal the batch baseRevision/current revision. One undo step. Segment mapping per kind: cylinder radial segments change with caps staying single ngons; tube radial segments change on both walls together; sphere width segments change with latitude rings derived as segments/2-1 (the builder coupling).',
 }
 
+/** `move-vertices`: translate 1-256 distinct vertices of one part by one part-local delta. */
+export const MOVE_VERTICES_DECLARATION: EditCommandDeclaration = {
+  type: 'move-vertices',
+  schemaName: 'moveVertices',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'move-vertices' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'vertexIds',
+      required: true,
+      kind: 'vertexIdList',
+      description:
+        'One to 256 distinct stored vertex ids, every one on the named part. Discover ids through the part-topology vertices query.',
+    },
+    {
+      name: 'delta',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Part-local { x, y, z } offset added to each selected vertex position. Components must be finite; a zero delta is a no-op (targets are still validated).',
+    },
+  ],
+  description:
+    'Moves the listed vertices of one part by one shared part-local delta through the editor translateVertices operation: a vertex shared by many faces moves once, and face loops, UVs, shading flags, paint and the part transform are preserved. The delta is in part-local mesh space, so a rotated parent or part transform does not change the local result. partId must name an existing part (a group id rejects with unknown-part); a locked part rejects with part-locked on partId. Every vertexId must exist on that part: unknown ids and ids belonging to another part reject with unknown-vertex on the offending vertexIds[i]. A changed move reports the part, the moved vertexIds in command order, and every incident face in mesh order (each once). A zero delta is a no-op. One undo step.',
+}
+
 /**
- * All 51 command declarations in published `oneOf` order (the order the
+ * All 52 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1962,7 +1997,8 @@ export const SET_PRIMITIVE_SEGMENTS_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.16 animate-orbit / animate-oscillate / animate-pulse
  * multi-target motion commands, then the lowpoly-modler-1p3.18 revision-pinned
  * simplify-parts command, then the lowpoly-modler-1p3.19
- * set-primitive-segments command).
+ * set-primitive-segments command, then the lowpoly-modler-e9n.1
+ * move-vertices command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2017,6 +2053,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ANIMATE_PULSE_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
+  MOVE_VERTICES_DECLARATION,
 ]
 
 /**
@@ -2252,6 +2289,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-primitive-segments',
     rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-primitive-segments-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with primitive-segments-scope-too-large. segments is required and must be 8, 16 or 32 (missing-field / invalid-segments at shape validation) — the builder-supported set shared by cylinder, tube and sphere, so no per-kind range check reaches planning. previewRevision rules mirror simplify-parts (missing-field / invalid-preview-revision at shape validation; stale-preview / invalid-preview-revision at planning). Recognition is by rebuild-compare (parts store no primitive descriptor): a round candidate is identified by vertex/face counts, then the mesh must deep-equal builder output (vertex positions in order, face loops as index sequences, smooth/two-sided flags) for some segments and smoothShading; a count-matched round candidate that fails content comparison skips as edited-mesh, a mesh matching no round candidate skips as unsupported-kind. Paint guards precede recognition: any mapped face skips as mapped-paint, more than one distinct materialId as nonuniform-material, more than one distinct base colour as painted-mesh; hidden/locked host state precedes all. A uniform materialId is reapplied to every rebuilt face; a uniform base colour (a builder parameter) is passed to the builder. STRICT: any skipped scoped part rejects the whole batch with primitive-segments-part-skipped naming the first skipped part and reason. Parts already at the target count are untouched; all-unchanged and empty scopes are no-ops. The replacement mesh is fresh builder output with idPrefix = part id.',
+  },
+  {
+    command: 'move-vertices',
+    rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. vertexIds must hold 1-256 distinct stored ids (invalid-vertex-ids at shape validation), every one on that part: an id found nowhere rejects with unknown-vertex, and an id belonging to another part rejects with the distinct unknown-vertex message naming the owning mismatch, both on the offending vertexIds[i]. delta must be an exact {x,y,z} record of finite components (invalid-delta). The move runs through the editor translateVertices kernel on the candidate, so shared vertices move once and loops, UVs, shading and paint are preserved; the delta is part-local, so parent transforms never affect the local result. A zero delta is a no-op after all target checks. A changed move reports the part, the moved vertex ids in command order and the incident faces in mesh order.',
   },
 ]
 
@@ -2623,6 +2664,14 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           items: refSchema('referenceId'),
         }
         break
+      case 'vertexIdList':
+        schema = {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_MOVE_VERTICES,
+          items: refSchema('referenceId'),
+        }
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -2723,7 +2772,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 40) and the shared defs
+ * envelope plus one `$defs` entry per command (all 52) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

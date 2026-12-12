@@ -160,7 +160,7 @@ import {
   setNodeLocalTransforms,
 } from '../viewport/partTransform'
 import { createPartWorldMatrix } from '../scene/sceneMath'
-import { resizeEdgeLength } from '../editor/editCorners'
+import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
@@ -596,6 +596,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'animate-oscillate',
   'animate-pulse',
   'simplify-parts',
+  'move-vertices',
 ])
 
 function issue(
@@ -8384,6 +8385,124 @@ function applySetEdgeLength(
 }
 
 /**
+ * Translate selected vertices of one part by one shared part-local delta
+ * through the editor's `translateVertices` kernel. Every target is resolved
+ * against the working document before any mutation: the part must exist
+ * (a group id reports the wrong kind), must be unlocked under the shared
+ * edit policy (the same lock gate as `transform-part`), and every vertex id
+ * must live on that part — an id owned by another part gets a distinct
+ * foreign-vertex message. A zero delta is a no-op after those checks.
+ * Shared vertices move once (the kernel rewrites vertex records only), so
+ * loops, UVs, shading flags and paint are preserved.
+ */
+function applyMoveVertices(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'move-vertices' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  command.vertexIds.forEach((vertexId, vertexIndex) => {
+    if (part.mesh.vertices.some((vertex) => vertex.id === vertexId)) {
+      return
+    }
+    const foreign = working.parts.some(
+      (candidate) =>
+        candidate.id !== part.id &&
+        candidate.mesh.vertices.some((vertex) => vertex.id === vertexId),
+    )
+    fail(
+      issue(
+        'unknown-vertex',
+        `${commandPath}.vertexIds[${vertexIndex}]`,
+        index,
+        'vertexIds',
+        foreign
+          ? `vertex "${vertexId}" is not on part "${part.id}"`
+          : `unknown vertex "${vertexId}" in part "${part.id}"`,
+      ),
+    )
+  })
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!Number.isFinite(command.delta[axis])) {
+      fail(
+        issue(
+          'invalid-delta',
+          `${commandPath}.delta.${axis}`,
+          index,
+          'delta',
+          `expected delta.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+
+  if (
+    command.delta.x === 0 &&
+    command.delta.y === 0 &&
+    command.delta.z === 0
+  ) {
+    return working
+  }
+
+  const selected = new Set(command.vertexIds)
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => selected.has(vertexId)))
+    .map((face) => face.id)
+
+  let next: ProjectDocument
+  try {
+    next = translateVertices(
+      working,
+      part.id,
+      command.vertexIds,
+      cloneVec3(command.delta),
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('unknown vertex')) {
+      fail(
+        issue(
+          'unknown-vertex',
+          `${commandPath}.vertexIds`,
+          index,
+          'vertexIds',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'invalid-delta',
+        `${commandPath}.delta`,
+        index,
+        'delta',
+        message || 'failed to move the selected vertices',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of command.vertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * Set or clear the authored smooth-shading flag through the editor's
  * `setFaceSmoothShading` operation. Omission selects every face on the part;
  * sidedness and paint are preserved by that operation.
@@ -9759,6 +9878,8 @@ function applyPlannedCommand(
       return applySimplifyParts(working, command, index, baseRevision, viewState, affected)
     case 'set-primitive-segments':
       return applySetPrimitiveSegments(working, command, index, baseRevision, viewState, affected)
+    case 'move-vertices':
+      return applyMoveVertices(working, command, index, viewState, affected)
   }
 }
 

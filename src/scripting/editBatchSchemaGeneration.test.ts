@@ -59,6 +59,8 @@ import {
   UPDATE_MATERIAL_DECLARATION,
   MAX_FACE_SELECTOR_IDS,
   MAX_GRADIENT_STOPS,
+  MAX_MOVE_VERTICES,
+  MOVE_VERTICES_DECLARATION,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -249,7 +251,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 51 command defs, in declaration order after the shared set.
+    // 11 shared defs + 52 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -319,6 +321,7 @@ describe('generated MCP apply_edits schema', () => {
       'animate-pulse',
       'simplify-parts',
       'set-primitive-segments',
+      'move-vertices',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -353,6 +356,31 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(DETACH_MATERIAL_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SIMPLIFY_PARTS_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_PRIMITIVE_SEGMENTS_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(MOVE_VERTICES_DECLARATION)
+    const moveVerticesSchema = object(
+      generatedDefs().moveVertices,
+      'moveVertices',
+    )
+    expect(moveVerticesSchema.required).toEqual([
+      'type',
+      'partId',
+      'vertexIds',
+      'delta',
+    ])
+    expect(object(object(moveVerticesSchema.properties).type).const).toBe(
+      'move-vertices',
+    )
+    expect(object(object(moveVerticesSchema.properties).vertexIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_MOVE_VERTICES,
+    })
+    expect(object(object(object(moveVerticesSchema.properties).vertexIds).items).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(moveVerticesSchema.properties).delta).$ref).toBe(
+      '#/$defs/vec3',
+    )
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -987,11 +1015,17 @@ describe('generated MCP apply_edits schema', () => {
           segments: 8,
           previewRevision: 7,
         },
+        {
+          type: 'move-vertices',
+          partId: 'part-wall',
+          vertexIds: ['vertex-wall-2', 'vertex-wall-3'],
+          delta: { x: 0, y: 0.5, z: 0.25 },
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 51
+    // The generated catalog describes the same batch: the demo covers all 52
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
