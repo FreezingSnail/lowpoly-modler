@@ -873,7 +873,11 @@ painting writes the fitted polygon across the whole sheet.
 one continuous rectangle on a sheet (shared projected AABB on an
 XY/XZ/ZY plane, positive second axis up, optional flips), so paint
 flows across shared edges without seams; texture pixels themselves
-are never modified by projection.
+are never modified by projection. `transform-uv` finally moves those
+islands numerically — pivot scale, clockwise quarter turns, then
+integer offset in pixel-centre coordinates — rejecting results that
+leave the sheet (`uv-out-of-bounds`, offenders named) while allowing
+islands to overlap.
 
 ```json
 {

@@ -858,6 +858,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-paint-sheet',
   'set-metadata',
   'project-uv',
+  'transform-uv',
 ])
 
 function issue(
@@ -9794,6 +9795,179 @@ function applyTransformParts(
 }
 
 /**
+ * Numerically transform the UV loops of faces already mapped onto one
+ * sheet: scale about the pivot, rotate clockwise quarter turns in
+ * screen coords, then translate by integer pixels — all in continuous
+ * pixel coords `p = (u·texW−0.5, v·texH−0.5)`, converting back at pixel
+ * centres. Every selected face must be arbitrarily mapped onto the
+ * same sheet; resulting UVs outside [0,1] reject naming the offenders.
+ * Pixels, geometry and corner order are untouched; the texture is
+ * never reported affected.
+ */
+function applyTransformUv(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'transform-uv' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const faces = command.faceIds.map((faceId, faceIndex) => {
+    const face = part.mesh.faces.find((candidate) => candidate.id === faceId)
+    if (face === undefined) {
+      fail(
+        issue(
+          'unknown-face',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          locateFace(working, faceId) !== null
+            ? `face "${faceId}" is not on part "${part.id}"`
+            : `unknown face "${faceId}" on part "${part.id}"`,
+        ),
+      )
+    }
+    return face
+  })
+
+  let sheet: TextureRecordOf | null = null
+  for (const [faceIndex, face] of faces.entries()) {
+    if (face.textureId === null) {
+      fail(
+        issue(
+          'mismatched-sheet',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" is not mapped to a sheet`,
+        ),
+      )
+    }
+    const texture = working.textures.find(
+      (candidate) => candidate.id === face.textureId,
+    )
+    if (texture === undefined) {
+      fail(
+        issue(
+          'missing-texture',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" references missing texture "${face.textureId}"`,
+        ),
+      )
+    }
+    if (isProjectAtlasTexture(texture) || texture.kind !== 'imported') {
+      fail(
+        issue(
+          'mismatched-sheet',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" is slot-mapped, not arbitrarily mapped onto a sheet`,
+        ),
+      )
+    }
+    if (sheet === null) {
+      sheet = texture
+    } else if (sheet.id !== texture.id) {
+      fail(
+        issue(
+          'mismatched-sheet',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" is mapped to a different sheet than "${sheet.id}"`,
+        ),
+      )
+    }
+  }
+  const targetSheet = sheet!
+
+  const turns = ((command.quarterTurns % 4) + 4) % 4
+  const uvByFaceId = new Map<string, Array<{ u: number; v: number }>>()
+  const offenders: string[] = []
+  for (const face of faces) {
+    const mapped = face as unknown as MappedFace
+    const uvs = mapped.uvs.map((uv) => {
+      const px0 = uv.u * targetSheet.width - 0.5
+      const py0 = uv.v * targetSheet.height - 0.5
+      let dx = command.scale.x * (px0 - command.pivotPx.x)
+      let dy = command.scale.y * (py0 - command.pivotPx.y)
+      for (let turn = 0; turn < turns; turn += 1) {
+        const nextX = -dy
+        const nextY = dx
+        dx = nextX
+        dy = nextY
+      }
+      const px = command.pivotPx.x + dx + command.offsetPx.x
+      const py = command.pivotPx.y + dy + command.offsetPx.y
+      return { u: (px + 0.5) / targetSheet.width, v: (py + 0.5) / targetSheet.height }
+    })
+    if (
+      uvs.some(
+        (uv) =>
+          !Number.isFinite(uv.u) ||
+          !Number.isFinite(uv.v) ||
+          uv.u < 0 ||
+          uv.u > 1 ||
+          uv.v < 0 ||
+          uv.v > 1,
+      )
+    ) {
+      offenders.push(face.id)
+    }
+    uvByFaceId.set(face.id, uvs)
+  }
+
+  if (offenders.length > 0) {
+    const firstIndex = command.faceIds.indexOf(offenders[0])
+    fail(
+      issue(
+        'uv-out-of-bounds',
+        `${commandPath}.faceIds[${firstIndex}]`,
+        index,
+        'faceIds',
+        `transformed UVs leave texture "${targetSheet.id}" for faces: ${offenders.join(', ')}`,
+      ),
+    )
+  }
+
+  const nextPart: PartRecord = {
+    ...part,
+    mesh: {
+      ...part.mesh,
+      faces: part.mesh.faces.map((candidate) => {
+        const uvs = uvByFaceId.get(candidate.id)
+        return uvs === undefined
+          ? candidate
+          : { ...candidate, textureId: targetSheet.id, slot: 0, uvs }
+      }),
+    },
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of command.faceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+
+  return {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id ? nextPart : candidate,
+    ),
+  }
+}
+
+/**
  * Create a fresh arbitrary-UV paint sheet and map one solid face onto
  * it. Checks run in order against the working document before anything
  * is allocated: part, lock, face-on-part, face solid, texture id free,
@@ -11343,6 +11517,8 @@ function applyPlannedCommand(
       return applyCreatePaintSheet(working, command, index, viewState, affected)
     case 'project-uv':
       return applyProjectUv(working, command, index, viewState, affected)
+    case 'transform-uv':
+      return applyTransformUv(working, command, index, viewState, affected)
   }
 }
 

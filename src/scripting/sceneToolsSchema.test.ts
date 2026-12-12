@@ -716,7 +716,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all fifty-nine commands with canonical kinds and limits', () => {
+  it('documents all sixty-one commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -778,6 +778,7 @@ describe('MCP scene tool schema', () => {
       'createPaintSheet',
       'setMetadata',
       'projectUv',
+      'transformUv',
     ])
 
     const definitions = schemaDefinitions()
@@ -1619,6 +1620,7 @@ describe('MCP scene tool schema', () => {
       'transform-group',
       'transform-part',
       'transform-parts',
+      'transform-uv',
       'update-clip',
       'update-material',
     ])

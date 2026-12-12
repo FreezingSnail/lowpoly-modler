@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 60 commands (migrated in
+ * command-field metadata of all 61 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -375,6 +375,13 @@ export const MAX_SHEET_PIXELS = 8388608
  */
 export const MAX_PROJECT_FACES = 256
 
+/**
+ * `transform-uv` scale cap (lowpoly-modler-1fa.3). Per-axis scale factors
+ * must lie in (0, 1000]; the bound keeps transformed UVs from overflowing
+ * finite arithmetic on extreme sheets while leaving ample numeric range.
+ */
+export const MAX_TRANSFORM_UV_SCALE = 1000
+
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
 export const MIN_STRIPE_COLORS = 2
@@ -413,6 +420,9 @@ export type EditFieldSchemaKind =
   | 'partDimensions'
   | 'projectFaceIdList'
   | 'uvRect'
+  | 'uvPoint'
+  | 'uvScale'
+  | 'uvOffset'
   | 'loftStationList'
   | 'referenceIdList'
   | 'enum'
@@ -2217,6 +2227,53 @@ export const PROJECT_UV_DECLARATION: EditCommandDeclaration = {
     'Projects the selected faces into one continuous UV rectangle on an existing non-atlas sheet texture, using one shared projected AABB over all selected faces\' corner positions on the chosen part-local plane. Mapping per corner: norm = (p - min) / extent per axis (flipU mirrors normU); px = rect.x + normU × (rect.width − 1) + 0.5; py = rect.y + (flipV ? normV : 1 − normV) × (rect.height − 1) + 0.5 (the positive second axis points up by default); uv = (px / textureWidth, py / textureHeight). Selected faces take the sheet with slot 0 and replaced UV loops (corner order and baseColor preserved); texture pixels are never touched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); textureId must name an existing non-atlas texture (missing-texture / atlas-texture-target) and the rect must lie fully inside it (invalid-paint-region). Each face must exist on the part (unknown-face, distinct foreign message) and be solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise). A face with zero projected area on the plane rejects with collapsed-face. Reports the part, the projected face ids in selection order, and the texture id only when a solid face newly referenced it. One undo step.',
 }
 
+/** `transform-uv`: numerically move/scale/rotate a UV selection on one sheet. */
+export const TRANSFORM_UV_DECLARATION: EditCommandDeclaration = {
+  type: 'transform-uv',
+  schemaName: 'transformUv',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'transform-uv' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'faceIds',
+      required: true,
+      kind: 'projectFaceIdList',
+      description:
+        'One to 256 distinct stored face ids, every one on the named part and arbitrarily mapped onto one same sheet.',
+    },
+    {
+      name: 'pivotPx',
+      required: true,
+      kind: 'uvPoint',
+      description:
+        'Pivot in sheet pixel coordinates (continuous, upper-left origin), as an exact finite {x, y} record. Scale and rotation act about this point.',
+    },
+    {
+      name: 'scale',
+      required: true,
+      kind: 'uvScale',
+      description:
+        'Per-axis scale factors, each finite and in (0, 1000]. Applied first, about the pivot. Zero, negative, non-finite or over-cap values are invalid-transform.',
+    },
+    {
+      name: 'quarterTurns',
+      required: true,
+      kind: 'integer',
+      description:
+        'Clockwise quarter turns (screen coordinates, y down) applied after scale about the pivot; any safe integer is accepted and normalized mod 4 (one turn maps (dx, dy) to (−dy, dx)).',
+    },
+    {
+      name: 'offsetPx',
+      required: true,
+      kind: 'uvOffset',
+      description:
+        'Integer pixel translation applied last, as an exact {x, y} record of safe integers.',
+    },
+  ],
+  description:
+    'Numerically transforms the UV loops of 1-256 faces that are already arbitrarily mapped onto one same sheet: continuous pixel coords p = (u×texW−0.5, v×texH−0.5) are scaled about pivotPx, rotated quarterTurns clockwise (screen coords: (dx,dy) → (−dy,dx) per turn, normalized mod 4), then translated by offsetPx, and converted back at pixel centres. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked). Every face must exist on the part (unknown-face, distinct foreign message) and be mapped onto the one same sheet (mismatched-sheet for solid, atlas-slot, other-texture or mixed-sheet faces; missing-texture when its texture record is gone). After the transform, any resulting UV outside [0,1] rejects the batch with uv-out-of-bounds naming every offending face id — overlapping islands inside the sheet are allowed. Texture pixels and corner ordering are preserved; only the selected faces\' UV loops change. Reports the part and transformed face ids (never the texture). One undo step; a linked sheet\'s live link ends via the coordinator observe protocol on commit.',
+}
+
 export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
   type: 'set-dimensions',
   schemaName: 'setDimensions',
@@ -2249,7 +2306,7 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 60 command declarations in published `oneOf` order (the order the
+ * All 61 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2275,7 +2332,8 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-e9n.5 set-dimensions command, then the
  * lowpoly-modler-e9n.6 loft-profile command, then the
  * lowpoly-modler-1fa.1 create-paint-sheet command, then the
- * lowpoly-modler-1fa.2 project-uv command).
+ * lowpoly-modler-1fa.2 project-uv command, then the
+ * lowpoly-modler-1fa.3 transform-uv command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2339,6 +2397,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CREATE_PAINT_SHEET_DECLARATION,
   SET_METADATA_DECLARATION,
   PROJECT_UV_DECLARATION,
+  TRANSFORM_UV_DECLARATION,
 ]
 
 /**
@@ -2610,6 +2669,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'project-uv',
     rule: 'partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. textureId must name an existing texture (missing-texture) that is not a shared atlas page (atlas-texture-target); rect is an exact integer {x,y,width,height} record with x,y >= 0 and width,height >= 1 (invalid-paint-region) lying fully inside the texture (invalid-paint-region on rect at planning). faceIds must hold 1-256 distinct ids (invalid-face-ids at shape validation), each naming a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message) that is solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise, including atlas-slot faces). plane must be XY, XZ or ZY (invalid-plane); flips must be booleans (invalid-flip). A face whose projected extent on a plane axis is zero rejects with collapsed-face on faceIds[i]; a zero shared extent rejects with zero-extent. Mapping: one shared projected AABB; norm per axis (flipU mirrors normU); px = rect.x + normU*(rect.width-1) + 0.5; py = rect.y + (flipV ? normV : 1-normV)*(rect.height-1) + 0.5 (positive second axis up by default); uv = (px/texW, py/texH). Pixels are never touched; the texture id is reported only when a solid face newly references it. A linked texture\'s UV signature changes on commit, ending its live link through the coordinator\'s existing observe/invalidate protocol; a rejected batch leaves the signature (and link) untouched.',
+  },
+  {
+    command: 'transform-uv',
+    rule: 'partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceIds must hold 1-256 distinct ids (invalid-face-ids at shape validation), each naming a face on that part (unknown-face; a face owned by another part gets a distinct message). Every face must already be arbitrarily mapped onto ONE same sheet: solid faces, atlas-slot faces, other-texture faces and mixed-sheet selections reject with mismatched-sheet on the offending faceIds[i], and a face whose texture record is missing rejects with missing-texture. pivotPx is an exact finite {x,y} record and scale an exact {x,y} record with each factor finite and in (0,1000], quarterTurns a safe integer normalized mod 4, offsetPx an exact {x,y} record of safe integers (invalid-transform on the offending sub-field at shape validation). Formula per corner: p=(u*texW-0.5, v*texH-0.5); scale about pivot; rotate clockwise in screen coords ((dx,dy)->(-dy,dx) per turn); add offsetPx; uv=((px+0.5)/texW, (py+0.5)/texH). Any resulting UV outside [0,1] rejects with uv-out-of-bounds on faceIds[first offender] naming every offending face id in the message (pre-existing out-of-bounds UVs on selected faces therefore also reject unless the transform brings them back inside; unselected faces are never touched). Overlapping results are allowed. Only selected faces\' UV loops change; pixels, geometry and the texture record are untouched, and the texture id is never reported affected.',
   },
 ]
 
@@ -2903,6 +2966,34 @@ function colorListSchema(): Record<string, unknown> {
 }
 
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
+function uvPointSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['x', 'y'],
+    properties: { x: { type: 'number' }, y: { type: 'number' } },
+  }
+}
+
+function uvScaleSchema(): Record<string, unknown> {
+  const factor = { type: 'number', exclusiveMinimum: 0, maximum: MAX_TRANSFORM_UV_SCALE }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['x', 'y'],
+    properties: { x: factor, y: factor },
+  }
+}
+
+function uvOffsetSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['x', 'y'],
+    properties: { x: { type: 'integer' }, y: { type: 'integer' } },
+  }
+}
+
 function uvRectSchema(): Record<string, unknown> {
   return {
     type: 'object',
@@ -3079,6 +3170,15 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'uvRect':
         schema = uvRectSchema()
         break
+      case 'uvPoint':
+        schema = uvPointSchema()
+        break
+      case 'uvScale':
+        schema = uvScaleSchema()
+        break
+      case 'uvOffset':
+        schema = uvOffsetSchema()
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -3179,7 +3279,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 59) and the shared defs
+ * envelope plus one `$defs` entry per command (all 61) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

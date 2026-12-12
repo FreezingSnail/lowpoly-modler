@@ -60,7 +60,8 @@
     "loft-profile",
     "create-paint-sheet",
     "set-metadata",
-    "project-uv"
+    "project-uv",
+    "transform-uv"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -279,6 +280,9 @@
             },
             {
               "$ref": "#/$defs/projectUv"
+            },
+            {
+              "$ref": "#/$defs/transformUv"
             }
           ]
         }
@@ -3237,6 +3241,96 @@
           }
         },
         "description": "Projects the selected faces into one continuous UV rectangle on an existing non-atlas sheet texture, using one shared projected AABB over all selected faces' corner positions on the chosen part-local plane. Mapping per corner: norm = (p - min) / extent per axis (flipU mirrors normU); px = rect.x + normU × (rect.width − 1) + 0.5; py = rect.y + (flipV ? normV : 1 − normV) × (rect.height − 1) + 0.5 (the positive second axis points up by default); uv = (px / textureWidth, py / textureHeight). Selected faces take the sheet with slot 0 and replaced UV loops (corner order and baseColor preserved); texture pixels are never touched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); textureId must name an existing non-atlas texture (missing-texture / atlas-texture-target) and the rect must lie fully inside it (invalid-paint-region). Each face must exist on the part (unknown-face, distinct foreign message) and be solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise). A face with zero projected area on the plane rejects with collapsed-face. Reports the part, the projected face ids in selection order, and the texture id only when a solid face newly referenced it. One undo step."
+      },
+      "transformUv": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "faceIds",
+          "pivotPx",
+          "scale",
+          "quarterTurns",
+          "offsetPx"
+        ],
+        "properties": {
+          "type": {
+            "const": "transform-uv"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "faceIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "One to 256 distinct stored face ids, every one on the named part and arbitrarily mapped onto one same sheet."
+          },
+          "pivotPx": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            },
+            "description": "Pivot in sheet pixel coordinates (continuous, upper-left origin), as an exact finite {x, y} record. Scale and rotation act about this point."
+          },
+          "scale": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000
+              },
+              "y": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000
+              }
+            },
+            "description": "Per-axis scale factors, each finite and in (0, 1000]. Applied first, about the pivot. Zero, negative, non-finite or over-cap values are invalid-transform."
+          },
+          "quarterTurns": {
+            "type": "integer",
+            "description": "Clockwise quarter turns (screen coordinates, y down) applied after scale about the pivot; any safe integer is accepted and normalized mod 4 (one turn maps (dx, dy) to (−dy, dx))."
+          },
+          "offsetPx": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              }
+            },
+            "description": "Integer pixel translation applied last, as an exact {x, y} record of safe integers."
+          }
+        },
+        "description": "Numerically transforms the UV loops of 1-256 faces that are already arbitrarily mapped onto one same sheet: continuous pixel coords p = (u×texW−0.5, v×texH−0.5) are scaled about pivotPx, rotated quarterTurns clockwise (screen coords: (dx,dy) → (−dy,dx) per turn, normalized mod 4), then translated by offsetPx, and converted back at pixel centres. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked). Every face must exist on the part (unknown-face, distinct foreign message) and be mapped onto the one same sheet (mismatched-sheet for solid, atlas-slot, other-texture or mixed-sheet faces; missing-texture when its texture record is gone). After the transform, any resulting UV outside [0,1] rejects the batch with uv-out-of-bounds naming every offending face id — overlapping islands inside the sheet are allowed. Texture pixels and corner ordering are preserved; only the selected faces' UV loops change. Reports the part and transformed face ids (never the texture). One undo step; a linked sheet's live link ends via the coordinator observe protocol on commit."
       }
     }
   }
