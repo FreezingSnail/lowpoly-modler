@@ -31,6 +31,14 @@ import type {
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
+  GeometryCandidate,
+  GeometryDuplicateCandidate,
+  GeometryEnclosedCandidate,
+  GeometryGroupBudgetRow,
+  GeometryInspectionResult,
+  GeometryInspectionTotals,
+  GeometryPartBudgetRow,
+  GeometryRankBy,
   InspectionErrorCode,
   KeysInspectionResult,
   SceneInspection,
@@ -78,6 +86,9 @@ import {
   SAMPLES_PER_CYCLE,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
+  MAX_GEOMETRY_CANDIDATES,
+  MAX_GEOMETRY_PAGE_BYTES,
+  MAX_GEOMETRY_PAIR_CHECKS,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_RECOLORED_FACES_PER_COMMAND,
@@ -281,7 +292,7 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one summary, scoped parts/faces, changes-since-revision, clip, key,
+   * Read one summary, scoped parts/faces, geometry budgets, changes-since-revision, clip, key,
    * face-paint, intersections, shared-rig or part-topology page at the committed
    * revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
@@ -1543,6 +1554,572 @@ function inspectFaces(
     scope: scopedEcho(query),
     items,
     nextCursor: nextOffset < total ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/** Absolute tolerance for geometry-query world AABB containment/overlap. */
+const GEOMETRY_AABB_EPS = 1e-9
+
+interface GeometryPartCounts {
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+  uniqueEdgeCount: number
+}
+
+/**
+ * Per-part geometry counts from the local mesh only. Triangles use the
+ * fan-equivalent `max(0, vertexCount - 2)` per face, matching the GLB
+ * exporter's triangulation of simple polygons; unique edges reuse the
+ * shared mesh adjacency (per-part undirected vertex-id dedupe only).
+ */
+function geometryPartCounts(part: PartRecord): GeometryPartCounts {
+  let triangleCount = 0
+  for (const face of part.mesh.faces) {
+    triangleCount += Math.max(0, face.vertexIds.length - 2)
+  }
+  return {
+    polygonCount: part.mesh.faces.length,
+    triangleCount,
+    vertexCount: part.mesh.vertices.length,
+    uniqueEdgeCount: getMeshAdjacency(part.mesh).edges.length,
+  }
+}
+
+function geometryNumberKey(value: number): string {
+  return Object.is(value, -0) ? '-0' : String(value)
+}
+
+/**
+ * Full local-mesh signature for duplicate detection: exact vertex
+ * positions in mesh order, then each face loop as vertex indices (unknown
+ * ids keep their id), plus authored smooth-shading/two-sided flags.
+ * Base colour, texture mapping, material, ids, names and transforms are
+ * excluded by design; see {@link GeometryDuplicateCandidate}.
+ */
+function geometryMeshSignature(part: PartRecord): string {
+  const indexByVertexId = new Map(
+    part.mesh.vertices.map((vertex, index) => [vertex.id, index] as const),
+  )
+  const vertices = part.mesh.vertices
+    .map(
+      (vertex) =>
+        `${geometryNumberKey(vertex.position.x)},${geometryNumberKey(vertex.position.y)},${geometryNumberKey(vertex.position.z)}`,
+    )
+    .join(';')
+  const faces = part.mesh.faces
+    .map((face) => {
+      const loop = face.vertexIds
+        .map((vertexId) => {
+          const index = indexByVertexId.get(vertexId)
+          return index === undefined ? `?${vertexId}` : String(index)
+        })
+        .join('.')
+      const shading = isFaceSmoothShading(face) ? 's' : 'f'
+      const sidedness = isFaceTwoSided(face) ? 't' : 'o'
+      return `${loop}#${shading}${sidedness}`
+    })
+    .join(';')
+  return `v[${vertices}]f[${faces}]`
+}
+
+/** Short deterministic FNV-1a hash (8 hex chars) of a duplicate signature. */
+function geometrySignatureHash(signature: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < signature.length; index += 1) {
+    hash ^= signature.charCodeAt(index)
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+interface GeometryWorldPart {
+  entryIndex: number
+  part: PartRecord
+  min: Vec3
+  max: Vec3
+  volume: number
+  sphereCenter: Vec3
+  sphereRadius: number
+  containers: { containerIndex: number; containment: 'aabb' | 'sphere-in-aabb' }[]
+  intersecting: Set<number>
+}
+
+/**
+ * Rest-pose world AABB (parent chain composed, animation keys ignored)
+ * and the AABB-centre bounding sphere through the farthest world vertex.
+ * Returns null for a vertex-less part, which can neither contain nor be
+ * enclosed. Mirrors the world-bounds derivation in sceneIntersections.
+ */
+function geometryWorldPart(
+  entryIndex: number,
+  part: PartRecord,
+  document: ProjectDocument,
+): GeometryWorldPart | null {
+  if (part.mesh.vertices.length === 0) {
+    return null
+  }
+  const matrix = createPartWorldMatrix(part, document)
+  const min: Vec3 = { x: Infinity, y: Infinity, z: Infinity }
+  const max: Vec3 = { x: -Infinity, y: -Infinity, z: -Infinity }
+  const points: Vec3[] = []
+  for (const vertex of part.mesh.vertices) {
+    const point = new THREE.Vector3(
+      vertex.position.x,
+      vertex.position.y,
+      vertex.position.z,
+    ).applyMatrix4(matrix)
+    const vec = { x: point.x, y: point.y, z: point.z }
+    points.push(vec)
+    min.x = Math.min(min.x, vec.x)
+    min.y = Math.min(min.y, vec.y)
+    min.z = Math.min(min.z, vec.z)
+    max.x = Math.max(max.x, vec.x)
+    max.y = Math.max(max.y, vec.y)
+    max.z = Math.max(max.z, vec.z)
+  }
+  const sphereCenter: Vec3 = {
+    x: (min.x + max.x) / 2,
+    y: (min.y + max.y) / 2,
+    z: (min.z + max.z) / 2,
+  }
+  let sphereRadius = 0
+  for (const point of points) {
+    sphereRadius = Math.max(
+      sphereRadius,
+      Math.hypot(
+        point.x - sphereCenter.x,
+        point.y - sphereCenter.y,
+        point.z - sphereCenter.z,
+      ),
+    )
+  }
+  return {
+    entryIndex,
+    part,
+    min,
+    max,
+    volume:
+      Math.max(0, max.x - min.x) *
+      Math.max(0, max.y - min.y) *
+      Math.max(0, max.z - min.z),
+    sphereCenter,
+    sphereRadius,
+    containers: [],
+    intersecting: new Set(),
+  }
+}
+
+function geometryAabbContains(container: GeometryWorldPart, part: GeometryWorldPart): boolean {
+  return (
+    part.min.x >= container.min.x - GEOMETRY_AABB_EPS &&
+    part.min.y >= container.min.y - GEOMETRY_AABB_EPS &&
+    part.min.z >= container.min.z - GEOMETRY_AABB_EPS &&
+    part.max.x <= container.max.x + GEOMETRY_AABB_EPS &&
+    part.max.y <= container.max.y + GEOMETRY_AABB_EPS &&
+    part.max.z <= container.max.z + GEOMETRY_AABB_EPS
+  )
+}
+
+function geometrySphereInsideAabb(part: GeometryWorldPart, container: GeometryWorldPart): boolean {
+  const { sphereCenter: center, sphereRadius: radius } = part
+  return (
+    center.x - radius >= container.min.x - GEOMETRY_AABB_EPS &&
+    center.y - radius >= container.min.y - GEOMETRY_AABB_EPS &&
+    center.z - radius >= container.min.z - GEOMETRY_AABB_EPS &&
+    center.x + radius <= container.max.x + GEOMETRY_AABB_EPS &&
+    center.y + radius <= container.max.y + GEOMETRY_AABB_EPS &&
+    center.z + radius <= container.max.z + GEOMETRY_AABB_EPS
+  )
+}
+
+function geometryAabbsOverlap(first: GeometryWorldPart, second: GeometryWorldPart): boolean {
+  return (
+    first.min.x <= second.max.x + GEOMETRY_AABB_EPS &&
+    second.min.x <= first.max.x + GEOMETRY_AABB_EPS &&
+    first.min.y <= second.max.y + GEOMETRY_AABB_EPS &&
+    second.min.y <= first.max.y + GEOMETRY_AABB_EPS &&
+    first.min.z <= second.max.z + GEOMETRY_AABB_EPS &&
+    second.min.z <= first.max.z + GEOMETRY_AABB_EPS
+  )
+}
+
+/** Ancestor group ids of one part (cycle-safe), excluding the part itself. */
+function geometryAncestorGroupIds(
+  part: PartRecord,
+  groupsById: ReadonlyMap<string, GroupRecord>,
+): Set<string> {
+  const result = new Set<string>()
+  const visited = new Set<string>([part.id])
+  let parentId = part.parentGroupId
+  while (parentId !== null && !visited.has(parentId)) {
+    visited.add(parentId)
+    const group = groupsById.get(parentId)
+    if (group === undefined) {
+      break
+    }
+    result.add(group.id)
+    parentId = group.parentGroupId
+  }
+  return result
+}
+
+function geometryRankMetric(counts: GeometryPartCounts, rankBy: GeometryRankBy): number {
+  if (rankBy === 'polygons') {
+    return counts.polygonCount
+  }
+  if (rankBy === 'vertices') {
+    return counts.vertexCount
+  }
+  return counts.triangleCount
+}
+
+/** Rows of one list fitting the shared row/byte page caps from `offset` (always ≥1 when rows remain). */
+function geometryFittingCount<T>(rows: readonly T[], offset: number): number {
+  let count = 0
+  let bytes = 0
+  for (let index = offset; index < rows.length; index += 1) {
+    if (count >= MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+    const rowBytes = utf8ByteLength(JSON.stringify(rows[index]))
+    if (count > 0 && bytes + rowBytes > MAX_GEOMETRY_PAGE_BYTES) {
+      break
+    }
+    bytes += rowBytes
+    count += 1
+  }
+  return count
+}
+
+/**
+ * Ranked geometry budgets and redundant-mesh candidates for one scope.
+ * Scope resolution reuses {@link resolveScopedParts} exactly (unknown
+ * group/part codes included); only scoped parts' meshes are read —
+ * counts, duplicate signatures and rest-pose world AABBs. Hidden flags
+ * come from the host `PartViewState` captured by `inspectDetails` (the
+ * document record has no hidden field). The enclosed search is bounded
+ * by {@link MAX_GEOMETRY_PAIR_CHECKS} document-order AABB pair
+ * comparisons; nothing is mutated or deleted. See
+ * {@link GeometryInspectionResult} for paging and candidate semantics.
+ */
+function inspectGeometry(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'geometry' }>,
+  partViewState: PartViewState,
+): GeometryInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  const rankBy: GeometryRankBy = query.rankBy ?? 'triangles'
+
+  const groupsById = new Map(document.groups.map((group) => [group.id, group] as const))
+  const groupDocumentIndex = new Map(
+    document.groups.map((group, index) => [group.id, index] as const),
+  )
+
+  interface ScopedEntry {
+    part: PartRecord
+    scopedIndex: number
+    counts: GeometryPartCounts
+    hidden: boolean
+    ancestorGroupIds: Set<string>
+  }
+  const entries: ScopedEntry[] = scoped.map((part, scopedIndex) => ({
+    part,
+    scopedIndex,
+    counts: geometryPartCounts(part),
+    hidden: isPartHidden(part.id, partViewState),
+    ancestorGroupIds: geometryAncestorGroupIds(part, groupsById),
+  }))
+
+  // Groups listed for this scope (see GeometryInspectionTotals.groupCount).
+  let listedGroups: GroupRecord[]
+  if (query.partId !== undefined) {
+    const parent = entries[0]?.part.parentGroupId
+    const parentGroup = parent !== null && parent !== undefined
+      ? groupsById.get(parent)
+      : undefined
+    listedGroups = parentGroup !== undefined ? [parentGroup] : []
+  } else if (query.groupId !== undefined) {
+    if (query.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, query.groupId)
+      listedGroups = document.groups.filter((group) => groupIds.has(group.id))
+    } else {
+      listedGroups = [groupsById.get(query.groupId)!]
+    }
+  } else {
+    listedGroups = [...document.groups]
+  }
+
+  const totals: GeometryInspectionTotals = {
+    partCount: entries.length,
+    groupCount: listedGroups.length,
+    polygonCount: 0,
+    triangleCount: 0,
+    vertexCount: 0,
+    uniqueEdgeCount: 0,
+    hiddenPartCount: 0,
+  }
+  for (const entry of entries) {
+    totals.polygonCount += entry.counts.polygonCount
+    totals.triangleCount += entry.counts.triangleCount
+    totals.vertexCount += entry.counts.vertexCount
+    totals.uniqueEdgeCount += entry.counts.uniqueEdgeCount
+    if (entry.hidden) {
+      totals.hiddenPartCount += 1
+    }
+  }
+
+  // Ranked part rows: descending by the rank metric, document-order ties.
+  const rankedEntries = [...entries].sort((first, second) => {
+    const byMetric =
+      geometryRankMetric(second.counts, rankBy) -
+      geometryRankMetric(first.counts, rankBy)
+    return byMetric !== 0 ? byMetric : first.scopedIndex - second.scopedIndex
+  })
+  const partRows: GeometryPartBudgetRow[] = rankedEntries.map((entry) => ({
+    partId: entry.part.id,
+    name: entry.part.name,
+    parentGroupId: entry.part.parentGroupId,
+    hidden: entry.hidden,
+    polygonCount: entry.counts.polygonCount,
+    triangleCount: entry.counts.triangleCount,
+    vertexCount: entry.counts.vertexCount,
+    uniqueEdgeCount: entry.counts.uniqueEdgeCount,
+  }))
+
+  // Ranked group rows: subtree-inclusive rollups over scoped parts.
+  interface MutableGroupRollup {
+    partCount: number
+    polygonCount: number
+    triangleCount: number
+    vertexCount: number
+    hiddenPartCount: number
+  }
+  const groupRows: GeometryGroupBudgetRow[] = listedGroups
+    .map((group) => {
+      const rollup: MutableGroupRollup = {
+        partCount: 0,
+        polygonCount: 0,
+        triangleCount: 0,
+        vertexCount: 0,
+        hiddenPartCount: 0,
+      }
+      for (const entry of entries) {
+        if (!entry.ancestorGroupIds.has(group.id)) {
+          continue
+        }
+        rollup.partCount += 1
+        rollup.polygonCount += entry.counts.polygonCount
+        rollup.triangleCount += entry.counts.triangleCount
+        rollup.vertexCount += entry.counts.vertexCount
+        if (entry.hidden) {
+          rollup.hiddenPartCount += 1
+        }
+      }
+      return { group, rollup }
+    })
+    .sort((first, second) => {
+      const byTriangles = second.rollup.triangleCount - first.rollup.triangleCount
+      return byTriangles !== 0
+        ? byTriangles
+        : groupDocumentIndex.get(first.group.id)! -
+            groupDocumentIndex.get(second.group.id)!
+    })
+    .map(({ group, rollup }) => ({
+      groupId: group.id,
+      name: group.name,
+      parentGroupId: group.parentGroupId,
+      partCount: rollup.partCount,
+      polygonCount: rollup.polygonCount,
+      triangleCount: rollup.triangleCount,
+      vertexCount: rollup.vertexCount,
+      hiddenPartCount: rollup.hiddenPartCount,
+    }))
+
+  // Candidates, in deterministic kind order: duplicates, hidden, enclosed.
+  const candidates: GeometryCandidate[] = []
+
+  const signatureGroups = new Map<string, number[]>()
+  entries.forEach((entry, entryIndex) => {
+    const signature = geometryMeshSignature(entry.part)
+    const groupIndices = signatureGroups.get(signature) ?? []
+    groupIndices.push(entryIndex)
+    signatureGroups.set(signature, groupIndices)
+  })
+  for (const [signature, entryIndices] of signatureGroups) {
+    if (entryIndices.length < 2) {
+      continue
+    }
+    const first = entries[entryIndices[0]]
+    const candidate: GeometryDuplicateCandidate = {
+      kind: 'duplicate-mesh',
+      signatureHash: geometrySignatureHash(signature),
+      evidence: {
+        partIds: entryIndices.map((entryIndex) => entries[entryIndex].part.id),
+        polygonCount: first.counts.polygonCount,
+        triangleCount: first.counts.triangleCount,
+        vertexCount: first.counts.vertexCount,
+        potentialSavingsTriangles:
+          (entryIndices.length - 1) * first.counts.triangleCount,
+      },
+    }
+    candidates.push(candidate)
+  }
+
+  for (const entry of entries) {
+    if (!entry.hidden) {
+      continue
+    }
+    candidates.push({
+      kind: 'hidden-part',
+      partId: entry.part.id,
+      hidden: true,
+      evidence: {
+        hidden: true,
+        polygonCount: entry.counts.polygonCount,
+        triangleCount: entry.counts.triangleCount,
+        vertexCount: entry.counts.vertexCount,
+      },
+    })
+  }
+
+  const animatedNodeIds = new Set<string>()
+  for (const clip of document.clips) {
+    for (const track of clip.tracks) {
+      animatedNodeIds.add(track.nodeId)
+    }
+  }
+
+  const worlds: GeometryWorldPart[] = []
+  entries.forEach((entry, entryIndex) => {
+    const world = geometryWorldPart(entryIndex, entry.part, document)
+    if (world !== null) {
+      worlds.push(world)
+    }
+  })
+
+  let pairChecksPerformed = 0
+  let searchTruncated = false
+  pairLoop: for (let firstIndex = 0; firstIndex < worlds.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1; secondIndex < worlds.length; secondIndex += 1) {
+      if (pairChecksPerformed >= MAX_GEOMETRY_PAIR_CHECKS) {
+        searchTruncated = true
+        break pairLoop
+      }
+      pairChecksPerformed += 1
+      const first = worlds[firstIndex]
+      const second = worlds[secondIndex]
+      if (geometryAabbsOverlap(first, second)) {
+        first.intersecting.add(secondIndex)
+        second.intersecting.add(firstIndex)
+      }
+      if (geometryAabbContains(first, second)) {
+        second.containers.push({
+          containerIndex: firstIndex,
+          containment: geometrySphereInsideAabb(second, first)
+            ? 'sphere-in-aabb'
+            : 'aabb',
+        })
+      }
+      if (geometryAabbContains(second, first)) {
+        first.containers.push({
+          containerIndex: secondIndex,
+          containment: geometrySphereInsideAabb(first, second)
+            ? 'sphere-in-aabb'
+            : 'aabb',
+        })
+      }
+    }
+  }
+
+  for (const world of worlds) {
+    if (world.containers.length === 0) {
+      continue
+    }
+    let chosen = world.containers[0]
+    for (const candidate of world.containers) {
+      const candidateVolume = worlds[candidate.containerIndex].volume
+      const chosenVolume = worlds[chosen.containerIndex].volume
+      if (
+        candidateVolume < chosenVolume ||
+        (candidateVolume === chosenVolume &&
+          candidate.containerIndex < chosen.containerIndex)
+      ) {
+        chosen = candidate
+      }
+    }
+    const container = worlds[chosen.containerIndex]
+    const entry = entries[world.entryIndex]
+    const intersectingPartIds = [...world.intersecting]
+      .filter((index) => index !== chosen.containerIndex)
+      .sort((first, second) => first - second)
+      .map((index) => worlds[index].part.id)
+    const confidence: GeometryEnclosedCandidate['confidence'] =
+      chosen.containment === 'sphere-in-aabb' && intersectingPartIds.length === 0
+        ? 'likely'
+        : 'possible'
+    const candidate: GeometryEnclosedCandidate = {
+      kind: 'enclosed-part',
+      partId: world.part.id,
+      containerPartId: container.part.id,
+      containment: chosen.containment,
+      confidence,
+      possiblyVisibleRisk: confidence === 'possible',
+      evidence: {
+        partAabb: {
+          min: [world.min.x, world.min.y, world.min.z],
+          max: [world.max.x, world.max.y, world.max.z],
+        },
+        containerAabb: {
+          min: [container.min.x, container.min.y, container.min.z],
+          max: [container.max.x, container.max.y, container.max.z],
+        },
+        intersectingPartIds,
+        volumeRatio: container.volume > 0 ? world.volume / container.volume : 0,
+        potentialSavingsTriangles: entry.counts.triangleCount,
+        triangleCount: entry.counts.triangleCount,
+        underAnimatedAncestor:
+          animatedNodeIds.has(world.part.id) ||
+          [...entry.ancestorGroupIds].some((groupId) => animatedNodeIds.has(groupId)),
+      },
+    }
+    candidates.push(candidate)
+  }
+
+  const totalCandidateCount = candidates.length
+
+  // One shared cursor offset advances both ranked lists by the same count.
+  const rowCount = Math.max(partRows.length, groupRows.length)
+  const offset = pageOffset(query.cursor, rowCount)
+  const partsRemain = offset < partRows.length
+  const groupsRemain = offset < groupRows.length
+  const fittingParts = geometryFittingCount(partRows, offset)
+  const fittingGroups = geometryFittingCount(groupRows, offset)
+  const pageCount =
+    partsRemain && groupsRemain
+      ? Math.min(fittingParts, fittingGroups)
+      : Math.max(fittingParts, fittingGroups)
+  const nextOffset = offset + pageCount
+
+  return {
+    kind: 'geometry',
+    revision,
+    scope: scopedEcho(query),
+    rankBy,
+    totals,
+    parts: partRows.slice(offset, nextOffset),
+    groups: groupRows.slice(offset, nextOffset),
+    candidates: candidates.slice(0, MAX_GEOMETRY_CANDIDATES),
+    totalCandidateCount,
+    candidatesTruncated: totalCandidateCount > MAX_GEOMETRY_CANDIDATES,
+    pairChecksPerformed,
+    searchTruncated,
+    nextCursor:
+      nextOffset < partRows.length || nextOffset < groupRows.length
+        ? { revision, offset: nextOffset }
+        : null,
   }
 }
 
@@ -8797,6 +9374,16 @@ export function createLiveEditorApi(
           return inspectParts(document, revision, query)
         case 'faces':
           return inspectFaces(document, revision, query)
+        case 'geometry':
+          // Hidden flags are host view state, captured with the committed
+          // snapshot like the summary selection above. The document record
+          // itself carries no hidden flag.
+          return inspectGeometry(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
         case 'changes':
           return inspectChanges(query, revision, document)
         case 'clips':

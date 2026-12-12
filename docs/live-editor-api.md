@@ -51,13 +51,14 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The ten strict query
+`inspectDetails(query)` returns one committed page. The eleven strict query
 objects are:
 
 ```ts
 { kind: 'summary', cursor?: { revision: number, offset: number } }
 { kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
+{ kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
@@ -160,6 +161,90 @@ only face-array lengths of scoped parts, and face fields are read only for
 rows on the returned page — unrelated parts' faces are never touched. Use
 the `face-paint` query for one face's texture mapping and paint bounds, and
 `part-topology` for vertex loops and shading flags.
+
+### geometry
+
+```json
+{ "query": { "kind": "geometry", "groupId": "group-building", "includeDescendants": true, "rankBy": "triangles" } }
+```
+
+Returns one page of ranked geometry budgets plus redundant-mesh
+candidates for the same scope as the parts/faces queries (whole scene,
+one part, or one group with direct children unless
+`"includeDescendants": true` folds in descendant subgroups; unknown
+group/part scopes are `unknown-group`/`unknown-part`):
+`{ kind: 'geometry', revision, scope, rankBy, totals, parts, groups, candidates, totalCandidateCount, candidatesTruncated, pairChecksPerformed, searchTruncated, nextCursor }`.
+Semantics are pinned by `geometryBudgets.test.ts`:
+
+- `totals` count the scoped parts on every page: `partCount`,
+  `groupCount` (groups in scope — all groups whole-scene; the scoped
+  group plus descendant groups with `includeDescendants`, just the
+  scoped group for a direct group scope; a part scope's parent group or
+  0 for a loose part), `polygonCount` (face count), `triangleCount`
+  (per-face `max(0, vertexCount - 2)`, the fan-equivalent rendered
+  triangle count, verified against GLB export index counts),
+  `vertexCount`, `uniqueEdgeCount` (per-part unique undirected face-loop
+  edges via the shared mesh adjacency; dedupe is within a part only) and
+  `hiddenPartCount`.
+- Part rows rank descending by `rankBy` (`triangles` by default,
+  `polygons` or `vertices`; ties keep document order) and carry only
+  aggregates: `partId`, `name`, `parentGroupId`, `hidden`,
+  `polygonCount`, `triangleCount`, `vertexCount`, `uniqueEdgeCount` —
+  never face or vertex rows. `hidden` is the host `PartViewState`
+  (`getPartViewState` captured with the committed snapshot), not a
+  document field: the committed `PartRecord` has no hidden flag. Hidden
+  parts still count in totals and rows.
+- Group rows rank descending by triangles (document-order ties) with
+  subtree-inclusive rollups over the scoped parts whose ancestor chain
+  includes the group — deliberately unlike summary rows, which count
+  direct children only. A direct-child group scope therefore lists just
+  that group rolling up its direct scoped parts, while a whole-scene
+  query folds every descendant group's parts into each ancestor.
+- Paging uses one shared cursor offset applied in parallel to the ranked
+  parts and groups lists: each page returns the same row count from both
+  lists (the smaller of the two lists' fitting counts under the shared
+  64-row and 4,000-byte per-list caps, always at least one row), so
+  following `nextCursor` never skips or repeats a row in either list;
+  once one list is exhausted the other pages at its full fitting count.
+  `nextCursor` is non-null while either list remains. A cursor from
+  another revision is `stale-revision`; an offset at or beyond both
+  lists is `invalid-arguments`.
+- `candidates` is the same bounded list on every page (at most 64 rows;
+  `totalCandidateCount` exact before the cap, `candidatesTruncated`
+  flags the cap), ordered duplicate sets (by first part), then hidden
+  parts, then enclosed parts, each in document order. Kinds never merge:
+  one part may appear in several kinds. The query never mutates, deletes
+  or simplifies anything. Duplicate-mesh sets share a local signature of
+  exact vertex positions in mesh order, face loops as vertex-index
+  sequences, and authored smooth-shading/two-sided flags; base colour,
+  texture mapping (id/slot/UVs), material, ids, names and transforms are
+  excluded, so repainted or differently placed copies still group. Only
+  a short FNV-1a `signatureHash` is returned (parts are grouped by the
+  full signature internally), with per-part counts and
+  `potentialSavingsTriangles = (count - 1) * triangleCount`.
+  Hidden-part rows name each hidden scoped part with its counts.
+  Enclosed-part rows use rest-pose world AABBs (parent chain composed
+  via the canonical world matrix; animation keys ignored, with
+  `underAnimatedAncestor` flagging a keyed part or ancestor group). The
+  container is the smallest-volume containing scoped part (document
+  order breaks ties). `containment` is `sphere-in-aabb` when the part's
+  bounding sphere (AABB-centre sphere through its farthest world vertex)
+  also fits inside the container AABB, else `aabb`. Confidence is
+  `likely` only for sphere containment with no intersecting scoped
+  neighbour (excluding self and container); any intersecting neighbour
+  or an AABB-only containment is `possible` with
+  `possiblyVisibleRisk: true` (`risk = intersecting non-empty OR
+  confidence possible`). Partial AABB overlap without containment is not
+  enclosure and produces no candidate. Evidence carries both AABBs as
+  min/max arrays, `intersectingPartIds` in document order (other
+  containing parts are not excluded), `volumeRatio`,
+  `potentialSavingsTriangles` (the part's triangle count) and
+  `underAnimatedAncestor`. The pair search performs at most 100,000
+  document-order AABB comparisons over scoped vertex-bearing parts;
+  `pairChecksPerformed` counts them and `searchTruncated` flags an
+  exhausted budget — candidates found earlier are still returned, but
+  intersecting-part evidence may then be partial. Only scoped parts'
+  meshes are read; unscoped parts' faces and vertices are never touched.
 
 ### changes
 

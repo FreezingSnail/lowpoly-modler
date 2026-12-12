@@ -18,6 +18,9 @@ import {
   MAX_CHANGE_JOURNAL_ENTRIES,
   MAX_CHANGES_PAGE_BYTES,
   MAX_EXPANSION_STEPS_PER_COMMAND,
+  MAX_GEOMETRY_CANDIDATES,
+  MAX_GEOMETRY_PAGE_BYTES,
+  MAX_GEOMETRY_PAIR_CHECKS,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
@@ -244,6 +247,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/partsQuery',
       '#/$defs/facesQuery',
       '#/$defs/changesQuery',
+      '#/$defs/geometryQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -403,6 +407,40 @@ describe('MCP scene tool schema', () => {
     expect(inspect.description).toContain('changes query')
     expect(inspect.description).toContain('resyncRequired')
     expect(inspect.inputSchema.description).toContain('sinceRevision')
+    const geometryQuery = object(definitions.geometryQuery)
+    expect(geometryQuery.required).toEqual(['kind'])
+    expect(geometryQuery.additionalProperties).toBe(false)
+    expect(object(object(geometryQuery.properties).kind).const).toBe('geometry')
+    expect(object(object(geometryQuery.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(geometryQuery.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(geometryQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(object(object(geometryQuery.properties).rankBy).enum).toEqual([
+      'triangles',
+      'polygons',
+      'vertices',
+    ])
+    expect(object(object(geometryQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(geometryQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'rankBy',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('geometry query')
+    expect(inspect.inputSchema.description).toContain('geometry query')
+    expect(MAX_GEOMETRY_CANDIDATES).toBe(64)
+    expect(MAX_GEOMETRY_PAGE_BYTES).toBe(4000)
+    expect(MAX_GEOMETRY_PAIR_CHECKS).toBe(100_000)
     expect(MAX_CHANGE_JOURNAL_ENTRIES).toBe(128)
     expect(MAX_CHANGE_JOURNAL_BYTES).toBe(256 * 1024)
     expect(MAX_CHANGE_ENTRY_BYTES).toBe(64 * 1024)

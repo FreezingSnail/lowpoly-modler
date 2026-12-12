@@ -172,6 +172,28 @@
         "generation": "project#p1.0.session.0",
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "geometry-whole-scene",
+      "query": { "kind": "geometry" }
+    },
+    {
+      "name": "geometry-group-descendants-ranked",
+      "query": {
+        "kind": "geometry",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "rankBy": "polygons"
+      }
+    },
+    {
+      "name": "geometry-one-part-next-page",
+      "query": {
+        "kind": "geometry",
+        "partId": "part-wall",
+        "rankBy": "vertices",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -416,6 +438,39 @@
       "query": {
         "kind": "changes",
         "sinceRevision": 3,
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "geometry-unknown-rankby",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "geometry", "rankBy": "faces" }
+    },
+    {
+      "name": "geometry-both-group-and-part-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "geometry", "groupId": "group-building", "partId": "part-wall" }
+    },
+    {
+      "name": "geometry-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "geometry", "includeDescendants": true }
+    },
+    {
+      "name": "geometry-fields-not-allowed",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "geometry", "fields": ["name"] }
+    },
+    {
+      "name": "geometry-blank-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "geometry", "partId": "" }
+    },
+    {
+      "name": "geometry-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "geometry",
         "cursor": { "revision": 7, "offset": 0 }
       }
     }

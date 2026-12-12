@@ -974,6 +974,62 @@ Reuse the same scope and fields with each `nextCursor`; a page holds at most
 Use the `face-paint` and `part-topology` queries below for texture mapping
 and mesh topology detail.
 
+After the scoped `parts`/`faces` reads, a `geometry` query reports where
+the triangle budget actually sits and flags likely waste, without loading
+face or vertex rows:
+
+```json
+{ "query": { "kind": "geometry", "rankBy": "triangles" } }
+```
+
+It uses the same scope rules as `parts`/`faces` (whole scene, `partId`,
+or `groupId` with optional `"includeDescendants": true`) and returns
+`{ kind: 'geometry', revision, scope, rankBy, totals, parts, groups, candidates, totalCandidateCount, candidatesTruncated, pairChecksPerformed, searchTruncated, nextCursor }`.
+`totals` count the scoped parts on every page: `partCount`,
+`groupCount` (groups in scope: all groups whole-scene, the scoped group
+plus descendant groups with descendants, just the scoped group for a
+direct group scope, or a part-scoped part's parent group), `polygonCount`
+(face count), `triangleCount` (per-face `max(0, vertexCount - 2)`, the
+fan-equivalent rendered triangle count), `vertexCount`, `uniqueEdgeCount`
+(per-part unique undirected face-loop edges, deduped within a part only)
+and `hiddenPartCount`. Part rows rank descending by `rankBy`
+(`triangles` default, `polygons` or `vertices`; ties keep document
+order) and carry only aggregates — `partId`, `name`, `parentGroupId`,
+`hidden`, `polygonCount`, `triangleCount`, `vertexCount` and
+`uniqueEdgeCount`. Group rows rank by triangles with subtree-inclusive
+rollups over the scoped parts (unlike the summary's direct-child counts).
+`hidden` is the host session view state, not a document field: hidden
+parts still count in totals and rows and are reported as candidates.
+One cursor offset pages the ranked parts and groups lists in parallel
+(at most 64 rows and 4,000 UTF-8 bytes per list per page, always at
+least one row), so following `nextCursor` never skips or repeats a row.
+
+`candidates` (at most 64 rows, exact `totalCandidateCount`, same list on
+every page; kinds never merge) reports redundancy with evidence and
+uncertainty, and never deletes or simplifies anything: **duplicate-mesh**
+sets share an identical local mesh signature — exact vertex positions in
+mesh order plus face loops as vertex-index sequences and authored
+smooth-shading/two-sided flags, excluding base colour, texture mapping,
+material, ids, names and transforms, so repainted copies still group
+(only a short signature hash is returned, with
+`potentialSavingsTriangles` for keeping one copy); **hidden-part** rows
+name each hidden scoped part; **enclosed-part** rows name a part whose
+rest-pose world AABB (parent chain composed, animation keys ignored)
+fits inside another scoped part's AABB — the container is the
+smallest-volume containing part — with `containment` (`sphere-in-aabb`
+when the part's bounding sphere also fits, the stronger claim, else
+plain `aabb`), the two AABBs, `intersectingPartIds`, `volumeRatio`,
+`potentialSavingsTriangles` (the part's triangle count),
+`underAnimatedAncestor` and a `confidence`: `likely` only for
+sphere-in-aabb with no intersecting visible neighbour, otherwise
+`possible` with `possiblyVisibleRisk: true`. A part at partial overlap
+only is not enclosed at all. The enclosure search performs at most
+100,000 document-order AABB pair comparisons; `pairChecksPerformed`
+counts them and `searchTruncated` flags an exhausted budget, in which
+case candidates found earlier are still returned but their
+intersecting-part evidence may be partial. The whole query is
+read-only: document, revision, selection and undo history are unchanged.
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last
@@ -1307,7 +1363,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the ten query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |

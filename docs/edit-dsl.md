@@ -2355,7 +2355,7 @@ label }`.
 
 ## Read queries
 
-Detail reads use the ten strict query objects below. Prefer the `summary`
+Detail reads use the eleven strict query objects below. Prefer the `summary`
 query first: it returns revision, selection counts,
 part/group/face/paintable/clip totals and one bounded page of direct-child
 group counts with a cursor, counted directly from the document with no face
@@ -2381,6 +2381,7 @@ part is `unknown-part`.
 - `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }`
 - `{ "kind": "parts", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "name" | "parentGroupId" | "position" | "rotation" | "scale" | "pivot" | "bounds"], "cursor"?: { ... } }`
 - `{ "kind": "faces", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "partId" | "baseColor" | "textureId" | "paintable"], "cursor"?: { ... } }`
+- `{ "kind": "geometry", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "rankBy"?: "triangles" | "polygons" | "vertices", "cursor"?: { ... } }` — ranked per-part/group polygon, triangle, vertex and unique-edge budgets plus bounded redundant-mesh candidates, with the same scope rules as `parts`/`faces`. Read-only; see [live-editor-api.md](./live-editor-api.md#geometry).
 - `{ "kind": "changes", "sinceRevision": n, "generation"?: "...", "cursor"?: { ... } }` — bounded net delta (created/modified/removed part, group, clip, face and texture ids, `paintChanges`, per-target key-frame touches, exact `totals`) since the cached revision, paged by a flattened row cursor (64 rows / 4,000 bytes per page). Identity is `(generation, revision)`: a replaced project, evicted journal history (128 entries / 256 KiB, 64 KiB per entry) or a future `sinceRevision` returns `resyncRequired: true` with `reason` (`project-replaced` / `evicted-history` / `unknown-revision`) and empty lists instead of leaking ids; a stale cursor with a retained window stays `stale-revision`. See [live-editor-api.md](./live-editor-api.md#changes).
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`

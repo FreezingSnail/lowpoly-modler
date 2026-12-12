@@ -574,6 +574,8 @@ impl ServerHandler for SceneServer {
                  query ({query:{kind:\"summary\"}}) for revision, selection counts and \
                  part/group/face/paintable/clip totals without face rows; scoped \
                  parts/faces queries page projected rows for one group or part; \
+                 geometry queries return ranked polygon/triangle budgets and \
+                 bounded duplicate, hidden and enclosed candidates with evidence; \
                  changes queries return the bounded delta since a cached revision \
                  (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
@@ -800,6 +802,7 @@ mod tests {
                 "#/$defs/partsQuery",
                 "#/$defs/facesQuery",
                 "#/$defs/changesQuery",
+                "#/$defs/geometryQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -931,6 +934,31 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("resyncRequired"));
+        let geometry = &defs["geometryQuery"];
+        assert_eq!(geometry["properties"]["kind"]["const"], "geometry");
+        assert_eq!(geometry["additionalProperties"], false);
+        assert_eq!(geometry["required"].as_array().unwrap(), &vec![json!("kind")]);
+        assert_eq!(
+            geometry["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            geometry["properties"]["partId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(geometry["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            geometry["properties"]["rankBy"]["enum"],
+            json!(["triangles", "polygons", "vertices"])
+        );
+        assert_eq!(
+            geometry["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("geometry query"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();

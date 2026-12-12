@@ -329,6 +329,33 @@ export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
 export const MAX_PARTS_FACES_PAGE_BYTES = 4000
 
 /**
+ * UTF-8 byte budget for each ranked list (`parts` and `groups`) of one
+ * geometry-budget page ({@link GeometryInspectionResult}). The two lists
+ * share one cursor offset, so a page advances both lists by the same row
+ * count (the smaller of the two lists' fitting counts); each list stays
+ * within this budget and always holds at least one row when non-empty.
+ */
+export const MAX_GEOMETRY_PAGE_BYTES = 4000
+
+/**
+ * Maximum candidate rows returned by one geometry query, across all
+ * candidate kinds (duplicate-mesh, hidden-part, enclosed-part).
+ * {@link GeometryInspectionResult.totalCandidateCount} stays exact when
+ * the list is capped and `candidatesTruncated` flags the cap.
+ */
+export const MAX_GEOMETRY_CANDIDATES = 64
+
+/**
+ * Maximum world-AABB pair comparisons performed by the enclosed-part
+ * search of one geometry query, in document order over scoped
+ * vertex-bearing parts. When the scoped pairs exceed the budget the
+ * search stops deterministically, `searchTruncated` is set and
+ * `pairChecksPerformed` reports the comparisons actually made; candidates
+ * found before the stop are still returned (partial results).
+ */
+export const MAX_GEOMETRY_PAIR_CHECKS = 100_000
+
+/**
  * Maximum rows in each created/removed id list of an opt-in compact edit
  * result ({@link CompactEditBatchResult}). Counts stay exact when a list is
  * capped; {@link CompactEditBatchResult.truncated} flags the cap.
@@ -2236,6 +2263,254 @@ export interface FacesInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** Metric a geometry query ranks its per-part rows by (descending). */
+export type GeometryRankBy = 'triangles' | 'polygons' | 'vertices'
+
+/** Every accepted `rankBy` value for a geometry query, in declaration order. */
+export const GEOMETRY_RANK_BY_VALUES: readonly GeometryRankBy[] = [
+  'triangles',
+  'polygons',
+  'vertices',
+]
+
+/**
+ * Ranked geometry budgets and redundant-mesh candidates for one scope,
+ * without reading face/vertex rows for unrelated parts. Scope resolution
+ * is exactly the scoped parts/faces semantics ({@link PartsInspectionQuery}):
+ * omit both ids for the whole scene, `partId` for one part, or `groupId`
+ * for direct-child parts (`includeDescendants: true` folds in descendant
+ * subgroups). `rankBy` defaults to `'triangles'`; group rows always rank
+ * by triangles. `cursor` pages the ranked parts and groups lists in
+ * parallel with one shared offset. The query is read-only: it never
+ * mutates, deletes or simplifies anything.
+ */
+export interface GeometryInspectionQuery {
+  kind: 'geometry'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Per-part ranking metric, descending; ties keep document order. Defaults to `'triangles'`. */
+  rankBy?: GeometryRankBy
+  cursor?: SceneInspectionCursor
+}
+
+/** Scoped geometry totals, counted over the scoped parts on every page. */
+export interface GeometryInspectionTotals {
+  partCount: number
+  /**
+   * Groups in scope, matching the groups listed by this query: every group
+   * for a whole-scene query; the scoped group plus descendant groups when
+   * `includeDescendants` is true, or just the scoped group otherwise; for
+   * a part scope, the part's parent group (0 when the part is loose).
+   */
+  groupCount: number
+  /** Sum of per-part face counts (polygons). */
+  polygonCount: number
+  /** Sum of per-face `max(0, vertexCount - 2)` — the fan-equivalent rendered triangle count. */
+  triangleCount: number
+  /** Sum of per-part mesh vertex counts. */
+  vertexCount: number
+  /**
+   * Sum of per-part unique undirected vertex-id edges from face loops
+   * (per-part dedupe only; edges are never merged across parts).
+   */
+  uniqueEdgeCount: number
+  /**
+   * Scoped parts hidden in the host session view state (`PartViewState`).
+   * Hidden is host/session state, not a document field: the committed
+   * document record carries no hidden flag. Hidden parts still count in
+   * every total and row.
+   */
+  hiddenPartCount: number
+}
+
+/** One ranked per-part geometry budget row. Aggregates only — no face or vertex rows. */
+export interface GeometryPartBudgetRow {
+  partId: string
+  name: string
+  parentGroupId: string | null
+  /** Host view-state visibility (see {@link GeometryInspectionTotals.hiddenPartCount}). */
+  hidden: boolean
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+  uniqueEdgeCount: number
+}
+
+/**
+ * One ranked group geometry budget row. Counts are subtree-inclusive
+ * rollups over the parts in scope whose ancestor chain includes this
+ * group (unlike summary rows, which count direct children only): in a
+ * whole-scene query a group's row folds in every descendant group's
+ * scoped parts, while a direct-child group scope lists only that group
+ * and rolls up only its scoped direct-child parts. Ranked by
+ * `triangleCount` descending; ties keep group document order.
+ */
+export interface GeometryGroupBudgetRow {
+  groupId: string
+  name: string
+  parentGroupId: string | null
+  partCount: number
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+  hiddenPartCount: number
+}
+
+/** Evidence shared by a duplicate-mesh candidate. */
+export interface GeometryDuplicateEvidence {
+  /** Every part sharing the local mesh signature, in document order. */
+  partIds: string[]
+  /** Per-part face count (identical for every part in the set). */
+  polygonCount: number
+  /** Per-part fan-equivalent triangle count (identical for every part in the set). */
+  triangleCount: number
+  /** Per-part mesh vertex count (identical for every part in the set). */
+  vertexCount: number
+  /** Triangles saved by keeping one copy: `(partIds.length - 1) * triangleCount`. */
+  potentialSavingsTriangles: number
+}
+
+/**
+ * A set of scoped parts with identical local mesh geometry and topology.
+ * The signature covers, in mesh order, the exact vertex positions and the
+ * face loops as vertex-index sequences, plus each face's authored
+ * smooth-shading and two-sided flags. It excludes base colour, texture
+ * mapping (texture id, slot, UVs), material assignment, ids, names and
+ * transforms, so repainted or retextured copies are still duplicates and
+ * differently placed/scaled copies of one mesh group together. Parts are
+ * grouped by the full signature string; only a short FNV-1a hash of it is
+ * returned. Reporting only — nothing is deleted or merged.
+ */
+export interface GeometryDuplicateCandidate {
+  kind: 'duplicate-mesh'
+  /** Short deterministic FNV-1a hash of the full local mesh signature. */
+  signatureHash: string
+  evidence: GeometryDuplicateEvidence
+}
+
+/** Evidence for one hidden scoped part. */
+export interface GeometryHiddenEvidence {
+  hidden: true
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+}
+
+/** One scoped part hidden in the host session view state. */
+export interface GeometryHiddenCandidate {
+  kind: 'hidden-part'
+  partId: string
+  hidden: true
+  evidence: GeometryHiddenEvidence
+}
+
+/** World axis-aligned bounding box as min/max coordinate arrays. */
+export interface GeometryAabb {
+  min: [number, number, number]
+  max: [number, number, number]
+}
+
+/** Evidence for one likely-enclosed scoped part. */
+export interface GeometryEnclosedEvidence {
+  partAabb: GeometryAabb
+  containerAabb: GeometryAabb
+  /**
+   * Scoped parts (excluding the part itself and the chosen container)
+   * whose world AABBs intersect the part's AABB, in document order.
+   * Other containing parts are not excluded and therefore appear here.
+   */
+  intersectingPartIds: string[]
+  /** Part AABB volume / container AABB volume (0 when the container volume is 0). */
+  volumeRatio: number
+  /** The part's fan-equivalent triangle count: the saving if it were removed. */
+  potentialSavingsTriangles: number
+  triangleCount: number
+  /**
+   * True when the part itself or an ancestor group has an authored key in
+   * any clip. Bounds always use the committed rest pose; keys are ignored.
+   */
+  underAnimatedAncestor: boolean
+}
+
+/**
+ * One scoped part whose rest-pose world AABB is contained in another
+ * scoped part's world AABB. The container is the smallest-volume
+ * containing part (document order breaks volume ties). `containment` is
+ * `'sphere-in-aabb'` when the part's bounding sphere (AABB-centre sphere
+ * through its farthest world vertex) also fits inside the container
+ * AABB — the stronger claim — and plain `'aabb'` otherwise.
+ * `confidence` is `'likely'` only for sphere containment with no
+ * intersecting neighbour; any intersecting visible neighbour or an
+ * AABB-only containment demotes the candidate to `'possible'` with
+ * `possiblyVisibleRisk: true`, because AABB containment in an open mesh
+ * does not prove the part is invisible. Reporting only.
+ */
+export interface GeometryEnclosedCandidate {
+  kind: 'enclosed-part'
+  partId: string
+  containerPartId: string
+  containment: 'aabb' | 'sphere-in-aabb'
+  confidence: 'likely' | 'possible'
+  possiblyVisibleRisk: boolean
+  evidence: GeometryEnclosedEvidence
+}
+
+/**
+ * One redundant-mesh candidate. Kinds never merge: the same part may
+ * appear in a duplicate-mesh set, a hidden-part row and an enclosed-part
+ * row at once.
+ */
+export type GeometryCandidate =
+  | GeometryDuplicateCandidate
+  | GeometryHiddenCandidate
+  | GeometryEnclosedCandidate
+
+/**
+ * Result of a geometry inspection query. `parts` and `groups` are ranked
+ * pages sharing one cursor offset: each page returns the same number of
+ * rows from both lists (the smaller of the two lists' row/byte fitting
+ * counts, both capped at {@link MAX_INSPECTION_PAGE_ROWS} rows and
+ * {@link MAX_GEOMETRY_PAGE_BYTES} UTF-8 bytes per list), so following
+ * `nextCursor` never skips or repeats a row in either list, and once one
+ * list is exhausted the other pages at its full fitting count.
+ * `nextCursor` is non-null while either list remains. `candidates` is
+ * the same bounded candidate list on every page (duplicate sets in
+ * first-part document order, then hidden parts, then enclosed parts,
+ * each in document order), capped at {@link MAX_GEOMETRY_CANDIDATES};
+ * `totalCandidateCount` is exact before the cap. The enclosed search
+ * performs at most {@link MAX_GEOMETRY_PAIR_CHECKS} world-AABB pair
+ * comparisons in document order over scoped vertex-bearing parts;
+ * `pairChecksPerformed` counts the comparisons made and
+ * `searchTruncated` flags an exhausted budget (candidates found earlier
+ * are still returned, but intersecting-part evidence may then be
+ * partial). Part rows rank descending by `rankBy` with document-order
+ * tie-breaks; group rows rank descending by triangles. Read-only.
+ */
+export interface GeometryInspectionResult {
+  kind: 'geometry'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  /** Echoed ranking metric for the part rows (`'triangles'` when omitted). */
+  rankBy: GeometryRankBy
+  totals: GeometryInspectionTotals
+  parts: GeometryPartBudgetRow[]
+  groups: GeometryGroupBudgetRow[]
+  candidates: GeometryCandidate[]
+  /** Exact candidate count before the {@link MAX_GEOMETRY_CANDIDATES} cap. */
+  totalCandidateCount: number
+  /** True when more candidates exist than the returned cap allows. */
+  candidatesTruncated: boolean
+  /** World-AABB pair comparisons performed by the enclosed search. */
+  pairChecksPerformed: number
+  /** True when the enclosed search stopped at the pair budget. */
+  searchTruncated: boolean
+  nextCursor: SceneInspectionCursor | null
+}
+
 /**
  * Read the bounded journal delta since a revision the caller already holds.
  *
@@ -2438,6 +2713,7 @@ export type SceneInspectionQuery =
   | SummaryInspectionQuery
   | PartsInspectionQuery
   | FacesInspectionQuery
+  | GeometryInspectionQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
@@ -2588,6 +2864,7 @@ export type SceneInspectionQueryResult =
   | SummaryInspectionResult
   | PartsInspectionResult
   | FacesInspectionResult
+  | GeometryInspectionResult
   | ChangesInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
@@ -7728,14 +8005,18 @@ function validateInspectionReference(
 }
 
 /**
- * Validate the shared shape of a scoped parts or faces query: strict query
- * fields, at most one of the `groupId`/`partId` scopes, `includeDescendants`
- * only with a group scope, and an allowlisted duplicate-free `fields` list.
+ * Validate the shared shape of a scoped parts, faces or geometry query:
+ * strict query fields, at most one of the `groupId`/`partId` scopes,
+ * `includeDescendants` only with a group scope, and (when
+ * `allowedProjectionFields` is non-null) an allowlisted duplicate-free
+ * `fields` list. `additionalAllowedFields` names query-specific fields
+ * (geometry's `rankBy`) that scoped queries do not carry.
  */
 function validateScopedInspectionQuery(
   value: Record<string, unknown>,
-  allowedProjectionFields: readonly string[],
+  allowedProjectionFields: readonly string[] | null,
   issues: InspectionQueryIssue[],
+  additionalAllowedFields: readonly string[] = [],
 ): void {
   for (const field of Object.keys(value)) {
     if (
@@ -7744,7 +8025,8 @@ function validateScopedInspectionQuery(
         'groupId',
         'partId',
         'includeDescendants',
-        'fields',
+        ...(allowedProjectionFields !== null ? ['fields'] : []),
+        ...additionalAllowedFields,
         'cursor',
       ].includes(field)
     ) {
@@ -7791,7 +8073,7 @@ function validateScopedInspectionQuery(
       )
     }
   }
-  if ('fields' in value) {
+  if (allowedProjectionFields !== null && 'fields' in value) {
     if (!Array.isArray(value.fields)) {
       issues.push(
         inspectionQueryIssue(
@@ -7808,7 +8090,7 @@ function validateScopedInspectionQuery(
           issues.push(
             inspectionQueryIssue(path, 'fields', 'expected a field name string'),
           )
-        } else if (!allowedProjectionFields.includes(field)) {
+        } else if (!(allowedProjectionFields as readonly string[]).includes(field)) {
           issues.push(
             inspectionQueryIssue(path, 'fields', `unknown field "${field}"`),
           )
@@ -7880,6 +8162,24 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'faces': {
       validateScopedInspectionQuery(value, FACE_INSPECTION_FIELDS, issues)
+      return issues
+    }
+    case 'geometry': {
+      validateScopedInspectionQuery(value, null, issues, ['rankBy'])
+      if ('rankBy' in value) {
+        if (
+          typeof value.rankBy !== 'string' ||
+          !(GEOMETRY_RANK_BY_VALUES as readonly string[]).includes(value.rankBy)
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'rankBy',
+              'rankBy',
+              'expected rankBy "triangles", "polygons" or "vertices"',
+            ),
+          )
+        }
+      }
       return issues
     }
     case 'changes': {
