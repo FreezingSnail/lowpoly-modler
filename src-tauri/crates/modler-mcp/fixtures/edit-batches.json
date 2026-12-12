@@ -918,6 +918,40 @@
           }
         ]
       }
+    },
+    {
+      "name": "loft-profile-roof",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Loft a narrower roof from two unequal-width sections",
+        "commands": [
+          {
+            "type": "loft-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "stations": [
+              {
+                "z": 0,
+                "points": [
+                  { "x": -2, "y": -1.5 },
+                  { "x": 2, "y": -1.5 },
+                  { "x": 2, "y": 1.5 },
+                  { "x": -2, "y": 1.5 }
+                ]
+              },
+              {
+                "z": 2,
+                "points": [
+                  { "x": -1.5, "y": -1 },
+                  { "x": 1.5, "y": -1 },
+                  { "x": 1.5, "y": 1 },
+                  { "x": -1.5, "y": 1 }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2519,6 +2553,39 @@
             "type": "set-dimensions",
             "partId": "wheel-0",
             "dimensions": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "loft-profile-mismatched-points",
+      "expectedCodes": ["mismatched-loft-points"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "loft-profile",
+            "position": { "x": 0, "y": 0, "z": 0 },
+            "stations": [
+              {
+                "z": 0,
+                "points": [
+                  { "x": -2, "y": -1.5 },
+                  { "x": 2, "y": -1.5 },
+                  { "x": 2, "y": 1.5 },
+                  { "x": -2, "y": 1.5 }
+                ]
+              },
+              {
+                "z": 2,
+                "points": [
+                  { "x": -1.5, "y": -1 },
+                  { "x": 1.5, "y": -1 },
+                  { "x": 1.5, "y": 1 }
+                ]
+              }
+            ]
           }
         ]
       }

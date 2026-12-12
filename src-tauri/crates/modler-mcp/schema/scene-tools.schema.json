@@ -488,6 +488,9 @@
                 },
                 {
                   "$ref": "#/$defs/setDimensions"
+                },
+                {
+                  "$ref": "#/$defs/loftProfile"
                 }
               ]
             }
@@ -3198,6 +3201,95 @@
               }
             },
             "description": "Sets exact part-local lengths on the requested axes by adjusting only the part local scale (sign preserved): newScale = scale × (target / (extent × |scale|)), with extent measured from the part mesh vertices. Position, rotation, pivot and mesh (including UVs) are untouched, and unspecified axes keep their scale. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked). A requested axis with zero local extent (or a vertex-less mesh) rejects with zero-extent; the required factor must lie within the resize-part bounds (0.001-1000) and produce a finite nonzero scale, otherwise invalid-factor. A changed set reports only the part. One undo step."
+          },
+          "loftProfile": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "position",
+              "stations"
+            ],
+            "properties": {
+              "type": {
+                "const": "loft-profile"
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              },
+              "scale": {
+                "$ref": "#/$defs/positiveScale"
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "baseColor": {
+                "$ref": "#/$defs/color"
+              },
+              "parentGroupId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional parent group id; null or omitted means the scene root."
+              },
+              "stations": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "z",
+                    "points"
+                  ],
+                  "properties": {
+                    "z": {
+                      "type": "number"
+                    },
+                    "points": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 32,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "description": "Two to 32 stations {z, points} in part-local builder space: z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime."
+              },
+              "caps": {
+                "type": "boolean",
+                "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex). False leaves open ends. A non-boolean is invalid-loft-caps."
+              },
+              "smoothShading": {
+                "type": "boolean",
+                "description": "When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading."
+              }
+            },
+            "description": "Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
           }
         }
       }

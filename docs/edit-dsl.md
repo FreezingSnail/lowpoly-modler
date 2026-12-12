@@ -1704,6 +1704,58 @@ hard caps bound one sweep to 2,050 faces, so only the batch caps bind.)
 The sweep commits as one undo step; its band and cap faces are ordinary
 editable faces for `make-face-paintable` + `fill-face` painting.
 
+### `loft-profile`
+
+Create one editable lofted part — a tapered body through corresponding
+profile rings at strictly increasing local `z` — as a single part.
+Placement follows `add-part` exactly (`position` required; `rotation`,
+`scale`, `name` (`Loft`), `baseColor`, `parentGroupId` optional; part id
+`part-loft-r{baseRevision}-{index}`). Vertex ids are
+`${partId}-vertex-ring-{station}-{j}`; face ids are
+`${partId}-face-band-{segment}-{j}` plus
+`${partId}-face-cap-start` / `${partId}-face-cap-end`. Ring vertex `j`
+at station `i` is `(points[j].x, points[j].y, z_i)` in part-local space.
+
+```json
+{
+  "type": "loft-profile",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "stations": [
+    { "z": 0, "points": [ { "x": -2, "y": -1.5 }, { "x": 2, "y": -1.5 }, { "x": 2, "y": 1.5 }, { "x": -2, "y": 1.5 } ] },
+    { "z": 2, "points": [ { "x": -1.5, "y": -1 }, { "x": 1.5, "y": -1 }, { "x": 1.5, "y": 1 }, { "x": -1.5, "y": 1 } ] }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` / `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Exactly as `add-part` / `sweep-profile` (name defaults to `Loft`). |
+| `stations` | Required list of 2–32 exact `{ z, points }` records. `z` finite and strictly increasing (`invalid-loft-stations` / `degenerate-loft-stations` on `stations[i].z`). Each `points` list is a simple polygon of 3–32 finite `{ x, y }` points (`invalid-loft-section` family on the offending point/edge), every station carries the **same** point count (`mismatched-loft-points`; **no resampling** is ever performed), and every station is counter-clockwise with positive signed area (`clockwise-loft-section`). |
+| `caps` | Optional: when true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; start reversed, end in ring order). Non-boolean is `invalid-loft-caps` on `caps`. |
+| `smoothShading` | Optional: when true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+
+**Winding and split.** Band quads use the loop
+`[ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]]`, facing
+outward for CCW stations under increasing `z` (signed volume is
+positive for a capped loft). Bands are stored as quad records; a
+nonplanar quad splits along the `(i,j)`–`(i+1,j+1)` diagonal — the
+fan diagonal the GLB exporter triangulates convex faces along
+(verified by decoding exported triangles). Counts: `stations × points`
+vertices, `(stations−1) × points` band quads plus 2 cap ngons.
+
+> **LIMIT — cross-station self-intersection is NOT detected.** Only
+> each station polygon itself is validated (simple, CCW, equal counts).
+> Twisted or otherwise incoherent correspondences between stations can
+> self-intersect bands or fold the shell through itself, and
+> `loft-profile` will happily emit that geometry. Author stations that
+> correspond sanely (same start corner, same winding, gradual change).
+
+**Budgets.** Preflighted like `sweep-profile` against the shared
+expansion budgets; over-budget rejects with
+`expansion-budget-exceeded` on `stations` and publishes nothing. (Hard
+caps bound one loft to 994 faces, so only the batch caps bind.) The
+loft commits as one undo step; its faces are ordinary editable faces.
+
 ### `recolor-faces`
 
 Recolour many faces atomically through one reusable bounded

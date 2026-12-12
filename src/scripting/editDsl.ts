@@ -59,6 +59,9 @@
  * - `set-dimensions` sets exact part-local lengths (local mesh extent ×
  *   absolute local scale, before ancestors) on requested axes by
  *   adjusting only the signed local scale within resize-part bounds.
+ * - `loft-profile` creates a tapered body through corresponding CCW
+ *   profile rings at strictly increasing z (equal point counts, no
+ *   resampling; cross-station self-intersection is not detected).
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -140,9 +143,11 @@ import type {
 } from '../editor/primitives'
 import {
   validateLatheProfilePoints,
+  validateLoftStations,
   validateSweepPathPoints,
   validateSweepSectionPoints,
   type LatheProfilePoint,
+  type LoftStation,
   type SweepSectionPoint,
 } from '../editor/primitives'
 import { isValidSharedRigName } from '../editor/sharedRig'
@@ -155,6 +160,11 @@ import {
   ALIGN_PARTS_DECLARATION,
   MAX_ALIGN_PARTS,
   SET_DIMENSIONS_DECLARATION,
+  LOFT_PROFILE_DECLARATION,
+  MAX_LOFT_POINTS,
+  MAX_LOFT_STATIONS,
+  MIN_LOFT_POINTS,
+  MIN_LOFT_STATIONS,
   ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
@@ -300,6 +310,8 @@ export {
   MAX_ARC_TUBE_SEGMENTS,
   MAX_LATHE_PROFILE_POINTS,
   MAX_LATHE_SEGMENTS,
+  MAX_LOFT_POINTS,
+  MAX_LOFT_STATIONS,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -330,6 +342,8 @@ export {
   MIN_LATHE_PROFILE_POINTS,
   MIN_STRIPE_COLORS,
   MIN_LATHE_SEGMENTS,
+  MIN_LOFT_POINTS,
+  MIN_LOFT_STATIONS,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
 }
@@ -1642,6 +1656,45 @@ export interface SweepProfileCommand {
   smoothShading?: boolean
 }
 
+/**
+ * Create one editable lofted part: a tapered body through corresponding
+ * profile rings at strictly increasing local z, as a single part.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-loft-r{baseRevision}-{index}`), vertex ids are
+ * `${partId}-vertex-ring-{station}-{j}`, face ids
+ * `${partId}-face-band-{segment}-{j}` plus cap ngons
+ * `-face-cap-start|end`. Ring vertex j at station i is
+ * `(points[j].x, points[j].y, z_i)`. Every station carries the same
+ * 3..32 points (no resampling), each station is a simple CCW polygon,
+ * and z strictly increases. `caps` (default true) adds one coplanar
+ * ngon per end (start normal -Z, end +Z). Band quads face outward for
+ * CCW stations and split along the (i,j)-(i+1,j+1) diagonal at export.
+ * Cross-station self-intersection is NOT detected (see LoftStation).
+ * Generation is preflighted against the shared expansion budgets.
+ */
+export interface LoftProfileCommand {
+  type: 'loft-profile'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Loft". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** 2..32 stations with strictly increasing z; see class doc. */
+  stations: LoftStation[]
+  /** Ngon-cap both end stations; defaults to true. */
+  caps?: boolean
+  /** Smooth band faces (cap ngons flat); defaults to flat. */
+  smoothShading?: boolean
+}
+
 /** Inclusive per-part mesh-order face index range for a {@link FaceSelector}. */
 export interface FaceIndexRange {
   /** First included face index (0-based, per part). */
@@ -1980,6 +2033,7 @@ export type EditCommand =
   | CreateArcCommand
   | LatheProfileCommand
   | SweepProfileCommand
+  | LoftProfileCommand
   | RecolorFacesCommand
   | PaintGradientCommand
   | PaintStripesCommand
@@ -3492,6 +3546,14 @@ export type EditDslIssueCode =
   | 'unsupported-geometry'
   | 'invalid-dimensions'
   | 'zero-extent'
+  | 'invalid-loft-stations'
+  | 'degenerate-loft-stations'
+  | 'mismatched-loft-points'
+  | 'clockwise-loft-section'
+  | 'invalid-loft-section'
+  | 'degenerate-loft-section'
+  | 'self-intersecting-loft-section'
+  | 'invalid-loft-caps'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3682,6 +3744,9 @@ const ALIGN_PARTS_FIELDS = ALIGN_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_DIMENSIONS_FIELDS = SET_DIMENSIONS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -8077,6 +8142,107 @@ function validateSweepProfile(
   }
 }
 
+function validateLoftProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, LOFT_PROFILE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  if (!('stations' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.stations`, commandIndex, 'stations', 'missing stations'),
+    )
+  } else {
+    const stationsIssue = validateLoftStations(command.stations)
+    if (stationsIssue !== null) {
+      const codeByReason = {
+        'invalid-stations': 'invalid-loft-stations',
+        'degenerate-stations': 'degenerate-loft-stations',
+        'mismatched-points': 'mismatched-loft-points',
+        'clockwise-section': 'clockwise-loft-section',
+        'invalid-section': 'invalid-loft-section',
+        'degenerate-section': 'degenerate-loft-section',
+        'self-intersecting-section': 'self-intersecting-loft-section',
+      } as const
+      let issuePath = `${path}.stations`
+      let issueField = 'stations'
+      const s = stationsIssue.stationIndex
+      if (s !== undefined) {
+        if (stationsIssue.coordinate === 'z') {
+          issuePath = `${path}.stations[${s}].z`
+          issueField = `stations[${s}].z`
+        } else if (stationsIssue.reason === 'mismatched-points') {
+          issuePath = `${path}.stations[${s}].points`
+          issueField = `stations[${s}].points`
+        } else if (stationsIssue.pointIndex !== undefined && stationsIssue.coordinate !== undefined) {
+          issuePath = `${path}.stations[${s}].points[${stationsIssue.pointIndex}].${stationsIssue.coordinate}`
+          issueField = `stations[${s}].points[${stationsIssue.pointIndex}].${stationsIssue.coordinate}`
+        } else if (stationsIssue.pointIndex !== undefined) {
+          issuePath = `${path}.stations[${s}].points[${stationsIssue.pointIndex}]`
+          issueField = `stations[${s}].points[${stationsIssue.pointIndex}]`
+        } else if (stationsIssue.segmentIndex !== undefined) {
+          issuePath = `${path}.stations[${s}].points`
+          issueField = `stations[${s}].points`
+        } else {
+          issuePath = `${path}.stations[${s}]`
+          issueField = `stations[${s}]`
+        }
+      }
+      issues.push(
+        issue(codeByReason[stationsIssue.reason], issuePath, commandIndex, issueField, stationsIssue.message),
+      )
+    }
+  }
+
+  if ('caps' in command && typeof command.caps !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-loft-caps',
+        `${path}.caps`,
+        commandIndex,
+        'caps',
+        'expected a boolean caps value',
+      ),
+    )
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue('invalid-smooth-shading', `${path}.smoothShading`, commandIndex, 'smoothShading', 'expected a boolean smoothShading value'),
+    )
+  }
+}
+
 /** One malformed `FaceSelector` shape problem (never document-aware). */
 function faceSelectorIssue(
   path: string,
@@ -8781,6 +8947,9 @@ function validateCommand(
       return
     case 'set-dimensions':
       validateSetDimensions(value, path, index, issues)
+      return
+    case 'loft-profile':
+      validateLoftProfile(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

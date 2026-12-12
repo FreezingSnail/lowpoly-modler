@@ -1143,8 +1143,8 @@ the active clip, scrub range and staged-pose preview valid after a batch.
 ### Discrete modeling commands
 
 `set-edge-length`, `set-face-shading`, `cut-face`, `bevel-edge`,
-`move-vertices`, `pull-face`, `inset-face`, `align-parts` and
-`set-dimensions` plan
+`move-vertices`, `pull-face`, `inset-face`, `align-parts`,
+`set-dimensions` and `loft-profile` plan
 against the working candidate document with the same geometry functions the
 editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
 `bevelEdge`, `translateVertices`, `pullFaceWithUvs`, `insetFaceWithPaint`,
@@ -1213,6 +1213,15 @@ exactly one undo step when it succeeds.
   finite nonzero result); zero-extent or vertex-less requested axes
   reject with `zero-extent`. Position, rotation, pivot, mesh/UVs and
   unspecified axes are untouched, and only the part is reported.
+- `loft-profile` creates a tapered body through corresponding CCW
+  profile rings at strictly increasing z (`createLoftPart`, sweep-style
+  placement and expansion-budget preflight on `stations`). Only
+  per-station polygons are validated (simple, CCW, equal counts — no
+  resampling); cross-station self-intersection from twisted
+  correspondences is NOT detected and is documented as a limit. Band
+  quads face outward under CCW stations and split along the
+  `(i,j)`–`(i+1,j+1)` diagonal at export. It reports the new part (and
+  parent group when parented), like the other creation commands.
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.
