@@ -165,6 +165,12 @@ export interface ViewportProps {
   snapSettings: SnapSettings
   /** Preview vertex snapping on animated models; never touches the document. */
   vertexSnap?: boolean
+  /**
+   * Transient alternate-PNG preview overrides by texture id, consulted
+   * only when building this viewport scene. Export and still renders
+   * build their own scenes without them and never see previews.
+   */
+  previewOverrides?: ReadonlyMap<string, THREE.Texture>
   mode: EditorMode
   /** Primary face for single-face Pull, Shrink and Grow. */
   selectedFaceId: string | null
@@ -627,6 +633,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       ditheredLighting: ditheredLightingRef.current,
       vertexSnap: props.vertexSnap === true,
       vertexSnapAspect: host.clientWidth / Math.max(host.clientHeight, 1),
+      previewOverrides: props.previewOverrides,
     })
     scene.add(documentScene.root)
 
@@ -2706,6 +2713,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
+    runtime.documentScene.setPreviewOverrides(
+      props.previewOverrides ?? new Map(),
+    )
     runtime.documentScene.sync(props.document, props.poseOverrides)
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
@@ -2748,6 +2758,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.cutFacePreview,
     props.bevelPreview,
     props.pointEditing,
+    props.previewOverrides,
   ])
 
   // Scrubs and playback only move existing objects. Geometry, materials and

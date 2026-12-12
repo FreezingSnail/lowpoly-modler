@@ -265,6 +265,8 @@ import {
   type PlanImportedModelResult,
 } from './import/simplifyImport'
 import type { PackTextureSheetFailure } from './paint/packTextureSheet'
+import type * as THREE from 'three'
+import { createSheetPreviewTexture } from './viewport/sceneObjects'
 import Viewport, {
   type EditorMode,
   type PaintTool,
@@ -637,6 +639,12 @@ export default function App() {
   const [paintBrushSize, setPaintBrushSize] = useState(1)
   const [asepriteTextureId, setAsepriteTextureId] = useState<string | null>(
     null,
+  )
+  // Transient alternate-PNG preview overrides for the viewport only.
+  const [sheetPreviewOverrides, setSheetPreviewOverrides] =
+    useState<ReadonlyMap<string, THREE.Texture>>(new Map())
+  const sheetPreviewOverridesRef = useRef<ReadonlyMap<string, THREE.Texture>>(
+    new Map(),
   )
   const [asepriteStatus, setAsepriteStatus] = useState<AsepriteStatus>({
     state: 'idle',
@@ -6369,6 +6377,7 @@ export default function App() {
             snapEnabled={snapEnabled}
             snapSettings={snapSettings}
             vertexSnap={vertexSnapActive}
+            previewOverrides={sheetPreviewOverrides}
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
@@ -6439,6 +6448,28 @@ export default function App() {
               uvSelectionFaceIds={selectedFaceIds}
               uvSelectionPartIds={selectedPartIds}
               onApplyUvDocument={(next) => session.apply(() => next)}
+              sheetPreviewGeneration={session.generation}
+              sheetPreviewLinkTextureId={
+                asepritePinnedTarget?.textureId ?? null
+              }
+              onSheetPreviewChange={(preview) => {
+                for (const texture of sheetPreviewOverridesRef.current.values()) {
+                  texture.dispose()
+                }
+                const next = new Map<string, THREE.Texture>()
+                if (preview !== null) {
+                  next.set(
+                    preview.textureId,
+                    createSheetPreviewTexture(
+                      preview.pixels,
+                      preview.width,
+                      preview.height,
+                    ),
+                  )
+                }
+                sheetPreviewOverridesRef.current = next
+                setSheetPreviewOverrides(next)
+              }}
             />
           )}
         </section>

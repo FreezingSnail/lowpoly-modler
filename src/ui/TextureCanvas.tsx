@@ -105,6 +105,19 @@ export interface TextureCanvasProps {
   uvSelectionPartIds?: readonly string[]
   /** Commit a sheet/UV panel document as one undo step. */
   onApplyUvDocument?: (next: ProjectDocument) => boolean
+  /** Session generation; a change resets any active PNG preview. */
+  sheetPreviewGeneration?: number
+  /** Texture id of the active external live link, if any. */
+  sheetPreviewLinkTextureId?: string | null
+  /** Report the active alternate-PNG preview payload to the viewport host. */
+  onSheetPreviewChange?: (
+    preview: {
+      textureId: string
+      pixels: Uint8Array
+      width: number
+      height: number
+    } | null,
+  ) => void
 }
 
 export default function TextureCanvas({
@@ -130,6 +143,9 @@ export default function TextureCanvas({
   uvSelectionFaceIds,
   uvSelectionPartIds,
   onApplyUvDocument,
+  onSheetPreviewChange,
+  sheetPreviewGeneration,
+  sheetPreviewLinkTextureId = null,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -164,6 +180,13 @@ export default function TextureCanvas({
     textureId: string
     polygons: SheetUvPreviewPolygon[]
   } | null>(null)
+  const [paintJobPreview, setPaintJobPreview] = useState<{
+    textureId: string
+    pixels: Uint8Array
+    width: number
+    height: number
+  } | null>(null)
+  const paintJobActive = paintJobPreview !== null
   const [shapeCursor, setShapeCursor] = useState<{
     x: number
     y: number
@@ -319,13 +342,21 @@ export default function TextureCanvas({
       return
     }
 
+    // While an alternate-PNG preview is active on this texture, the
+    // canvas backdrop shows the preview pixels; the document record
+    // underneath is never touched.
+    const previewPixels =
+      paintJobPreview !== null &&
+      paintJobPreview.textureId === activeTexture.id
+        ? paintJobPreview.pixels
+        : activeTexture.pixels
     const image = new ImageData(
-      new Uint8ClampedArray(activeTexture.pixels),
+      new Uint8ClampedArray(previewPixels),
       activeTexture.width,
       activeTexture.height,
     )
     context.putImageData(image, 0, 0)
-  }, [activeTexture])
+  }, [activeTexture, paintJobPreview])
 
   let selectedFace: MappedFace | null = null
   if (partId !== null && activeTexture !== null && selectedFaceId !== null) {
@@ -427,6 +458,11 @@ export default function TextureCanvas({
   }
 
   const sampleAt = (clientX: number, clientY: number): StrokeSample | null => {
+    // Painting is disabled while an alternate-PNG preview is active:
+    // strokes must never hit the real sheet pixels through the preview.
+    if (paintJobActive) {
+      return null
+    }
     const canvas = canvasRef.current
     const texture = textureRef.current
     const activePartId = partIdRef.current
@@ -1119,7 +1155,9 @@ export default function TextureCanvas({
               Guides
             </button>
             <span className="texture-canvas-hint">
-              {partId !== null && lockedPartIds.has(partId)
+              {paintJobActive
+                ? 'PREVIEW — alternate paint job · painting disabled until preview ends'
+                : partId !== null && lockedPartIds.has(partId)
                 ? 'Locked part · unlock it to paint in 2D or 3D'
                 : partId !== null && hiddenPartIds.has(partId)
                   ? 'Hidden part · show it to paint'
@@ -1161,6 +1199,12 @@ export default function TextureCanvas({
               onCommit={onApplyUvDocument}
               onPreviewChange={setUvPreview}
               onWarningsChange={setUvWarnings}
+              onPaintJobPreviewChange={(preview) => {
+                setPaintJobPreview(preview)
+                onSheetPreviewChange?.(preview)
+              }}
+              sheetPreviewGeneration={sheetPreviewGeneration}
+              sheetPreviewLinkTextureId={sheetPreviewLinkTextureId}
             />
           )}
         </>
