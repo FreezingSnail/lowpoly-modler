@@ -4,6 +4,8 @@ import applyInvalid from '../../src-tauri/crates/modler-mcp/fixtures/apply-inval
 import applyStale from '../../src-tauri/crates/modler-mcp/fixtures/apply-stale-result.json'
 import applySuccess from '../../src-tauri/crates/modler-mcp/fixtures/apply-success-result.json'
 import editBatchFixtures from '../../src-tauri/crates/modler-mcp/fixtures/edit-batches.json'
+import modelingExamplesInvalid from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.invalid.json'
+import modelingExamples from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.json'
 import inspectionQueryFixtures from '../../src-tauri/crates/modler-mcp/fixtures/inspection-queries.json'
 import sceneInspection from '../../src-tauri/crates/modler-mcp/fixtures/scene-inspection.json'
 import sceneToolCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
@@ -167,7 +169,7 @@ describe('MCP scene tool schema', () => {
     expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name'])
     expect(object(properties.topic)).toMatchObject({
       type: 'string',
-      enum: ['index', 'command', 'primitives', 'query'],
+      enum: ['index', 'command', 'primitives', 'query', 'examples'],
     })
     expect(object(properties.name)).toMatchObject({
       type: 'string',
@@ -189,6 +191,7 @@ describe('MCP scene tool schema', () => {
     expect(reference.description).toContain('topic=primitives')
     expect(reference.description).toContain('24 fps')
     expect(reference.description).toContain('topic=query')
+    expect(reference.description).toContain('topic=examples')
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {
@@ -1704,6 +1707,57 @@ describe('MCP scene tool schema', () => {
       'update-clip',
       'update-material',
     ])
+  })
+
+  it('parses every published modeling example with the actual DSL validator', () => {
+    const registry = modelingExamples as unknown as {
+      examples: Array<{ name: string; commands: unknown[] }>
+    }
+    expect(registry.examples.length).toBeGreaterThanOrEqual(8)
+    const names = registry.examples.map((example) => example.name)
+    expect(new Set(names).size).toBe(names.length)
+    const covered = new Set<string>()
+    for (const example of registry.examples) {
+      expect(
+        validateEditBatch({
+          dslVersion: 1,
+          baseRevision: 0,
+          commands: example.commands,
+        }),
+        example.name,
+      ).toEqual([])
+      for (const command of example.commands as Array<{ type: string }>) {
+        covered.add(command.type)
+      }
+    }
+    for (const required of [
+      'linear-array',
+      'loft-profile',
+      'sweep-profile',
+      'animate-orbit',
+      'create-material',
+      'assign-material',
+      'make-face-paintable',
+      'draw-face-shape',
+      'animate-rotation',
+    ]) {
+      expect(covered.has(required), required).toBe(true)
+    }
+    expect(names).toContain('rotate-child-group')
+  })
+
+  it('rejects the malformed modeling-example registry with the actual DSL validator', () => {
+    const registry = modelingExamplesInvalid as unknown as {
+      examples: Array<{ name: string; commands: unknown[] }>
+    }
+    for (const example of registry.examples) {
+      const issues = validateEditBatch({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: example.commands,
+      })
+      expect(issues.length, example.name).toBeGreaterThan(0)
+    }
   })
 
   it('validates every inspection query fixture with the TypeScript contract', () => {

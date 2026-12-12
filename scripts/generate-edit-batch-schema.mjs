@@ -20,9 +20,13 @@
  *      (`--catalog <path>` overrides its destination).
  *
  * Usage:
- *   node scripts/generate-edit-batch-schema.mjs [--file <path>] [--catalog <path>]
- *   node scripts/generate-edit-batch-schema.mjs --check [--file <path>] [--catalog <path>]
+ *   node scripts/generate-edit-batch-schema.mjs [--file <path>] [--catalog <path>] [--examples <path>]
+ *   node scripts/generate-edit-batch-schema.mjs --check [--file <path>] [--catalog <path>] [--examples <path>]
  *   node scripts/generate-edit-batch-schema.mjs --stdout
+ *
+ * Generation and check modes also validate the modeling-example
+ * registry (default fixtures/modeling-examples.json) against the
+ * generated DSL schema; a malformed example fails generation.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -39,6 +43,10 @@ const defaultCatalog = join(
   repoRoot,
   'src-tauri/crates/modler-mcp/schema/scene-tools.schema.json',
 )
+const defaultExamples = join(
+  repoRoot,
+  'src-tauri/crates/modler-mcp/fixtures/modeling-examples.json',
+)
 
 const args = process.argv.slice(2)
 const check = args.includes('--check')
@@ -49,8 +57,10 @@ function flagValue(name) {
 }
 const fileArg = flagValue('--file')
 const catalogArg = flagValue('--catalog')
+const examplesArg = flagValue('--examples')
 const target = fileArg ? resolve(fileArg) : defaultArtifact
 const catalogTarget = catalogArg ? resolve(catalogArg) : defaultCatalog
+const examplesTarget = examplesArg ? resolve(examplesArg) : defaultExamples
 
 function loadBuilder() {
   const source = readFileSync(declarationsPath, 'utf8')
@@ -165,11 +175,212 @@ function buildExpectedCatalog(catalogText, generatedSchema) {
   return spliced
 }
 
+/**
+ * Structural validation of modeling-example fixtures against the
+ * generated DSL schema. Runs at generation/check time so a malformed
+ * example fails generation instead of being served at runtime. Error
+ * messages name schema fields/paths only, never fixture values.
+ */
+function validateValue(value, schema, defs, path, issues, depth) {
+  if (issues.length >= 8 || depth > 40) return
+  if (schema === null || typeof schema !== 'object') return
+  if (typeof schema.$ref === 'string') {
+    const name = schema.$ref.replace('#/$defs/', '')
+    if (!defs[name]) {
+      issues.push(`${path}: unknown schema definition`)
+      return
+    }
+    validateValue(value, defs[name], defs, path, issues, depth + 1)
+    return
+  }
+  if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
+    const variants = schema.oneOf ?? schema.anyOf
+    const passes = variants.some((variant) => {
+      const probe = []
+      validateValue(value, variant, defs, path, probe, depth + 1)
+      return probe.length === 0
+    })
+    if (!passes) issues.push(`${path}: matches no accepted variant`)
+    return
+  }
+  if (schema.not && typeof schema.not === 'object') {
+    const probe = []
+    validateValue(value, schema.not, defs, path, probe, depth + 1)
+    if (probe.length === 0) issues.push(`${path}: matches forbidden shape`)
+    return
+  }
+  if ('const' in schema && JSON.stringify(value) !== JSON.stringify(schema.const)) {
+    issues.push(`${path}: wrong constant`)
+    return
+  }
+  if (Array.isArray(schema.enum)) {
+    const allowed = schema.enum.map((entry) => JSON.stringify(entry))
+    if (!allowed.includes(JSON.stringify(value))) {
+      issues.push(`${path}: value outside the accepted enum`)
+      return
+    }
+  }
+  const type = schema.type
+  if (type === 'object' || (type === undefined && schema.properties)) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      issues.push(`${path}: expected an object`)
+      return
+    }
+    for (const field of schema.required ?? []) {
+      if (!(field in value)) issues.push(`${path}: missing required field ${field}`)
+    }
+    const properties = schema.properties ?? {}
+    for (const key of Object.keys(value)) {
+      if (schema.additionalProperties === false && !(key in properties)) {
+        issues.push(`${path}: unknown field`)
+      } else if (properties[key]) {
+        validateValue(value[key], properties[key], defs, `${path}.${key}`, issues, depth + 1)
+      }
+    }
+    return
+  }
+  if (type === 'array') {
+    if (!Array.isArray(value)) {
+      issues.push(`${path}: expected an array`)
+      return
+    }
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      issues.push(`${path}: below the minimum item count`)
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      issues.push(`${path}: above the maximum item count`)
+    }
+    if (schema.items) {
+      value.forEach((item, index) =>
+        validateValue(item, schema.items, defs, `${path}[${index}]`, issues, depth + 1),
+      )
+    }
+    return
+  }
+  if (type === 'string') {
+    if (typeof value !== 'string') issues.push(`${path}: expected a string`)
+    else {
+      if (schema.minLength !== undefined && value.length < schema.minLength) {
+        issues.push(`${path}: below the minimum length`)
+      }
+      if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+        issues.push(`${path}: above the maximum length`)
+      }
+      if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
+        issues.push(`${path}: pattern mismatch`)
+      }
+    }
+    return
+  }
+  if (type === 'integer' || type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      issues.push(`${path}: expected a finite number`)
+      return
+    }
+    if (type === 'integer' && !Number.isSafeInteger(value)) {
+      issues.push(`${path}: expected a safe integer`)
+      return
+    }
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      issues.push(`${path}: below the minimum`)
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      issues.push(`${path}: above the maximum`)
+    }
+    if (typeof schema.exclusiveMinimum === 'number' && value <= schema.exclusiveMinimum) {
+      issues.push(`${path}: not above the exclusive minimum`)
+    }
+    return
+  }
+  if (type === 'boolean' && typeof value !== 'boolean') {
+    issues.push(`${path}: expected a boolean`)
+  }
+}
+
+function validateModelingExamples(text, generatedSchema) {
+  let registry
+  try {
+    registry = JSON.parse(text)
+  } catch {
+    throw new Error('modeling examples are not valid JSON')
+  }
+  const defs = generatedSchema.$defs ?? {}
+  const issues = []
+  const examples = registry?.examples
+  if (!Array.isArray(examples) || examples.length === 0) {
+    throw new Error('modeling examples must carry a non-empty examples array')
+  }
+  const variantsByType = new Map()
+  for (const definition of Object.values(defs)) {
+    const candidates = []
+    if (definition?.properties?.type?.const) candidates.push(definition)
+    if (Array.isArray(definition?.oneOf)) {
+      for (const variant of definition.oneOf) {
+        if (variant?.properties?.type?.const) candidates.push(variant)
+      }
+    }
+    for (const candidate of candidates) {
+      const kind = candidate.properties.type.const
+      if (!variantsByType.has(kind)) variantsByType.set(kind, [])
+      variantsByType.get(kind).push(candidate)
+    }
+  }
+  const seenNames = new Set()
+  examples.forEach((example, index) => {
+    const at = `examples[${index}]`
+    if (typeof example?.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(example.name)) {
+      issues.push(`${at}: invalid example name`)
+      return
+    }
+    if (seenNames.has(example.name)) issues.push(`${at}: duplicate example name`)
+    seenNames.add(example.name)
+    for (const field of ['title', 'description']) {
+      if (typeof example[field] !== 'string' || example[field].trim() === '') {
+        issues.push(`${at}: missing ${field}`)
+      }
+    }
+    if (!Array.isArray(example.commands) || example.commands.length === 0 || example.commands.length > 64) {
+      issues.push(`${at}: commands must be an array of 1 to 64 commands`)
+      return
+    }
+    example.commands.forEach((command, commandIndex) => {
+      const atCommand = `${at}.commands[${commandIndex}]`
+      const candidates = variantsByType.get(command?.type) ?? []
+      if (candidates.length === 0) {
+        issues.push(`${atCommand}: unknown command type`)
+        return
+      }
+      const passes = candidates.some((candidate) => {
+        const probe = []
+        validateValue(command, candidate, defs, atCommand, probe, 0)
+        return probe.length === 0
+      })
+      if (!passes) {
+        const probe = []
+        validateValue(command, candidates[0], defs, atCommand, probe, 0)
+        issues.push(...probe)
+      }
+    })
+  })
+  if (issues.length > 0) {
+    throw new Error(`modeling examples are invalid: ${issues.slice(0, 4).join('; ')}`)
+  }
+}
+
 const generatedWrapper = loadBuilder()()
 const generatedText = `${JSON.stringify(generatedWrapper, null, 2)}\n`
 const generatedSchema = generatedWrapper.inputSchema
 if (typeof generatedSchema !== 'object' || generatedSchema === null) {
   throw new Error('generated wrapper must carry an inputSchema object')
+}
+if (!stdout) {
+  let examplesText
+  try {
+    examplesText = readFileSync(examplesTarget, 'utf8')
+  } catch {
+    throw new Error('modeling examples registry could not be read')
+  }
+  validateModelingExamples(examplesText, generatedSchema)
 }
 const catalogText = existsSync(catalogTarget)
   ? readFileSync(catalogTarget, 'utf8')

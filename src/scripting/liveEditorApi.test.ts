@@ -15,6 +15,7 @@ import {
   type TextureRecord,
 } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
+import modelingExamples from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.json'
 import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
@@ -10123,5 +10124,67 @@ describe('live editor api intersection inspection', () => {
     )
     expect(first.items.length + second.items.length).toBe((13 * 12) / 2)
     expect(second.nextCursor).toBeNull()
+  })
+})
+
+// --- D03 modeling-example execution (repair hunk; split from N02 changes) ---
+describe('D03 modeling example execution: rotate-child-group', () => {
+  it('executes the published batch on an empty document and bakes rotation keys on the child group', () => {
+    const registry = modelingExamples as unknown as {
+      examples: Array<{ name: string; commands: unknown[] }>
+    }
+    const example = registry.examples.find(
+      (candidate) => candidate.name === 'rotate-child-group',
+    )
+    expect(example, 'registry carries rotate-child-group').toBeDefined()
+
+    const start = createProject({ id: 'project-d03-example', name: 'D03 example' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(session.revision).toBe(0)
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: example!.commands,
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    expect(session.revision).toBe(1)
+
+    const forearm = session.document.groups.find(
+      (group) => group.id === 'example-forearm',
+    )
+    expect(forearm?.parentGroupId).toBe('example-arm')
+    const tip = findPart(session.document, 'example-tip')
+    expect(tip.parentGroupId).toBe('example-forearm')
+
+    const clip = session.document.clips.find(
+      (candidate) => candidate.id === 'example-spin',
+    )
+    expect(clip).toMatchObject({ name: 'Example spin', endFrame: 48, loop: true })
+
+    const track = clip!.tracks.find(
+      (candidate) => candidate.nodeId === 'example-forearm',
+    )
+    expect(track, 'rotation track on example-forearm').toBeDefined()
+    expect(track!.keys.map((key) => key.frame)).toEqual([0, 12, 24, 36, 48])
+
+    const s = Math.SQRT1_2
+    const expectedRotations = [
+      { x: 0, y: 0, z: 0, w: 1 },
+      { x: 0, y: s, z: 0, w: s },
+      { x: 0, y: 1, z: 0, w: 0 },
+      { x: 0, y: s, z: 0, w: -s },
+      { x: 0, y: 0, z: 0, w: -1 },
+    ]
+    track!.keys.forEach((key, index) => {
+      expect(key.position).toEqual({ x: 0, y: 0, z: 0 })
+      const expected = expectedRotations[index]
+      expect(key.rotation.x, `key ${key.frame} rotation.x`).toBeCloseTo(expected.x, 9)
+      expect(key.rotation.y, `key ${key.frame} rotation.y`).toBeCloseTo(expected.y, 9)
+      expect(key.rotation.z, `key ${key.frame} rotation.z`).toBeCloseTo(expected.z, 9)
+      expect(key.rotation.w, `key ${key.frame} rotation.w`).toBeCloseTo(expected.w, 9)
+    })
   })
 })

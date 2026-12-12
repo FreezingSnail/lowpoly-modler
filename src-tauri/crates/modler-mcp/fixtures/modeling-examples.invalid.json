@@ -1,0 +1,25 @@
+{
+  "examples": [
+    {
+      "name": "broken-example",
+      "title": "Intentionally malformed example",
+      "description": "Generation must reject this registry: unknown primitive, unknown field, and a missing required axis.",
+      "commands": [
+        {
+          "type": "add-part",
+          "primitive": "hexagon",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "bogus": true
+        },
+        {
+          "type": "animate-rotation",
+          "clipId": "example-spin",
+          "nodeId": "example-forearm",
+          "turns": 1,
+          "startFrame": 0,
+          "endFrame": 48
+        }
+      ]
+    }
+  ]
+}

@@ -89,12 +89,21 @@ const REFERENCE_TOPIC_INDEX: &str = "index";
 const REFERENCE_TOPIC_COMMAND: &str = "command";
 const REFERENCE_TOPIC_PRIMITIVES: &str = "primitives";
 const REFERENCE_TOPIC_QUERY: &str = "query";
+const REFERENCE_TOPIC_EXAMPLES: &str = "examples";
+
+/// Checked-in modeling-example registry (validated against the DSL at
+/// schema-generation time by `scripts/generate-edit-batch-schema.mjs`
+/// and by the TypeScript validator tests).
+const MODELING_EXAMPLES_REGISTRY: &str =
+    include_str!("../fixtures/modeling-examples.json");
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
 const REFERENCE_NAME_MAX_LEN: usize = 128;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, or { topic: \"primitives\" } or { topic: \"query\" } with no other fields";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, { topic: \"primitives\" } or { topic: \"query\" } with no other fields, or { topic: \"examples\" } with an optional example name";
+const REFERENCE_UNKNOWN_EXAMPLE: &str =
+    "get_modeling_reference unknown example name; use the suggestion field when present";
 const REFERENCE_CURSOR_INVALID: &str =
     "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
 const REFERENCE_UNKNOWN_COMMAND: &str =
@@ -1694,6 +1703,111 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
     }))
 }
 
+fn reference_examples_entries() -> Vec<Value> {
+    let registry: Value = serde_json::from_str(MODELING_EXAMPLES_REGISTRY)
+        .expect("checked-in modeling example registry must parse");
+    registry["examples"]
+        .as_array()
+        .expect("modeling example registry must carry examples")
+        .clone()
+}
+
+/// Serve `topic=examples`: list the validated modeling-example registry,
+/// or fetch one example batch by name. Offline and bounded; unknown
+/// names return a nearest canonical suggestion (or none) and never
+/// echo request text.
+fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, Value> {
+    let invalid = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_INVALID_ARGUMENTS,
+        })
+    };
+    let keys_valid = arguments
+        .keys()
+        .all(|key| key == "topic" || key == "name")
+        && matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_EXAMPLES
+        );
+    if !keys_valid {
+        return Err(invalid());
+    }
+    let entries = reference_examples_entries();
+    let names: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+        .collect();
+
+    let requested = match arguments.get("name") {
+        None => None,
+        Some(Value::String(name)) if !name.is_empty() && name.len() <= REFERENCE_NAME_MAX_LEN => {
+            Some(name.clone())
+        }
+        Some(_) => return Err(invalid()),
+    };
+
+    let Some(name) = requested else {
+        let examples: Vec<Value> = entries
+            .iter()
+            .map(|entry| {
+                json!({
+                    "name": entry["name"],
+                    "title": entry["title"],
+                    "description": entry["description"],
+                    "commandTypes": entry["commands"]
+                        .as_array()
+                        .map(|commands| {
+                            commands
+                                .iter()
+                                .filter_map(|command| command["type"].as_str())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_EXAMPLES,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "total": examples.len(),
+            "examples": examples,
+        }));
+    };
+
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some(name.as_str()))
+    else {
+        let suggestion = reference_nearest_command(&name, &names)
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        return Err(json!({
+            "ok": false,
+            "code": "unknown-example",
+            "topic": REFERENCE_TOPIC_EXAMPLES,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "suggestion": suggestion,
+            "message": REFERENCE_UNKNOWN_EXAMPLE,
+        }));
+    };
+
+    Ok(json!({
+        "ok": true,
+        "topic": REFERENCE_TOPIC_EXAMPLES,
+        "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "name": entry["name"],
+        "title": entry["title"],
+        "description": entry["description"],
+        "batch": {
+            "dslVersion": 1,
+            "baseRevision": 0,
+            "commands": entry["commands"],
+        },
+    }))
+}
+
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
@@ -1767,6 +1881,16 @@ impl SceneServer {
         );
         if is_query {
             return match modeling_reference_query(&arguments) {
+                Ok(value) => tool_result(value, false),
+                Err(error) => tool_result(error, true),
+            };
+        }
+        let is_examples = matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_EXAMPLES
+        );
+        if is_examples {
+            return match modeling_reference_examples(&arguments) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -2726,7 +2850,7 @@ mod tests {
         assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
         assert_eq!(
             schema["properties"]["topic"]["enum"],
-            json!(["index", "command", "primitives", "query"])
+            json!(["index", "command", "primitives", "query", "examples"])
         );
         assert_eq!(schema["properties"]["name"]["type"], "string");
         assert_eq!(schema["properties"]["name"]["minLength"], json!(1));
@@ -5998,6 +6122,175 @@ mod tests {
             assert_eq!(structured(&result)["code"], "invalid-arguments");
             assert!(!text_of(&result).contains("secret-token-xyz"));
             assert!(!text_of(&result).contains("example-user"));
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_lists_registry_and_covers_required_families() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let result = reference_command(&server, json!({ "topic": "examples" })).await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result).clone();
+        assert_eq!(value["topic"], "examples");
+        assert!(
+            compact_json(&value).len() <= 16 * 1024,
+            "example list exceeds the 16 KiB bound"
+        );
+        let examples = value["examples"].as_array().unwrap();
+        assert!(examples.len() >= 8, "registry covers the required families");
+        let names: Vec<&str> = examples
+            .iter()
+            .map(|example| example["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"rotate-child-group"));
+        let covered: std::collections::BTreeSet<String> = examples
+            .iter()
+            .flat_map(|example| {
+                example["commandTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|kind| kind.as_str().unwrap().to_owned())
+                    .collect::<Vec<String>>()
+            })
+            .collect();
+        for required in [
+            "linear-array",
+            "loft-profile",
+            "sweep-profile",
+            "animate-orbit",
+            "create-material",
+            "assign-material",
+            "make-face-paintable",
+            "draw-face-shape",
+            "animate-rotation",
+        ] {
+            assert!(covered.contains(required), "registry covers {required}");
+        }
+        for example in examples {
+            assert!(!example["title"].as_str().unwrap().trim().is_empty());
+            assert!(!example["description"].as_str().unwrap().trim().is_empty());
+            assert!(!example["commandTypes"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_rotation_example_and_executes_on_named_clip() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let fetched = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "rotate-child-group" }),
+        )
+        .await;
+        assert_eq!(fetched.is_error, Some(false));
+        let example = structured(&fetched).clone();
+        assert_eq!(example["name"], "rotate-child-group");
+        assert!(
+            compact_json(&example).len() <= 16 * 1024,
+            "named example exceeds the 16 KiB bound"
+        );
+        let batch = example["batch"].clone();
+        assert_eq!(batch["dslVersion"], json!(1));
+        let commands = batch["commands"].as_array().unwrap();
+        let types: Vec<&str> = commands
+            .iter()
+            .map(|command| command["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "create-group",
+                "create-group",
+                "add-part",
+                "create-clip",
+                "animate-rotation"
+            ]
+        );
+        let spin = commands
+            .iter()
+            .find(|command| command["type"] == "animate-rotation")
+            .unwrap();
+        assert_eq!(spin["clipId"], "example-spin");
+        assert_eq!(spin["nodeId"], "example-forearm");
+        assert_eq!(spin["axis"], "y");
+
+        let applied = complete_result(
+            server
+                .dispatch("apply_edits", batch.as_object().unwrap().clone())
+                .await
+                .expect("example batch must dispatch"),
+        );
+        assert_eq!(applied.is_error, Some(false));
+        let recorded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(recorded, batch, "transport executes the fetched batch verbatim");
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_unknown_and_bad_arguments_never_echo() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let near = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "rotate-child-grp" }),
+        )
+        .await;
+        assert_eq!(near.is_error, Some(true));
+        let near_value = structured(&near).clone();
+        assert_eq!(near_value["code"], "unknown-example");
+        assert_eq!(near_value["suggestion"], "rotate-child-group");
+        assert!(!text_of(&near).contains("rotate-child-grp"));
+
+        let secret = "/Users/example-user/secret-token-xyz";
+        for arguments in [
+            json!({ "topic": "examples", "name": secret }),
+            json!({ "topic": "examples", "name": "rotate-child-group", "limit": 5 }),
+            json!({ "topic": "examples", "name": "" }),
+            json!({ "topic": "examples", "name": 7 }),
+            json!({ "topic": "examples", "cursor": "abc" }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert!(!text_of(&result).contains("secret-token-xyz"));
+            assert!(!text_of(&result).contains("example-user"));
+            if arguments["name"] == json!(secret) {
+                assert_eq!(structured(&result)["suggestion"], Value::Null);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_every_named_example_is_bounded_with_canonical_types() {
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
+        let canonical: std::collections::BTreeSet<String> = generated["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command.as_str().unwrap().to_owned())
+            .collect();
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let listed = reference_command(&server, json!({ "topic": "examples" })).await;
+        let names: Vec<String> = structured(&listed)["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|example| example["name"].as_str().unwrap().to_owned())
+            .collect();
+        for name in &names {
+            let fetched = reference_command(
+                &server,
+                json!({ "topic": "examples", "name": name }),
+            )
+            .await;
+            assert_eq!(fetched.is_error, Some(false), "example {name}");
+            let value = structured(&fetched).clone();
+            assert!(
+                compact_json(&value).len() <= 16 * 1024,
+                "example {name} exceeds the 16 KiB bound"
+            );
+            for command in value["batch"]["commands"].as_array().unwrap() {
+                let kind = command["type"].as_str().unwrap();
+                assert!(canonical.contains(kind), "example {name} command {kind} canonical");
+            }
         }
     }
 }

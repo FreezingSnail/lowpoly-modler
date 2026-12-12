@@ -1,0 +1,233 @@
+{
+  "examples": [
+    {
+      "name": "rotate-child-group",
+      "title": "Rotate a child group on a named clip",
+      "description": "Build a two-level arm from stable-id groups and a stable-id part, create the named clip example-spin, and bake one full Y turn of the child group into it with animate-rotation.",
+      "commands": [
+        { "type": "create-group", "groupId": "example-arm", "name": "Example arm" },
+        {
+          "type": "create-group",
+          "groupId": "example-forearm",
+          "name": "Example forearm",
+          "parentGroupId": "example-arm"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-tip",
+          "primitive": "box",
+          "name": "Example tip",
+          "position": { "x": 0, "y": 1, "z": 0 },
+          "parentGroupId": "example-forearm"
+        },
+        {
+          "type": "create-clip",
+          "clipId": "example-spin",
+          "name": "Example spin",
+          "endFrame": 48,
+          "loop": true
+        },
+        {
+          "type": "animate-rotation",
+          "clipId": "example-spin",
+          "nodeId": "example-forearm",
+          "axis": "y",
+          "turns": 1,
+          "startFrame": 0,
+          "endFrame": 48
+        }
+      ]
+    },
+    {
+      "name": "linear-array-row",
+      "title": "Repeat one part along an offset",
+      "description": "Create one stable-id post, then repeat it into a four-step row along +X with linear-array.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-post",
+          "primitive": "cylinder",
+          "name": "Example post",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "linear-array",
+          "partId": "example-post",
+          "offset": { "x": 1.5, "y": 0, "z": 0 },
+          "count": 4,
+          "idPrefix": "example-post-row"
+        }
+      ]
+    },
+    {
+      "name": "loft-rail",
+      "title": "Loft a rail through three stations",
+      "description": "Create one lofted part from three counter-clockwise square stations at strictly increasing z.",
+      "commands": [
+        {
+          "type": "loft-profile",
+          "name": "Example rail",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "stations": [
+            {
+              "z": -1,
+              "points": [
+                { "x": -0.5, "y": -0.25 },
+                { "x": 0.5, "y": -0.25 },
+                { "x": 0.5, "y": 0.25 },
+                { "x": -0.5, "y": 0.25 }
+              ]
+            },
+            {
+              "z": 0,
+              "points": [
+                { "x": -0.75, "y": -0.25 },
+                { "x": 0.75, "y": -0.25 },
+                { "x": 0.75, "y": 0.25 },
+                { "x": -0.75, "y": 0.25 }
+              ]
+            },
+            {
+              "z": 1,
+              "points": [
+                { "x": -0.5, "y": -0.25 },
+                { "x": 0.5, "y": -0.25 },
+                { "x": 0.5, "y": 0.25 },
+                { "x": -0.5, "y": 0.25 }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sweep-beam",
+      "title": "Sweep a square section along a bent path",
+      "description": "Create one swept part by moving a square counter-clockwise section along a three-point path that rises and falls.",
+      "commands": [
+        {
+          "type": "sweep-profile",
+          "name": "Example beam",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "path": [
+            { "x": 0, "y": 0, "z": -1 },
+            { "x": 0, "y": 0.5, "z": 0 },
+            { "x": 0, "y": 0, "z": 1 }
+          ],
+          "section": [
+            { "x": -0.25, "y": -0.25 },
+            { "x": 0.25, "y": -0.25 },
+            { "x": 0.25, "y": 0.25 },
+            { "x": -0.25, "y": 0.25 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "orbit-part",
+      "title": "Orbit a part around a group pivot",
+      "description": "Build a root group and a satellite part offset from its origin, then bake one full Y orbit of the part around the group pivot into a named clip with animate-orbit.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-orbit-root",
+          "name": "Example orbit root",
+          "position": { "x": 0, "y": 0, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-satellite",
+          "primitive": "sphere",
+          "name": "Example satellite",
+          "position": { "x": 2, "y": 0, "z": 0 },
+          "parentGroupId": "example-orbit-root"
+        },
+        {
+          "type": "create-clip",
+          "clipId": "example-orbit",
+          "name": "Example orbit",
+          "endFrame": 48,
+          "loop": true
+        },
+        {
+          "type": "animate-orbit",
+          "clipId": "example-orbit",
+          "nodeIds": ["example-satellite"],
+          "axis": "y",
+          "pivot": { "x": 0, "y": 0, "z": 0 },
+          "cycles": 1,
+          "startFrame": 0,
+          "endFrame": 48
+        }
+      ]
+    },
+    {
+      "name": "named-material",
+      "title": "Create and assign a named material",
+      "description": "Create one stable-id panel, create the named material example-red, and assign it to every face of the panel with a part selector.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-panel",
+          "primitive": "box",
+          "name": "Example panel",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-red",
+          "name": "Example red",
+          "color": [200, 60, 40, 255]
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-panel" },
+          "materialId": "example-red"
+        }
+      ]
+    },
+    {
+      "name": "painted-face",
+      "title": "Paint one face in face space",
+      "description": "Create one stable-id sign, allocate paint for its front face, and draw a filled rectangle in face-space coordinates (space face, endpoints in 0..1).",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-sign",
+          "primitive": "box",
+          "name": "Example sign",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        { "type": "make-face-paintable", "faceId": "example-sign-face-front" },
+        {
+          "type": "draw-face-shape",
+          "faceId": "example-sign-face-front",
+          "kind": "filled-rectangle",
+          "start": { "x": 0.1, "y": 0.1 },
+          "end": { "x": 0.9, "y": 0.5 },
+          "color": [240, 200, 60, 255],
+          "space": "face"
+        }
+      ]
+    },
+    {
+      "name": "stable-id-part",
+      "title": "Address a new part by its stable id",
+      "description": "Create one chamfered box with a caller-supplied stable part id, then transform it later in the same batch by that id.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-crate",
+          "primitive": "chamfered-box",
+          "name": "Example crate",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "transform-part",
+          "partId": "example-crate",
+          "position": { "x": 1, "y": 0.5, "z": 0 }
+        }
+      ]
+    }
+  ]
+}
