@@ -38,7 +38,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 55 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 56 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -1719,7 +1719,8 @@ mod tests {
                 "move-vertices",
                 "pull-face",
                 "inset-face",
-                "align-parts"
+                "align-parts",
+                "set-dimensions"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1735,13 +1736,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 55 command defs.
+        // envelope and all 56 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 66);
+        assert_eq!(generated_defs.len(), 67);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -1950,6 +1951,35 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("singular-parent"));
+        let set_dimensions = &generated_defs["setDimensions"];
+        assert_eq!(
+            set_dimensions["properties"]["type"]["const"],
+            json!("set-dimensions")
+        );
+        assert_eq!(
+            set_dimensions["required"].as_array().unwrap(),
+            &vec![json!("type"), json!("partId"), json!("dimensions")]
+        );
+        assert_eq!(
+            set_dimensions["properties"]["dimensions"]["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(
+            set_dimensions["properties"]["dimensions"]["anyOf"],
+            json!([
+                {"required": ["x"]},
+                {"required": ["y"]},
+                {"required": ["z"]}
+            ])
+        );
+        assert_eq!(
+            set_dimensions["properties"]["dimensions"]["properties"]["x"]["exclusiveMinimum"],
+            json!(0)
+        );
+        assert!(set_dimensions["description"]
+            .as_str()
+            .unwrap()
+            .contains("zero-extent"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

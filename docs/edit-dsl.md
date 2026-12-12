@@ -885,6 +885,42 @@ under a singular parent transform rejects with `singular-parent` on
 following the kernel. Aligning an already-aligned set is a no-op. A
 changed alignment reports only the moved part ids.
 
+### `set-dimensions`
+
+Set exact part-local lengths on one or more axes by adjusting only the
+part's local scale. A length on an axis is defined as:
+
+```
+length(axis) = (local mesh extent on axis) × |local scale on axis|
+```
+
+measured from the part's own mesh vertices **before ancestor transforms**
+— a scaled or rotated parent group therefore does not enter the
+definition, and the resulting world length may differ. The new scale is
+`scale × (target / currentLength)`, so the scale sign is preserved
+(mirroring keeps its sign), and position, rotation, pivot and mesh
+(including UVs) are untouched. Unspecified axes keep their scale.
+
+```json
+{
+  "type": "set-dimensions",
+  "partId": "wheel-0",
+  "dimensions": { "x": 0.5, "y": 2, "z": 2 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `dimensions` | Exact record with at least one of `x`, `y`, `z` and no other keys. Each present length must be finite and positive; empty, malformed or non-positive records are `invalid-dimensions`, unknown keys are `unknown-field`. |
+
+A requested axis with zero local extent (including a vertex-less mesh)
+rejects with `zero-extent` on `dimensions.<axis>`. The required factor
+must reuse the `resize-part` protections: finite and within
+`0.001`-`1000`, producing a finite nonzero scale, otherwise
+`invalid-factor` on `dimensions.<axis>`. Setting an already-exact length
+is a no-op. A changed set reports only the part.
+
 ### `set-face-shading`
 
 Set or clear the authored smooth-shading flag on faces of one part, through

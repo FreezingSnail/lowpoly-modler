@@ -55,7 +55,8 @@
     "move-vertices",
     "pull-face",
     "inset-face",
-    "align-parts"
+    "align-parts",
+    "set-dimensions"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -259,6 +260,9 @@
             },
             {
               "$ref": "#/$defs/alignParts"
+            },
+            {
+              "$ref": "#/$defs/setDimensions"
             }
           ]
         }
@@ -2915,6 +2919,60 @@
           }
         },
         "description": "Aligns the listed parts so each world-bounds centre coordinate on axis matches the anchor part's, through the editor alignPartsToAnchor operation: only that one world coordinate moves, and rotations, scales, pivots and the anchor record are preserved (local positions are recomputed through each part's parent chain, so rotated or non-uniformly scaled parents translate exactly). Every listed part — anchor included — must exist and be editable: unknown or group ids reject with unknown-part, locked parts with part-locked and hidden parts with part-hidden, each on the offending partIds[i], mirroring the editor align action. A part whose parent transform is singular rejects with singular-parent. Keyed parts align at rest like transform-part (clips are preserved). Vertex-less parts contribute no bounds and are skipped, following the kernel. Already-aligned sets are no-ops. A changed alignment reports only the moved part ids (never the anchor). One undo step."
+      },
+      "setDimensions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "dimensions"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-dimensions"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "dimensions": {
+            "type": "object",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "required": [
+                  "x"
+                ]
+              },
+              {
+                "required": [
+                  "y"
+                ]
+              },
+              {
+                "required": [
+                  "z"
+                ]
+              }
+            ],
+            "properties": {
+              "x": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "y": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "z": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "description": "One or more exact part-local lengths { x?, y?, z? }, each finite and greater than zero. Length on an axis is (local mesh extent on that axis) × |local scale on that axis|, measured before ancestor transforms, so a scaled or rotated parent does not enter the definition. Omitted axes keep their current scale."
+          }
+        },
+        "description": "Sets exact part-local lengths on the requested axes by adjusting only the part local scale (sign preserved): newScale = scale × (target / (extent × |scale|)), with extent measured from the part mesh vertices. Position, rotation, pivot and mesh (including UVs) are untouched, and unspecified axes keep their scale. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked). A requested axis with zero local extent (or a vertex-less mesh) rejects with zero-extent; the required factor must lie within the resize-part bounds (0.001-1000) and produce a finite nonzero scale, otherwise invalid-factor. A changed set reports only the part. One undo step."
       }
     }
   }

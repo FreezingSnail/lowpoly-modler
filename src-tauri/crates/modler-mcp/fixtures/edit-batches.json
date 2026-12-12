@@ -903,6 +903,21 @@
           }
         ]
       }
+    },
+    {
+      "name": "set-dimensions-wheel",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Set the wheel to exact diameter and width part-local lengths",
+        "commands": [
+          {
+            "type": "set-dimensions",
+            "partId": "wheel-0",
+            "dimensions": { "x": 0.5, "y": 2, "z": 2 }
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2489,6 +2504,21 @@
             "type": "align-parts",
             "partIds": ["wheel-0", "wheel-1"],
             "axis": "y"
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-dimensions-empty",
+      "expectedCodes": ["invalid-dimensions"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-dimensions",
+            "partId": "wheel-0",
+            "dimensions": {}
           }
         ]
       }
