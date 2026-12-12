@@ -232,12 +232,21 @@ import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
 import {
+  computeCameraFraming,
+  parseFrameNodesRequest,
   parseSceneRenderRequest,
+  posedBoundsForPartIds,
   renderScenePng,
+  resolveTargetPartIds,
   SceneRenderError,
+  type CameraFraming,
+  type FrameNodesResult,
+  type RestoreViewResult,
   type SceneRenderOptions,
   type SceneRenderResult,
 } from './sceneRender'
+import type { ViewportCameraState } from '../viewport/cameraControls'
+import { visiblePosedBounds } from '../export/turntableFraming'
 import {
   exportSceneGlb,
   parseSceneExportRequest,
@@ -299,6 +308,17 @@ export interface LiveEditorApiOptions {
   now?: () => number
   /** Weld worker seam; omitted uses the bundled local Weld worker. */
   weld?: LiveEditorWeldOptions
+  /**
+   * Host camera snapshot for the desktop-local `frameNodes`/`restoreView`
+   * view actions. Omitted (or returning null) means framing is still
+   * computed but no camera move can be saved/applied (`unsupported-host`).
+   */
+  getCameraState?: () => ViewportCameraState | null
+  /** Host camera apply hook for `frameNodes`/`restoreView`. */
+  setCameraState?: (state: {
+    position: { x: number; y: number; z: number }
+    target: { x: number; y: number; z: number }
+  }) => void
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -324,6 +344,16 @@ export interface LiveEditorApi {
    * viewport, playhead or Undo history.
    */
   renderScene(value: unknown): Promise<SceneRenderResult>
+  /**
+   * Explicit desktop-local view action: frame rest-pose bounds of the given
+   * targets (or the whole scene) in the editor viewport via the host camera
+   * hooks, saving the previous camera for `restoreView`. Never touches the
+   * document, revision, history, selection or playhead. Not exposed over the
+   * scene socket/MCP transport (fixed-action protocol).
+   */
+  frameNodes(value: unknown): FrameNodesResult
+  /** Reapply the camera saved by the last successful `frameNodes`. */
+  restoreView(): RestoreViewResult
   /**
    * Export one GLB of the committed document pinned to `baseRevision`.
    * Omitted mode keeps the legacy bundled model; `model-only` and
@@ -9837,6 +9867,12 @@ export function createLiveEditorApi(
 ): LiveEditorApi {
   const { session, getSelection, getPartViewState } = options
 
+  // Camera saved by frameNodes for restoreView (desktop-local view action).
+  let savedCameraState: {
+    position: { x: number; y: number; z: number }
+    target: { x: number; y: number; z: number }
+  } | null = null
+
   // --- Changes journal -----------------------------------------------------
   // Bounded per-instance journal of committed document steps, fed by the
   // session subscription rather than by execute/executeAsync alone, so UI
@@ -10335,6 +10371,133 @@ export function createLiveEditorApi(
           message: 'The renderer could not produce a PNG.',
         }
       }
+    },
+
+    frameNodes(value: unknown): FrameNodesResult {
+      let request
+      try {
+        request = parseFrameNodesRequest(value)
+      } catch (error) {
+        if (error instanceof SceneRenderError) {
+          return { ok: false, code: 'invalid-arguments', message: error.message }
+        }
+        return { ok: false, code: 'invalid-arguments', message: 'frameNodes arguments are invalid.' }
+      }
+
+      const document = session.committedDocument
+      let bounds
+      try {
+        const hasTargets = (request.targetPartIds?.length ?? 0)
+          + (request.targetGroupIds?.length ?? 0) > 0
+        if (hasTargets) {
+          const partIds = resolveTargetPartIds(
+            document,
+            request.targetPartIds ?? [],
+            request.targetGroupIds ?? [],
+          )
+          bounds = posedBoundsForPartIds(document, new Set(partIds))
+        } else {
+          bounds = visiblePosedBounds(document)
+        }
+      } catch (error) {
+        if (error instanceof SceneRenderError) {
+          return {
+            ok: false,
+            code: error.code === 'unknown-part' || error.code === 'unknown-group'
+              ? error.code
+              : 'invalid-arguments',
+            message: error.message,
+          }
+        }
+        return { ok: false, code: 'host-failed', message: 'frameNodes could not measure the scene.' }
+      }
+      if (bounds === null) {
+        return {
+          ok: false,
+          code: 'empty-scene',
+          message: 'frameNodes targets contain no visible geometry.',
+        }
+      }
+
+      let hostState: ViewportCameraState | null = null
+      try {
+        hostState = options.getCameraState?.() ?? null
+      } catch {
+        hostState = null
+      }
+      const framing: CameraFraming = computeCameraFraming({
+        bounds: {
+          min: { x: bounds.min.x, y: bounds.min.y, z: bounds.min.z },
+          max: { x: bounds.max.x, y: bounds.max.y, z: bounds.max.z },
+        },
+        aspect: request.aspect ?? hostState?.aspect ?? 1,
+        yawDegrees: request.yawDegrees,
+        tiltDegrees: request.tiltDegrees,
+        padding: request.padding,
+        zoom: request.zoom,
+      })
+      const position = { x: framing.position[0], y: framing.position[1], z: framing.position[2] }
+      const target = { x: framing.center[0], y: framing.center[1], z: framing.center[2] }
+
+      if (options.setCameraState === undefined) {
+        return {
+          ok: false,
+          code: 'unsupported-host',
+          message: 'This editor host does not expose a camera setter for frameNodes.',
+          framing,
+        }
+      }
+      try {
+        if (hostState !== null) {
+          savedCameraState = {
+            position: { ...hostState.position },
+            target: { ...hostState.target },
+          }
+        }
+        options.setCameraState({ position: { ...position }, target: { ...target } })
+      } catch {
+        return {
+          ok: false,
+          code: 'host-failed',
+          message: 'The editor host camera could not be updated.',
+          framing,
+        }
+      }
+      return { ok: true, framing, position, target, applied: true }
+    },
+
+    restoreView(): RestoreViewResult {
+      if (savedCameraState === null) {
+        return {
+          ok: false,
+          code: 'no-saved-view',
+          message: 'No camera was saved by a previous frameNodes call.',
+        }
+      }
+      if (options.setCameraState === undefined) {
+        return {
+          ok: false,
+          code: 'unsupported-host',
+          message: 'This editor host does not expose a camera setter for restoreView.',
+        }
+      }
+      const cameraState = {
+        position: { ...savedCameraState.position },
+        target: { ...savedCameraState.target },
+      }
+      try {
+        options.setCameraState({
+          position: { ...cameraState.position },
+          target: { ...cameraState.target },
+        })
+      } catch {
+        return {
+          ok: false,
+          code: 'host-failed',
+          message: 'The editor host camera could not be updated.',
+        }
+      }
+      return { ok: true, cameraState }
     },
 
     async exportScene(value: unknown): Promise<SceneExportResult> {

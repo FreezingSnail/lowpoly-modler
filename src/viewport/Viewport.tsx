@@ -32,6 +32,7 @@ import {
   type ActiveCameraView,
   type CameraInteractionMode,
   type NamedView,
+  type ViewportCameraState,
 } from './cameraControls'
 import {
   combinePartBounds,
@@ -117,6 +118,13 @@ export interface ViewportHandle {
     headingDegrees: number
     tiltDegrees: number
   }
+  /** Snapshot active camera position/target/aspect for view actions. */
+  getCameraState: () => ViewportCameraState | null
+  /** Apply a plain position/target pair (frameNodes view action). */
+  setCameraState: (state: {
+    position: { x: number; y: number; z: number }
+    target: { x: number; y: number; z: number }
+  }) => void
 }
 
 export interface ViewportProps {
@@ -2857,6 +2865,21 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           headingDegrees: runtime.cameraRig.captureHeadingDegrees,
           tiltDegrees: runtime.cameraRig.captureTiltDegrees,
         }
+      },
+      getCameraState(): ViewportCameraState | null {
+        return runtimeRef.current?.cameraRig.getCameraState() ?? null
+      },
+      setCameraState(state: {
+        position: { x: number; y: number; z: number }
+        target: { x: number; y: number; z: number }
+      }): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        runtime.cameraRig.setCameraState(state)
+        onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        runtime.requestRender()
       },
     }),
     [],

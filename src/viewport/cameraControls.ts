@@ -21,6 +21,14 @@ export type ActiveCameraView = 'perspective' | NamedView | null
 
 export type CameraInteractionMode = 'orbit' | 'pan'
 
+/** Plain camera snapshot exchanged with host view actions (frameNodes). */
+export interface ViewportCameraState {
+  position: { x: number; y: number; z: number }
+  target: { x: number; y: number; z: number }
+  /** Host viewport width/height ratio at capture time. */
+  aspect: number
+}
+
 interface PerspectivePose {
   target: THREE.Vector3
   yaw: number
@@ -110,6 +118,46 @@ export class ViewportCamera {
   /** Current camera pitch in the viewport's pitch convention. */
   get captureTiltDegrees(): number {
     return THREE.MathUtils.radToDeg(this.pitch)
+  }
+
+  /** Snapshot the active camera position, controls target and aspect. */
+  getCameraState(): ViewportCameraState {
+    const position = this.camera.position
+    return {
+      position: { x: position.x, y: position.y, z: position.z },
+      target: { x: this.target.x, y: this.target.y, z: this.target.z },
+      aspect: this.width / this.height,
+    }
+  }
+
+  /**
+   * Apply a plain position/target pair as a perspective pose. Yaw, pitch and
+   * distance are recovered from the offset (pitch clamped just inside the
+   * poles, distance to the rig limits). View-only: no document state changes.
+   */
+  setCameraState(state: {
+    position: { x: number; y: number; z: number }
+    target: { x: number; y: number; z: number }
+  }): void {
+    const offset = new THREE.Vector3(
+      state.position.x - state.target.x,
+      state.position.y - state.target.y,
+      state.position.z - state.target.z,
+    )
+    const length = offset.length()
+    this.active = 'perspective'
+    this.activeView = 'perspective'
+    this.target.set(state.target.x, state.target.y, state.target.z)
+    if (length > Number.EPSILON && Number.isFinite(length)) {
+      this.distance = clamp(length, MIN_DISTANCE, MAX_DISTANCE)
+      this.pitch = clamp(
+        -Math.asin(clamp(offset.y / length, -1, 1)),
+        -PITCH_LIMIT,
+        PITCH_LIMIT,
+      )
+      this.yaw = Math.atan2(offset.x, offset.z)
+    }
+    this.update()
   }
 
   /** Update both cameras for a new host size. */

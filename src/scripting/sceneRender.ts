@@ -12,7 +12,8 @@
  */
 
 import { encode as encodePng } from 'fast-png'
-import type { ProjectDocument } from '../editor/document'
+import type { ProjectDocument, Vec3 } from '../editor/document'
+import { collectGroupPartIds } from '../editor/groupNodes'
 import {
   resolveClipTracks,
   sampleClipPose,
@@ -23,6 +24,7 @@ import {
 } from '../export/turntableRenderer'
 import { visiblePosedBounds } from '../export/turntableFraming'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
+import type * as THREE from 'three'
 
 /** Smallest accepted output dimension in pixels. */
 export const MIN_SCENE_RENDER_DIMENSION = 16
@@ -36,10 +38,164 @@ export const DEFAULT_SCENE_RENDER_YAW_DEGREES = 0
 /** Slightly-above eye-level camera pitch used by the editor preview. */
 export const DEFAULT_SCENE_RENDER_TILT_DEGREES = -20
 
+/** Largest accepted fit padding: fraction of bounds size added per side. */
+export const MAX_SCENE_RENDER_PADDING = 10
+/** Largest accepted zoom multiplier (distance divisor). */
+export const MAX_SCENE_RENDER_ZOOM = 1000
+/** Default fit padding when omitted. */
+export const DEFAULT_SCENE_RENDER_PADDING = 0
+/** Default zoom when omitted. */
+export const DEFAULT_SCENE_RENDER_ZOOM = 1
+/** Vertical field of view matched to the editor perspective camera. */
+export const DEFAULT_SCENE_RENDER_FOV_DEGREES = 45
+
+export type SceneRenderViewName =
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'three-quarter'
+  | 'top'
+
+/**
+ * Named view presets in editor-camera convention: `yawDegrees` is the orbit
+ * yaw around world +Y (0 = camera on +Z), `tiltDegrees` the pitch (-90 looks
+ * straight down). `render_scene` converts to its heading convention with
+ * `renderYaw = -cameraYaw`; `frameNodes` uses the camera yaw directly.
+ */
+export const SCENE_RENDER_VIEW_PRESETS: Record<
+  SceneRenderViewName,
+  { yawDegrees: number; tiltDegrees: number }
+> = {
+  front: { yawDegrees: 0, tiltDegrees: 0 },
+  back: { yawDegrees: 180, tiltDegrees: 0 },
+  left: { yawDegrees: 90, tiltDegrees: 0 },
+  right: { yawDegrees: -90, tiltDegrees: 0 },
+  'three-quarter': { yawDegrees: 45, tiltDegrees: -20 },
+  top: { yawDegrees: 0, tiltDegrees: -90 },
+}
+
+/** Plain axis-aligned bounds consumed by {@link computeCameraFraming}. */
+export interface CameraFramingBounds {
+  min: Vec3
+  max: Vec3
+}
+
+export interface CameraFramingInput {
+  bounds: CameraFramingBounds
+  /** Viewport width/height ratio; must be finite and positive. */
+  aspect: number
+  /** Editor-camera orbit yaw in degrees. Default 0. */
+  yawDegrees?: number
+  /** Editor-camera pitch in degrees. Default -20. */
+  tiltDegrees?: number
+  /** Fraction of bounds size added per side (radius multiplier 1+padding). */
+  padding?: number
+  /** Distance divisor; >1 moves closer. Default 1. */
+  zoom?: number
+  /** Vertical field of view in degrees; default 45 (editor perspective). */
+  fovDegrees?: number
+}
+
+export interface CameraFraming {
+  center: [number, number, number]
+  position: [number, number, number]
+  /** Camera-to-center distance after padding and zoom. */
+  distance: number
+  /** Near plane: 2% of distance (always >0 and < distance). */
+  near: number
+  /** Far plane: distance + 2*effectiveRadius + near (> distance+radius). */
+  far: number
+  /** Effective bounding-sphere radius used for the fit (after padding). */
+  radius: number
+  /** Raw bounding-sphere radius of the bounds (fallback 0.5 when degenerate). */
+  rawRadius: number
+  yawDegrees: number
+  tiltDegrees: number
+  padding: number
+  zoom: number
+  fovDegrees: number
+  aspect: number
+}
+
+/**
+ * Pure shared framing math (single source for `render_scene` structured
+ * framing and the desktop `frameNodes` view action).
+ *
+ * The bounds are fitted by their bounding sphere in both frustum axes:
+ * `distance = max(radiusEff / tan(vHalf), radiusEff / (tan(vHalf)*aspect)) / zoom`
+ * where `radiusEff = rawRadius * (1 + padding)` and `rawRadius` is half the
+ * bounds diagonal (0.5 fallback for a degenerate point). `near` is 2% of the
+ * final distance; `far` is `distance + 2*radiusEff + near`, so
+ * `0 < near < distance < far` and `far > distance + radiusEff` hold at every
+ * accepted padding/zoom extreme. Camera position sits on the yaw/tilt orbit:
+ * `center + distance * (cos(tilt)*sin(yaw), -sin(tilt), cos(tilt)*cos(yaw))`,
+ * matching the editor perspective camera (tilt -90 = directly overhead).
+ */
+export function computeCameraFraming(input: CameraFramingInput): CameraFraming {
+  const { bounds } = input
+  const aspect = input.aspect
+  const yawDegrees = input.yawDegrees ?? 0
+  const tiltDegrees = input.tiltDegrees ?? DEFAULT_SCENE_RENDER_TILT_DEGREES
+  const padding = input.padding ?? DEFAULT_SCENE_RENDER_PADDING
+  const zoom = input.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
+  const fovDegrees = input.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES
+  const coords = [bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z]
+  if (!coords.every(Number.isFinite) || bounds.min.x > bounds.max.x
+    || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z) {
+    throw new RangeError('Camera framing bounds must be finite with min <= max per axis.')
+  }
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    throw new RangeError('Camera framing aspect must be finite and positive.')
+  }
+  if (!Number.isFinite(yawDegrees) || !Number.isFinite(tiltDegrees)) {
+    throw new RangeError('Camera framing angles must be finite.')
+  }
+  if (!Number.isFinite(padding) || padding < 0 || padding > MAX_SCENE_RENDER_PADDING) {
+    throw new RangeError(`Camera framing padding must be from 0 to ${MAX_SCENE_RENDER_PADDING}.`)
+  }
+  if (!Number.isFinite(zoom) || zoom <= 0 || zoom > MAX_SCENE_RENDER_ZOOM) {
+    throw new RangeError(`Camera framing zoom must be > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`)
+  }
+  if (!Number.isFinite(fovDegrees) || fovDegrees <= 0 || fovDegrees >= 180) {
+    throw new RangeError('Camera framing fovDegrees must be between 0 and 180.')
+  }
+  const sizeX = bounds.max.x - bounds.min.x
+  const sizeY = bounds.max.y - bounds.min.y
+  const sizeZ = bounds.max.z - bounds.min.z
+  const diagonal = Math.hypot(sizeX, sizeY, sizeZ)
+  const rawRadius = diagonal > 0 ? diagonal / 2 : 0.5
+  const radius = rawRadius * (1 + padding)
+  const tanHalfV = Math.tan((fovDegrees * Math.PI) / 180 / 2)
+  const distanceFit = Math.max(radius / tanHalfV, radius / (tanHalfV * aspect))
+  const distance = distanceFit / zoom
+  const center: [number, number, number] = [
+    (bounds.min.x + bounds.max.x) / 2,
+    (bounds.min.y + bounds.max.y) / 2,
+    (bounds.min.z + bounds.max.z) / 2,
+  ]
+  const yaw = (yawDegrees * Math.PI) / 180
+  const tilt = (tiltDegrees * Math.PI) / 180
+  const cosTilt = Math.cos(tilt)
+  const position: [number, number, number] = [
+    center[0] + distance * cosTilt * Math.sin(yaw),
+    center[1] - distance * Math.sin(tilt),
+    center[2] + distance * cosTilt * Math.cos(yaw),
+  ]
+  const near = distance * 0.02
+  const far = distance + 2 * radius + near
+  return {
+    center, position, distance, near, far, radius, rawRadius,
+    yawDegrees, tiltDegrees, padding, zoom, fovDegrees, aspect,
+  }
+}
+
 export type SceneRenderFailureCode =
   | 'invalid-arguments'
   | 'stale-revision'
   | 'empty-scene'
+  | 'unknown-part'
+  | 'unknown-group'
   | 'render-failed'
   | 'scene-too-large'
 
@@ -48,14 +204,26 @@ export interface SceneRenderRequest {
   baseRevision: number
   width: number
   height: number
+  /** Render heading: world +Y scene rotation (0 = front). */
   yawDegrees: number
   tiltDegrees: number
+  /** Fit padding fraction per side; default 0 (legacy tight fit). */
+  padding?: number
+  /** Distance divisor; default 1 (legacy). */
+  zoom?: number
+  /** Named preset the angles were resolved from, when supplied. */
+  view?: SceneRenderViewName
+  /** Parts whose posed union bounds the framing fits; omitted = whole scene. */
+  targetPartIds?: string[]
+  /** Groups whose descendant parts join the framing union. */
+  targetGroupIds?: string[]
   /**
-   * Committed clip to sample. `clipId` and `frame` are supplied together;
-   * omitting both renders the committed rest pose.
+   * Committed clip to sample. With `clipId`, `frame` is required and must be
+   * within the clip end frame. `frame` without `clipId` samples every clip
+   * at that frame (per-clip sampler clamping). Omitting both = rest pose.
    */
   clipId?: string
-  /** Exact frame within the named clip, inclusive of 0 and endFrame. */
+  /** Exact frame to sample. */
   frame?: number
 }
 
@@ -65,8 +233,14 @@ export interface SceneRenderSuccess {
   revision: number
   width: number
   height: number
-  /** Standard base64 of one PNG image. */
+  /** Base64 PNG payload (stripped from MCP structuredContent by the sidecar). */
   png: string
+  /**
+   * Additive framing actually used: perspective-helper fit of the framing
+   * bounds (target union or whole scene) at the sampled pose. `yawDegrees`
+   * here is editor-camera yaw (-render heading). Always present (additive).
+   */
+  framing: CameraFraming
 }
 
 export interface SceneRenderFailure {
@@ -103,7 +277,136 @@ const REQUEST_FIELDS = new Set([
   'tiltDegrees',
   'clipId',
   'frame',
+  'view',
+  'targetPartIds',
+  'targetGroupIds',
+  'padding',
+  'zoom',
 ])
+
+const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
+
+/** Validate an optional id list; entries are deduped preserving order. */
+export function requireIdList(
+  value: unknown,
+  field: 'targetPartIds' | 'targetGroupIds',
+): string[] | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.${field} must be an array of id strings.`,
+    )
+  }
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.${field} entries must be non-empty id strings.`,
+      )
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      ids.push(entry)
+    }
+  }
+  return ids
+}
+
+/**
+ * Resolve target part/group ids to the union of part ids to frame. Unknown
+ * parts/groups are distinct stable failures. Group targets include every
+ * descendant part.
+ */
+export function resolveTargetPartIds(
+  document: ProjectDocument,
+  targetPartIds: readonly string[] = [],
+  targetGroupIds: readonly string[] = [],
+): string[] {
+  const partIds = new Set<string>()
+  for (const partId of targetPartIds) {
+    if (!document.parts.some((part) => part.id === partId)) {
+      throw new SceneRenderError(
+        'unknown-part',
+        `render_scene targetPartIds names unknown part "${partId}".`,
+      )
+    }
+    partIds.add(partId)
+  }
+  for (const groupId of targetGroupIds) {
+    if (!document.groups.some((group) => group.id === groupId)) {
+      throw new SceneRenderError(
+        'unknown-group',
+        `render_scene targetGroupIds names unknown group "${groupId}".`,
+      )
+    }
+    for (const partId of collectGroupPartIds(document, groupId)) {
+      partIds.add(partId)
+    }
+  }
+  return [...partIds]
+}
+
+/**
+ * Posed world bounds over exactly `partIds` (null when none has geometry).
+ * Reuses the turntable bounds walk with every non-target part hidden.
+ */
+export function posedBoundsForPartIds(
+  document: ProjectDocument,
+  partIds: ReadonlySet<string>,
+  poseOverrides?: PoseOverrideMap,
+): THREE.Box3 | null {
+  const hidden = new Set<string>()
+  for (const part of document.parts) {
+    if (!partIds.has(part.id)) {
+      hidden.add(part.id)
+    }
+  }
+  return visiblePosedBounds(document, hidden, poseOverrides)
+}
+
+function requirePadding(value: unknown): number {
+  if (value === undefined) {
+    return DEFAULT_SCENE_RENDER_PADDING
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_SCENE_RENDER_PADDING) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.padding must be a finite number from 0 to ${MAX_SCENE_RENDER_PADDING}.`,
+    )
+  }
+  return value
+}
+
+function requireZoom(value: unknown): number {
+  if (value === undefined) {
+    return DEFAULT_SCENE_RENDER_ZOOM
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_SCENE_RENDER_ZOOM) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.zoom must be a finite number > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`,
+    )
+  }
+  return value
+}
+
+function requireView(value: unknown): SceneRenderViewName | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'string' || !VIEW_NAMES.has(value)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.view must be one of ${[...VIEW_NAMES].join(', ')}.`,
+    )
+  }
+  return value as SceneRenderViewName
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -177,16 +480,28 @@ function requireFrame(value: unknown): number {
 }
 
 /**
- * Resolve the optional clip/frame pair into pose overrides. Both fields must
- * be present together; the frame may not exceed the clip's end frame. Unknown
- * clips and out-of-range frames are stable invalid-arguments failures.
+ * Resolve pose overrides for a request. Named clip: frame required and must
+ * be within the clip end frame. Frame alone: every committed clip is sampled
+ * at that frame; the pure sampler clamps each track to its boundary poses,
+ * so frames past a clip's end hold its final pose. Neither: rest pose.
+ * Sampling never touches the document, revision, playhead or history.
  */
 function clipPoseOverrides(
   document: ProjectDocument,
   request: SceneRenderRequest,
 ): PoseOverrideMap {
+  const frame = request.frame
   if (request.clipId === undefined) {
-    return new Map()
+    if (frame === undefined) {
+      return new Map()
+    }
+    const poses = new Map<string, ReturnType<typeof sampleClipPose> extends ReadonlyMap<string, infer P> ? P : never>()
+    for (const clip of document.clips) {
+      for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip), frame)) {
+        poses.set(nodeId, pose)
+      }
+    }
+    return poses
   }
   const clip = document.clips.find((candidate) => candidate.id === request.clipId)
   if (clip === undefined) {
@@ -195,7 +510,6 @@ function clipPoseOverrides(
       'render_scene.clipId does not name a committed clip.',
     )
   }
-  const frame = request.frame
   if (frame === undefined) {
     throw new SceneRenderError(
       'invalid-arguments',
@@ -208,7 +522,7 @@ function clipPoseOverrides(
       `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
     )
   }
-  return sampleClipPose(resolveClipTracks(document, clip), frame)
+  return new Map(sampleClipPose(resolveClipTracks(document, clip), frame))
 }
 
 /**
@@ -246,10 +560,33 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
 
   const clipId = value.clipId === undefined ? undefined : requireClipId(value.clipId)
   const frame = value.frame === undefined ? undefined : requireFrame(value.frame)
-  if ((clipId === undefined) !== (frame === undefined)) {
+  if (clipId !== undefined && frame === undefined) {
     throw new SceneRenderError(
       'invalid-arguments',
       'render_scene.clipId and render_scene.frame must be supplied together.',
+    )
+  }
+
+  const view = requireView(value.view)
+  const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
+  // Precedence per axis: explicit angle > view preset > legacy default.
+  // Preset yaw is editor-camera yaw; the render heading is its negation.
+  const yawDegrees = value.yawDegrees !== undefined
+    ? requireAngle(value.yawDegrees, 'yawDegrees', DEFAULT_SCENE_RENDER_YAW_DEGREES)
+    : preset === undefined
+      ? DEFAULT_SCENE_RENDER_YAW_DEGREES
+      : 0 - preset.yawDegrees
+  const tiltDegrees = value.tiltDegrees !== undefined
+    ? requireAngle(value.tiltDegrees, 'tiltDegrees', DEFAULT_SCENE_RENDER_TILT_DEGREES)
+    : preset?.tiltDegrees ?? DEFAULT_SCENE_RENDER_TILT_DEGREES
+
+  const targetPartIds = requireIdList(value.targetPartIds, 'targetPartIds')
+  const targetGroupIds = requireIdList(value.targetGroupIds, 'targetGroupIds')
+  if ((targetPartIds !== undefined || targetGroupIds !== undefined)
+    && (targetPartIds?.length ?? 0) + (targetGroupIds?.length ?? 0) === 0) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene targetPartIds/targetGroupIds must name at least one target when supplied.',
     )
   }
 
@@ -265,16 +602,13 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'height',
       DEFAULT_SCENE_RENDER_HEIGHT,
     ),
-    yawDegrees: requireAngle(
-      value.yawDegrees,
-      'yawDegrees',
-      DEFAULT_SCENE_RENDER_YAW_DEGREES,
-    ),
-    tiltDegrees: requireAngle(
-      value.tiltDegrees,
-      'tiltDegrees',
-      DEFAULT_SCENE_RENDER_TILT_DEGREES,
-    ),
+    yawDegrees,
+    tiltDegrees,
+    padding: requirePadding(value.padding),
+    zoom: requireZoom(value.zoom),
+    ...(view === undefined ? {} : { view }),
+    ...(targetPartIds === undefined ? {} : { targetPartIds }),
+    ...(targetGroupIds === undefined ? {} : { targetGroupIds }),
     ...(clipId === undefined ? {} : { clipId }),
     ...(frame === undefined ? {} : { frame }),
   }
@@ -314,12 +648,46 @@ export async function renderScenePng(
   options: SceneRenderOptions = {},
 ): Promise<SceneRenderSuccess> {
   const poseOverrides = clipPoseOverrides(document, request)
-  if (visiblePosedBounds(document, new Set<string>(), poseOverrides) === null) {
-    throw new SceneRenderError(
-      'empty-scene',
-      'The committed project has no visible geometry to render.',
+  const padding = request.padding ?? DEFAULT_SCENE_RENDER_PADDING
+  const zoom = request.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
+  const hasTargets = (request.targetPartIds?.length ?? 0) + (request.targetGroupIds?.length ?? 0) > 0
+  let framingBounds: THREE.Box3 | null
+  if (hasTargets) {
+    const partIds = resolveTargetPartIds(
+      document,
+      request.targetPartIds ?? [],
+      request.targetGroupIds ?? [],
     )
+    framingBounds = posedBoundsForPartIds(document, new Set(partIds), poseOverrides)
+    if (framingBounds === null) {
+      throw new SceneRenderError(
+        'empty-scene',
+        'The render_scene targets contain no visible geometry to frame.',
+      )
+    }
+  } else {
+    framingBounds = visiblePosedBounds(document, new Set<string>(), poseOverrides)
+    if (framingBounds === null) {
+      throw new SceneRenderError(
+        'empty-scene',
+        'The committed project has no visible geometry to render.',
+      )
+    }
   }
+  // Structured framing is the shared perspective helper fit of the framing
+  // bounds; the PNG uses the same bounds with the ortho scale
+  // zoom/(1+padding), which is 1 exactly on the legacy path.
+  const framing = computeCameraFraming({
+    bounds: {
+      min: { x: framingBounds.min.x, y: framingBounds.min.y, z: framingBounds.min.z },
+      max: { x: framingBounds.max.x, y: framingBounds.max.y, z: framingBounds.max.z },
+    },
+    aspect: request.width / request.height,
+    yawDegrees: -request.yawDegrees,
+    tiltDegrees: request.tiltDegrees,
+    padding,
+    zoom,
+  })
 
   let frame: TurntableFrame
   try {
@@ -330,6 +698,8 @@ export async function renderScenePng(
         poseOverrides,
         headingDegrees: request.yawDegrees,
         tiltDegrees: request.tiltDegrees,
+        framingBounds,
+        framingScale: zoom / (1 + padding),
         ditheredLighting: true,
         settings: {
           // The grid contract still validates the cell size; the explicit
@@ -376,5 +746,107 @@ export async function renderScenePng(
     width: frame.width,
     height: frame.height,
     png: bytesToBase64(png),
+    framing,
   }
 }
+
+/** Normalized `frameNodes` view-action arguments (editor-camera convention). */
+export interface FrameNodesRequest {
+  targetPartIds?: string[]
+  targetGroupIds?: string[]
+  padding: number
+  zoom: number
+  view?: SceneRenderViewName
+  /** Editor-camera orbit yaw (explicit) or preset yaw; not render heading. */
+  yawDegrees: number
+  tiltDegrees: number
+  aspect?: number
+}
+
+const FRAME_NODES_FIELDS = new Set([
+  'targetPartIds', 'targetGroupIds', 'padding', 'zoom', 'view',
+  'yawDegrees', 'tiltDegrees', 'aspect',
+])
+
+/** Validate `frameNodes` arguments; bounds/target resolution happens after. */
+export function parseFrameNodesRequest(value: unknown): FrameNodesRequest {
+  if (!isRecord(value)) {
+    throw new SceneRenderError('invalid-arguments', 'frameNodes arguments must be an object.')
+  }
+  for (const key of Object.keys(value)) {
+    if (!FRAME_NODES_FIELDS.has(key)) {
+      throw new SceneRenderError('invalid-arguments', `frameNodes does not accept field "${key}".`)
+    }
+  }
+  const view = requireView(value.view)
+  const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
+  const yawDegrees = value.yawDegrees !== undefined
+    ? requireAngle(value.yawDegrees, 'yawDegrees', 0)
+    : preset?.yawDegrees ?? 0
+  const tiltDegrees = value.tiltDegrees !== undefined
+    ? requireAngle(value.tiltDegrees, 'tiltDegrees', DEFAULT_SCENE_RENDER_TILT_DEGREES)
+    : preset?.tiltDegrees ?? DEFAULT_SCENE_RENDER_TILT_DEGREES
+  const targetPartIds = requireIdList(value.targetPartIds, 'targetPartIds')
+  const targetGroupIds = requireIdList(value.targetGroupIds, 'targetGroupIds')
+  if ((targetPartIds !== undefined || targetGroupIds !== undefined)
+    && (targetPartIds?.length ?? 0) + (targetGroupIds?.length ?? 0) === 0) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'frameNodes targetPartIds/targetGroupIds must name at least one target when supplied.',
+    )
+  }
+  let aspect: number | undefined
+  if (value.aspect !== undefined) {
+    if (typeof value.aspect !== 'number' || !Number.isFinite(value.aspect) || value.aspect <= 0) {
+      throw new SceneRenderError('invalid-arguments', 'frameNodes.aspect must be finite and positive.')
+    }
+    aspect = value.aspect
+  }
+  return {
+    ...(targetPartIds === undefined ? {} : { targetPartIds }),
+    ...(targetGroupIds === undefined ? {} : { targetGroupIds }),
+    padding: requirePadding(value.padding),
+    zoom: requireZoom(value.zoom),
+    ...(view === undefined ? {} : { view }),
+    yawDegrees,
+    tiltDegrees,
+    ...(aspect === undefined ? {} : { aspect }),
+  }
+}
+
+export type FrameNodesFailureCode =
+  | 'invalid-arguments'
+  | 'unknown-part'
+  | 'unknown-group'
+  | 'empty-scene'
+  | 'unsupported-host'
+  | 'no-saved-view'
+  | 'host-failed'
+
+export type FrameNodesResult =
+  | {
+      ok: true
+      framing: CameraFraming
+      /** Camera position applied to the host (plain vec3). */
+      position: Vec3
+      /** Controls target applied to the host (framing center). */
+      target: Vec3
+      applied: true
+    }
+  | {
+      ok: false
+      code: FrameNodesFailureCode
+      message: string
+      /** Present whenever framing was computable before the failure. */
+      framing?: CameraFraming
+    }
+
+export interface RestoreViewSuccess {
+  ok: true
+  /** Camera state reapplied to the host. */
+  cameraState: { position: Vec3; target: Vec3 }
+}
+
+export type RestoreViewResult =
+  | RestoreViewSuccess
+  | { ok: false; code: FrameNodesFailureCode; message: string }

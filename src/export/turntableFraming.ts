@@ -226,6 +226,11 @@ export interface TurntableFramingInput {
   anglesDegrees: readonly number[]
   cellWidth: number
   cellHeight: number
+  /**
+   * Multiplier on the fitted pixels-per-unit (render_scene zoom/(1+padding)).
+   * Default 1 keeps the legacy tight fit byte-for-byte.
+   */
+  pixelsPerUnitScale?: number
 }
 
 /**
@@ -287,7 +292,13 @@ export function planTurntableFraming(
     )
   }
 
-  const pixelsPerUnit = Math.min(...scaleCandidates)
+  const pixelsPerUnitScale = input.pixelsPerUnitScale ?? 1
+  if (!Number.isFinite(pixelsPerUnitScale) || pixelsPerUnitScale <= 0) {
+    throw new RangeError(
+      `Turntable framing scale must be finite and positive; received ${pixelsPerUnitScale}.`,
+    )
+  }
+  const pixelsPerUnit = Math.min(...scaleCandidates) * pixelsPerUnitScale
   const projectedCenterX = (projected.minX + projected.maxX) / 2
   const projectedCenterY = (projected.minY + projected.maxY) / 2
 

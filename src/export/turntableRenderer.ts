@@ -58,6 +58,13 @@ export interface TurntableCaptureSnapshot {
   readonly tiltDegrees: number
   /** Current PS1-style shading toggle. */
   readonly ditheredLighting: boolean
+  /**
+   * Bounds the camera fit uses instead of the whole visible scene
+   * (render_scene targets). Rendering still draws every visible part.
+   */
+  readonly framingBounds?: THREE.Box3 | null
+  /** Pixels-per-unit multiplier for the fit (zoom/(1+padding)); default 1. */
+  readonly framingScale?: number
   /** Grid/shot settings; omitted fields use the shared planner defaults. */
   readonly settings?: TurntableSettingsInput
 }
@@ -216,11 +223,14 @@ export async function renderTurntableFrames(
       ? shotAngles(angleSettings)
       : normalizeAngles(options.anglesDegrees)
   const framing = planTurntableFraming({
-    bounds,
+    bounds: snapshot.framingBounds ?? bounds,
     tiltDegrees: snapshot.tiltDegrees,
     anglesDegrees,
     cellWidth: settings.cellWidth,
     cellHeight: settings.cellHeight,
+    ...(snapshot.framingScale === undefined
+      ? {}
+      : { pixelsPerUnitScale: snapshot.framingScale }),
   })
 
   throwIfAborted(options.signal)

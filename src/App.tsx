@@ -760,6 +760,10 @@ export default function App() {
         // Weld batches capture this generation and reject a replacement
         // that lands while the worker union is in flight.
         getProjectGeneration: () => projectLifecycle.generation,
+        // Desktop-local view actions (frameNodes/restoreView): the viewport
+        // component owns the camera rig behind this ref.
+        getCameraState: () => viewportRef.current?.getCameraState() ?? null,
+        setCameraState: (state) => viewportRef.current?.setCameraState(state),
       }),
     [session],
   )

@@ -485,12 +485,28 @@ fn render_result(value: Value) -> CallToolResult {
         );
     };
 
-    let mut result = CallToolResult::structured(json!({
+    // Additive framing (center/distance/near/far) passes through untouched
+    // so callers can assert the fit without parsing the PNG. A present but
+    // non-object framing is a malformed render result.
+    let framing = value.get("framing").cloned();
+    if let Some(framing) = &framing {
+        if !framing.is_object() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    let mut structured = json!({
         "ok": true,
         "revision": revision,
         "width": width,
         "height": height,
-    }));
+    });
+    if let Some(framing) = framing {
+        structured["framing"] = framing;
+    }
+    let mut result = CallToolResult::structured(structured);
     result.content = vec![ContentBlock::image(png, "image/png")];
     result.is_error = Some(false);
     result
@@ -589,7 +605,7 @@ impl ServerHandler for SceneServer {
                  apply_edits forwards one canonical EditBatchRequest; it never \
                  infers revision, coerces input or retries an edit. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
-                 samples a committed clip when clipId and frame are supplied. \
+                 samples committed clips when frame is supplied (frame alone samples every clip with per-clip clamping); targetPartIds/targetGroupIds, padding, zoom and named views frame a close-up. \
                  export_scene returns one revision-pinned GLB blob in model-with-animations (default), \
                  model-only or animation-library mode (library mode takes stored clipIds). Open one project window to connect \
                  automatically as the same local user.",
@@ -764,6 +780,34 @@ mod tests {
             render["inputSchema"]["properties"]["height"]["maximum"],
             1024
         );
+        assert_eq!(
+            render["inputSchema"]["properties"]["padding"]["maximum"],
+            10
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["padding"]["minimum"],
+            0
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["zoom"]["exclusiveMinimum"],
+            0
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["zoom"]["maximum"],
+            1000
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["view"]["enum"],
+            json!(["front", "back", "left", "right", "three-quarter", "top"])
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["targetPartIds"]["items"]["pattern"],
+            "\\S"
+        );
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("unknown-part"));
         let export = &tools[3];
         assert_eq!(export["name"], EXPORT_SCENE);
         assert_eq!(export["annotations"]["readOnlyHint"], true);
@@ -1713,6 +1757,37 @@ mod tests {
     }
 
     #[test]
+    fn render_result_passes_framing_through_and_rejects_malformed_framing() {
+        let framed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "framing": {
+                "center": [1.0, 2.0, 3.0],
+                "distance": 9.5,
+                "near": 0.19,
+                "far": 40.0,
+            },
+        }));
+        assert_eq!(framed.is_error, Some(false));
+        assert_eq!(structured(&framed)["framing"]["center"], json!([1.0, 2.0, 3.0]));
+        assert_eq!(structured(&framed)["framing"]["distance"], json!(9.5));
+
+        let malformed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "framing": 3,
+        }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
     fn failed_or_malformed_render_is_a_stable_tool_error() {
         let failed = render_result(json!({
             "ok": false,
@@ -1909,6 +1984,11 @@ mod tests {
             ("tiltDegrees".to_owned(), json!(-20)),
             ("clipId".to_owned(), json!("clip-flame")),
             ("frame".to_owned(), json!(12)),
+            ("targetPartIds".to_owned(), json!(["part-sign"])),
+            ("targetGroupIds".to_owned(), json!(["group-sign"])),
+            ("padding".to_owned(), json!(0.25)),
+            ("zoom".to_owned(), json!(2)),
+            ("view".to_owned(), json!("three-quarter")),
         ]);
 
         let result = server.render_value(arguments.clone()).await;

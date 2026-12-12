@@ -691,6 +691,56 @@ stable `code`. Over the
 desktop MCP bridge they become `isError` results with a `{ code, message }`
 object. Detail replies never echo the raw query or an internal exception.
 
+## Camera framing and the desktop view action
+
+`renderScene` is the revision-pinned PNG render described in
+[desktop-mcp.md](./desktop-mcp.md) (targets, padding, zoom, named views and
+frame sampling included). Its structured `framing` block and the separate
+view action below share one pure helper, `computeCameraFraming` in
+`src/scripting/sceneRender.ts`:
+
+- Input: plain `{min, max}` bounds, `aspect`, editor-camera `yawDegrees`
+  (default 0) / `tiltDegrees` (default -20), `padding` (0-10, default 0),
+  `zoom` (>0-1000, default 1) and `fovDegrees` (default 45, the editor
+  perspective field of view).
+- Fit: the bounds' bounding sphere must fit both frustum axes, so
+  `distance = max(radiusEff / tan(vHalf), radiusEff / (tan(vHalf) * aspect)) / zoom`
+  with `radiusEff = rawRadius * (1 + padding)` (`rawRadius` is half the bounds
+  diagonal, falling back to 0.5 for a degenerate point).
+- Depth: `near = 0.02 * distance` and `far = distance + 2 * radiusEff + near`,
+  so `0 < near < distance < far` and `far > distance + radiusEff` hold at every
+  accepted padding/zoom extreme.
+- Position: `center + distance * (cos(tilt)*sin(yaw), -sin(tilt), cos(tilt)*cos(yaw))`
+  (tilt -90 is directly overhead). Named presets live in the one exported
+  `SCENE_RENDER_VIEW_PRESETS` table (camera-convention yaw/tilt); explicit
+  angles override a preset per axis.
+
+Two desktop-local methods apply that framing to the editor viewport without
+editing the model:
+
+- `frameNodes({targetPartIds?, targetGroupIds?, padding?, zoom?, view?, yawDegrees?, tiltDegrees?, aspect?})`
+  resolves rest-pose bounds for the targets (or the whole scene), computes
+  framing, saves the current camera (when the host exposes one) and applies
+  `position`/`target` through the host. Unknown targets fail with
+  `unknown-part`/`unknown-group`; geometry-less targets with `empty-scene`.
+  Without a host camera setter it returns `{ok:false, code:'unsupported-host'}`
+  with the computed `framing` attached.
+- `restoreView()` reapplies the camera saved by the last successful
+  `frameNodes` (the slot is kept, so restoring twice is idempotent), or fails
+  with `no-saved-view` when nothing was saved.
+
+Hosts inject the camera through the same optional-hook precedent as
+`getSelection`/`getPartViewState`: `getCameraState()` (position, target and
+aspect) and `setCameraState({position, target})` in `LiveEditorApiOptions`.
+The desktop `App` wires both to the viewport rig (`ViewportCamera` in
+`src/viewport/cameraControls.ts`, exposed through `ViewportHandle`).
+`frameNodes` angles are editor-camera yaw (unlike the render heading), and
+bounds are rest-pose only. Neither method touches the document, revision,
+Undo history, selection or playhead. Scope note: the scene-socket/MCP
+protocol is fixed-action (`inspect`/`apply`/`render`/`export`), so these view
+actions are **not** exposed over the socket or as MCP tools; they are local
+to hosts that install the live editor API with camera hooks.
+
 ## Revision semantics
 
 `EditorSession` owns a monotonically increasing revision:

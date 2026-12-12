@@ -217,6 +217,8 @@ describe('parseSceneRenderRequest', () => {
       height: DEFAULT_SCENE_RENDER_HEIGHT,
       yawDegrees: DEFAULT_SCENE_RENDER_YAW_DEGREES,
       tiltDegrees: DEFAULT_SCENE_RENDER_TILT_DEGREES,
+      padding: 0,
+      zoom: 1,
     })
     expect(
       parseSceneRenderRequest({
@@ -234,6 +236,8 @@ describe('parseSceneRenderRequest', () => {
       height: MAX_SCENE_RENDER_DIMENSION,
       yawDegrees: -90,
       tiltDegrees: 12.5,
+      padding: 0,
+      zoom: 1,
       clipId: 'clip-flame',
       frame: 7,
     })
@@ -253,7 +257,6 @@ describe('parseSceneRenderRequest', () => {
       { baseRevision: 1, extra: true },
       { baseRevision: 1, width: '32' },
       { baseRevision: 1, clipId: 'clip-flame' },
-      { baseRevision: 1, frame: 4 },
       { baseRevision: 1, clipId: '', frame: 4 },
       { baseRevision: 1, clipId: '   ', frame: 4 },
       { baseRevision: 1, clipId: 'clip-flame', frame: -1 },

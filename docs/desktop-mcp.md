@@ -1273,20 +1273,63 @@ exact clip id from an `inspect_scene` clips page:
 The frame must be an integer from `0` through the clip's `endFrame`. Sampling
 applies the committed position, rotation and keyed scale, exactly as export
 does, without reading the live playhead or staging a pose. Omit both fields to
-keep the current rest-pose behavior; supplying only one is invalid.
+keep the current rest-pose behavior; supplying `clipId` without `frame` is
+invalid.
 
-The result carries an MCP `image/png` content block and structured metadata:
+Supplying `frame` alone (no `clipId`) samples **every** committed clip at that
+frame and merges the poses. Each clip clamps through the pure sampler: a frame
+past a clip's end holds its final pose instead of failing. Bounds for framing
+are resolved at the sampled frame, so an animated target is framed where it
+actually is at that frame.
+
+#### Framing a close-up: targets, padding, zoom and named views
+
+Optional framing fields (all additive; omitting every one keeps the legacy
+whole-scene rest-pose render byte-for-byte):
+
+| Field | Meaning |
+| --- | --- |
+| `targetPartIds` | Part ids whose posed union bounds frame the image. Unknown id -> `unknown-part`. |
+| `targetGroupIds` | Groups whose descendant parts join the union. Unknown id -> `unknown-group`. |
+| `padding` | `0` to `10` (default `0`): fraction of the bounds size added per side; the fit radius scales by exactly `1 + padding`. |
+| `zoom` | `> 0` to `1000` (default `1`): distance divisor; `2` halves the fit distance. |
+| `view` | `front`, `back`, `left`, `right`, `three-quarter` or `top` camera preset. Explicit `yawDegrees`/`tiltDegrees` override the preset per axis. |
+
+Precedence per angle is **explicit field > preset > legacy default**
+(`yawDegrees 0`, `tiltDegrees -20`). Presets use editor-camera yaw/tilt
+(`front` 0/0, `back` 180/0, `left` 90/0, `right` -90/0, `three-quarter` 45/-20,
+`top` 0/-90); the render heading sent to the renderer is the negated camera
+yaw. `top` renders directly overhead: the renderer rotates the camera by an
+explicit Euler pitch rather than `lookAt`, so the -90 degree pitch has no
+up-vector singularity. Supplying a target list that is present but names no
+target (both lists empty) is `invalid-arguments`; targets that resolve but
+contain no geometry (empty group, vertex-less part) are `empty-scene`. When
+no targets are supplied the whole scene is framed, exactly as before.
+
+The result carries an MCP `image/png` content block and structured metadata,
+including the additive `framing` block actually used (bounding-sphere fit of
+the framing bounds in both frustum axes at the sampled pose; `yawDegrees`
+here is editor-camera yaw, i.e. the negated render heading):
 
 ```json
-{ "ok": true, "revision": 3, "width": 512, "height": 512 }
+{
+  "ok": true, "revision": 3, "width": 512, "height": 512,
+  "framing": {
+    "center": [0, 0.5, 0], "position": [0, 3.4, 8.1],
+    "distance": 8.7, "near": 0.17, "far": 30.2, "radius": 5.1
+  }
+}
 ```
 
 The base64 PNG is only in the image block, so a host that understands MCP image
 content can display or save it directly. A stale revision, an empty scene, an
-unknown clip, an out-of-range or non-integer frame, a mixed rest/frame request,
-an out-of-range size, a non-finite angle and a renderer failure return stable
+unknown clip or target, an out-of-range or non-integer frame, a mixed
+rest/frame request, an out-of-range size, a non-finite angle, an out-of-range
+`padding`/`zoom`, an unknown `view` and a renderer failure return stable
 structured errors. If the encoded response would exceed the scene IPC bound,
-the call fails with `scene-too-large` instead of truncating the PNG.
+the call fails with `scene-too-large` instead of truncating the PNG. Renders
+are read-only: revision, selection, viewport, playhead and Undo history are
+unchanged (framed and frame-sampled renders included).
 
 ### Export a GLB
 
@@ -1450,7 +1493,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end. For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end (or `frame` alone to sample every clip with per-clip clamping). For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
@@ -1461,8 +1504,8 @@ Common results:
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
-| `unknown-group` | A scoped parts/faces query names a `groupId` that is not a stored group. | Read the summary or full inspection and use an exact group id. |
-| `unknown-part` | A scoped parts/faces or detail part-topology query names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
+| `unknown-group` | A scoped parts/faces query or a `render_scene` `targetGroupIds` entry names a `groupId` that is not a stored group. | Read the summary or full inspection and use an exact group id. |
+| `unknown-part` | A scoped parts/faces or detail part-topology query, or a `render_scene` `targetPartIds` entry, names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |

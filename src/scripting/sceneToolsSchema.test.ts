@@ -194,6 +194,11 @@ describe('MCP scene tool schema', () => {
       'tiltDegrees',
       'clipId',
       'frame',
+      'targetPartIds',
+      'targetGroupIds',
+      'padding',
+      'zoom',
+      'view',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -229,6 +234,24 @@ describe('MCP scene tool schema', () => {
       minimum: 0,
       maximum: Number.MAX_SAFE_INTEGER,
     })
+    for (const field of ['targetPartIds', 'targetGroupIds'] as const) {
+      expect(object(properties[field])).toMatchObject({
+        type: 'array',
+        items: { type: 'string', minLength: 1, pattern: '\\S' },
+      })
+    }
+    expect(object(properties.padding)).toMatchObject({
+      type: 'number', minimum: 0, maximum: 10, default: 0,
+    })
+    expect(object(properties.zoom)).toMatchObject({
+      type: 'number', exclusiveMinimum: 0, maximum: 1000, default: 1,
+    })
+    expect(object(properties.view)).toMatchObject({
+      type: 'string',
+      enum: ['front', 'back', 'left', 'right', 'three-quarter', 'top'],
+    })
+    expect(render.description).toContain('targetPartIds')
+    expect(render.description).toContain('unknown-part')
   })
 
   it('publishes inspect_scene as empty or exactly one query object', () => {

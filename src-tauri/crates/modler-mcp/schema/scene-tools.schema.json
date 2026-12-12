@@ -3010,7 +3010,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Supply clipId and frame together to sample a committed clip at that exact frame, including keyed scale; omit both to keep the rest pose. The frame must be an integer from 0 through the clip end frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip, out-of-range frame, invalid size or angle and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3021,7 +3021,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/render-scene.json",
         "title": "RenderSceneInput",
-        "description": "render_scene pins baseRevision and optionally selects a bounded width/height, finite yaw/tilt angles and one committed clip frame. Omitted fields use the documented defaults; clipId and frame must be supplied together.",
+        "description": "render_scene pins baseRevision and optionally selects a bounded width/height, finite yaw/tilt angles or a named view preset, target part/group framing with padding and zoom, and a committed clip frame. Omitted fields use the documented defaults; clipId requires frame, while frame alone samples every committed clip.",
         "type": "object",
         "additionalProperties": false,
         "required": ["baseRevision"],
@@ -3062,7 +3062,44 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991,
-            "description": "Exact clip frame to sample, from 0 through the clip end frame. Requires clipId."
+            "description": "Exact frame to sample. With clipId, from 0 through that clip end frame. Without clipId, every committed clip is sampled at this frame (per-clip clamping past the end). Omit with clipId both for the rest pose."
+          },
+          "targetPartIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "description": "Part ids whose posed union bounds frame the render. Unknown ids fail with unknown-part. Omit to frame the whole scene."
+          },
+          "targetGroupIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "description": "Group ids whose descendant parts join the framing union. Unknown ids fail with unknown-group."
+          },
+          "padding": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10,
+            "default": 0,
+            "description": "Fit padding as a fraction of the framing bounds size added per side (effective radius scales by 1+padding)."
+          },
+          "zoom": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "default": 1,
+            "description": "Distance divisor for the framing fit; values above 1 move closer."
+          },
+          "view": {
+            "type": "string",
+            "enum": ["front", "back", "left", "right", "three-quarter", "top"],
+            "description": "Named camera preset (front/back/left/right/three-quarter/top). Explicit yawDegrees/tiltDegrees override the preset per axis."
           }
         }
       }

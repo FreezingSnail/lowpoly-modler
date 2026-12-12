@@ -332,6 +332,12 @@ describe('bridge request handling', () => {
       executeAsync: async () => {
         throw new Error('not used')
       },
+      frameNodes: () => {
+        throw new Error('not used')
+      },
+      restoreView: () => {
+        throw new Error('not used')
+      },
     }
     const { client, socket } = setup(api)
     client.connect()
@@ -368,6 +374,12 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       executeAsync: async () => {
+        throw new Error('not used')
+      },
+      frameNodes: () => {
+        throw new Error('not used')
+      },
+      restoreView: () => {
         throw new Error('not used')
       },
     }
