@@ -109,6 +109,9 @@ pub struct SceneRequestEvent {
     /// Optional revision-pinned async model-import request forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_model: Option<Map<String, Value>>,
+    /// Optional revision-pinned async component-insert request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert_component: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -977,6 +980,7 @@ impl SceneManager {
             None,
             None,
             None,
+            None,
             expires_at,
         )
     }
@@ -998,6 +1002,7 @@ impl SceneManager {
         new_project: Option<Map<String, Value>>,
         open_project: Option<Map<String, Value>>,
         import_model: Option<Map<String, Value>>,
+        insert_component: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
@@ -1020,10 +1025,10 @@ impl SceneManager {
                     "inspect_scene does not accept an export request.",
                 ))
             }
-            RequestAction::Inspect if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() => {
+            RequestAction::Inspect if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "inspect_scene does not accept a save, snapshot or new project or open project or import model request.",
+                    "inspect_scene does not accept a save, snapshot or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::Apply if batch.is_none() => {
@@ -1050,10 +1055,10 @@ impl SceneManager {
                     "apply_edits does not accept an export request.",
                 ))
             }
-            RequestAction::Apply if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() => {
+            RequestAction::Apply if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "apply_edits does not accept a save, snapshot or new project or open project or import model request.",
+                    "apply_edits does not accept a save, snapshot or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::Render if render.is_none() => {
@@ -1070,11 +1075,12 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "render_scene does not accept a batch, inspection query, export, save, snapshot or new project or open project or import model request.",
+                    "render_scene does not accept a batch, inspection query, export, save, snapshot or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::Export if export.is_none() => {
@@ -1091,11 +1097,12 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "export_scene does not accept a batch, inspection query, render, save, snapshot or new project or open project or import model request.",
+                    "export_scene does not accept a batch, inspection query, render, save, snapshot or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::SaveProject if save.is_none() => {
@@ -1112,11 +1119,12 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "save_project does not accept a batch, inspection query, render, export, snapshot or new project or open project or import model request.",
+                    "save_project does not accept a batch, inspection query, render, export, snapshot or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::SnapshotProject if snapshot.is_none() => {
@@ -1133,11 +1141,12 @@ impl SceneManager {
                     || save.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "snapshot_project does not accept a batch, inspection query, render, export, save or new project or open project or import model request.",
+                    "snapshot_project does not accept a batch, inspection query, render, export, save or new project or open project or import model or insert component request.",
                 ))
             }
             RequestAction::NewProject if new_project.is_none() => {
@@ -1154,11 +1163,12 @@ impl SceneManager {
                     || save.is_some()
                     || snapshot.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "new_project does not accept a batch, inspection query, render, export, save, snapshot or open project or import model request.",
+                    "new_project does not accept a batch, inspection query, render, export, save, snapshot or open project or import model or insert component request.",
                 ))
             }
             RequestAction::OpenProject if open_project.is_none() => {
@@ -1175,11 +1185,12 @@ impl SceneManager {
                     || save.is_some()
                     || snapshot.is_some()
                     || new_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "open_project does not accept a batch, inspection query, render, export, save, snapshot, new project or import model request.",
+                    "open_project does not accept a batch, inspection query, render, export, save, snapshot, new project or import model or insert component request.",
                 ))
             }
             RequestAction::ImportModel if import_model.is_none() => {
@@ -1196,11 +1207,34 @@ impl SceneManager {
                     || save.is_some()
                     || snapshot.is_some()
                     || new_project.is_some()
-                    || open_project.is_some() =>
+                    || open_project.is_some()
+                    || insert_component.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "import_model does not accept a batch, inspection query, render, export, save, snapshot, new project or open project request.",
+                    "import_model does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or insert component request.",
+                ))
+            }
+            RequestAction::InsertComponent if insert_component.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "insert_component requires an insert component request.",
+                ))
+            }
+            RequestAction::InsertComponent
+                if batch.is_some()
+                    || query.is_some()
+                    || render.is_some()
+                    || export.is_some()
+                    || save.is_some()
+                    || snapshot.is_some()
+                    || new_project.is_some()
+                    || open_project.is_some()
+                    || import_model.is_some() =>
+            {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or import model request.",
                 ))
             }
             _ => {}
@@ -1276,6 +1310,7 @@ impl SceneManager {
                 new_project,
                 open_project,
                 import_model,
+                insert_component,
                 expires_at: expires_at.max(now_millis()),
             },
         };

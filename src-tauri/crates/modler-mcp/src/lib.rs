@@ -61,10 +61,11 @@ pub const SNAPSHOT_PROJECT: &str = "snapshot_project";
 pub const NEW_PROJECT: &str = "new_project";
 pub const OPEN_PROJECT: &str = "open_project";
 pub const IMPORT_MODEL: &str = "import_model";
+pub const INSERT_COMPONENT: &str = "insert_component";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 9] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 10] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -74,6 +75,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 9] = [
     NEW_PROJECT,
     OPEN_PROJECT,
     IMPORT_MODEL,
+    INSERT_COMPONENT,
 ];
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
@@ -128,7 +130,7 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// unmodified `new_project` arguments and returns its guarded replacement
 /// outcome verbatim; `open_project` receives the unmodified
 /// `open_project` arguments and returns its pending/poll outcome verbatim;
-/// `import_model` receives the unmodified `import_model` arguments and
+/// `import_model` and `insert_component` receive the unmodified arguments and
 /// returns its pending/poll outcome verbatim. The transport never
 /// validates or rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
@@ -156,6 +158,10 @@ pub trait SceneTransport: Send + Sync + 'static {
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn import_model(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn insert_component(
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
@@ -264,6 +270,18 @@ impl SceneTransport for DetachedTransport {
             ))
         })
     }
+
+    fn insert_component(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,6 +303,8 @@ struct FixtureFile {
     open_project: Option<FixtureStep>,
     #[serde(default)]
     import_model: Option<FixtureStep>,
+    #[serde(default)]
+    insert_component: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -343,6 +363,7 @@ pub struct FixtureTransport {
     new_project: Option<FixtureBehavior>,
     open_project: Option<FixtureBehavior>,
     import_model: Option<FixtureBehavior>,
+    insert_component: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -385,6 +406,10 @@ impl FixtureTransport {
                 .transpose()?,
             import_model: fixture
                 .import_model
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            insert_component: fixture
+                .insert_component
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -506,6 +531,21 @@ impl SceneTransport for FixtureTransport {
             }
         })
     }
+
+    fn insert_component(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.insert_component {
+                Some(insert_component) => insert_component.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no insert component response.",
+                )),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -600,6 +640,7 @@ impl SceneServer {
             NEW_PROJECT => Ok(self.new_value(arguments).await.into()),
             OPEN_PROJECT => Ok(self.open_value(arguments).await.into()),
             IMPORT_MODEL => Ok(self.import_value(arguments).await.into()),
+            INSERT_COMPONENT => Ok(self.insert_value(arguments).await.into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -656,6 +697,17 @@ impl SceneServer {
         let request = Value::Object(arguments);
         match self.transport.save_project(request).await {
             Ok(value) => save_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn insert_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = open_project_request(&arguments, INSERT_COMPONENT) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.insert_component(request).await {
+            Ok(value) => insert_component_result(value),
             Err(error) => transport_error_result(error),
         }
     }
@@ -1026,6 +1078,38 @@ fn export_result(value: Value) -> CallToolResult {
     result
 }
 
+/// Shape one async component-insert outcome. Editor failures
+/// (`ok:false`) pass through as tool errors; clear outcomes (`pending`,
+/// `inserted`, `canceled`, `stale`, `failed`, `busy`,
+/// `unsupported-host`) pass through verbatim.
+fn insert_component_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+    let outcome = value.get("outcome").and_then(Value::as_str);
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let outcome_valid = matches!(
+        outcome,
+        Some(
+            "pending"
+                | "inserted"
+                | "canceled"
+                | "stale"
+                | "failed"
+                | "busy"
+                | "unsupported-host"
+        )
+    );
+    if !outcome_valid || revision.is_none() || generation.is_none() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected insert component result.",
+        );
+    }
+    tool_result(value, false)
+}
+
 /// Shape one async model-import outcome. Editor failures (`ok:false`)
 /// pass through as tool errors; clear outcomes (`pending`, `imported`,
 /// `canceled`, `stale`, `failed`, `busy`, `unsupported-host`) pass
@@ -1229,7 +1313,7 @@ impl ServerHandler for SceneServer {
                  authorized destination (no dialog, no path returned) with a cleared outcome \
                  (saved, unsaved, canceled, busy, stale, failed or unsupported-host) and the \
                  dirty baseline; snapshot_project returns a standalone native .lowpoly blob \
-                 for the pinned revision without changing the dirty baseline; new_project replaces the open project with a built-in blank or prop-starter template through the same guarded replacement as the editor New command (stale pins, pending saves and active gestures reject, unsaved work returns confirmation-required with no mutation and no force flag); open_project starts an async native file pick (poll with the returned requestId for the delivered outcome; never accepts a caller-supplied path); import_model appends a locally chosen glTF model (plus companions) as one undoable edit through the same shared picker slot, preserving current work and the save destination. Open one project window to connect \
+                 for the pinned revision without changing the dirty baseline; new_project replaces the open project with a built-in blank or prop-starter template through the same guarded replacement as the editor New command (stale pins, pending saves and active gestures reject, unsaved work returns confirmation-required with no mutation and no force flag); open_project starts an async native file pick (poll with the returned requestId for the delivered outcome; never accepts a caller-supplied path); import_model appends a locally chosen glTF model (plus companions) as one undoable edit through the same shared picker slot, preserving current work and the save destination; insert_component inserts a saved static archive under a fresh wrapper with every identity remapped (clips, shared rigs and locked layouts reject with a reason). Open one project window to connect \
                  automatically as the same local user.",
             )
     }
@@ -1300,6 +1384,7 @@ mod tests {
         new_project: Mutex<Option<Value>>,
         open_project: Mutex<Option<Value>>,
         import_model: Mutex<Option<Value>>,
+        insert_component: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -1447,10 +1532,28 @@ mod tests {
                 }))
             })
         }
+
+        fn insert_component(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.insert_component.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "outcome": "pending",
+                    "kind": "component",
+                    "revision": 7,
+                    "generation": "project#1.1.session.0",
+                    "dirty": false,
+                    "requestId": "component-1",
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_nine_scene_tools() {
+    fn catalog_exposes_exactly_the_ten_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -1465,7 +1568,8 @@ mod tests {
                 SNAPSHOT_PROJECT,
                 NEW_PROJECT,
                 OPEN_PROJECT,
-                IMPORT_MODEL
+                IMPORT_MODEL,
+                INSERT_COMPONENT
             ]
         );
     }
@@ -1475,7 +1579,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -3386,6 +3490,79 @@ mod tests {
         assert_eq!(imported.is_error, Some(false));
 
         let malformed = import_model_result(json!({ "ok": true, "outcome": "imported" }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[tokio::test]
+    async fn insert_component_forwards_validated_arguments_and_passes_pending_verbatim() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([("baseRevision".to_owned(), json!(7))]);
+
+        let result = server.insert_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.insert_component.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["outcome"], "pending");
+        assert_eq!(structured(&result)["requestId"], "component-1");
+        let forwarded = transport.insert_component.lock().unwrap().clone().unwrap();
+        assert!(forwarded.get("path").is_none());
+        assert!(structured(&result).get("filename").is_none());
+    }
+
+    #[tokio::test]
+    async fn insert_component_rejects_invalid_arguments_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::new(),
+            Map::from_iter([("requestId".to_owned(), json!("component-1"))]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("requestId".to_owned(), json!(42)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("path".to_owned(), json!("/tmp/wheel.lowpoly")),
+            ]),
+        ] {
+            let result = server.insert_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.insert_component.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn insert_component_failures_pass_through_and_malformed_outcomes_are_incompatible() {
+        let stale = insert_component_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene and retry with the current revision.",
+        }));
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+
+        let inserted = insert_component_result(json!({
+            "ok": true,
+            "outcome": "inserted",
+            "kind": "component",
+            "revision": 8,
+            "generation": "project#1.2.session.1",
+            "dirty": true,
+            "rootId": "component-1-root",
+            "counts": { "groups": 3, "parts": 2, "faces": 12, "textures": 2, "materials": 2 },
+            "warnings": [],
+            "totalWarnings": 0,
+        }));
+        assert_eq!(inserted.is_error, Some(false));
+
+        let malformed = insert_component_result(json!({ "ok": true, "outcome": "inserted" }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
     }

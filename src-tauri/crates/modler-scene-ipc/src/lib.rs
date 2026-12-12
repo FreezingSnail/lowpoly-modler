@@ -97,6 +97,8 @@ pub enum RequestAction {
     OpenProject,
     #[serde(rename = "importModel")]
     ImportModel,
+    #[serde(rename = "insertComponent")]
+    InsertComponent,
 }
 
 /// One optional request payload.
@@ -194,7 +196,8 @@ where
 /// `save`/`snapshot` carry the pinned native project save/snapshot requests,
 /// `new_project` carries the guarded template replacement request, and
 /// `open_project` carries the async native-open request, and
-/// `import_model` carries the async model-import request.
+/// `import_model` carries the async model-import request, and
+/// `insert_component` carries the async component-insert request.
 /// Each omits from serialization when absent; an explicit `null` is preserved so
 /// the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -256,6 +259,12 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub import_model: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub insert_component: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -469,6 +478,7 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -490,6 +500,7 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -507,6 +518,7 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -524,6 +536,7 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -544,6 +557,7 @@ mod tests {
             new_project: Some(RequestPayload::Object(new_project)),
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -564,6 +578,7 @@ mod tests {
             new_project: None,
             open_project: Some(RequestPayload::Object(open_project)),
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -584,6 +599,28 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: Some(RequestPayload::Object(import_model)),
+            insert_component: None,
+        })
+    }
+
+    fn request_with_insert_component() -> Envelope {
+        let insert_component = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+            ("requestId".to_owned(), Value::from("component-1")),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "request-insert-component".to_owned(),
+            action: RequestAction::InsertComponent,
+            batch: None,
+            query: None,
+            render: None,
+            export: None,
+            save: None,
+            snapshot: None,
+            new_project: None,
+            open_project: None,
+            import_model: None,
+            insert_component: Some(RequestPayload::Object(insert_component)),
         })
     }
 
@@ -605,6 +642,7 @@ mod tests {
             new_project: None,
             open_project: None,
             import_model: None,
+            insert_component: None,
         })
     }
 
@@ -626,6 +664,7 @@ mod tests {
             request_with_new_project(),
             request_with_open_project(),
             request_with_import_model(),
+            request_with_insert_component(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),

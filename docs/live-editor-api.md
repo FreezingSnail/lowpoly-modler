@@ -987,11 +987,25 @@ filesystem path:
   materials, named glTF materials included as records). The destination
   and saved baseline are never touched.
 
-All five are exposed over the scene socket/MCP transport as the
-`saveProject`, `snapshotProject`, `newProject`, `openProject` and
-`importModel` actions behind `save_project`/`snapshot_project`/
-`new_project`/`open_project`/`import_model`
-(see [desktop-mcp.md](./desktop-mcp.md)).
+- `insertComponent({baseRevision, requestId?})` shares the same picker
+  slot (kind `component`). The hook `insertComponentFile(requestId)`
+  returns the picked archive's raw bytes (desktop: the native project
+  dialog invoke). Settle decodes with production validation, rejects
+  fragments with clips (`has-clips`), a declared Shared Rig
+  (`has-shared-rig`) or locked texture layouts (`locked-layout`), then
+  remaps every id behind one fresh prefix via
+  `remapComponentDocument` (pixels cloned, all textures/materials
+  copied, intra-component sharing preserved), strips fragment-root
+  assetProfiles under the fresh wrapper (bounded
+  `asset-profile-stripped` warnings), and appends through
+  `appendImportedModel` + one `session.apply` onto the latest document.
+  The destination and saved baseline never change.
+
+All six are exposed over the scene socket/MCP transport as the
+`saveProject`, `snapshotProject`, `newProject`, `openProject`,
+`importModel` and `insertComponent` actions behind `save_project`/
+`snapshot_project`/`new_project`/`open_project`/`import_model`/
+`insert_component` (see [desktop-mcp.md](./desktop-mcp.md)).
 
 ## Revision semantics
 

@@ -342,6 +342,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     new_project,
                     open_project,
                     import_model,
+                    insert_component,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -362,6 +363,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         new_project,
                         open_project,
                         import_model,
+                        insert_component,
                         full_inspect,
                     ) = match action {
                             RequestAction::Inspect => {
@@ -392,12 +394,12 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     );
                                     continue;
                                 }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() {
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "inspect_scene does not accept a save, snapshot or new project or open project or import model request.",
+                                    "inspect_scene does not accept a save, snapshot or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -415,7 +417,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     }
                                 };
                                 let full_inspect = query.is_none();
-                                (None, query, None, None, None, None, None, None, None, full_inspect)
+                                (None, query, None, None, None, None, None, None, None, None, full_inspect)
                             }
                             RequestAction::Apply => {
                                 if query.is_some() {
@@ -445,12 +447,12 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     );
                                     continue;
                                 }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() {
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "apply_edits does not accept a save, snapshot or new project or open project or import model request.",
+                                    "apply_edits does not accept a save, snapshot or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -466,7 +468,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (Some(batch), None, None, None, None, None, None, None, None, false)
+                                (Some(batch), None, None, None, None, None, None, None, None, None, false)
                             }
                             RequestAction::Render => {
                                 if batch.is_some()
@@ -477,12 +479,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "render_scene does not accept a batch, inspection query, export, save, snapshot or new project or open project or import model request.",
+                                    "render_scene does not accept a batch, inspection query, export, save, snapshot or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -498,7 +501,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, Some(render), None, None, None, None, None, None, false)
+                                (None, None, Some(render), None, None, None, None, None, None, None, false)
                             }
                             RequestAction::Export => {
                                 if batch.is_some()
@@ -509,12 +512,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "export_scene does not accept a batch, inspection query, render, save, snapshot or new project or open project or import model request.",
+                                    "export_scene does not accept a batch, inspection query, render, save, snapshot or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -530,7 +534,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, Some(export), None, None, None, None, None, false)
+                                (None, None, None, Some(export), None, None, None, None, None, None, false)
                             }
                             RequestAction::SaveProject => {
                                 if batch.is_some()
@@ -541,12 +545,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "save_project does not accept a batch, inspection query, render, export, snapshot or new project or open project or import model request.",
+                                    "save_project does not accept a batch, inspection query, render, export, snapshot or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -562,7 +567,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, Some(save), None, None, None, None, false)
+                                (None, None, None, None, Some(save), None, None, None, None, None, false)
                             }
                             RequestAction::SnapshotProject => {
                                 if batch.is_some()
@@ -573,12 +578,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "snapshot_project does not accept a batch, inspection query, render, export, save or new project or open project or import model request.",
+                                    "snapshot_project does not accept a batch, inspection query, render, export, save or new project or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -594,7 +600,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, None, Some(snapshot), None, None, None, false)
+                                (None, None, None, None, None, Some(snapshot), None, None, None, None, false)
                             }
                             RequestAction::NewProject => {
                                 if batch.is_some()
@@ -605,12 +611,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "new_project does not accept a batch, inspection query, render, export, save, snapshot or open project or import model request.",
+                                    "new_project does not accept a batch, inspection query, render, export, save, snapshot or open project or import model or insert component request.",
                                 );
                                     continue;
                                 }
@@ -630,7 +637,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, None, None, Some(new_project), None, None, false)
+                                (None, None, None, None, None, None, Some(new_project), None, None, None, false)
                             }
                             RequestAction::OpenProject => {
                                 if batch.is_some()
@@ -641,12 +648,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || new_project.is_some()
                                     || import_model.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "open_project does not accept a batch, inspection query, render, export, save, snapshot, new project or import model request.",
+                                        "open_project does not accept a batch, inspection query, render, export, save, snapshot, new project or import model or insert component request.",
                                     );
                                     continue;
                                 }
@@ -676,6 +684,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     None,
                                     Some(open_project),
                                     None,
+                                    None,
                                     false,
                                 )
                             }
@@ -688,12 +697,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || new_project.is_some()
                                     || open_project.is_some()
+                                    || insert_component.is_some()
                                 {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "import_model does not accept a batch, inspection query, render, export, save, snapshot, new project or open project request.",
+                                        "import_model does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or insert component request.",
                                     );
                                     continue;
                                 }
@@ -723,6 +733,56 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     None,
                                     None,
                                     Some(import_model),
+                                    None,
+                                    false,
+                                )
+                            }
+                            RequestAction::InsertComponent => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                    || open_project.is_some()
+                                    || import_model.is_some()
+                                {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or import model request.",
+                                    );
+                                    continue;
+                                }
+                                let insert_component = match insert_component {
+                                    Some(RequestPayload::Object(insert_component))
+                                        if valid_open_project_payload(&insert_component) =>
+                                    {
+                                        insert_component
+                                    }
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "insert_component requires {baseRevision} with an optional string requestId.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(insert_component),
                                     false,
                                 )
                             }
@@ -739,6 +799,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         new_project,
                         open_project,
                         import_model,
+                        insert_component,
                         full_inspect,
                     )
                 }
@@ -774,6 +835,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 new_project,
                 open_project,
                 import_model,
+                insert_component,
                 full_inspect,
             ) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
@@ -790,6 +852,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 new_project,
                 open_project,
                 import_model,
+                insert_component,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -1044,6 +1107,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1206,6 +1270,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1308,6 +1373,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1385,6 +1451,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1464,6 +1531,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1549,6 +1617,7 @@ mod tests {
                     new_project: None,
                     open_project: None,
                     import_model: None,
+                    insert_component: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1586,6 +1655,7 @@ mod tests {
                     new_project: None,
                     open_project: None,
                     import_model: None,
+                    insert_component: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1622,6 +1692,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1666,6 +1737,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1714,6 +1786,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1740,6 +1813,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1782,6 +1856,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1824,6 +1899,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1849,6 +1925,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1891,6 +1968,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1993,6 +2071,7 @@ mod tests {
                 new_project: None,
                 open_project: None,
                 import_model: None,
+                insert_component: None,
             }),
             MAX_REQUEST_BYTES,
         )

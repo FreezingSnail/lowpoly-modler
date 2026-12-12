@@ -141,7 +141,8 @@ fn spawn_renderer(
                 | RequestAction::SnapshotProject
                 | RequestAction::NewProject
                 | RequestAction::OpenProject
-                | RequestAction::ImportModel => continue,
+                | RequestAction::ImportModel
+                | RequestAction::InsertComponent => continue,
             };
             let _ = manager.reply(
                 "main",
