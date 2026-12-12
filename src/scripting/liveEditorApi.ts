@@ -42,6 +42,8 @@ import type {
   MaterialsInspectionResult,
   NodeMetadataInspectionResult,
   SpatialInspectionResult,
+  SpatialNodeRow,
+  SpatialRowsInspectionResult,
   FaceRef,
   GeometryInspectionResult,
   GeometryInspectionTotals,
@@ -185,6 +187,7 @@ import {
   createPartWorldMatrix,
   orientedBoundsFromPoints,
   worldMatrixToLocalTransform,
+  type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
@@ -269,6 +272,8 @@ import {
 import {
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
+  resolveClipTracks,
+  sampleClipPose,
 } from '../editor/animationPose'
 import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
 import {
@@ -2454,49 +2459,35 @@ function inspectExportBudget(
 }
 
 /**
- * Spatial query (N04): one node's rest-pose world transform, composed with
- * the sceneMath pivot convention along the working parent chain.
+ * Compute one spatial row (N04/N05/N06): the node's world transform,
+ * composed with the sceneMath pivot convention along the working parent
+ * chain, at the sampled pose when overrides are supplied. Bounds measure
+ * the node itself for a part; descendant parts are included only when
+ * `measureDescendants` is set for a group.
  */
-function inspectSpatial(
+function computeSpatialRow(
   document: ProjectDocument,
-  revision: number,
-  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
-): SpatialInspectionResult {
-  const part = document.parts.find((candidate) => candidate.id === query.nodeId)
-  const group = document.groups.find((candidate) => candidate.id === query.nodeId)
-  if (part !== undefined && group !== undefined) {
-    failInspection(
-      'unknown-node',
-      `ambiguous node "${query.nodeId}" matches both a part and a group`,
-    )
-  }
-  const node = part ?? group
-  if (node === undefined) {
-    failInspection('unknown-node', `unknown node "${query.nodeId}"`)
-  }
-  const found = node!
+  found: PartRecord | GroupRecord,
+  poseOverrides: PoseOverrideMap | undefined,
+  measureDescendants: boolean,
+): SpatialNodeRow {
   const nodeKind: 'part' | 'group' = 'mesh' in found ? 'part' : 'group'
-  if (query.includeDescendants === true && nodeKind === 'part') {
-    failInspection(
-      'invalid-arguments',
-      'spatial includeDescendants is only valid for a group node',
-    )
-  }
-  const worldMatrix = createNodeWorldMatrix(found, document)
-  const parentMatrix = createParentWorldMatrix(found, document)
+  const worldMatrix = createNodeWorldMatrix(found, document, poseOverrides)
+  const parentMatrix = createParentWorldMatrix(found, document, poseOverrides)
   const analysis = analyzeWorldMatrix(worldMatrix)
   const worldPivot = new THREE.Vector3(
     found.pivot.x,
     found.pivot.y,
     found.pivot.z,
   ).applyMatrix4(worldMatrix)
+  const pose = poseOverrides?.get(found.id)
 
   // Measured bounds (N05) over transformed mesh vertices: the node itself
   // for a part; descendant parts only when includeDescendants was asked
   // for on a group (a bare group has no mesh and stays null-bounds).
   const measuredParts: PartRecord[] = nodeKind === 'part'
     ? [found as PartRecord]
-    : query.includeDescendants === true
+    : measureDescendants
       ? collectGroupPartIds(document, found.id)
           .map((partId) => document.parts.find((candidate) => candidate.id === partId))
           .filter((candidate): candidate is PartRecord => candidate !== undefined)
@@ -2506,8 +2497,8 @@ function inspectSpatial(
   for (const measured of measuredParts) {
     const relativeMatrix = nodeKind === 'part'
       ? null
-      : createNodeMatrixRelativeToAncestor(measured, found.id, document)
-    const measuredWorld = createNodeWorldMatrix(measured, document)
+      : createNodeMatrixRelativeToAncestor(measured, found.id, document, poseOverrides)
+    const measuredWorld = createNodeWorldMatrix(measured, document, poseOverrides)
     for (const vertex of measured.mesh.vertices) {
       const local = new THREE.Vector3(
         vertex.position.x,
@@ -2541,16 +2532,14 @@ function inspectSpatial(
         vertexCount: worldPoints.length,
       }
   return {
-    kind: 'spatial',
-    revision,
     nodeId: found.id,
     nodeKind,
     name: found.name,
     parentGroupId: found.parentGroupId,
     local: {
-      position: { ...found.position },
-      rotation: { ...found.rotation },
-      scale: { ...found.scale },
+      position: { ...(pose?.position ?? found.position) },
+      rotation: { ...(pose?.rotation ?? found.rotation) },
+      scale: { ...(pose?.scale ?? found.scale) },
       pivot: { ...found.pivot },
     },
     parentMatrix: [...parentMatrix.elements],
@@ -2561,6 +2550,193 @@ function inspectSpatial(
     worldTrs: analysis.trs,
     worldTrsDiagnostic: analysis.diagnostic,
     bounds,
+  }
+}
+
+/**
+ * Sampled pose overrides for a spatial query (N06), mirroring render
+ * sampling: a named clip requires its frame, and a bare frame samples
+ * every committed clip with per-clip clamping. No frame/clip returns
+ * undefined (rest pose).
+ */
+function spatialPoseOverrides(
+  document: ProjectDocument,
+  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
+): PoseOverrideMap | undefined {
+  if (query.frame === undefined) {
+    return undefined
+  }
+  const frame = query.frame
+  const poses = new Map<string, { position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number }; scale?: { x: number; y: number; z: number } }>()
+  if (query.clipId !== undefined) {
+    const clip = document.clips.find((candidate) => candidate.id === query.clipId)
+    if (clip === undefined) {
+      failInspection('unknown-clip', 'unknown clip')
+    }
+    if (frame > clip!.endFrame) {
+      failInspection(
+        'invalid-arguments',
+        `frame must be within the clip end frame ${clip!.endFrame}`,
+      )
+    }
+    for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip!), frame)) {
+      poses.set(nodeId, pose)
+    }
+    return poses
+  }
+  for (const clip of document.clips) {
+    for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip), frame)) {
+      poses.set(nodeId, pose)
+    }
+  }
+  return poses
+}
+
+/** Resolve one spatial node by exact stored id (ambiguous ids reject). */
+function resolveSpatialNode(
+  document: ProjectDocument,
+  nodeId: string,
+): PartRecord | GroupRecord {
+  const part = document.parts.find((candidate) => candidate.id === nodeId)
+  const group = document.groups.find((candidate) => candidate.id === nodeId)
+  if (part !== undefined && group !== undefined) {
+    failInspection(
+      'unknown-node',
+      `ambiguous node "${nodeId}" matches both a part and a group`,
+    )
+  }
+  const node = part ?? group
+  if (node === undefined) {
+    failInspection('unknown-node', `unknown node "${nodeId}"`)
+  }
+  return node!
+}
+
+/** Spatial rows page bound: serialized row bytes per page (N06). */
+const SPATIAL_PAGE_MAX_BYTES = 16 * 1024
+
+/**
+ * Group-scope spatial rows (N06): the scope group plus its child nodes
+ * (descendants with `includeDescendants`), paged by a cursor pinned to
+ * revision, frame and clip — a cursor replayed at another frame/clip or
+ * revision fails stale. Rows measure bounds with the same descendants
+ * option as single-node queries.
+ */
+function inspectSpatialRows(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
+  poseOverrides: PoseOverrideMap | undefined,
+): SpatialRowsInspectionResult {
+  const cursor = query.cursor
+  requireCursorRevision(cursor, revision)
+  if (
+    cursor !== undefined
+    && ((cursor.frame ?? null) !== (query.frame ?? null)
+      || (cursor.clipId ?? null) !== (query.clipId ?? null))
+  ) {
+    failInspection('stale-revision', 'inspection cursor belongs to another frame or clip')
+  }
+  const group = resolveSpatialNode(document, query.groupId!) as GroupRecord
+  // resolveSpatialNode may hand back a part for a groupId scope: rows mode
+  // requires an actual group.
+  const scopeGroup = document.groups.find((candidate) => candidate.id === group.id)
+  if (scopeGroup === undefined) {
+    failInspection('unknown-group', `unknown group "${query.groupId}"`)
+  }
+  const includeDescendants = query.includeDescendants === true
+  const descendantGroupIds = new Set<string>()
+  if (includeDescendants) {
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const candidate of document.groups) {
+        if (
+          candidate.parentGroupId !== null
+          && (candidate.parentGroupId === scopeGroup!.id || descendantGroupIds.has(candidate.parentGroupId))
+          && !descendantGroupIds.has(candidate.id)
+          && candidate.id !== scopeGroup!.id
+        ) {
+          descendantGroupIds.add(candidate.id)
+          expanded = true
+        }
+      }
+    }
+  }
+  const inScope = (parentGroupId: string | null): boolean =>
+    parentGroupId !== null
+    && (parentGroupId === scopeGroup!.id
+      || (includeDescendants && descendantGroupIds.has(parentGroupId)))
+  const nodes: Array<PartRecord | GroupRecord> = [
+    scopeGroup!,
+    ...document.groups.filter(
+      (candidate) => candidate.id !== scopeGroup!.id && inScope(candidate.parentGroupId),
+    ),
+    ...document.parts.filter((candidate) => inScope(candidate.parentGroupId)),
+  ]
+  const offset = pageOffset(cursor, nodes.length)
+
+  const items: SpatialNodeRow[] = []
+  let pageBytes = 0
+  for (let index = offset; index < nodes.length; index += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const row = computeSpatialRow(document, nodes[index], poseOverrides, includeDescendants)
+    const rowBytes = new TextEncoder().encode(JSON.stringify(row)).length
+    if (items.length > 0 && pageBytes + rowBytes > SPATIAL_PAGE_MAX_BYTES) break
+    items.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+  return {
+    kind: 'spatial',
+    revision,
+    scope: { groupId: scopeGroup!.id, includeDescendants },
+    clipId: query.clipId ?? null,
+    frame: query.frame ?? null,
+    items,
+    nextCursor: nextOffset < nodes.length
+      ? {
+          revision,
+          offset: nextOffset,
+          frame: query.frame ?? null,
+          clipId: query.clipId ?? null,
+        }
+      : null,
+  }
+}
+
+/**
+ * Spatial query dispatch (N04–N06): single-node mode (`nodeId`) returns
+ * one row at the sampled pose; group-scope mode (`groupId`) pages rows.
+ */
+function inspectSpatial(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
+): SpatialInspectionResult | SpatialRowsInspectionResult {
+  const poseOverrides = spatialPoseOverrides(document, query)
+  if (query.groupId !== undefined) {
+    return inspectSpatialRows(document, revision, query, poseOverrides)
+  }
+  const found = resolveSpatialNode(document, query.nodeId!)
+  const nodeKind: 'part' | 'group' = 'mesh' in found ? 'part' : 'group'
+  if (query.includeDescendants === true && nodeKind === 'part') {
+    failInspection(
+      'invalid-arguments',
+      'spatial includeDescendants is only valid for a group node',
+    )
+  }
+  return {
+    kind: 'spatial',
+    revision,
+    clipId: query.clipId ?? null,
+    frame: query.frame ?? null,
+    ...computeSpatialRow(
+      document,
+      found,
+      poseOverrides,
+      query.includeDescendants === true,
+    ),
   }
 }
 

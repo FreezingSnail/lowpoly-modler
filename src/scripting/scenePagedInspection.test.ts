@@ -958,6 +958,234 @@ describe('spatial bounds (N05)', () => {
   })
 })
 
+describe('spatial rows at an animation frame (N06)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function boxPart(
+    id: string,
+    parentGroupId: string | null,
+    position: { x: number; y: number; z: number },
+    scale: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 },
+  ) {
+    return createPart({
+      id,
+      name: id,
+      parentGroupId,
+      transform: {
+        position, rotation: identity, scale, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: id }),
+    })
+  }
+
+  function habitatFixture(): ProjectDocument {
+    return createProject({
+      id: 'p-habitat',
+      name: 'Habitat',
+      groups: [
+        createGroup({
+          id: 'g-habitat', name: 'Habitat', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        boxPart('part-base', 'g-habitat', { x: 0, y: 0.5, z: 0 }),
+        boxPart('part-rotor', 'g-habitat', { x: 0, y: 2, z: 0 }, { x: 2, y: 1, z: 1 }),
+        boxPart('part-mast', 'g-habitat', { x: 0, y: 4, z: 0 }),
+      ],
+      clips: [{
+        id: 'clip-spin',
+        name: 'Spin',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-rotor',
+          keys: [
+            { frame: 0, position: { x: 0, y: 2, z: 0 }, rotation: identity },
+            { frame: 720, position: { x: 0, y: 2, z: 0 }, rotation: yaw(90) },
+          ],
+        }],
+      }],
+    })
+  }
+
+  type RowsResult = {
+    kind: string
+    revision: number
+    scope: { groupId: string; includeDescendants: boolean }
+    clipId: string | null
+    frame: number | null
+    items: SpatialInspectionResult[]
+    nextCursor: { revision: number; offset: number; frame: number | null; clipId: string | null } | null
+  }
+
+  function rowsPage(api: LiveEditorApi, query: Record<string, unknown>): RowsResult {
+    return api.inspectDetails(query) as unknown as RowsResult
+  }
+
+  function rowsAt(
+    api: LiveEditorApi,
+    frame: number,
+  ): Map<string, SpatialInspectionResult> {
+    const page = rowsPage(api, {
+      kind: 'spatial', groupId: 'g-habitat', includeDescendants: true,
+      clipId: 'clip-spin', frame,
+    })
+    expect(page.kind).toBe('spatial')
+    expect(page.scope).toEqual({ groupId: 'g-habitat', includeDescendants: true })
+    expect(page.clipId).toBe('clip-spin')
+    expect(page.frame).toBe(frame)
+    return new Map(page.items.map((row) => [row.nodeId, row]))
+  }
+
+  it('pages the habitat at frames 0 and 720: pivot fixed, rotor bounds move, base unchanged', () => {
+    const doc = habitatFixture()
+    const session = new EditorSession(doc)
+    const selection = { partIds: ['part-base'], groupIds: ['g-habitat'], faceIds: [] }
+    const api = createLiveEditorApi({ session, getSelection: () => selection })
+
+    const at0 = rowsAt(api, 0)
+    expect([...at0.keys()]).toEqual(['g-habitat', 'part-base', 'part-rotor', 'part-mast'])
+    const rotor0 = at0.get('part-rotor')!
+    expect(rotor0.worldPivot).toEqual({ x: 5, y: 2, z: 0 })
+    expect(rotor0.bounds!.world.size).toEqual({ x: 2, y: 1, z: 1 })
+    expect(rotor0.bounds!.world.min).toEqual({ x: 4, y: 1.5, z: -0.5 })
+
+    const at720 = rowsAt(api, 720)
+    const rotor720 = at720.get('part-rotor')!
+    // Pivot (the rotation centre at the part position) does not move...
+    expect(rotor720.worldPivot).toEqual({ x: 5, y: 2, z: 0 })
+    // ...but the sampled rotation swaps the scaled box extents in world.
+    expect(rotor720.bounds!.world.size.x).toBeCloseTo(1, 9)
+    expect(rotor720.bounds!.world.size.z).toBeCloseTo(2, 9)
+    expect(rotor720.local.rotation.y).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(rotor0.local.rotation).toEqual(identity)
+    // Unanimated part row is identical across sampled frames; the group
+    // row's aggregated bounds follow the animated rotor (its own pose is
+    // unchanged).
+    expect(at720.get('part-base')).toEqual(at0.get('part-base'))
+    expect(at720.get('g-habitat')!.worldPivot).toEqual(at0.get('g-habitat')!.worldPivot)
+    expect(at720.get('g-habitat')!.local).toEqual(at0.get('g-habitat')!.local)
+    expect(at720.get('g-habitat')!.bounds!.world.size.x)
+      .toBeLessThan(at0.get('g-habitat')!.bounds!.world.size.x)
+
+    // Read-only: revision, document and selection untouched.
+    expect(session.revision).toBe(0)
+    expect(session.committedDocument).toBe(doc)
+    expect(selection).toEqual({ partIds: ['part-base'], groupIds: ['g-habitat'], faceIds: [] })
+  })
+
+  it('single-node spatial also samples a named clip frame', () => {
+    const api = apiFor(habitatFixture())
+    const sampled = api.inspectDetails({
+      kind: 'spatial', nodeId: 'part-rotor', clipId: 'clip-spin', frame: 720,
+    }) as unknown as SpatialInspectionResult & { clipId: string | null; frame: number | null }
+    expect(sampled.clipId).toBe('clip-spin')
+    expect(sampled.frame).toBe(720)
+    expect(sampled.worldPivot).toEqual({ x: 5, y: 2, z: 0 })
+    expect(sampled.bounds!.world.size.x).toBeCloseTo(1, 9)
+    expect(sampled.bounds!.world.size.z).toBeCloseTo(2, 9)
+
+    const rest = api.inspectDetails({
+      kind: 'spatial', nodeId: 'part-rotor',
+    }) as unknown as SpatialInspectionResult & { clipId: string | null; frame: number | null }
+    expect(rest.clipId).toBeNull()
+    expect(rest.frame).toBeNull()
+    expect(rest.bounds!.world.size).toEqual({ x: 2, y: 1, z: 1 })
+  })
+
+  it('pages many rows with a revision/frame-bound cursor and rejects stale cursors', () => {
+    const parts = Array.from({ length: 30 }, (_, index) =>
+      boxPart(`part-${index}`, 'g-many', { x: index, y: 0, z: 0 }))
+    const doc = createProject({
+      id: 'p-many-spatial',
+      name: 'Many spatial',
+      groups: [createGroup({ id: 'g-many', name: 'Many' })],
+      parts,
+      clips: [{
+        id: 'clip-spin',
+        name: 'Spin',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-0',
+          keys: [
+            { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: identity },
+            { frame: 720, position: { x: 0, y: 0, z: 0 }, rotation: yaw(90) },
+          ],
+        }],
+      }],
+    })
+    const session = new EditorSession(doc)
+    const api = createLiveEditorApi({ session })
+
+    const seen: string[] = []
+    let cursor: RowsResult['nextCursor'] = null
+    let pages = 0
+    do {
+      const page = rowsPage(api, {
+        kind: 'spatial', groupId: 'g-many', includeDescendants: true,
+        clipId: 'clip-spin', frame: 0,
+        ...(cursor === null ? {} : { cursor }),
+      })
+      pages += 1
+      expect(page.items.length).toBeGreaterThan(0)
+      seen.push(...page.items.map((row) => row.nodeId))
+      cursor = page.nextCursor
+    } while (cursor !== null)
+    expect(pages).toBeGreaterThan(1)
+    expect(seen).toHaveLength(31)
+    expect(new Set(seen).size).toBe(31)
+    expect(seen[0]).toBe('g-many')
+
+    // Mint a frame-0 cursor, then replay it at frame 720: frame mismatch.
+    const first = rowsPage(api, {
+      kind: 'spatial', groupId: 'g-many', includeDescendants: true,
+      clipId: 'clip-spin', frame: 0,
+    })
+    expect(first.nextCursor).not.toBeNull()
+    expectInspectionError(() => rowsPage(api, {
+      kind: 'spatial', groupId: 'g-many', includeDescendants: true,
+      clipId: 'clip-spin', frame: 720, cursor: first.nextCursor,
+    }), 'stale-revision')
+    // Revision mismatch also fails stale.
+    expectInspectionError(() => rowsPage(api, {
+      kind: 'spatial', groupId: 'g-many', includeDescendants: true,
+      clipId: 'clip-spin', frame: 0,
+      cursor: { revision: 99, offset: 1, frame: 0, clipId: 'clip-spin' },
+    }), 'stale-revision')
+    expect(session.revision).toBe(0)
+  })
+
+  it('validates spatial scope and sampling fields', () => {
+    expect(validateInspectionQuery({
+      kind: 'spatial', groupId: 'g-habitat', clipId: 'clip-spin', frame: 720,
+      cursor: { revision: 0, offset: 1, frame: 720, clipId: 'clip-spin' },
+    })).toEqual([])
+    for (const query of [
+      { kind: 'spatial' },
+      { kind: 'spatial', nodeId: 'part-base', groupId: 'g-habitat' },
+      { kind: 'spatial', groupId: 'g-habitat', clipId: 'clip-spin' },
+      { kind: 'spatial', groupId: 'g-habitat', frame: -1 },
+      { kind: 'spatial', groupId: 'g-habitat', frame: 1.5 },
+      { kind: 'spatial', nodeId: 'part-base', cursor: { revision: 0, offset: 1 } },
+      { kind: 'spatial', groupId: 'g-habitat', cursor: { revision: 0, offset: 0 } },
+      { kind: 'spatial', groupId: 'g-habitat', cursor: { revision: 0, offset: 1, bogus: 1 } },
+    ]) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+    }
+  })
+})
+
 /**
  * Recorded UTF-8 byte lengths (structured result JSON and the complete MCP
  * envelope mirroring the Rust sidecar framing) for the large faces page,

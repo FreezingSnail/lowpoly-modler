@@ -2893,14 +2893,35 @@ export interface NodeMetadataInspectionQuery {
  */
 export interface SpatialInspectionQuery {
   kind: 'spatial'
-  /** Exact stored part or group id. */
-  nodeId: string
+  /** Single-node mode: exact stored part or group id. Exactly one of `nodeId`/`groupId`. */
+  nodeId?: string
+  /**
+   * Group-rows mode (N06): page spatial rows for this group and its child
+   * nodes (descendants when `includeDescendants` is true). Exactly one of
+   * `nodeId`/`groupId`; `cursor` is only valid in this mode.
+   */
+  groupId?: string
   /**
    * Group nodes only: include descendant parts' vertices in `bounds`
-   * (group-local and world frames). Defaults false — a bare group has no
-   * mesh of its own, so its bounds are null. Rejected for part nodes.
+   * (group-local and world frames) and, in rows mode, descendant nodes.
+   * Defaults false — a bare group has no mesh of its own, so its bounds
+   * are null. Rejected for part nodes in single-node mode.
    */
   includeDescendants?: boolean
+  /** Committed clip to sample; requires `frame`. */
+  clipId?: string
+  /** Exact frame to sample; with `clipId` it must lie within the clip, alone it samples every clip (render semantics). */
+  frame?: number
+  /** Rows-mode page cursor, bound to revision, frame and clip (N06). */
+  cursor?: SpatialPageCursor
+}
+
+/** Page cursor for spatial rows, bound to the sampled frame/clip (N06). */
+export interface SpatialPageCursor {
+  revision: number
+  offset: number
+  frame?: number | null
+  clipId?: string | null
 }
 
 /** Paged named-materials inspection sorted by id (M5). */
@@ -3927,9 +3948,8 @@ export interface SpatialNodeBounds {
  * decomposition. When the world matrix shears or degenerates, `worldTrs`
  * is null and `worldTrsDiagnostic` says why — no rotation is fabricated.
  */
-export interface SpatialInspectionResult {
-  kind: 'spatial'
-  revision: ProjectRevision
+/** One node's spatial row (shared by single-node and rows results, N06). */
+export interface SpatialNodeRow {
   nodeId: string
   nodeKind: 'part' | 'group'
   name: string
@@ -3959,6 +3979,32 @@ export interface SpatialInspectionResult {
   bounds: SpatialNodeBounds | null
 }
 
+/** Single-node spatial result: the node row plus its sampled clip/frame echo (N06). */
+export interface SpatialInspectionResult extends SpatialNodeRow {
+  kind: 'spatial'
+  revision: ProjectRevision
+  /** Sampled clip id, or null for the rest pose. */
+  clipId: string | null
+  /** Sampled frame, or null for the rest pose. */
+  frame: number | null
+}
+
+/** Group-scope spatial rows page (N06): one page of node rows at a sampled pose. */
+export interface SpatialRowsInspectionResult {
+  kind: 'spatial'
+  revision: ProjectRevision
+  scope: {
+    groupId: string
+    includeDescendants: boolean
+  }
+  /** Sampled clip id, or null for the rest pose. */
+  clipId: string | null
+  /** Sampled frame, or null for the rest pose. */
+  frame: number | null
+  items: SpatialNodeRow[]
+  nextCursor: SpatialPageCursor | null
+}
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
@@ -3968,6 +4014,7 @@ export type SceneInspectionQueryResult =
   | ExportBudgetInspectionResult
   | NodeMetadataInspectionResult
   | SpatialInspectionResult
+  | SpatialRowsInspectionResult
   | MaterialsInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
@@ -11227,7 +11274,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'spatial': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'nodeId', 'includeDescendants'].includes(field)) {
+        if (!['kind', 'nodeId', 'groupId', 'includeDescendants', 'clipId', 'frame', 'cursor'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -11237,12 +11284,26 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           )
         }
       }
-      if (!('nodeId' in value)) {
+      const hasNodeId = 'nodeId' in value
+      const hasGroupId = 'groupId' in value
+      if (hasNodeId && hasGroupId) {
+        issues.push(
+          inspectionQueryIssue(
+            'groupId',
+            'groupId',
+            'nodeId and groupId scopes are mutually exclusive',
+          ),
+        )
+      } else if (!hasNodeId && !hasGroupId) {
         issues.push(
           inspectionQueryIssue('nodeId', 'nodeId', 'missing nodeId'),
         )
-      } else {
+      }
+      if (hasNodeId) {
         validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
+      }
+      if (hasGroupId) {
+        validateInspectionReference(value.groupId, 'groupId', 'groupId', issues)
       }
       if (
         'includeDescendants' in value
@@ -11255,6 +11316,109 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             'expected a boolean',
           ),
         )
+      }
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+        if (!('frame' in value)) {
+          issues.push(
+            inspectionQueryIssue('frame', 'frame', 'missing frame for clipId'),
+          )
+        }
+      }
+      if ('frame' in value) {
+        const frame = value.frame
+        if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+          issues.push(
+            inspectionQueryIssue(
+              'frame',
+              'frame',
+              'expected a nonnegative safe integer frame',
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        if (!hasGroupId || hasNodeId) {
+          issues.push(
+            inspectionQueryIssue(
+              'cursor',
+              'cursor',
+              'cursor is only valid for group scope spatial rows',
+            ),
+          )
+        } else if (!isRecord(value.cursor)) {
+          issues.push(
+            inspectionQueryIssue(
+              'cursor',
+              'cursor',
+              'expected a { revision, offset } cursor object',
+            ),
+          )
+        } else {
+          const cursor = value.cursor
+          for (const field of Object.keys(cursor)) {
+            if (!['revision', 'offset', 'frame', 'clipId'].includes(field)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `cursor.${field}`,
+                  'cursor',
+                  `unknown cursor field "${field}"`,
+                ),
+              )
+            }
+          }
+          if (!('revision' in cursor) || !isRevision(cursor.revision)) {
+            issues.push(
+              inspectionQueryIssue(
+                'cursor.revision',
+                'cursor',
+                'expected a nonnegative safe integer revision',
+              ),
+            )
+          }
+          if (
+            !('offset' in cursor)
+            || typeof cursor.offset !== 'number'
+            || !Number.isSafeInteger(cursor.offset)
+            || cursor.offset <= 0
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                'cursor.offset',
+                'cursor',
+                'expected a positive safe integer offset',
+              ),
+            )
+          }
+          if (
+            'frame' in cursor
+            && cursor.frame !== null
+            && (typeof cursor.frame !== 'number'
+              || !Number.isSafeInteger(cursor.frame)
+              || cursor.frame < 0)
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                'cursor.frame',
+                'cursor',
+                'expected a nonnegative safe integer frame or null',
+              ),
+            )
+          }
+          if (
+            'clipId' in cursor
+            && cursor.clipId !== null
+            && (typeof cursor.clipId !== 'string' || cursor.clipId.trim().length === 0)
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                'cursor.clipId',
+                'cursor',
+                'expected a nonblank clip id string or null',
+              ),
+            )
+          }
+        }
       }
       return issues
     }
