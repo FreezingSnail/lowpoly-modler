@@ -1,0 +1,15 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "insert_component": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "kind": "component",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "component-1"
+    }
+  }
+}

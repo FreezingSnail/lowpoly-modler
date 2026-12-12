@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes nine scene tools:
+stdio MCP helper. The helper exposes ten scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -24,6 +24,9 @@ stdio MCP helper. The helper exposes nine scene tools:
 - `import_model` — append a locally chosen glTF/GLB model (plus
   companions) as one undoable edit, on the same shared picker slot
   (never a caller-supplied path).
+- `insert_component` — insert a saved static native component archive
+  with every identity remapped, under a fresh wrapper group, on the
+  same shared picker slot (never a caller-supplied path).
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -142,7 +145,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with nine tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with ten tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -169,7 +172,7 @@ transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the nine names above, do not assume a
+If the session shows fewer tools than the ten names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -216,7 +219,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all nine tools. An absent helper path stays
+reload`, then reconnects with all ten tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -1859,6 +1862,32 @@ Demo: with an accessory part in the document, import a vehicle glTF with
 a root group, four axle-named parts and a named material — `inspect_scene`
 shows the axle parts and the appended material beside the accessory, and
 one Undo removes only the vehicle.
+
+### Insert a saved static component
+
+`insert_component` inserts a saved native `.lowpoly` component archive
+(chosen in Modler's project picker — raw bytes only cross the hook, never
+a path) through the same shared picker slot (`kind: 'component'`). The
+archive is decoded with production validation, then statically
+rejected with a `reason` when it cannot be remapped faithfully:
+`has-clips` (any animation clips), `has-shared-rig` (a declared Shared
+Rig), or `locked-layout` (any texture with a locked paint layout).
+Corrupt archives fail with a fixed path-free message. On success every
+group, part, vertex, face, texture and material id is remapped behind
+one fresh prefix (claim-checked against the open document), texture
+pixels are cloned into independent records (all fragment textures and
+materials are copied, preserving intra-component sharing; unlocked
+layouts carry over), and the fragment lands under a fresh wrapper
+group (named after the source project) as exactly one revision —
+one Undo removes the whole insert. Because the wrapper makes fragment
+roots non-top-level, any `assetProfile` on them is stripped with an
+`asset-profile-stripped` warning (the target document's own profiles
+are untouched); the source `assetExtras` merge later-wins per key like
+an import. The save destination and saved baseline never change.
+Demo: insert the same painted wheel archive twice into a camper —
+both instances are fully independent (ids, textures, materials), so
+painting one instance's texels never touches the other, including
+after save/reopen.
 
 ### Painted hinge example
 

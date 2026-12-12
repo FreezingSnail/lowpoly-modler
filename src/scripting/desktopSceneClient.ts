@@ -45,6 +45,7 @@ export interface SceneRequestEvent {
     | 'newProject'
     | 'openProject'
     | 'importModel'
+    | 'insertComponent'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -62,6 +63,8 @@ export interface SceneRequestEvent {
   openProject?: Record<string, unknown>
   /** Revision-pinned async model-import request forwarded unchanged. */
   importModel?: Record<string, unknown>
+  /** Revision-pinned async component-insert request forwarded unchanged. */
+  insertComponent?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -465,6 +468,19 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(imported),
         }
+      } else if (request.action === 'insertComponent') {
+        if (request.insertComponent === undefined) {
+          replyAttention(request, 'The insert component request has no arguments.')
+          return
+        }
+        const inserted = await api.insertComponent(request.insertComponent)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(inserted),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -544,6 +560,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'import-model-failed',
           message: 'The renderer could not import the model.',
+        }
+      } else if (request.action === 'insertComponent') {
+        result = {
+          kind: 'error',
+          code: 'insert-component-failed',
+          message: 'The renderer could not insert the component.',
         }
       } else {
         result = {

@@ -344,6 +344,9 @@ describe('bridge request handling', () => {
       importModel: async () => {
         throw new Error('not used')
       },
+      insertComponent: async () => {
+        throw new Error('not used')
+      },
       executeAsync: async () => {
         throw new Error('not used')
       },
@@ -401,6 +404,9 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       importModel: async () => {
+        throw new Error('not used')
+      },
+      insertComponent: async () => {
         throw new Error('not used')
       },
       executeAsync: async () => {

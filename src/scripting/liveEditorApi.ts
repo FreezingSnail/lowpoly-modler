@@ -299,6 +299,8 @@ import {
   appendImportedModel,
   importModelFiles,
 } from '../import/modelImport'
+import { remapComponentDocument } from '../editor/componentInsert'
+import { validateProjectDocument } from '../editor/document'
 import type { GltfImportFile } from '../import/gltfImport'
 import { projectFileName } from '../ui/projectFile'
 
@@ -513,6 +515,47 @@ export type ImportModelResult =
     }
   | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
 
+/** Outcome kinds `insertComponent` can report. */
+export type InsertComponentOutcomeKind =
+  | 'pending'
+  | 'inserted'
+  | 'canceled'
+  | 'stale'
+  | 'failed'
+  | 'busy'
+  | 'unsupported-host'
+
+/** Static-archive rejection reasons for a failed insert. */
+export type InsertComponentRejectReason =
+  | 'has-clips'
+  | 'has-shared-rig'
+  | 'locked-layout'
+
+export interface InsertComponentWarning {
+  kind: string
+  message: string
+}
+
+export type InsertComponentResult =
+  | {
+      ok: true
+      outcome: InsertComponentOutcomeKind
+      kind: 'component'
+      revision: number
+      generation: string
+      dirty: boolean
+      savedRevision?: number
+      requestId?: string
+      /** Fresh wrapper group id (only on `inserted`). */
+      rootId?: string
+      counts?: ImportModelCounts
+      warnings?: InsertComponentWarning[]
+      totalWarnings?: number
+      reason?: InsertComponentRejectReason
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
 /** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
 export interface LiveEditorWeldOptions {
   /** Union runner override (tests); defaults to the bundled Weld worker. */
@@ -635,6 +678,16 @@ export interface LiveEditorApiOptions {
   importModelFile?: (
     requestId: string,
   ) => Promise<PickedModelFiles | null>
+  /**
+   * Host picker hook for `insertComponent`: shows the native project
+   * picker and returns the picked archive's raw bytes, or `null` when
+   * the user canceled. The desktop app wires this to the same native
+   * dialog invoke as `openProjectFile` (bytes only; decoding happens
+   * here through the production archive validation path).
+   */
+  insertComponentFile?: (
+    requestId: string,
+  ) => Promise<Uint8Array | null>
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -744,6 +797,19 @@ export interface LiveEditorApi {
    * baseline are never touched.
    */
   importModel(value: unknown): Promise<ImportModelResult>
+  /**
+   * Insert a saved static native component archive (picked locally)
+   * through the same shared picker slot (kind `component`): decode with
+   * production validation, reject archives carrying clips
+   * (`has-clips`), a Shared Rig (`has-shared-rig`) or locked texture
+   * layouts (`locked-layout`), remap every group/part/vertex/face/
+   * texture/material id behind one fresh prefix (pixels cloned,
+   * intra-component sharing preserved, assetProfiles on fragment roots
+   * stripped under the fresh wrapper with warnings), and append as
+   * exactly one revision on the latest document. The destination and
+   * saved baseline are never touched.
+   */
+  insertComponent(value: unknown): Promise<InsertComponentResult>
   /**
    * Validate, plan and apply one batch as a single undo step. The synchronous
    * path cannot run the cancellable Weld worker, so a batch containing
@@ -11819,22 +11885,24 @@ export function createLiveEditorApi(
   // reports `busy` immediately instead of queueing behind the write.
   let saveInFlight = false
 
-  // One MCP picker request at a time, shared by open_project and
-  // import_model: pending while the host picker is up, then terminal
-  // until that outcome is delivered to a poll exactly once. A poll by
-  // requestId via either tool delivers the slot's outcome.
-  type PickerKind = 'open' | 'import'
+  // One MCP picker request at a time, shared by open_project,
+  // import_model and insert_component: pending while the host picker
+  // is up, then terminal until that outcome is delivered to a poll
+  // exactly once. A poll by requestId via any tool delivers the slot's
+  // outcome.
+  type PickerKind = 'open' | 'import' | 'component'
   type PickerRequestState = {
     kind: PickerKind
     requestId: string
     pinGeneration: string
     pinDocument: ProjectDocument
     status: 'pending' | 'terminal'
-    terminal?: OpenProjectResult | ImportModelResult
+    terminal?: OpenProjectResult | ImportModelResult | InsertComponentResult
   }
   let pickerState: PickerRequestState | null = null
   let pickerCounter = 0
   let importCounter = 0
+  let insertCounter = 0
 
   // Bounded import warnings: at most 8 entries of at most 200 chars,
   // with the exact total reported alongside.
@@ -13320,6 +13388,276 @@ export function createLiveEditorApi(
         },
       )
       return importResultFor('pending', requestId)
+    },
+
+    async insertComponent(value: unknown): Promise<InsertComponentResult> {
+      const invalid = (): InsertComponentResult => ({
+        ok: false,
+        code: 'invalid-arguments',
+        message: 'insert_component arguments are invalid.',
+      })
+      const parsed = ((): {
+        baseRevision: number
+        requestId?: string
+      } | null => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          return null
+        }
+        const keys = Object.keys(value).sort()
+        const shapeOk =
+          (keys.length === 1 && keys[0] === 'baseRevision') ||
+          (keys.length === 2 &&
+            keys[0] === 'baseRevision' &&
+            keys[1] === 'requestId')
+        if (!shapeOk) {
+          return null
+        }
+        const { baseRevision, requestId } = value as {
+          baseRevision: unknown
+          requestId?: unknown
+        }
+        if (
+          typeof baseRevision !== 'number' ||
+          !Number.isSafeInteger(baseRevision) ||
+          baseRevision < 0
+        ) {
+          return null
+        }
+        if (
+          requestId !== undefined &&
+          (typeof requestId !== 'string' ||
+            requestId.length === 0 ||
+            requestId.length > 128)
+        ) {
+          return null
+        }
+        return {
+          baseRevision,
+          ...(requestId !== undefined ? { requestId } : {}),
+        }
+      })()
+      if (parsed === null) {
+        return invalid()
+      }
+
+      let insertPinDoc: ProjectDocument = session.committedDocument
+      const insertResultFor = (
+        outcome: InsertComponentOutcomeKind,
+        requestId?: string,
+        extra: {
+          rootId?: string
+          counts?: ImportModelCounts
+          warnings?: InsertComponentWarning[]
+          totalWarnings?: number
+          reason?: InsertComponentRejectReason
+        } = {},
+      ): InsertComponentResult => {
+        const baseline = readSaveBaseline()
+        return {
+          ok: true,
+          outcome,
+          kind: 'component',
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty:
+            baseline?.dirty ??
+            session.committedDocument !== insertPinDoc,
+          ...(baseline?.savedRevision !== undefined
+            ? { savedRevision: baseline.savedRevision }
+            : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          ...extra,
+          ...(outcome === 'failed'
+            ? { error: 'The component could not be inserted.' }
+            : {}),
+        }
+      }
+
+      const slotResult = (
+        outcome: 'pending' | 'busy',
+      ): InsertComponentResult => {
+        const state = pickerState as PickerRequestState
+        insertPinDoc = state.pinDocument
+        const base = insertResultFor(outcome, state.requestId)
+        return { ...base, kind: state.kind } as unknown as InsertComponentResult
+      }
+
+      if (parsed.requestId !== undefined) {
+        if (pickerState === null || pickerState.requestId !== parsed.requestId) {
+          return invalid()
+        }
+        if (pickerState.status === 'pending') {
+          return slotResult('pending')
+        }
+        const terminal = pickerState.terminal as unknown as InsertComponentResult
+        pickerState = null
+        return terminal
+      }
+
+      if (pickerState !== null) {
+        return slotResult('busy')
+      }
+      const revision = session.revision
+      const document = session.committedDocument
+      insertPinDoc = document
+      if (parsed.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      if (session.isEditing) {
+        return insertResultFor('busy')
+      }
+      let savePending = false
+      try {
+        savePending = options.isSavePending?.() === true
+      } catch {
+        savePending = false
+      }
+      if (savePending) {
+        return insertResultFor('busy')
+      }
+      if (options.insertComponentFile === undefined) {
+        return insertResultFor('unsupported-host')
+      }
+      // No dirty gate: appending preserves current work.
+
+      pickerCounter += 1
+      const requestId = `component-${pickerCounter}`
+      const state: PickerRequestState = {
+        kind: 'component',
+        requestId,
+        pinGeneration: currentGenerationToken(document),
+        pinDocument: document,
+        status: 'pending',
+      }
+      pickerState = state
+
+      const settleInsert = (
+        pick: Uint8Array | null | 'error',
+      ): void => {
+        if (pickerState !== state) {
+          return
+        }
+        const finish = (
+          outcome: InsertComponentOutcomeKind,
+          extra: {
+            rootId?: string
+            counts?: ImportModelCounts
+            warnings?: InsertComponentWarning[]
+            totalWarnings?: number
+            reason?: InsertComponentRejectReason
+          } = {},
+        ): void => {
+          insertPinDoc = state.pinDocument
+          state.status = 'terminal'
+          state.terminal = insertResultFor(outcome, requestId, extra)
+        }
+        if (pick === 'error') {
+          finish('failed')
+          return
+        }
+        if (pick === null) {
+          finish('canceled')
+          return
+        }
+        if (
+          currentGenerationToken(session.committedDocument) !==
+          state.pinGeneration
+        ) {
+          finish('stale')
+          return
+        }
+        let source: ProjectDocument
+        try {
+          source = decodeProjectArchive(pick)
+        } catch {
+          finish('failed')
+          return
+        }
+        if (source.clips.length > 0) {
+          finish('failed', { reason: 'has-clips' })
+          return
+        }
+        if (source.sharedRig !== undefined) {
+          finish('failed', { reason: 'has-shared-rig' })
+          return
+        }
+        if (
+          source.textures.some(
+            (texture) =>
+              (texture as { layout?: { locked?: boolean } }).layout?.locked ===
+              true,
+          )
+        ) {
+          finish('failed', { reason: 'locked-layout' })
+          return
+        }
+        if (session.isEditing) {
+          finish('busy')
+          return
+        }
+        insertCounter += 1
+        const remapped = remapComponentDocument(
+          session.committedDocument,
+          source,
+          `component-${insertCounter}`,
+        )
+        const next = appendImportedModel(session.committedDocument, {
+          rootGroupId: remapped.rootId,
+          groups: remapped.groups,
+          parts: remapped.parts,
+          textures: remapped.textures,
+          materials: remapped.materials,
+          ...(remapped.assetExtras === undefined
+            ? {}
+            : { assetExtras: remapped.assetExtras }),
+          warnings: [],
+        } as unknown as Parameters<typeof appendImportedModel>[1])
+        if (validateProjectDocument(next).length > 0) { 
+          finish('failed')
+          return
+        }
+        let applied: boolean
+        try {
+          applied = session.apply(() => next)
+        } catch {
+          finish('failed')
+          return
+        }
+        if (!applied) {
+          finish('failed')
+          return
+        }
+        const warnings = remapped.warnings
+          .slice(0, MAX_IMPORT_WARNINGS)
+          .map((warning) => ({
+            kind: warning.kind,
+            message: sanitizeImportText(
+              `asset profile "${warning.assetId}" stripped under the component wrapper`,
+            ).slice(0, MAX_WARNING_CHARS),
+          }))
+        finish('inserted', {
+          rootId: remapped.rootId,
+          counts: remapped.counts,
+          warnings,
+          totalWarnings: remapped.warnings.length,
+        })
+      }
+
+      let pickPromise: Promise<Uint8Array | null>
+      try {
+        pickPromise = Promise.resolve(options.insertComponentFile!(requestId))
+      } catch {
+        pickPromise = Promise.reject(new Error('picker failed'))
+      }
+      pickPromise.then(
+        (pick) => settleInsert(pick),
+        () => settleInsert('error'),
+      )
+      return insertResultFor('pending', requestId)
     },
 
     execute(value: unknown): EditBatchResult {

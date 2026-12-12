@@ -912,6 +912,13 @@ export default function App() {
               // verbatim (same dialog, same multi-select companions). The
               // next selection resolves this hook instead of the manual
               // flow via mcpImportPickRef in handleImportFileChange.
+              // MCP insert_component: same native dialog invoke as
+              // open_project, raw bytes only (decode happens in the api
+              // through production archive validation).
+              insertComponentFile: async () => {
+                const picked = await pickProjectFileBytesDesktop()
+                return picked === null ? null : picked.bytes
+              },
               importModelFile: async () => {
                 const files = await new Promise<File[]>((resolve) => {
                   mcpImportPickRef.current = resolve

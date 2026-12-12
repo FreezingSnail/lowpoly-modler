@@ -223,7 +223,8 @@ fn detached_server_initializes_and_lists_tools() {
             "snapshot_project",
             "new_project",
             "open_project",
-            "import_model"
+            "import_model",
+            "insert_component"
         ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -237,6 +238,8 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[7]["annotations"]["destructiveHint"], true);
     assert_eq!(tools[8]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[8]["annotations"]["destructiveHint"], false);
+    assert_eq!(tools[9]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[9]["annotations"]["destructiveHint"], false);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -368,6 +371,33 @@ fn fixture_transport_forwards_import_model_over_stdio() {
         json!({ "requestId": "import-1" }),
     ] {
         let rejected = client.call_tool("import_model", arguments);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+    }
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_forwards_insert_component_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-insert-component.json"));
+    client.initialize();
+
+    let pending = client.call_tool("insert_component", json!({ "baseRevision": 7 }));
+    assert_eq!(pending["isError"], false);
+    assert_eq!(pending["structuredContent"]["outcome"], "pending");
+    assert_eq!(pending["structuredContent"]["kind"], "component");
+    assert_eq!(pending["structuredContent"]["requestId"], "component-1");
+    assert_text_matches_structured(&pending);
+    assert!(pending["structuredContent"].get("filename").is_none());
+    assert!(pending["structuredContent"].get("path").is_none());
+
+    for arguments in [
+        json!({ "baseRevision": 7, "requestId": 42 }),
+        json!({ "baseRevision": 7, "path": "/tmp/wheel.lowpoly" }),
+        json!({ "requestId": "component-1" }),
+    ] {
+        let rejected = client.call_tool("insert_component", arguments);
         assert_eq!(rejected["isError"], true);
         assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
     }
@@ -655,7 +685,8 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
             "snapshot_project",
             "new_project",
             "open_project",
-            "import_model"
+            "import_model",
+            "insert_component"
         ]
     );
     let stderr = client.finish();

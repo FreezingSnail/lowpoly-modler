@@ -132,6 +132,15 @@ function setup(options: { generation?: () => number } = {}) {
     dirty: false,
     requestId: 'import-1',
   }))
+  const insertComponent = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'pending',
+    kind: 'component',
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    dirty: false,
+    requestId: 'component-1',
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -144,6 +153,7 @@ function setup(options: { generation?: () => number } = {}) {
     newProject,
     openProject,
     importModel,
+    insertComponent,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -158,7 +168,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, emit, calls }
 }
 
 function requestEvent(
@@ -903,6 +913,51 @@ describe('desktop scene client', () => {
       kind: 'error',
       code: 'import-model-failed',
       message: 'The renderer could not import the model.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('routes an insert-component start and returns its pending outcome verbatim', async () => {
+    const { client, insertComponent, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const start = { baseRevision: 7 }
+    emit(requestEvent({ action: 'insertComponent', insertComponent: start }))
+    await flush()
+
+    expect(insertComponent).toHaveBeenCalledTimes(1)
+    expect(insertComponent).toHaveBeenCalledWith(start)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'pending',
+        kind: 'component',
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        dirty: false,
+        requestId: 'component-1',
+      },
+    })
+  })
+
+  it('maps an unexpected insert-component throw without leaking internals', async () => {
+    const { client, insertComponent, emit, calls } = setup()
+    insertComponent.mockRejectedValueOnce(new Error('insert /secret/path/comp.lowpoly failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'insertComponent',
+        insertComponent: { baseRevision: 7 },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'insert-component-failed',
+      message: 'The renderer could not insert the component.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })
