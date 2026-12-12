@@ -67,6 +67,9 @@ import {
   MAX_ALIGN_PARTS,
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
+  CREATE_PAINT_SHEET_DECLARATION,
+  MAX_SHEET_DIMENSION,
+  MAX_SHEET_PIXELS,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -257,7 +260,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 57 command defs, in declaration order after the shared set.
+    // 11 shared defs + 58 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -333,6 +336,7 @@ describe('generated MCP apply_edits schema', () => {
       'align-parts',
       'set-dimensions',
       'loft-profile',
+      'create-paint-sheet',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -489,6 +493,27 @@ describe('generated MCP apply_edits schema', () => {
       minItems: 3,
       maxItems: 32,
     })
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_PAINT_SHEET_DECLARATION)
+    const sheetSchema = object(generatedDefs().createPaintSheet, 'createPaintSheet')
+    expect(sheetSchema.required).toEqual([
+      'type',
+      'textureId',
+      'name',
+      'partId',
+      'faceId',
+      'width',
+      'height',
+      'background',
+    ])
+    expect(object(object(sheetSchema.properties).type).const).toBe(
+      'create-paint-sheet',
+    )
+    expect(object(object(sheetSchema.properties).width)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_SHEET_DIMENSION,
+    })
+    expect(MAX_SHEET_PIXELS).toBe(8388608)
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1175,11 +1200,21 @@ describe('generated MCP apply_edits schema', () => {
             },
           ],
         },
+        {
+          type: 'create-paint-sheet',
+          textureId: 'sheet-cabinet',
+          name: 'Cabinet Sheet',
+          partId: 'part-wall',
+          faceId: 'face-wall-front',
+          width: 1024,
+          height: 512,
+          background: [32, 64, 128, 255],
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 57
+    // The generated catalog describes the same batch: the demo covers all 58
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

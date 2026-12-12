@@ -62,6 +62,9 @@
  * - `loft-profile` creates a tapered body through corresponding CCW
  *   profile rings at strictly increasing z (equal point counts, no
  *   resampling; cross-station self-intersection is not detected).
+ * - `create-paint-sheet` allocates a fresh arbitrary-UV sheet (imported
+ *   semantics, capped size) and maps one solid face onto it with
+ *   pixel-centre fitted UVs, leaving slot pages untouched.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -161,6 +164,9 @@ import {
   MAX_ALIGN_PARTS,
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
+  CREATE_PAINT_SHEET_DECLARATION,
+  MAX_SHEET_DIMENSION,
+  MAX_SHEET_PIXELS,
   MAX_LOFT_POINTS,
   MAX_LOFT_STATIONS,
   MIN_LOFT_POINTS,
@@ -312,6 +318,8 @@ export {
   MAX_LATHE_SEGMENTS,
   MAX_LOFT_POINTS,
   MAX_LOFT_STATIONS,
+  MAX_SHEET_DIMENSION,
+  MAX_SHEET_PIXELS,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -1124,6 +1132,34 @@ export interface SetDimensionsCommand {
   partId: string
   /** One or more positive finite lengths keyed by axis. */
   dimensions: PartDimensionsInput
+}
+
+/**
+ * Create a fresh arbitrary-UV paint sheet and map one solid face onto it.
+ *
+ * The sheet is a new texture record with imported-image semantics
+ * (kind `imported`, null URI, clamp sampling, the part as sole owner)
+ * filled with `background`; the face takes it with slot 0 (the imported
+ * convention) and UVs fitted from its planar loop — aspect-preserving,
+ * centred, at pixel centres in upper-left-origin coordinates. Existing
+ * slot pages are untouched.
+ */
+export interface CreatePaintSheetCommand {
+  type: 'create-paint-sheet'
+  /** Stable id for the new sheet texture; must be unoccupied. */
+  textureId: string
+  /** Nonblank sheet name, carried as the imported source name. */
+  name: string
+  /** Exact stored id of an existing part (the sheet owner). */
+  partId: string
+  /** Exact stored id of a solid face on that part. */
+  faceId: string
+  /** Sheet width in pixels, integer 1..MAX_SHEET_DIMENSION. */
+  width: number
+  /** Sheet height in pixels, integer 1..MAX_SHEET_DIMENSION. */
+  height: number
+  /** Solid RGBA fill every sheet texel starts with. */
+  background: Rgba
 }
 
 /**
@@ -2053,6 +2089,7 @@ export type EditCommand =
   | InsetFaceCommand
   | AlignPartsCommand
   | SetDimensionsCommand
+  | CreatePaintSheetCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3554,6 +3591,9 @@ export type EditDslIssueCode =
   | 'degenerate-loft-section'
   | 'self-intersecting-loft-section'
   | 'invalid-loft-caps'
+  | 'invalid-sheet-size'
+  | 'already-mapped'
+  | 'zero-projection-area'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3747,6 +3787,9 @@ const SET_DIMENSIONS_FIELDS = SET_DIMENSIONS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_PAINT_SHEET_FIELDS = CREATE_PAINT_SHEET_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -8142,6 +8185,82 @@ function validateSweepProfile(
   }
 }
 
+function validateCreatePaintSheet(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_PAINT_SHEET_FIELDS, path, commandIndex, issues)
+
+  if (!('textureId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.textureId`, commandIndex, 'textureId', 'missing textureId'),
+    )
+  } else {
+    validateStableId(command.textureId, `${path}.textureId`, commandIndex, 'textureId', issues)
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  const dimensionValid = { width: false, height: false }
+  for (const field of ['width', 'height'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      !Number.isSafeInteger(command[field]) ||
+      (command[field] as number) < 1 ||
+      (command[field] as number) > MAX_SHEET_DIMENSION
+    ) {
+      issues.push(
+        issue(
+          'invalid-sheet-size',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be an integer in the 1-${MAX_SHEET_DIMENSION} range`,
+        ),
+      )
+    } else {
+      dimensionValid[field] = true
+    }
+  }
+  if (
+    dimensionValid.width &&
+    dimensionValid.height &&
+    (command.width as number) * (command.height as number) > MAX_SHEET_PIXELS
+  ) {
+    issues.push(
+      issue(
+        'invalid-sheet-size',
+        `${path}.height`,
+        commandIndex,
+        'height',
+        `expected width × height to be at most ${MAX_SHEET_PIXELS} pixels`,
+      ),
+    )
+  }
+
+  if (!('background' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.background`, commandIndex, 'background', 'missing background'),
+    )
+  } else {
+    validateColor(command.background, `${path}.background`, commandIndex, issues, 'background')
+  }
+}
+
 function validateLoftProfile(
   command: Record<string, unknown>,
   path: string,
@@ -8950,6 +9069,9 @@ function validateCommand(
       return
     case 'loft-profile':
       validateLoftProfile(value, path, index, issues)
+      return
+    case 'create-paint-sheet':
+      validateCreatePaintSheet(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

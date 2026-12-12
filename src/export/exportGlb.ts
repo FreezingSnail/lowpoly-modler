@@ -134,7 +134,10 @@ function createExportTexture(record: TextureRecord): THREE.DataTexture {
     record.height,
     THREE.RGBAFormat,
   )
-  texture.name = record.id
+  // Imported images (including scripted paint sheets) export under their
+  // authored source name; slot pages keep the record id.
+  texture.name =
+    record.kind === 'imported' && record.source?.name ? record.source.name : record.id
   texture.colorSpace = THREE.SRGBColorSpace
   texture.magFilter = THREE.NearestFilter
   texture.minFilter = THREE.NearestFilter
@@ -638,9 +641,11 @@ export function createExportScene(document: ProjectDocument): ExportScene {
  * the JSON chunk is rewritten with the cloned contract record merged
  * under `asset.extras`. BIN chunk bytes are preserved verbatim.
  */
-export function injectGlbAssetExtras(
+/** Rewrite a GLB JSON chunk in place semantically, preserving BIN bytes verbatim. */
+function rewriteGlbJsonChunk(
   buffer: ArrayBuffer,
-  extras: JsonRecord,
+  context: string,
+  mutate: (json: Record<string, unknown>) => void,
 ): ArrayBuffer {
   const bytes = new Uint8Array(buffer)
   const view = new DataView(buffer)
@@ -649,17 +654,16 @@ export function injectGlbAssetExtras(
     view.getUint32(0, true) !== 0x46546c67 ||
     view.getUint32(4, true) !== 2
   ) {
-    throw new Error('GLB asset extras injection expects a binary glTF 2.0 buffer')
+    throw new Error(`${context} expects a binary glTF 2.0 buffer`)
   }
   const jsonLength = view.getUint32(12, true)
   if (view.getUint32(16, true) !== 0x4e4f534a) {
-    throw new Error('GLB asset extras injection expects a JSON first chunk')
+    throw new Error(`${context} expects a JSON first chunk`)
   }
   const json = JSON.parse(
     new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)).replace(/\0+$/u, ''),
   ) as Record<string, unknown>
-  const asset = (json.asset ?? {}) as Record<string, unknown>
-  json.asset = { ...asset, extras: cloneJsonRecord(extras) }
+  mutate(json)
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(json))
   const paddedLength = Math.ceil(jsonBytes.byteLength / 4) * 4
@@ -669,8 +673,9 @@ export function injectGlbAssetExtras(
       ? bytes.subarray(binOffset + 8, binOffset + 8 + view.getUint32(binOffset, true))
       : new Uint8Array(0)
   const binPaddedLength = binBytes.byteLength > 0 ? Math.ceil(binBytes.byteLength / 4) * 4 : 0
+  const hadBinChunk = bytes.byteLength >= binOffset + 8
 
-  const out = new Uint8Array(12 + 8 + paddedLength + (binBytes.byteLength > 0 ? 8 + binPaddedLength : 0))
+  const out = new Uint8Array(12 + 8 + paddedLength + (hadBinChunk ? 8 + binPaddedLength : 0))
   const outView = new DataView(out.buffer)
   outView.setUint32(0, 0x46546c67, true)
   outView.setUint32(4, 2, true)
@@ -679,13 +684,53 @@ export function injectGlbAssetExtras(
   outView.setUint32(16, 0x4e4f534a, true)
   out.set(jsonBytes, 20)
   out.fill(0x20, 20 + jsonBytes.byteLength, 20 + paddedLength)
-  if (binBytes.byteLength > 0) {
+  if (hadBinChunk) {
     const binHeader = 20 + paddedLength
     outView.setUint32(binHeader, binPaddedLength, true)
     outView.setUint32(binHeader + 4, 0x004e4942, true)
     out.set(binBytes, binHeader + 8)
   }
   return out.buffer as ArrayBuffer
+}
+
+export function injectGlbAssetExtras(
+  buffer: ArrayBuffer,
+  extras: JsonRecord,
+): ArrayBuffer {
+  return rewriteGlbJsonChunk(buffer, 'GLB asset extras injection', (json) => {
+    const asset = (json.asset ?? {}) as Record<string, unknown>
+    json.asset = { ...asset, extras: cloneJsonRecord(extras) }
+  })
+}
+
+/**
+ * Name exported images after their textures: GLTFExporter copies the
+ * THREE texture `name` onto the glTF texture definition but never onto
+ * the image, so imported sheets (whose source name is the authored
+ * sheet name) would export unnamed images. Propagates each named
+ * texture's name to its source image; slot pages keep record-id texture
+ * names and gain the same image name, matching their texture name.
+ */
+export function applyGlbImageNames(buffer: ArrayBuffer): ArrayBuffer {
+  return rewriteGlbJsonChunk(buffer, 'GLB texture image naming', (json) => {
+    const images = json.images as Array<Record<string, unknown>> | undefined
+    const textures = json.textures as Array<Record<string, unknown>> | undefined
+    if (!Array.isArray(images) || !Array.isArray(textures)) {
+      return
+    }
+    for (const texture of textures) {
+      const source = texture.source
+      const name = texture.name
+      if (
+        typeof name === 'string' &&
+        name !== '' &&
+        Number.isSafeInteger(source) &&
+        images[source as number] !== undefined
+      ) {
+        images[source as number].name = name
+      }
+    }
+  })
 }
 
 async function serializeBuiltScene(
@@ -712,9 +757,10 @@ async function serializeBuiltScene(
     if (!(result instanceof ArrayBuffer)) {
       throw new Error('GLB export did not produce a binary ArrayBuffer')
     }
+    const named = applyGlbImageNames(result)
     return sceneOptions.assetExtras === undefined
-      ? result
-      : injectGlbAssetExtras(result, sceneOptions.assetExtras)
+      ? named
+      : injectGlbAssetExtras(named, sceneOptions.assetExtras)
   } finally {
     built.dispose()
   }

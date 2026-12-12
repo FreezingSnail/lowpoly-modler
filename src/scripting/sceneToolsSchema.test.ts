@@ -675,7 +675,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all fifty-seven commands with canonical kinds and limits', () => {
+  it('documents all fifty-eight commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -734,6 +734,7 @@ describe('MCP scene tool schema', () => {
       'alignParts',
       'setDimensions',
       'loftProfile',
+      'createPaintSheet',
     ])
 
     const definitions = schemaDefinitions()
@@ -1530,6 +1531,7 @@ describe('MCP scene tool schema', () => {
       'create-clip',
       'create-group',
       'create-material',
+      'create-paint-sheet',
       'cut-face',
       'delete-clip',
       'delete-key',

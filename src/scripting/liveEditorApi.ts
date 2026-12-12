@@ -108,6 +108,8 @@ import {
   MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
   MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS,
   MAX_RESIZE_FACTOR,
+  MAX_SHEET_DIMENSION,
+  MAX_SHEET_PIXELS,
   MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   MIN_RESIZE_FACTOR,
@@ -242,7 +244,7 @@ import {
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
 } from '../editor/animationPose'
-import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
+import { allocateUv, PaintAllocationError, isProjectAtlasTexture, projectFaceOntoSheet } from '../paint/allocateUv'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
@@ -771,6 +773,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'inset-face',
   'align-parts',
   'set-dimensions',
+  'create-paint-sheet',
 ])
 
 function issue(
@@ -9550,6 +9553,177 @@ function applyTransformParts(
 }
 
 /**
+ * Create a fresh arbitrary-UV paint sheet and map one solid face onto
+ * it. Checks run in order against the working document before anything
+ * is allocated: part, lock, face-on-part, face solid, texture id free,
+ * size caps, then the planar projection (zero area rejects). The sheet
+ * record mirrors imported-image semantics (kind `imported`, null URI,
+ * clamp wrap, the part as sole owner) filled with the background; the
+ * face takes slot 0 with fitted pixel-centre UVs, and no existing slot
+ * page is touched.
+ */
+function applyCreatePaintSheet(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-paint-sheet' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const face = part.mesh.faces.find((candidate) => candidate.id === command.faceId)
+  if (face === undefined) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        locateFace(working, command.faceId) !== null
+          ? `face "${command.faceId}" is not on part "${part.id}"`
+          : `unknown face "${command.faceId}" on part "${part.id}"`,
+      ),
+    )
+  }
+  if (face.textureId !== null) {
+    fail(
+      issue(
+        'already-mapped',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `face "${command.faceId}" is already mapped to texture "${face.textureId}"`,
+      ),
+    )
+  }
+
+  if (working.textures.some((texture) => texture.id === command.textureId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `texture id "${command.textureId}" is already used`,
+      ),
+    )
+  }
+
+  for (const field of ['width', 'height'] as const) {
+    const value = command[field]
+    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_SHEET_DIMENSION) {
+      fail(
+        issue(
+          'invalid-sheet-size',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `expected ${field} to be an integer in the 1-${MAX_SHEET_DIMENSION} range`,
+        ),
+      )
+    }
+  }
+  if (command.width * command.height > MAX_SHEET_PIXELS) {
+    fail(
+      issue(
+        'invalid-sheet-size',
+        `${commandPath}.height`,
+        index,
+        'height',
+        `expected width × height to be at most ${MAX_SHEET_PIXELS} pixels`,
+      ),
+    )
+  }
+
+  let uvs: ReturnType<typeof projectFaceOntoSheet>
+  try {
+    uvs = projectFaceOntoSheet(part, face, command.width, command.height)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (
+      error instanceof PaintAllocationError &&
+      (message.includes('projected area') ||
+        message.includes('no usable normal') ||
+        message.includes('no usable tangent'))
+    ) {
+      fail(
+        issue(
+          'zero-projection-area',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'unsupported-geometry',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        message || 'failed to project the face onto the sheet',
+      ),
+    )
+  }
+
+  const pixels = new Uint8Array(command.width * command.height * 4)
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    pixels[offset] = command.background[0]
+    pixels[offset + 1] = command.background[1]
+    pixels[offset + 2] = command.background[2]
+    pixels[offset + 3] = command.background[3]
+  }
+  const sheet: TextureRecordOf = {
+    id: command.textureId,
+    ownerPartId: part.id,
+    width: command.width,
+    height: command.height,
+    pixels,
+    kind: 'imported',
+    source: {
+      name: command.name,
+      uri: null,
+      mimeType: 'image/png',
+      width: command.width,
+      height: command.height,
+      wrap: 'clamp',
+    },
+  }
+
+  const nextPart: PartRecord = {
+    ...part,
+    mesh: {
+      ...part.mesh,
+      faces: part.mesh.faces.map((candidate) =>
+        candidate.id === face.id
+          ? { ...candidate, textureId: command.textureId, slot: 0, uvs }
+          : candidate,
+      ),
+    },
+  }
+
+  recordAffected(affected, 'part', part.id)
+  recordAffected(affected, 'face', face.id)
+  recordAffected(affected, 'texture', command.textureId)
+
+  return {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id ? nextPart : candidate,
+    ),
+    textures: [...working.textures, sheet],
+  }
+}
+
+/**
  * Set exact part-local lengths on the requested axes by adjusting only
  * the local scale. A length on an axis is defined as the local mesh
  * extent on that axis times the absolute local scale on that axis,
@@ -10695,6 +10869,8 @@ function applyPlannedCommand(
       return applyAlignParts(working, command, index, viewState, affected)
     case 'set-dimensions':
       return applySetDimensions(working, command, index, viewState, affected)
+    case 'create-paint-sheet':
+      return applyCreatePaintSheet(working, command, index, viewState, affected)
   }
 }
 

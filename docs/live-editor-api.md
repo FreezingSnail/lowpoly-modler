@@ -1527,6 +1527,18 @@ normal page-overflow behaviour. The slot starts from the face base colour. An
 already mapped face is a no-op. A following fill or shape in the same batch
 uses the candidate mapping.
 
+`create-paint-sheet` instead allocates a fresh arbitrary-UV sheet
+(imported-image record shape, background-filled, capped at 4096 per
+dimension and 8,388,608 pixels in the validator) and maps one solid
+face onto it with aspect-preserved, centred, pixel-centre fitted UVs
+(`projectFaceOntoSheet` in `allocateUv.ts`, sharing the atlas planar
+basis). Checks run part → lock → face-on-part → solid → id-free →
+size → non-zero projection before any allocation; existing slot pages
+are never touched. The sheet face takes slot 0 (imported convention),
+so `fill-face` paints the whole-sheet polygon. GLB export names
+imported images after their source name with nearest sampler filtering
+(the exporter propagates texture names onto image definitions).
+
 `recolor-faces` resolves its reusable `FaceSelector` through the exported
 pure helper `resolveFaceSelector(document, selector, commandPath, index)`
 in `liveEditorApi.ts` — explicit lists keep their order, scoped matches
