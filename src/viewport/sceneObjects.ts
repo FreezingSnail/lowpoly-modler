@@ -276,6 +276,26 @@ function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
   return texture
 }
 
+/**
+ * Create a transient preview texture from decoded PNG pixels
+ * (top-row-first RGBA), following the document texture convention:
+ * rows flipped for Three.js lower-left UVs, SRGB, nearest sampling.
+ * Used only for viewport preview overrides; never persisted.
+ */
+export function createSheetPreviewTexture(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+): THREE.DataTexture {
+  return createDocumentTexture({
+    id: 'sheet-preview',
+    ownerPartId: '',
+    width,
+    height,
+    pixels,
+  } as TextureRecord)
+}
+
 /** Refresh an existing same-size DataTexture after a pixel edit. */
 function writeDocumentTexture(
   texture: THREE.DataTexture,
@@ -450,14 +470,26 @@ export class DocumentScene {
   private readonly lighting: DitheredLightingState
   private readonly vertexSnap: VertexSnapState
   private hiddenPartIds: ReadonlySet<string> = new Set<string>()
+  private previewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
+  private previewGeneration = 0
+  private syncedPreviewGeneration = -1
 
   constructor(
     options: {
       ditheredLighting?: boolean
       vertexSnap?: boolean
       vertexSnapAspect?: number
+      /**
+       * Transient viewport-only texture overrides by document texture
+       * id (alternate PNG paint-job preview). Export/render paths build
+       * their own scenes without this option and never see previews.
+       */
+      previewOverrides?: ReadonlyMap<string, THREE.Texture>
     } = {},
   ) {
+    if (options.previewOverrides !== undefined) {
+      this.previewOverrides = options.previewOverrides
+    }
     this.root.name = 'DocumentScene'
     this.lighting = createDitheredLightingState(
       options.ditheredLighting ?? true,
@@ -470,6 +502,27 @@ export class DocumentScene {
 
   getPartObject(partId: string): PartObject | undefined {
     return this.parts.get(partId)
+  }
+
+  /**
+   * Replace the transient preview overrides. Changed instances force a
+   * material rebuild on the next sync; the caller owns disposal of the
+   * textures it passes (and of the ones it replaces).
+   */
+  setPreviewOverrides(overrides: ReadonlyMap<string, THREE.Texture>): void {
+    let changed = overrides.size !== this.previewOverrides.size
+    if (!changed) {
+      for (const [textureId, texture] of overrides) {
+        if (this.previewOverrides.get(textureId) !== texture) {
+          changed = true
+          break
+        }
+      }
+    }
+    if (changed) {
+      this.previewOverrides = overrides
+      this.previewGeneration += 1
+    }
   }
 
   /** Toggle shading without rebuilding geometry, textures or materials. */
@@ -496,7 +549,10 @@ export class DocumentScene {
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
   ): void {
-    const texturesChanged = this.textures.sync(document.textures)
+    const texturesChanged =
+      this.textures.sync(document.textures) ||
+      this.previewGeneration !== this.syncedPreviewGeneration
+    this.syncedPreviewGeneration = this.previewGeneration
     const nextPartIds = new Set<string>()
     let sceneChanged = texturesChanged
 
@@ -531,7 +587,8 @@ export class DocumentScene {
       const next = createPartObject(part, {
         document,
         worldMatrix,
-        textureFor: (textureId) => this.textures.get(textureId),
+        textureFor: (textureId) =>
+          this.previewOverrides.get(textureId) ?? this.textures.get(textureId),
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
       })

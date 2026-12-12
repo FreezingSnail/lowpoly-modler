@@ -10,7 +10,7 @@
  * in the texture canvas are untouched.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import type { PartViewState } from '../editor/editability'
 import { SheetOpError } from '../paint/sheetOps'
@@ -24,6 +24,12 @@ import {
   type SheetPanelRequest,
   type SheetPreview,
 } from './sheetPanelModel'
+import {
+  SheetPreviewController,
+  decodePngImage,
+  type PngDecoder,
+  type SheetPreviewState,
+} from './sheetPreview'
 
 export interface SheetUvPreviewPolygon {
   faceId: string
@@ -46,6 +52,21 @@ export interface SheetUvPanelProps {
   onWarningsChange?: (
     highlight: { textureId: string; polygons: SheetUvPreviewPolygon[] } | null,
   ) => void
+  /** Report the active alternate-PNG preview payload to the canvas/App. */
+  onPaintJobPreviewChange?: (
+    preview: {
+      textureId: string
+      pixels: Uint8Array
+      width: number
+      height: number
+    } | null,
+  ) => void
+  /** Session generation; a change resets any active PNG preview. */
+  sheetPreviewGeneration?: number
+  /** Texture id of the active external live link, if any. */
+  sheetPreviewLinkTextureId?: string | null
+  /** Injectable PNG decoder for tests; defaults to the browser decoder. */
+  decodePng?: PngDecoder
 }
 
 type PreviewKind = 'project' | 'transform'
@@ -64,6 +85,10 @@ export default function SheetUvPanel({
   onCommit,
   onPreviewChange,
   onWarningsChange,
+  onPaintJobPreviewChange,
+  sheetPreviewGeneration,
+  sheetPreviewLinkTextureId = null,
+  decodePng = decodePngImage,
 }: SheetUvPanelProps) {
   const [createName, setCreateName] = useState('Paint Sheet')
   const [createWidth, setCreateWidth] = useState('1024')
@@ -183,6 +208,112 @@ export default function SheetUvPanel({
       onWarningsChange?.(null)
     }
   }, [warnings, onWarningsChange])
+
+  // Alternate-PNG preview against the locked target sheet. The
+  // controller owns the decoded pixels + GPU texture; this component
+  // mirrors its lifecycle into canvas/App report callbacks.
+  const previewControllerRef = useRef<SheetPreviewController | null>(null)
+  if (previewControllerRef.current === null) {
+    previewControllerRef.current = new SheetPreviewController()
+  }
+  const previewController = previewControllerRef.current
+  const [paintJobPreview, setPaintJobPreview] =
+    useState<SheetPreviewState | null>(null)
+  const [paintJobError, setPaintJobError] = useState<string | null>(null)
+  const [paintJobNotice, setPaintJobNotice] = useState<string | null>(null)
+  const pngInputRef = useRef<HTMLInputElement | null>(null)
+  const previewTargetTextureId =
+    availability.sheetTextureId ?? availability.targetTextureIds[0] ?? null
+  const previewTargetLocked =
+    previewTargetTextureId !== null &&
+    document.textures.find((t) => t.id === previewTargetTextureId)?.layout
+      ?.locked === true
+
+  const reportPaintJob = (state: SheetPreviewState | null) => {
+    setPaintJobPreview(state)
+    onPaintJobPreviewChange?.(
+      state === null
+        ? null
+        : {
+            textureId: state.textureId,
+            pixels: state.pixels,
+            width: state.width,
+            height: state.height,
+          },
+    )
+  }
+
+  // Layout drift on any newer document ends the preview.
+  const documentRefForPreview = useRef(document)
+  documentRefForPreview.current = document
+  useEffect(() => {
+    if (previewController.checkDrift(document)) {
+      setPaintJobPreview(null)
+      setPaintJobNotice(previewController.notice)
+      onPaintJobPreviewChange?.(null)
+    }
+    // Runs on every committed document change while mounted.
+  })
+
+  // Project replacement (generation change) ends the preview.
+  const prevGenerationRef = useRef(sheetPreviewGeneration)
+  useEffect(() => {
+    if (prevGenerationRef.current !== sheetPreviewGeneration) {
+      prevGenerationRef.current = sheetPreviewGeneration
+      previewController.resetForReplacement()
+      setPaintJobPreview(null)
+      setPaintJobNotice(previewController.notice)
+      onPaintJobPreviewChange?.(null)
+    }
+  }, [sheetPreviewGeneration, previewController, onPaintJobPreviewChange])
+
+  // Live-link change for the previewed texture ends the preview.
+  const prevLinkTextureIdRef = useRef<string | null>(sheetPreviewLinkTextureId)
+  useEffect(() => {
+    const previous = prevLinkTextureIdRef.current
+    if (previous !== sheetPreviewLinkTextureId) {
+      prevLinkTextureIdRef.current = sheetPreviewLinkTextureId
+      if (previous !== null) {
+        previewController.resetForLinkChange(previous)
+        if (previewController.preview === null) {
+          setPaintJobPreview(null)
+          setPaintJobNotice(previewController.notice)
+          onPaintJobPreviewChange?.(null)
+        }
+      }
+    }
+  }, [sheetPreviewLinkTextureId, previewController, onPaintJobPreviewChange])
+
+  useEffect(
+    () => () => {
+      previewController.dispose()
+      onPaintJobPreviewChange?.(null)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
+  const startPaintJobPreview = async (file: File | Blob) => {
+    if (previewTargetTextureId === null) {
+      return
+    }
+    setPaintJobError(null)
+    setPaintJobNotice(null)
+    try {
+      const state = await previewController.start(
+        document,
+        previewTargetTextureId,
+        () => decodePng(file),
+      )
+      if (state !== null) {
+        reportPaintJob(state)
+      }
+    } catch (error) {
+      setPaintJobError(
+        error instanceof Error ? error.message : 'Preview PNG failed to load',
+      )
+    }
+  }
 
   const commit = (request: SheetPanelRequest) => {
     setCommitError(null)
@@ -437,6 +568,65 @@ export default function SheetUvPanel({
           {commitError}
         </div>
       )}
+      <div className="sheet-uv-section" data-sheet-png-preview-section="">
+        <h4>Alternate paint job preview</h4>
+        <input
+          ref={pngInputRef}
+          type="file"
+          accept="image/png"
+          data-sheet-png-input=""
+          style={{ display: 'none' }}
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file !== undefined && file !== null) {
+              void startPaintJobPreview(file)
+            }
+          }}
+        />
+        <button
+          type="button"
+          data-sheet-png-preview=""
+          disabled={!previewTargetLocked}
+          onClick={() => pngInputRef.current?.click()}
+        >
+          Preview alternate PNG
+        </button>
+        {!previewTargetLocked && (
+          <span className="sheet-uv-reason" data-sheet-png-preview-reason="">
+            Lock the sheet layout to preview an alternate paint job
+          </span>
+        )}
+        {paintJobPreview !== null && (
+          <>
+            <span className="sheet-uv-preview-banner" data-sheet-preview-banner="">
+              PREVIEW — alternate PNG paint job ({paintJobPreview.label}) · not
+              saved
+            </span>
+            <button
+              type="button"
+              data-sheet-png-cancel=""
+              onClick={() => {
+                previewController.cancel()
+                reportPaintJob(null)
+                setPaintJobNotice(null)
+              }}
+            >
+              Cancel preview
+            </button>
+          </>
+        )}
+        {paintJobError !== null && (
+          <span className="sheet-uv-error" data-sheet-png-preview-error="" role="alert">
+            {paintJobError}
+          </span>
+        )}
+        {paintJobNotice !== null && (
+          <span className="sheet-uv-reason" data-sheet-png-preview-notice="">
+            {paintJobNotice}
+          </span>
+        )}
+      </div>
       {warnings !== null && (
         <div className="sheet-uv-section" data-sheet-warnings="">
           <h4>Layout warnings</h4>
