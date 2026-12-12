@@ -3027,6 +3027,22 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("cameraMode"));
+        assert_eq!(
+            render["inputSchema"]["properties"]["background"]["anyOf"],
+            json!([
+                { "type": "string", "const": "transparent" },
+                {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                }
+            ])
+        );
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("background"));
         assert!(render["description"]
             .as_str()
             .unwrap()

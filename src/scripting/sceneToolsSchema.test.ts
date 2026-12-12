@@ -351,6 +351,7 @@ describe('MCP scene tool schema', () => {
       'projection',
       'fovDegrees',
       'cameraMode',
+      'background',
       'camera',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
@@ -407,6 +408,16 @@ describe('MCP scene tool schema', () => {
       type: 'string',
       enum: ['physical'],
     })
+    expect(object(properties.background).anyOf).toEqual([
+      { type: 'string', const: 'transparent' },
+      {
+        type: 'array',
+        minItems: 3,
+        maxItems: 3,
+        items: { type: 'integer', minimum: 0, maximum: 255 },
+      },
+    ])
+    expect(render.description).toContain('background')
     const fixedCamera = object(properties.camera)
     expect(fixedCamera.type).toBe('object')
     expect(fixedCamera.additionalProperties).toBe(false)
