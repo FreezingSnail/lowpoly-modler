@@ -463,6 +463,9 @@
                 },
                 {
                   "$ref": "#/$defs/setPrimitiveSegments"
+                },
+                {
+                  "$ref": "#/$defs/moveVertices"
                 }
               ]
             }
@@ -3003,6 +3006,38 @@
               }
             },
             "description": "Changes the tessellation resolution of eligible round primitives (cylinder, tube, sphere) in place at the target segment count (8, 16 or 32), preserving part ids, names, parents, transforms, pivots, shading, animation keys and shared-rig membership; face and vertex ids are regenerated from the part id and are not preserved. Parts store no primitive descriptor, so eligibility is rebuild-recognition: the mesh must deep-equal builder output for its current parameters (geometry, topology, shading flags) with uniform solid paint (one base colour, preserved) and one uniform material assignment (reaapplied to every new face). Scope mirrors the primitive-segments-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, mapped paint, nonuniform material or base colour, edited mesh, or a non-round primitive), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Parts already at the target count are untouched no-ops; an all-unchanged or empty scope is a successful no-op. previewRevision must equal the batch baseRevision/current revision. One undo step. Segment mapping per kind: cylinder radial segments change with caps staying single ngons; tube radial segments change on both walls together; sphere width segments change with latitude rings derived as segments/2-1 (the builder coupling)."
+          },
+          "moveVertices": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "vertexIds",
+              "delta"
+            ],
+            "properties": {
+              "type": {
+                "const": "move-vertices"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "vertexIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "One to 256 distinct stored vertex ids, every one on the named part. Discover ids through the part-topology vertices query."
+              },
+              "delta": {
+                "$ref": "#/$defs/vec3",
+                "description": "Part-local { x, y, z } offset added to each selected vertex position. Components must be finite; a zero delta is a no-op (targets are still validated)."
+              }
+            },
+            "description": "Moves the listed vertices of one part by one shared part-local delta through the editor translateVertices operation: a vertex shared by many faces moves once, and face loops, UVs, shading flags, paint and the part transform are preserved. The delta is in part-local mesh space, so a rotated parent or part transform does not change the local result. partId must name an existing part (a group id rejects with unknown-part); a locked part rejects with part-locked on partId. Every vertexId must exist on that part: unknown ids and ids belonging to another part reject with unknown-vertex on the offending vertexIds[i]. A changed move reports the part, the moved vertexIds in command order, and every incident face in mesh order (each once). A zero delta is a no-op. One undo step."
           }
         }
       }

@@ -1059,11 +1059,12 @@ the active clip, scrub range and staged-pose preview valid after a batch.
 
 ### Discrete modeling commands
 
-`set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` plan
+`set-edge-length`, `set-face-shading`, `cut-face`, `bevel-edge` and
+`move-vertices` plan
 against the working candidate document with the same geometry functions the
 editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
-`bevelEdge`), so commands run sequentially and a later command may name an
-id preserved by an earlier one. Targets are exact stored part, vertex and
+`bevelEdge`, `translateVertices`), so commands run sequentially and a later
+command may name an id preserved by an earlier one. Targets are exact stored part, vertex and
 face ids, intended to be discovered through the `part-topology` detail
 query. Each command mirrors its editor action's gates: a locked part
 rejects with `part-locked` and a hidden part with `part-hidden` on `partId`;
@@ -1079,6 +1080,12 @@ exactly one undo step when it succeeds.
 - `set-edge-length` moves both endpoints symmetrically about the saved
   midpoint, keeping loops and UVs; a resize to the current length is a
   no-op. It reports the part, incident faces and endpoint `vertexIds`.
+- `move-vertices` adds one part-local delta to 1-256 distinct vertices of
+  one part through `translateVertices`, keeping loops, UVs, shading and
+  paint; shared vertices move once. Targets resolve before mutation (part,
+  `transform-part`-style lock gate, every vertex on that part with a distinct
+  foreign-vertex reject); a zero delta is a no-op. It reports the part, the
+  moved `vertexIds` in command order and incident faces in mesh order.
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.

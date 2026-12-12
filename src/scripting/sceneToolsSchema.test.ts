@@ -617,7 +617,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all fifty commands with canonical kinds and limits', () => {
+  it('documents all fifty-two commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -670,6 +670,7 @@ describe('MCP scene tool schema', () => {
       'animatePulse',
       'simplifyParts',
       'setPrimitiveSegments',
+      'moveVertices',
     ])
 
     const definitions = schemaDefinitions()
@@ -1480,6 +1481,7 @@ describe('MCP scene tool schema', () => {
       'make-face-paintable',
       'mirror-group',
       'move-key',
+      'move-vertices',
       'paint-gradient',
       'paint-stripes',
       'radial-array',

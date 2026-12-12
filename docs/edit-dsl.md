@@ -758,6 +758,37 @@ on `partId`, mirroring the editor action. Resizing to the current length is
 a no-op. A changed resize reports the part, the incident faces and both
 endpoint vertex ids.
 
+### `move-vertices`
+
+Translate 1-256 distinct vertices of one part by one shared part-local
+delta, through the same `translateVertices` kernel as the editor's Shape-mode
+corner drag. A vertex shared by many faces moves once; face loops, UVs,
+shading flags, paint bytes and the part transform are preserved, so painted
+regions follow the reshaped surface. The delta is in part-local mesh space:
+a rotated parent group or part transform never changes the local result.
+Discover vertex ids (and their current positions) through a `part-topology`
+vertices query before sending this command.
+
+```json
+{
+  "type": "move-vertices",
+  "partId": "part-wall",
+  "vertexIds": ["vertex-wall-2", "vertex-wall-3"],
+  "delta": { "x": 0, "y": 0.5, "z": 0.25 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked` (the same lock gate as `transform-part`). |
+| `vertexIds` | 1-256 distinct stored vertex ids, every one on the part. An empty, oversized, malformed or duplicate list is `invalid-vertex-ids`; an unknown id is `unknown-vertex` on `vertexIds[i]`, and an id belonging to another part rejects with a distinct `unknown-vertex` message on `vertexIds[i]`. |
+| `delta` | Exact `{ x, y, z }` part-local offset with finite components. A missing component, extra field or non-finite value is `invalid-delta`. |
+
+A zero delta is a no-op (revision and history unchanged), but the part,
+lock and vertex checks above still run first. A changed move reports the
+part, the moved vertex ids in command order, and every incident face in
+mesh order, each once.
+
 ### `set-face-shading`
 
 Set or clear the authored smooth-shading flag on faces of one part, through
@@ -2412,6 +2443,7 @@ texture records changed through paint, `delete-part`, `duplicate-part`,
 `bevel-edge` strip allocation or a `weld-parts` bake/ownership change.
 `vertexIds` is present only when a discrete
 modeling command edited or allocated vertices (`set-edge-length` endpoints,
+`move-vertices` moved vertices,
 `cut-face` cut vertices, `bevel-edge` profile vertices, the rebuilt
 `weld-parts` exterior vertices), listed in
 first-effective-command order; retired bevel endpoints are omitted because

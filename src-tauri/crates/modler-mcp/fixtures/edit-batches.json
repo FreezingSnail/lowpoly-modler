@@ -840,6 +840,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "move-vertices-upper-corners",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Move the two upper windshield corners together by a part-local delta",
+        "commands": [
+          {
+            "type": "move-vertices",
+            "partId": "part-wall",
+            "vertexIds": ["vertex-wall-2", "vertex-wall-3"],
+            "delta": { "x": 0, "y": 0.5, "z": 0.25 }
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2284,6 +2300,70 @@
             "partId": "part-wall",
             "segments": 8,
             "previewRevision": 7
+          }
+        ]
+      }
+    },
+    {
+      "name": "move-vertices-duplicate-vertex",
+      "expectedCodes": ["invalid-vertex-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "move-vertices",
+            "partId": "part-wall",
+            "vertexIds": ["vertex-wall-2", "vertex-wall-2"],
+            "delta": { "x": 0, "y": 0.5, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "move-vertices-empty-vertex-list",
+      "expectedCodes": ["invalid-vertex-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "move-vertices",
+            "partId": "part-wall",
+            "vertexIds": [],
+            "delta": { "x": 0, "y": 0.5, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "move-vertices-vertex-ids-not-a-list",
+      "expectedCodes": ["invalid-vertex-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "move-vertices",
+            "partId": "part-wall",
+            "vertexIds": "vertex-wall-2",
+            "delta": { "x": 0, "y": 0.5, "z": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "move-vertices-delta-missing-component",
+      "expectedCodes": ["invalid-delta"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "move-vertices",
+            "partId": "part-wall",
+            "vertexIds": ["vertex-wall-2"],
+            "delta": { "x": 0, "y": 0.5 }
           }
         ]
       }

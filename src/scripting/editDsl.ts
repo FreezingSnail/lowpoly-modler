@@ -44,6 +44,9 @@
  * - `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose
  *   the editor's discrete Shape-mode modeling operations on exact stored
  *   part, vertex and face ids discovered through topology inspection.
+ * - `move-vertices` translates 1-256 distinct vertices of one part by one
+ *   shared part-local delta through the editor's `translateVertices`
+ *   kernel, preserving shared vertices, loops, UVs and shading.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -195,6 +198,7 @@ import {
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
   MAX_GENERATED_FACES_PER_BATCH,
+  MAX_MOVE_VERTICES,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
@@ -226,6 +230,7 @@ import {
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
   MOVE_KEY_DECLARATION,
+  MOVE_VERTICES_DECLARATION,
   PRIMITIVE_KIND_VALUES,
   RADIAL_ARRAY_DECLARATION,
   REPARENT_NODE_DECLARATION,
@@ -289,6 +294,7 @@ export {
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
+  MAX_MOVE_VERTICES,
   MAX_RADIAL_SWEEP_DEGREES,
   MAX_RECOLORED_FACES_PER_COMMAND,
   MAX_RESIZE_FACTOR,
@@ -985,6 +991,26 @@ export interface SetEdgeLengthCommand {
   vertexIds: [string, string]
   /** Positive part-local length both endpoints move symmetrically to. */
   length: number
+}
+
+/**
+ * Translate selected vertices of one part by one shared part-local delta.
+ *
+ * Runs through the editor's `translateVertices` kernel: a vertex shared by
+ * many faces moves once, and face loops, UVs, shading flags, paint and the
+ * part transform are untouched. The delta is in part-local mesh space, so
+ * parent transforms never change the local result. A zero delta is a no-op
+ * after target validation. Discover vertex ids through the part-topology
+ * vertices query.
+ */
+export interface MoveVerticesCommand {
+  type: 'move-vertices'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** One to MAX_MOVE_VERTICES distinct vertex ids, all on the part. */
+  vertexIds: string[]
+  /** Finite part-local offset added to every selected vertex position. */
+  delta: Vec3
 }
 
 /**
@@ -1869,6 +1895,7 @@ export type EditCommand =
   | AnimatePulseCommand
   | SimplifyPartsCommand
   | SetPrimitiveSegmentsCommand
+  | MoveVerticesCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3328,6 +3355,8 @@ export type EditDslIssueCode =
   | 'unknown-vertex'
   | 'unknown-edge'
   | 'invalid-vertex-pair'
+  | 'invalid-vertex-ids'
+  | 'invalid-delta'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3505,6 +3534,9 @@ const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
 )
 const SET_PRIMITIVE_SEGMENTS_FIELDS =
   SET_PRIMITIVE_SEGMENTS_DECLARATION.fields.map((field) => field.name)
+const MOVE_VERTICES_FIELDS = MOVE_VERTICES_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5959,6 +5991,154 @@ function validateSetEdgeLength(
   validatePositiveNumberField(command, path, commandIndex, 'length', 'invalid-edge-length', issues)
 }
 
+/** One to MAX_MOVE_VERTICES distinct stored vertex ids for `move-vertices`. */
+function validateMoveVertexIds(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('vertexIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.vertexIds`,
+        commandIndex,
+        'vertexIds',
+        'missing vertexIds',
+      ),
+    )
+    return
+  }
+
+  const value = command.vertexIds
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push(
+      issue(
+        'invalid-vertex-ids',
+        `${path}.vertexIds`,
+        commandIndex,
+        'vertexIds',
+        'expected a nonempty array of stored vertex id strings',
+      ),
+    )
+    return
+  }
+  if (value.length > MAX_MOVE_VERTICES) {
+    issues.push(
+      issue(
+        'invalid-vertex-ids',
+        `${path}.vertexIds`,
+        commandIndex,
+        'vertexIds',
+        `expected at most ${MAX_MOVE_VERTICES} vertex ids, received ${value.length}`,
+      ),
+    )
+    return
+  }
+
+  const seen = new Set<string>()
+  value.forEach((vertexId, vertexIndex) => {
+    validateReferenceId(
+      vertexId,
+      `${path}.vertexIds[${vertexIndex}]`,
+      commandIndex,
+      'vertexIds',
+      issues,
+    )
+    if (typeof vertexId === 'string') {
+      if (seen.has(vertexId)) {
+        issues.push(
+          issue(
+            'invalid-vertex-ids',
+            `${path}.vertexIds[${vertexIndex}]`,
+            commandIndex,
+            'vertexIds',
+            `duplicate vertex id "${vertexId}"`,
+          ),
+        )
+      }
+      seen.add(vertexId)
+    }
+  })
+}
+
+/** Exact finite `{ x, y, z }` part-local delta for `move-vertices`. */
+function validateMoveDelta(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('delta' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.delta`,
+        commandIndex,
+        'delta',
+        'missing delta',
+      ),
+    )
+    return
+  }
+
+  const value = command.delta
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-delta',
+        `${path}.delta`,
+        commandIndex,
+        'delta',
+        'expected a { x, y, z } delta object',
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.delta.${key}`,
+          commandIndex,
+          'delta',
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!isFiniteNumber(value[axis])) {
+      issues.push(
+        issue(
+          'invalid-delta',
+          `${path}.delta.${axis}`,
+          commandIndex,
+          'delta',
+          `expected delta.${axis} to be a finite number`,
+        ),
+      )
+    }
+  }
+}
+
+function validateMoveVertices(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MOVE_VERTICES_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateMoveVertexIds(command, path, commandIndex, issues)
+  validateMoveDelta(command, path, commandIndex, issues)
+}
+
 function validateSetFaceShading(
   command: Record<string, unknown>,
   path: string,
@@ -8213,6 +8393,9 @@ function validateCommand(
       return
     case 'set-primitive-segments':
       validateSetPrimitiveSegments(value, path, index, issues)
+      return
+    case 'move-vertices':
+      validateMoveVertices(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
