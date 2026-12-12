@@ -2265,6 +2265,25 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive R03 camera matrices pass through verbatim when present:
+    // each must be an array of exactly 16 finite numbers, mirroring the
+    // framing/camera guards above.
+    for field in ["viewMatrix", "projectionMatrix"] {
+        if let Some(matrix) = value.get(field) {
+            let valid = matrix.as_array().is_some_and(|entries| {
+                entries.len() == 16
+                    && entries
+                        .iter()
+                        .all(|entry| entry.as_f64().is_some_and(f64::is_finite))
+            });
+            if !valid {
+                return tool_error(
+                    codes::INCOMPATIBLE,
+                    "The Modler app returned an unexpected render result.",
+                );
+            }
+        }
+    }
     let mut structured = json!({
         "ok": true,
         "revision": revision,
@@ -2279,6 +2298,11 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(camera) = camera {
         structured["camera"] = camera;
+    }
+    for field in ["viewMatrix", "projectionMatrix"] {
+        if let Some(matrix) = value.get(field).cloned() {
+            structured[field] = matrix;
+        }
     }
     let mut result = CallToolResult::structured(structured);
     result.content = vec![ContentBlock::image(png, "image/png")];
@@ -4476,6 +4500,55 @@ mod tests {
         }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_passes_view_and_projection_matrices_through() {
+        let view: Vec<f64> = (0..16).map(|index| index as f64 + 0.5).collect();
+        let projection: Vec<f64> = (0..16).map(|index| -(index as f64)).collect();
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "viewMatrix": view,
+            "projectionMatrix": projection,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["viewMatrix"], json!(view));
+        assert_eq!(structured(&result)["projectionMatrix"], json!(projection));
+
+        for field in ["viewMatrix", "projectionMatrix"] {
+            for bad in [
+                json!(3),
+                json!([1.0, 2.0]),
+                Value::Array(vec![json!(0.0); 15]),
+                Value::Array(vec![json!(0.0); 17]),
+                {
+                    let mut values: Vec<Value> = (0..16).map(|index| json!(index)).collect();
+                    values[4] = json!("x");
+                    Value::Array(values)
+                },
+                {
+                    let mut values: Vec<Value> = (0..16).map(|index| json!(index)).collect();
+                    values[4] = Value::Null;
+                    Value::Array(values)
+                },
+            ] {
+                let mut payload = json!({
+                    "ok": true,
+                    "revision": 7,
+                    "width": 32,
+                    "height": 24,
+                    "png": "iVBORw0KGgo=",
+                });
+                payload[field] = bad;
+                let malformed = render_result(payload);
+                assert_eq!(malformed.is_error, Some(true), "{field} must reject");
+                assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+            }
+        }
     }
 
     #[test]
