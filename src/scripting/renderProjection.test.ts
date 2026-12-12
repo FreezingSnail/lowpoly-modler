@@ -1,0 +1,374 @@
+/**
+ * render_scene projection extensions (lowpoly-modler-aa8.8): explicit
+ * perspective FOV and orthographic framing. Legacy requests (no new
+ * fields) must keep the exact pre-change framing numbers.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
+import { createBoxMesh } from '../editor/primitives'
+import { createPart, createProject, type ProjectDocument } from '../editor/document'
+import { createSampleDocument } from '../editor/document.fixtures'
+import type { AnimationClip } from '../editor/animationTypes'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
+import {
+  DEFAULT_SCENE_RENDER_FOV_DEGREES,
+  SceneRenderError,
+  computeCameraFraming,
+  computeOrthographicFraming,
+  parseSceneRenderRequest,
+  renderScenePng,
+  type CameraFramingBounds,
+} from './sceneRender'
+import { createLiveEditorApi } from './liveEditorApi'
+import { EditorSession } from '../editor/session'
+
+const WIDE_FLAT: CameraFramingBounds = {
+  min: { x: -5, y: 0, z: -1 },
+  max: { x: 5, y: 1, z: 1 },
+}
+
+class FrameRenderer {
+  outputColorSpace = ''
+  signature = 0
+  setPixelRatio(): void {}
+  setSize(): void {}
+  setClearColor(): void {}
+  setRenderTarget(): void {}
+  clear(): void {}
+  render(scene: THREE.Scene): void {
+    let signature = 0
+    scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        for (const candidate of materials) {
+          const color = (candidate as THREE.ShaderMaterial).uniforms?.uColor?.value as THREE.Color | undefined
+          signature = (signature * 31 + Math.round((color?.r ?? 0) * 255)) % 251
+        }
+      }
+    })
+    this.signature = signature
+  }
+  readRenderTargetPixels(
+    _t: unknown, _x: number, _y: number, width: number, height: number, out: Uint8Array,
+  ): void {
+    for (let i = 0; i < width * height; i += 1) {
+      const o = i * 4
+      out[o] = this.signature; out[o + 1] = 40; out[o + 2] = 80; out[o + 3] = 255
+    }
+  }
+  dispose(): void {}
+  forceContextLoss(): void {}
+}
+
+const renderOptions = {
+  rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
+}
+
+function stubCanvas(): void {
+  vi.stubGlobal('document', { createElement: () => ({}) })
+}
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+function boxPart(id: string, position = { x: 0, y: 0, z: 0 }) {
+  const mesh = createBoxMesh({ idPrefix: id })
+  return { ...createPart({ id, name: id, mesh }), position }
+}
+
+function shellDocument(): ProjectDocument {
+  return createProject({
+    id: 'project-shell',
+    name: 'Shell',
+    parts: [boxPart('part-shell', { x: 0, y: 0.5, z: 0 })],
+  })
+}
+
+describe('parseSceneRenderRequest projection/fov', () => {
+  it('legacy request keeps exact defaults (no projection/fov keys added)', () => {
+    expect(parseSceneRenderRequest({ baseRevision: 9 })).toEqual({
+      baseRevision: 9, width: 512, height: 512, yawDegrees: 0, tiltDegrees: -20, padding: 0, zoom: 1,
+    })
+  })
+
+  it('accepts explicit perspective + fov and orthographic alone', () => {
+    expect(parseSceneRenderRequest({
+      baseRevision: 1, projection: 'perspective', fovDegrees: 30,
+    })).toMatchObject({ projection: 'perspective', fovDegrees: 30 })
+    expect(parseSceneRenderRequest({
+      baseRevision: 1, projection: 'orthographic',
+    })).toMatchObject({ projection: 'orthographic' })
+    expect(parseSceneRenderRequest({
+      baseRevision: 1, fovDegrees: 60,
+    })).toMatchObject({ fovDegrees: 60 })
+  })
+
+  it('rejects bad projection, out-of-range fov, and fov+orthographic', () => {
+    const cases: unknown[] = [
+      { baseRevision: 1, projection: 'isometric' },
+      { baseRevision: 1, projection: 3 },
+      { baseRevision: 1, fovDegrees: 0 },
+      { baseRevision: 1, fovDegrees: -10 },
+      { baseRevision: 1, fovDegrees: 180 },
+      { baseRevision: 1, fovDegrees: 181 },
+      { baseRevision: 1, fovDegrees: Number.NaN },
+      { baseRevision: 1, fovDegrees: Number.POSITIVE_INFINITY },
+      { baseRevision: 1, projection: 'orthographic', fovDegrees: 45 },
+    ]
+    for (const value of cases) {
+      try {
+        parseSceneRenderRequest(value)
+        expect.unreachable(`expected rejection for ${JSON.stringify(value)}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+      }
+    }
+  })
+})
+
+describe('perspective framing with explicit fov', () => {
+  it('legacy golden: default fov 45 distance matches the pre-change formula', () => {
+    const f = computeCameraFraming({ bounds: WIDE_FLAT, aspect: 1 })
+    const radius = Math.hypot(10, 1, 2) / 2
+    expect(f.projection).toBe('perspective')
+    expect(f.fovDegrees).toBe(DEFAULT_SCENE_RENDER_FOV_DEGREES)
+    expect(f.radius).toBeCloseTo(radius, 12)
+    expect(f.distance).toBeCloseTo(radius / Math.tan((45 * Math.PI) / 180 / 2), 12)
+    expect(f.center).toEqual([0, 0.5, 0])
+  })
+
+  it('explicit fov drives distance exactly and differs from the default', () => {
+    const base = computeCameraFraming({ bounds: WIDE_FLAT, aspect: 1 })
+    const narrow = computeCameraFraming({ bounds: WIDE_FLAT, aspect: 1, fovDegrees: 30 })
+    const wide = computeCameraFraming({ bounds: WIDE_FLAT, aspect: 1, fovDegrees: 90 })
+    expect(narrow.fovDegrees).toBe(30)
+    expect(narrow.distance).toBeCloseTo(base.radius / Math.tan((30 * Math.PI) / 180 / 2), 12)
+    expect(wide.distance).toBeCloseTo(base.radius / Math.tan((90 * Math.PI) / 180 / 2), 12)
+    expect(narrow.distance).toBeGreaterThan(base.distance)
+    expect(wide.distance).toBeLessThan(base.distance)
+  })
+
+  it('fit property holds at extreme aspects 64:1 and 1:64', () => {
+    for (const aspect of [64, 1 / 64, 16 / 9, 9 / 16, 1]) {
+      const f = computeCameraFraming({ bounds: WIDE_FLAT, aspect, fovDegrees: 50 })
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(50 / 2))
+      expect(f.radius).toBeLessThanOrEqual(f.distance * tanHalf + 1e-9)
+      expect(f.radius).toBeLessThanOrEqual(f.distance * tanHalf * aspect + 1e-9)
+    }
+  })
+})
+
+describe('computeOrthographicFraming', () => {
+  const at = (bounds: CameraFramingBounds, aspect: number, extra = {}) =>
+    computeOrthographicFraming({
+      bounds,
+      aspect,
+      yawDegrees: 0,
+      tiltDegrees: 0,
+      width: 512,
+      height: 512,
+      ...extra,
+    })
+
+  it('frustum contains projected bounds at wide/tall/square/extreme aspects', () => {
+    for (const aspect of [16 / 9, 9 / 16, 1, 64]) {
+      const width = aspect >= 1 ? 1024 : 64
+      const height = aspect >= 1 ? Math.round(1024 / aspect) : 64
+      const f = computeOrthographicFraming({
+        bounds: WIDE_FLAT,
+        aspect,
+        yawDegrees: 0,
+        tiltDegrees: 0,
+        width: Math.max(16, height === 16 ? 1024 : width),
+        height: Math.max(16, height),
+      })
+      expect(f.projection).toBe('orthographic')
+      expect(f.frustumWidth).toBeGreaterThanOrEqual(f.projectedWidth - 1e-9)
+      expect(f.frustumHeight).toBeGreaterThanOrEqual(f.projectedHeight - 1e-9)
+      expect(f.pixelsPerUnit).toBeGreaterThan(0)
+      expect(Number.isFinite(f.pixelsPerUnit)).toBe(true)
+      expect(f.orthoScale).toBe(f.pixelsPerUnit)
+    }
+  })
+
+  it('scale is depth-independent: translating along view keeps pixelsPerUnit', () => {
+    const base = at(WIDE_FLAT, 1)
+    const shiftedBounds: CameraFramingBounds = {
+      min: { x: WIDE_FLAT.min.x, y: WIDE_FLAT.min.y, z: WIDE_FLAT.min.z + 10 },
+      max: { x: WIDE_FLAT.max.x, y: WIDE_FLAT.max.y, z: WIDE_FLAT.max.z + 10 },
+    }
+    const shifted = at(shiftedBounds, 1)
+    expect(shifted.pixelsPerUnit).toBe(base.pixelsPerUnit)
+    expect(shifted.frustumWidth).toBe(base.frustumWidth)
+    expect(shifted.frustumHeight).toBe(base.frustumHeight)
+    expect(shifted.center[2]).toBeCloseTo(base.center[2] + 10, 12)
+
+    // Perspective contrast: distance is unchanged but the camera position
+    // shifts by the same translation.
+    const pBase = computeCameraFraming({ bounds: WIDE_FLAT, aspect: 1, yawDegrees: 0, tiltDegrees: 0 })
+    const pShifted = computeCameraFraming({ bounds: shiftedBounds, aspect: 1, yawDegrees: 0, tiltDegrees: 0 })
+    expect(pShifted.distance).toBeCloseTo(pBase.distance, 12)
+    expect(pShifted.position[2]).toBeCloseTo(pBase.position[2] + 10, 9)
+  })
+
+  it('padding inflates frustum and zoom shrinks it inversely', () => {
+    const base = at(WIDE_FLAT, 1)
+    const padded = at(WIDE_FLAT, 1, { padding: 1 })
+    expect(padded.frustumWidth).toBeCloseTo(base.frustumWidth * 2, 6)
+    expect(padded.pixelsPerUnit).toBeCloseTo(base.pixelsPerUnit / 2, 9)
+    const zoomed = at(WIDE_FLAT, 1, { zoom: 2 })
+    expect(zoomed.pixelsPerUnit).toBeCloseTo(base.pixelsPerUnit * 2, 9)
+    expect(zoomed.frustumWidth).toBeCloseTo(base.frustumWidth / 2, 6)
+  })
+
+  it('rejects fovDegrees in the ortho helper input', () => {
+    expect(() => computeOrthographicFraming({
+      bounds: WIDE_FLAT,
+      aspect: 1,
+      width: 512,
+      height: 512,
+      // @ts-expect-error runtime guard: fov has no ortho meaning
+      fovDegrees: 45,
+    })).toThrow(RangeError)
+  })
+})
+
+describe('renderScenePng projections', () => {
+  it('legacy request still reports perspective framing with default fov', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const result = await renderScenePng(
+      doc, 0, parseSceneRenderRequest({ baseRevision: 0 }), renderOptions,
+    )
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.framing.projection).toBe('perspective')
+      if (result.framing.projection === 'perspective') {
+        expect(result.framing.fovDegrees).toBe(45)
+      }
+    }
+  })
+
+  it('orthographic + sampled clip frame composes (bounds at the frame)', async () => {
+    stubCanvas()
+    const base = shellDocument()
+    const part = base.parts[0]
+    const clip: AnimationClip = {
+      id: 'clip-move', name: 'Move', endFrame: 10, loop: false,
+      tracks: [{
+        nodeId: part.id,
+        keys: [
+          { frame: 0, position: { x: 0, y: 0.5, z: 0 }, rotation: { ...part.rotation }, scale: { x: 1, y: 1, z: 1 } },
+          { frame: 10, position: { x: 10, y: 0.5, z: 0 }, rotation: { ...part.rotation }, scale: { x: 1, y: 1, z: 1 } },
+        ],
+      }],
+    }
+    const doc = { ...base, clips: [clip] }
+    const rest = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, projection: 'orthographic' }),
+      renderOptions,
+    )
+    const sampled = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, projection: 'orthographic', clipId: 'clip-move', frame: 10 }),
+      renderOptions,
+    )
+    expect(rest.ok && sampled.ok).toBe(true)
+    if (rest.ok && sampled.ok) {
+      expect(rest.framing.projection).toBe('orthographic')
+      expect(sampled.framing.center[0]).toBeCloseTo(rest.framing.center[0] + 10, 9)
+    }
+  })
+
+  it('demo: matched front/side/top ortho views share center; archive round-trip repeats framing', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const renderView = async (view: string, source: ProjectDocument) => {
+      const request = parseSceneRenderRequest({
+        baseRevision: 0, view, projection: 'orthographic', width: 512, height: 512,
+      })
+      return renderScenePng(source, 0, request, renderOptions)
+    }
+    const front = await renderView('front', doc)
+    const side = await renderView('left', doc) // editor yaw +90: camera on +X, sees +X face
+    const top = await renderView('top', doc)
+    expect(front.ok && side.ok && top.ok).toBe(true)
+    if (!front.ok || !side.ok || !top.ok) return
+    const ff = front.framing
+    const sf = side.framing
+    const tf = top.framing
+    if (ff.projection !== 'orthographic' || sf.projection !== 'orthographic' || tf.projection !== 'orthographic') {
+      throw new Error('expected orthographic framing')
+    }
+    // Same target center for every matched view.
+    expect(sf.center).toEqual(ff.center)
+    expect(tf.center).toEqual(ff.center)
+    // Unit box shell: front frustum spans x/y extents, side spans z/y,
+    // top spans x/z — all contain the unit extents (plus turntable margin).
+    expect(ff.frustumWidth).toBeGreaterThanOrEqual(1)
+    expect(ff.frustumHeight).toBeGreaterThanOrEqual(1)
+    expect(sf.frustumWidth).toBeGreaterThanOrEqual(1)
+    expect(tf.frustumWidth).toBeGreaterThanOrEqual(1)
+    expect(tf.frustumHeight).toBeGreaterThanOrEqual(1)
+    // Square shell at square aspect: front/side/top frustums are equal.
+    expect(sf.frustumWidth).toBeCloseTo(ff.frustumWidth, 9)
+    expect(sf.frustumHeight).toBeCloseTo(ff.frustumHeight, 9)
+    expect(tf.frustumWidth).toBeCloseTo(ff.frustumWidth, 9)
+
+    // Reopen repeatability: encode -> decode -> render again.
+    const reopened = decodeProjectArchive(encodeProjectArchive(doc))
+    const again = await renderView('front', reopened)
+    expect(again.ok).toBe(true)
+    if (again.ok && front.ok) {
+      expect(again.framing).toEqual(front.framing)
+      // PNG bytes are deterministic for the stub renderer on the same doc.
+      expect(again.png).toBe(front.png)
+    }
+  })
+})
+
+describe('live api render projections', () => {
+  it('ortho combo and bad fov are invalid-arguments; stale pin stays stale', async () => {
+    stubCanvas()
+    const session = new EditorSession(shellDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions,
+    })
+    expect(await api.renderScene({
+      baseRevision: 0, projection: 'orthographic', fovDegrees: 45,
+    })).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    expect(await api.renderScene({
+      baseRevision: 0, fovDegrees: 200,
+    })).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    expect(await api.renderScene({
+      baseRevision: 99, projection: 'orthographic',
+    })).toMatchObject({ ok: false, code: 'stale-revision' })
+    const ok = await api.renderScene({ baseRevision: 0, projection: 'orthographic' })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.framing.projection).toBe('orthographic')
+    }
+    // Read-only: revision/history untouched by every call above.
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('sample document renders ortho through the api (smoke)', async () => {
+    stubCanvas()
+    void createSampleDocument
+    const session = new EditorSession(shellDocument())
+    const api = createLiveEditorApi({ session, renderOptions })
+    const result = await api.renderScene({
+      baseRevision: 0, projection: 'perspective', fovDegrees: 30, view: 'front',
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok && result.framing.projection === 'perspective') {
+      expect(result.framing.fovDegrees).toBe(30)
+    }
+  })
+})

@@ -22,8 +22,12 @@ import {
   renderTurntableFrames,
   type TurntableFrame,
 } from '../export/turntableRenderer'
-import { visiblePosedBounds } from '../export/turntableFraming'
+import {
+  planTurntableFraming,
+  visiblePosedBounds,
+} from '../export/turntableFraming'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
+import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
 
 /** Smallest accepted output dimension in pixels. */
@@ -48,6 +52,13 @@ export const DEFAULT_SCENE_RENDER_PADDING = 0
 export const DEFAULT_SCENE_RENDER_ZOOM = 1
 /** Vertical field of view matched to the editor perspective camera. */
 export const DEFAULT_SCENE_RENDER_FOV_DEGREES = 45
+
+/** Vertical FOV bounds (exclusive): a valid explicit fov is `0 < fov < 180`. */
+export const SCENE_RENDER_MIN_FOV_DEGREES = 0
+export const SCENE_RENDER_MAX_FOV_DEGREES = 180
+
+/** Requested camera projection; absent means the legacy perspective fit. */
+export type SceneRenderProjection = 'perspective' | 'orthographic'
 
 export type SceneRenderViewName =
   | 'front'
@@ -95,9 +106,12 @@ export interface CameraFramingInput {
   zoom?: number
   /** Vertical field of view in degrees; default 45 (editor perspective). */
   fovDegrees?: number
+  /** Only `'perspective'` (or absent) is accepted by this helper. */
+  projection?: SceneRenderProjection
 }
 
 export interface CameraFraming {
+  projection: 'perspective'
   center: [number, number, number]
   position: [number, number, number]
   /** Camera-to-center distance after padding and zoom. */
@@ -116,6 +130,47 @@ export interface CameraFraming {
   zoom: number
   fovDegrees: number
   aspect: number
+}
+
+/** Orthographic counterpart of {@link CameraFraming} (no FOV meaning). */
+export interface OrthographicCameraFramingInput {
+  bounds: CameraFramingBounds
+  aspect: number
+  yawDegrees?: number
+  tiltDegrees?: number
+  padding?: number
+  zoom?: number
+  /** Output cell width in pixels (positive integer). */
+  width: number
+  /** Output cell height in pixels (positive integer). */
+  height: number
+}
+
+export interface OrthographicCameraFraming {
+  projection: 'orthographic'
+  /** Bounds center (identical for every view of the same target). */
+  center: [number, number, number]
+  position: [number, number, number]
+  /** Camera-to-focus distance (placement only; ortho scale ignores it). */
+  distance: number
+  near: number
+  far: number
+  radius: number
+  rawRadius: number
+  yawDegrees: number
+  tiltDegrees: number
+  padding: number
+  zoom: number
+  aspect: number
+  /** Full frustum extents in world units (2× half-extents). */
+  frustumWidth: number
+  frustumHeight: number
+  /** World units spanned per pixel, inverse: pixels per world unit. */
+  orthoScale: number
+  pixelsPerUnit: number
+  /** Projected bounds extents this frustum was fitted to contain. */
+  projectedWidth: number
+  projectedHeight: number
 }
 
 /**
@@ -157,7 +212,10 @@ export function computeCameraFraming(input: CameraFramingInput): CameraFraming {
   if (!Number.isFinite(zoom) || zoom <= 0 || zoom > MAX_SCENE_RENDER_ZOOM) {
     throw new RangeError(`Camera framing zoom must be > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`)
   }
-  if (!Number.isFinite(fovDegrees) || fovDegrees <= 0 || fovDegrees >= 180) {
+  if (input.projection !== undefined && input.projection !== 'perspective') {
+    throw new RangeError('computeCameraFraming only fits the perspective projection; use computeOrthographicFraming for orthographic.')
+  }
+  if (!Number.isFinite(fovDegrees) || fovDegrees <= SCENE_RENDER_MIN_FOV_DEGREES || fovDegrees >= SCENE_RENDER_MAX_FOV_DEGREES) {
     throw new RangeError('Camera framing fovDegrees must be between 0 and 180.')
   }
   const sizeX = bounds.max.x - bounds.min.x
@@ -185,8 +243,103 @@ export function computeCameraFraming(input: CameraFramingInput): CameraFraming {
   const near = distance * 0.02
   const far = distance + 2 * radius + near
   return {
+    projection: 'perspective',
     center, position, distance, near, far, radius, rawRadius,
     yawDegrees, tiltDegrees, padding, zoom, fovDegrees, aspect,
+  }
+}
+
+/**
+ * Orthographic framing that describes the exact fit the turntable PNG
+ * pipeline produces: the same `planTurntableFraming` inputs the renderer
+ * uses (one heading angle = −editor yaw, cell = output size,
+ * pixels-per-unit scale = zoom/(1+padding)). The frustum always contains
+ * the projected bounds at the requested angle; `pixelsPerUnit` is
+ * depth-independent (translating the bounds along the view direction
+ * changes only `center`/`position`, never the scale). `distance` is
+ * retained for placement consistency with the perspective helper but is
+ * irrelevant to the orthographic image.
+ */
+export function computeOrthographicFraming(
+  input: OrthographicCameraFramingInput,
+): OrthographicCameraFraming {
+  const { bounds } = input
+  const aspect = input.aspect
+  const yawDegrees = input.yawDegrees ?? 0
+  const tiltDegrees = input.tiltDegrees ?? DEFAULT_SCENE_RENDER_TILT_DEGREES
+  const padding = input.padding ?? DEFAULT_SCENE_RENDER_PADDING
+  const zoom = input.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
+  if ((input as { fovDegrees?: unknown }).fovDegrees !== undefined) {
+    throw new RangeError('Orthographic framing does not accept fovDegrees.')
+  }
+  const coords = [bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z]
+  if (!coords.every(Number.isFinite) || bounds.min.x > bounds.max.x
+    || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z) {
+    throw new RangeError('Camera framing bounds must be finite with min <= max per axis.')
+  }
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    throw new RangeError('Camera framing aspect must be finite and positive.')
+  }
+  if (!Number.isFinite(yawDegrees) || !Number.isFinite(tiltDegrees)) {
+    throw new RangeError('Camera framing angles must be finite.')
+  }
+  if (!Number.isFinite(padding) || padding < 0 || padding > MAX_SCENE_RENDER_PADDING) {
+    throw new RangeError(`Camera framing padding must be from 0 to ${MAX_SCENE_RENDER_PADDING}.`)
+  }
+  if (!Number.isFinite(zoom) || zoom <= 0 || zoom > MAX_SCENE_RENDER_ZOOM) {
+    throw new RangeError(`Camera framing zoom must be > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`)
+  }
+  if (!Number.isInteger(input.width) || input.width < 1
+    || !Number.isInteger(input.height) || input.height < 1) {
+    throw new RangeError('Orthographic framing width/height must be positive integers.')
+  }
+  const sizeX = bounds.max.x - bounds.min.x
+  const sizeY = bounds.max.y - bounds.min.y
+  const sizeZ = bounds.max.z - bounds.min.z
+  const diagonal = Math.hypot(sizeX, sizeY, sizeZ)
+  const rawRadius = diagonal > 0 ? diagonal / 2 : 0.5
+  const radius = rawRadius * (1 + padding)
+  const center: [number, number, number] = [
+    (bounds.min.x + bounds.max.x) / 2,
+    (bounds.min.y + bounds.max.y) / 2,
+    (bounds.min.z + bounds.max.z) / 2,
+  ]
+  const box = new Box3(
+    new Vector3(bounds.min.x, bounds.min.y, bounds.min.z),
+    new Vector3(bounds.max.x, bounds.max.y, bounds.max.z),
+  )
+  const plan = planTurntableFraming({
+    bounds: box,
+    tiltDegrees,
+    // Turntable angles are model headings; editor yaw is their negation.
+    anglesDegrees: [-yawDegrees],
+    cellWidth: input.width,
+    cellHeight: input.height,
+    pixelsPerUnitScale: zoom / (1 + padding),
+  })
+  const position: [number, number, number] = [
+    plan.cameraPosition.x, plan.cameraPosition.y, plan.cameraPosition.z,
+  ]
+  return {
+    projection: 'orthographic',
+    center,
+    position,
+    distance: plan.cameraPosition.distanceTo(plan.focus),
+    near: plan.near,
+    far: plan.far,
+    radius,
+    rawRadius,
+    yawDegrees,
+    tiltDegrees,
+    padding,
+    zoom,
+    aspect,
+    frustumWidth: plan.halfWidth * 2,
+    frustumHeight: plan.halfHeight * 2,
+    orthoScale: plan.pixelsPerUnit,
+    pixelsPerUnit: plan.pixelsPerUnit,
+    projectedWidth: plan.projected.width,
+    projectedHeight: plan.projected.height,
   }
 }
 
@@ -225,6 +378,10 @@ export interface SceneRenderRequest {
   clipId?: string
   /** Exact frame to sample. */
   frame?: number
+  /** Requested projection fit; absent = legacy perspective framing. */
+  projection?: SceneRenderProjection
+  /** Explicit vertical FOV (perspective only); absent = default 45. */
+  fovDegrees?: number
 }
 
 /** Successful render result carried over the scene IPC and MCP boundary. */
@@ -236,11 +393,12 @@ export interface SceneRenderSuccess {
   /** Base64 PNG payload (stripped from MCP structuredContent by the sidecar). */
   png: string
   /**
-   * Additive framing actually used: perspective-helper fit of the framing
-   * bounds (target union or whole scene) at the sampled pose. `yawDegrees`
-   * here is editor-camera yaw (-render heading). Always present (additive).
+   * Additive framing actually used: fit of the framing bounds (target
+   * union or whole scene) at the sampled pose in the requested
+   * projection (perspective helper by default). `yawDegrees` here is
+   * editor-camera yaw (-render heading). Always present (additive).
    */
-  framing: CameraFraming
+  framing: CameraFraming | OrthographicCameraFraming
 }
 
 export interface SceneRenderFailure {
@@ -282,6 +440,8 @@ const REQUEST_FIELDS = new Set([
   'targetGroupIds',
   'padding',
   'zoom',
+  'projection',
+  'fovDegrees',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -390,6 +550,37 @@ function requireZoom(value: unknown): number {
     throw new SceneRenderError(
       'invalid-arguments',
       `render_scene.zoom must be a finite number > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`,
+    )
+  }
+  return value
+}
+
+function requireProjection(value: unknown): SceneRenderProjection | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value !== 'perspective' && value !== 'orthographic') {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      "render_scene.projection must be 'perspective' or 'orthographic'.",
+    )
+  }
+  return value
+}
+
+function requireFovDegrees(value: unknown): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= SCENE_RENDER_MIN_FOV_DEGREES ||
+    value >= SCENE_RENDER_MAX_FOV_DEGREES
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.fovDegrees must be a finite number > ${SCENE_RENDER_MIN_FOV_DEGREES} and < ${SCENE_RENDER_MAX_FOV_DEGREES}.`,
     )
   }
   return value
@@ -590,6 +781,15 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     )
   }
 
+  const projection = requireProjection(value.projection)
+  const fovDegrees = requireFovDegrees(value.fovDegrees)
+  if (projection === 'orthographic' && fovDegrees !== undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.fovDegrees is incompatible with projection orthographic.',
+    )
+  }
+
   return {
     baseRevision,
     width: requireDimension(
@@ -611,6 +811,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(targetGroupIds === undefined ? {} : { targetGroupIds }),
     ...(clipId === undefined ? {} : { clipId }),
     ...(frame === undefined ? {} : { frame }),
+    ...(projection === undefined ? {} : { projection }),
+    ...(fovDegrees === undefined ? {} : { fovDegrees }),
   }
 }
 
@@ -674,20 +876,36 @@ export async function renderScenePng(
       )
     }
   }
-  // Structured framing is the shared perspective helper fit of the framing
-  // bounds; the PNG uses the same bounds with the ortho scale
-  // zoom/(1+padding), which is 1 exactly on the legacy path.
-  const framing = computeCameraFraming({
-    bounds: {
-      min: { x: framingBounds.min.x, y: framingBounds.min.y, z: framingBounds.min.z },
-      max: { x: framingBounds.max.x, y: framingBounds.max.y, z: framingBounds.max.z },
-    },
-    aspect: request.width / request.height,
-    yawDegrees: -request.yawDegrees,
-    tiltDegrees: request.tiltDegrees,
-    padding,
-    zoom,
-  })
+  // Structured framing describes the requested projection's fit of the
+  // framing bounds. The PNG raster itself always comes from the turntable
+  // orthographic pipeline (legacy behavior, preserved): for an
+  // orthographic request the structured framing is that pipeline's exact
+  // planTurntableFraming fit; for perspective it remains the shared
+  // perspective-helper fit (explicit fovDegrees honored there).
+  const framingBoundsInput = {
+    min: { x: framingBounds.min.x, y: framingBounds.min.y, z: framingBounds.min.z },
+    max: { x: framingBounds.max.x, y: framingBounds.max.y, z: framingBounds.max.z },
+  }
+  const framing = request.projection === 'orthographic'
+    ? computeOrthographicFraming({
+        bounds: framingBoundsInput,
+        aspect: request.width / request.height,
+        yawDegrees: -request.yawDegrees,
+        tiltDegrees: request.tiltDegrees,
+        padding,
+        zoom,
+        width: request.width,
+        height: request.height,
+      })
+    : computeCameraFraming({
+        bounds: framingBoundsInput,
+        aspect: request.width / request.height,
+        yawDegrees: -request.yawDegrees,
+        tiltDegrees: request.tiltDegrees,
+        padding,
+        zoom,
+        fovDegrees: request.fovDegrees,
+      })
 
   let frame: TurntableFrame
   try {
