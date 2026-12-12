@@ -160,7 +160,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 10 as unknown as ProjectManifest['formatVersion']
+    unknownVersion.formatVersion = 11 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(

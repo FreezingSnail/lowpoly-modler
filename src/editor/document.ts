@@ -81,6 +81,12 @@ export interface MaterialRecord {
    * emission. Retained (but ignored) on unlit bindings — unlit wins.
    */
   emissive?: [number, number, number]
+  /**
+   * Linear RGB map tint (M3): multiplies the sampled base-colour map
+   * once in linear space. Stored only when non-identity ([1,1,1]).
+   * Applies to textured faces only; solid palette precedence unchanged.
+   */
+  mapTint?: [number, number, number]
 }
 
 interface FaceBase {
@@ -122,6 +128,12 @@ interface FaceBase {
    * non-black; black/absent means no emission.
    */
   emissive?: [number, number, number]
+  /**
+   * Map tint for faces WITHOUT a resolvable named-material binding
+   * (M3 dual carrier, mirroring `emissive`). Stored only when
+   * non-identity; applied only on textured faces.
+   */
+  mapTint?: [number, number, number]
 }
 
 /** Authored face settings carried on a face record, all optional. */
@@ -129,6 +141,7 @@ export interface AuthoredFaceFlags {
   smoothShading?: true
   twoSided?: true
   unlit?: true
+  mapTint?: [number, number, number]
 }
 
 /** Whether a face opted into smooth shading. Omission means flat. */
@@ -158,6 +171,9 @@ export function authoredFaceFlags(face: Face): AuthoredFaceFlags {
     ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
     ...(face.twoSided === true ? { twoSided: true as const } : {}),
     ...(face.unlit === true ? { unlit: true as const } : {}),
+    ...(face.mapTint === undefined
+      ? {}
+      : { mapTint: [...face.mapTint] as [number, number, number] }),
   }
 }
 
@@ -272,6 +288,37 @@ function validateEmissiveTriple(
       )
     }
   })
+}
+
+/** Whether a tint triple is exactly identity [1,1,1] (normalized to absent). */
+export function isIdentityMapTint(
+  tint: readonly [number, number, number],
+): boolean {
+  return tint[0] === 1 && tint[1] === 1 && tint[2] === 1
+}
+
+/**
+ * The one shared map-tint resolver (M3 dual carrier):
+ * `record.mapTint ?? face.mapTint ?? null`, identity normalized to
+ * null. Callers apply it only on textured faces (solid palette
+ * precedence is unchanged).
+ */
+export function resolveMapTint(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Pick<Face, 'materialId' | 'mapTint'>,
+): [number, number, number] | null {
+  const materialId = face.materialId ?? null
+  if (materialId !== null) {
+    const material = documentMaterials(document).find(
+      (candidate) => candidate.id === materialId,
+    )
+    if (material?.mapTint !== undefined) {
+      return isIdentityMapTint(material.mapTint) ? null : [...material.mapTint]
+    }
+  }
+  return face.mapTint === undefined || isIdentityMapTint(face.mapTint)
+    ? null
+    : [...face.mapTint]
 }
 
 /** Whether an emissive triple is exactly black (normalized to absent). */
@@ -525,6 +572,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           ...(material.emissive === undefined
             ? {}
             : { emissive: [...material.emissive] as [number, number, number] }),
+          ...(material.mapTint === undefined
+            ? {}
+            : { mapTint: [...material.mapTint] as [number, number, number] }),
         }))
       : [],
     textureSize: {
@@ -1077,6 +1127,9 @@ function validateMesh(
     if (face.emissive !== undefined) {
       validateEmissiveTriple(face.emissive, `${facePath}.emissive`, issues)
     }
+    if (face.mapTint !== undefined) {
+      validateEmissiveTriple(face.mapTint, `${facePath}.mapTint`, issues)
+    }
 
     if (face.textureId === null) {
       if (face.slot !== null) {
@@ -1281,6 +1334,9 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       }
       if (material.emissive !== undefined) {
         validateEmissiveTriple(material.emissive, `${path}.emissive`, issues)
+      }
+      if (material.mapTint !== undefined) {
+        validateEmissiveTriple(material.mapTint, `${path}.mapTint`, issues)
       }
     })
   }

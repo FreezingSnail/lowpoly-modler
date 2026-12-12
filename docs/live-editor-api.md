@@ -356,6 +356,17 @@ surfaces. Preview adds emissive after dithered shading (no light
 source added); export writes it as linear `emissiveFactor` on lit
 standard materials only.
 
+Map tints (M3) ride the same dual carrier (`MaterialRecord.mapTint` /
+per-face `mapTint`, linear RGB triples in [0,1], identity normalized
+absent) resolved by `resolveMapTint`, replacing the old destructive
+tint baking: imported image bytes stay pristine and shared across
+tints, preview multiplies the sampled map once in linear space, and
+export writes the tint as baseColorFactor RGB on textured materials
+(lit and unlit). Archives emit formatVersion 10 only when a
+non-identity tint is present; pre-M3 archives with baked pixels load
+at identity tint unchanged. `update-material` colour edits do not
+clear `mapTint`.
+
 The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
 record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:
 'part' | 'group', name, extras }` for one node by stable id, with the

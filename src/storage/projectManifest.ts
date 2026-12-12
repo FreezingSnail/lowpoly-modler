@@ -63,13 +63,15 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * unlit flags (record `unlit` plus per-face `unlit`); older versions omit
  * both and reject the fields explicitly. Version 9 adds emissive triples
  * (record/face `emissive`, non-black only); older versions omit and reject.
+ * Version 10 adds linear map tints (record/face `mapTint`, non-identity
+ * only); older versions omit and reject.
  */
-export const PROJECT_FORMAT_VERSION = 9
+export const PROJECT_FORMAT_VERSION = 10
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -220,6 +222,8 @@ function validateEmissiveShape(
   path: string,
   issues: ValidationIssue[],
   formatVersion?: ProjectFormatVersion,
+  label = 'emissive',
+  minVersion: ProjectFormatVersion = 9,
 ): void {
   if (!Array.isArray(value) || value.length !== 3) {
     pushIssue(issues, path, 'expected an [r, g, b] emissive triple')
@@ -239,11 +243,11 @@ function validateEmissiveShape(
       )
     }
   })
-  if (formatVersion !== undefined && formatVersion < 9) {
+  if (formatVersion !== undefined && formatVersion < minVersion) {
     pushIssue(
       issues,
       path,
-      `emissive requires formatVersion 9, received ${formatVersion}`,
+      `${label} requires formatVersion ${minVersion}, received ${formatVersion}`,
     )
   }
 }
@@ -384,6 +388,9 @@ function validateFaceShape(
 
   if (value.emissive !== undefined) {
     validateEmissiveShape(value.emissive, `${path}.emissive`, issues, formatVersion)
+  }
+  if (value.mapTint !== undefined) {
+    validateEmissiveShape(value.mapTint, `${path}.mapTint`, issues, formatVersion, 'mapTint', 10)
   }
 
   if (value.unlit !== undefined) {
@@ -681,6 +688,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 6 ||
     formatVersion === 7 ||
     formatVersion === 8 ||
+    formatVersion === 9 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -798,6 +806,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 6 ||
     formatVersion === 7 ||
     formatVersion === 8 ||
+    formatVersion === 9 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -863,6 +872,16 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           `${path}.emissive`,
           issues,
           knownFormatVersion ? formatVersion : undefined,
+        )
+      }
+      if (material.mapTint !== undefined) {
+        validateEmissiveShape(
+          material.mapTint,
+          `${path}.mapTint`,
+          issues,
+          knownFormatVersion ? formatVersion : undefined,
+          'mapTint',
+          10,
         )
       }
       if (material.unlit !== undefined) {
@@ -940,6 +959,10 @@ function cloneFace(face: Face): Face {
     ...(face.emissive !== undefined &&
     !(face.emissive[0] === 0 && face.emissive[1] === 0 && face.emissive[2] === 0)
       ? { emissive: [...face.emissive] as [number, number, number] }
+      : {}),
+    ...(face.mapTint !== undefined &&
+    !(face.mapTint[0] === 1 && face.mapTint[1] === 1 && face.mapTint[2] === 1)
+      ? { mapTint: [...face.mapTint] as [number, number, number] }
       : {}),
     // Assignments persist only when set; absence reads back as null.
     ...(face.materialId != null ? { materialId: face.materialId } : {}),
@@ -1020,9 +1043,19 @@ export function serializeProjectManifest(
       part.mesh.faces.some((face) => nonBlack(face.emissive)),
     )
 
-  const formatVersion: ProjectFormatVersion = hasEmissive
-    ? 9
-    : hasUnlit
+  const nonIdentity = (triple: readonly [number, number, number] | undefined): boolean =>
+    triple !== undefined && !(triple[0] === 1 && triple[1] === 1 && triple[2] === 1)
+  const hasMapTint =
+    (document.materials ?? []).some((material) => nonIdentity(material.mapTint)) ||
+    document.parts.some((part) =>
+      part.mesh.faces.some((face) => nonIdentity(face.mapTint)),
+    )
+
+  const formatVersion: ProjectFormatVersion = hasMapTint
+    ? 10
+    : hasEmissive
+      ? 9
+      : hasUnlit
       ? 8
       : hasExtras
         ? 7
@@ -1102,7 +1135,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1113,10 +1146,14 @@ export function serializeProjectManifest(
             !(material.emissive[0] === 0 && material.emissive[1] === 0 && material.emissive[2] === 0)
               ? { emissive: [...material.emissive] as [number, number, number] }
               : {}),
+            ...(material.mapTint !== undefined &&
+            !(material.mapTint[0] === 1 && material.mapTint[1] === 1 && material.mapTint[2] === 1)
+              ? { mapTint: [...material.mapTint] as [number, number, number] }
+              : {}),
           })),
         }
       : {}),
-    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9) && document.assetExtras !== undefined
+    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10) && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
   }
@@ -1205,6 +1242,9 @@ export function parseProjectManifest(
       ...(material.emissive === undefined
         ? {}
         : { emissive: [...material.emissive] as [number, number, number] }),
+      ...(material.mapTint === undefined
+        ? {}
+        : { mapTint: [...material.mapTint] as [number, number, number] }),
     })),
     textures,
     textureSize: {

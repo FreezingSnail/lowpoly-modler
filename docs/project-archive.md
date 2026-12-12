@@ -297,11 +297,14 @@ Version 5 manifests may carry one optional `sharedRig` declaration:
 
 Material details simplified during glTF import are recorded as messages in the
 import result, not lost silently. Solid glTF base-colour factors are converted
-from linear space to the sRGB `baseColor` tuple. A tinted base-colour image is
-baked in linear space into its stored PNG, so the archive contains the exact
-pixels both the viewport and a downstream consumer should display. Unlit and
-PBR-only shading features are simplified to the editor's flat lit shading; the
-base colour and base-colour image remain.
+from linear space to the sRGB `baseColor` tuple. A tinted base-colour image
+keeps its pristine stored PNG; the linear tint rides separately as
+`mapTint` (archive formatVersion 10, M3) and is multiplied into the
+sampled map once in linear space by preview and export. Older archives
+with baked-in tint pixels load unchanged at identity tint. Unlit
+surfaces stay unlit (M1); other PBR-only shading features are simplified
+to the editor's flat lit shading; the base colour and base-colour image
+remain.
 
 ## Imported material conversion
 
@@ -310,9 +313,9 @@ base colour and base-colour image remain.
 
 - faces without a base-colour image become solid faces;
 - faces with a base-colour image become mapped faces;
-- one image is reused inside an import when the same source image is referenced
-  with the same base-colour tint;
-- different tints produce separate baked images;
+- one pristine image record is reused inside an import for every tint
+  referencing the same source image; different tints stay independent
+  surfaces via their `mapTint` factors;
 - generated texture ids use the import's fresh id prefix, so separate imports
   never share identities;
 - duplicate and mirror copy every referenced imported image once per action,

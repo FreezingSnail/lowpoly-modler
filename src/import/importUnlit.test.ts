@@ -231,9 +231,9 @@ describe('unlit export (M1)', () => {
     const frame = json.materials.find((m: any) => m.name === 'LanternFrame')!
     expect(panel.extensions.KHR_materials_unlit).toEqual({})
     expect(panel.pbrMetallicRoughness.baseColorTexture).toBeDefined()
-    // White factors are the glTF default and may be omitted by the exporter.
+    // M3: the shared source tint now rides as mapTint factor on both.
     const factorOf = (m: any) => m.pbrMetallicRoughness.baseColorFactor ?? [1, 1, 1, 1]
-    expect(factorOf(panel).slice(0, 3)).toEqual([1, 1, 1])
+    expect(factorOf(panel).slice(0, 3)).toEqual([0.3231, 0.1529, 0.0648])
     expect(factorOf(panel)).toEqual(factorOf(frame))
     expect(frame.extensions?.KHR_materials_unlit).toBeUndefined()
     expect(json.extensionsUsed).toContain('KHR_materials_unlit')
