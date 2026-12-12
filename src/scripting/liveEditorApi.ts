@@ -29,6 +29,7 @@ import type {
   EditDslIssueCode,
   FacePaintInspectionResult,
   SheetLayoutInspectionResult,
+  UvLayoutInspectionResult,
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
@@ -258,6 +259,7 @@ import {
   setSheetLayoutDocument,
   transformUvDocument,
 } from '../paint/sheetOps'
+import { analyzeUvLayout } from '../paint/uvLayoutAnalysis'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
@@ -1584,6 +1586,37 @@ function inspectKeys(
 }
 
 /** Texture identity and paint rectangle for one face, without buffers or UVs. */
+function inspectUvLayout(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'uv-layout' }>,
+): UvLayoutInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const analysis = analyzeUvLayout(document, query.textureId)
+  if (analysis === null) {
+    failInspection('missing-texture', 'missing texture')
+  }
+  const offset = pageOffset(query.cursor, analysis.faces.length)
+  const faces = analysis.faces.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+  const nextOffset = offset + faces.length
+  return {
+    kind: 'uv-layout',
+    revision,
+    textureId: analysis.textureId,
+    width: analysis.width,
+    height: analysis.height,
+    layout: analysis.layout,
+    digest: analysis.digest,
+    totals: analysis.totals,
+    faces,
+    overlaps: analysis.overlaps,
+    nextCursor:
+      nextOffset < analysis.faces.length
+        ? { revision, offset: nextOffset }
+        : null,
+  }
+}
+
 function inspectSheetLayoutType(
   document: ProjectDocument,
   revision: number,
@@ -12142,6 +12175,8 @@ export function createLiveEditorApi(
           return inspectFacePaint(document, revision, query)
         case 'sheet-layout':
           return inspectSheetLayoutType(document, revision, query)
+        case 'uv-layout':
+          return inspectUvLayout(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
         case 'shared-rig':

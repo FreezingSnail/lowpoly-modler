@@ -17,7 +17,9 @@ import { SheetOpError } from '../paint/sheetOps'
 import {
   applySheetRequest,
   computeSheetPreview,
+  sheetLockControl,
   sheetPanelAvailability,
+  sheetWarningsFor,
   uniqueSheetTextureId,
   type SheetPanelRequest,
   type SheetPreview,
@@ -40,6 +42,10 @@ export interface SheetUvPanelProps {
   onPreviewChange?: (
     preview: { textureId: string; polygons: SheetUvPreviewPolygon[] } | null,
   ) => void
+  /** Report warning-highlight polygons for the target sheet to the canvas. */
+  onWarningsChange?: (
+    highlight: { textureId: string; polygons: SheetUvPreviewPolygon[] } | null,
+  ) => void
 }
 
 type PreviewKind = 'project' | 'transform'
@@ -57,6 +63,7 @@ export default function SheetUvPanel({
   viewState,
   onCommit,
   onPreviewChange,
+  onWarningsChange,
 }: SheetUvPanelProps) {
   const [createName, setCreateName] = useState('Paint Sheet')
   const [createWidth, setCreateWidth] = useState('1024')
@@ -154,6 +161,28 @@ export default function SheetUvPanel({
       onPreviewChange?.(null)
     }
   }, [preview, onPreviewChange])
+
+  const warningsTextureId =
+    availability.sheetTextureId ?? availability.targetTextureIds[0] ?? null
+  const warnings = useMemo(
+    () => sheetWarningsFor(document, warningsTextureId),
+    [document, warningsTextureId],
+  )
+  const lockControl = useMemo(
+    () => sheetLockControl(document, warningsTextureId),
+    [document, warningsTextureId],
+  )
+
+  useEffect(() => {
+    if (warnings !== null && warnings.highlightPolygons.length > 0) {
+      onWarningsChange?.({
+        textureId: warnings.textureId,
+        polygons: warnings.highlightPolygons,
+      })
+    } else {
+      onWarningsChange?.(null)
+    }
+  }, [warnings, onWarningsChange])
 
   const commit = (request: SheetPanelRequest) => {
     setCommitError(null)
@@ -406,6 +435,61 @@ export default function SheetUvPanel({
       {commitError !== null && (
         <div className="sheet-uv-error" data-sheet-commit-error="" role="alert">
           {commitError}
+        </div>
+      )}
+      {warnings !== null && (
+        <div className="sheet-uv-section" data-sheet-warnings="">
+          <h4>Layout warnings</h4>
+          <span data-sheet-warnings-summary="">
+            {warnings.outOfRangeFaceIds.length} out of range ·{' '}
+            {warnings.degenerateFaceIds.length} degenerate ·{' '}
+            {warnings.overlapPairCount} overlapping pairs
+            {warnings.truncated ? ' · overlap search truncated' : ''}
+          </span>
+          {warnings.outOfRangeFaceIds.length > 0 && (
+            <span data-sheet-warning-oob="">
+              Out of range: {warnings.outOfRangeFaceIds.slice(0, 6).join(', ')}
+              {warnings.outOfRangeFaceIds.length > 6 ? '…' : ''}
+            </span>
+          )}
+          {warnings.degenerateFaceIds.length > 0 && (
+            <span data-sheet-warning-degenerate="">
+              Degenerate: {warnings.degenerateFaceIds.slice(0, 6).join(', ')}
+              {warnings.degenerateFaceIds.length > 6 ? '…' : ''}
+            </span>
+          )}
+          {warnings.overlapFaceIds.length > 0 && (
+            <span data-sheet-warning-overlap="">
+              Overlapping: {warnings.overlapFaceIds.slice(0, 6).join(', ')}
+              {warnings.overlapFaceIds.length > 6 ? '…' : ''}
+            </span>
+          )}
+          <button
+            type="button"
+            data-sheet-lock-toggle=""
+            disabled={!lockControl.canToggle || warningsTextureId === null}
+            onClick={() => {
+              if (warningsTextureId === null) return
+              const texture = document.textures.find(
+                (candidate) => candidate.id === warningsTextureId,
+              )
+              commit({
+                kind: 'set-layout',
+                textureId: warningsTextureId,
+                regions: (texture?.layout?.regions ?? []).map((region) => ({
+                  ...region,
+                })),
+                locked: !lockControl.locked,
+              })
+            }}
+          >
+            {lockControl.locked ? 'Unlock layout' : 'Lock layout'}
+          </button>
+          {!lockControl.canToggle && lockControl.reason && (
+            <span className="sheet-uv-reason" data-sheet-lock-reason="">
+              {lockControl.reason}
+            </span>
+          )}
         </div>
       )}
       <span className="sheet-uv-target" data-sheet-target="">

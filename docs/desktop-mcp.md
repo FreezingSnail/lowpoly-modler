@@ -1309,6 +1309,20 @@ payload, pass exactly one other `query` object:
 { "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet" } }
 ```
 
+```json
+{ "query": { "kind": "uv-layout", "textureId": "sheet-cabinet" } }
+```
+
+A uv-layout page returns the sheet's dimensions, layout/digest, totals
+(out-of-range, degenerate, overlap pairs found/checked, truncated),
+one bounded first page of face rows (out-of-range and degenerate
+flags plus texels-per-world-unit), and the first overlapping pairs.
+Overlap search examines at most 200,000 face pairs in document order;
+`truncated: true` means the budget ran out (`overlapPairCount` is then
+a lower bound), while the 64-entry list cap alone never sets it.
+Shared-edge-only contact is not an overlap; mirrored faces with
+positive-area intersection are. No pixel data is ever returned.
+
 A sheet-layout page returns the texture's named regions + lock flag
 (or null) and its layout digest — a fingerprint over dimensions,
 referencing faces/UVs and regions that excludes pixels and the lock

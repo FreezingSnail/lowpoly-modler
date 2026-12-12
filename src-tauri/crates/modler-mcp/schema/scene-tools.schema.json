@@ -25,6 +25,7 @@
               { "$ref": "#/$defs/keysQuery" },
               { "$ref": "#/$defs/facePaintQuery" },
               { "$ref": "#/$defs/sheetLayoutQuery" },
+              { "$ref": "#/$defs/uvLayoutQuery" },
               { "$ref": "#/$defs/intersectionsQuery" },
               { "$ref": "#/$defs/sharedRigQuery" },
               { "$ref": "#/$defs/partTopologyQuery" },
@@ -121,6 +122,16 @@
             "properties": {
               "kind": { "const": "sheet-layout" },
               "textureId": { "$ref": "#/$defs/referenceId" }
+            }
+          },
+          "uvLayoutQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "textureId"],
+            "properties": {
+              "kind": { "const": "uv-layout" },
+              "textureId": { "$ref": "#/$defs/referenceId" },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
           },
           "intersectionsQuery": {

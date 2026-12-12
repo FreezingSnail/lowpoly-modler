@@ -1688,6 +1688,23 @@ so `fill-face` paints the whole-sheet polygon. GLB export names
 imported images after their source name with nearest sampler filtering
 (the exporter propagates texture names onto image definitions).
 
+The `uv-layout` inspection query and the Paint panel warnings share
+one pure analysis, `analyzeUvLayout(document, textureId)` in
+`uvLayoutAnalysis.ts` (never mutates, never reads pixels): per
+referencing face in document order it reports out-of-range corners,
+degeneracy (zero UV-polygon area or zero world triangle area, using
+the exporter's triangulation and the part's full world matrix), and
+texel density `sqrt(uvAreaPx / worldArea)` (null when world area is
+zero). Overlap pairs come from triangulated UV polygons clipped
+triangle-by-triangle (Sutherland–Hodgman); only positive-area
+intersections count, so shared edges are excluded and mirrored faces
+count. The search examines at most 200,000 pairs in document order
+(`truncated` only on budget exhaustion; the ≤64 listed pairs are a
+display cap, not truncation). The sheet panel shows the same counts
+and face ids with warning outlines on the canvas (the highlighted id
+set is exactly the analysis set), plus Lock/Unlock controls driving
+the shared `setSheetLayoutDocument` pure-unlock rule.
+
 `set-sheet-layout` replaces one texture's named regions + lock flag
 through the shared op in `sheetOps.ts` (pure unlocks only while
 locked). Protection is architectural and shared between GUI and MCP:
