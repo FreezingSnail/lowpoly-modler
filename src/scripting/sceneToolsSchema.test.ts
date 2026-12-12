@@ -261,7 +261,12 @@ describe('MCP scene tool schema', () => {
     expect(exported.description).toContain('animation-library')
     expect(exported.inputSchema.description).toContain('clipIds')
     const properties = object(exported.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['baseRevision', 'mode', 'clipIds'])
+    expect(Object.keys(properties)).toEqual([
+      'baseRevision',
+      'mode',
+      'clipIds',
+      'rootGroupId',
+    ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
       minimum: 0,
