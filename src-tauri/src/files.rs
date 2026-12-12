@@ -11,6 +11,7 @@ use tauri_plugin_dialog::DialogExt;
 const PROJECT_EXTENSION: &str = "lowpoly";
 const GLB_EXTENSION: &str = "glb";
 const SPRITE_SHEET_EXTENSION: &str = "png";
+const GIF_EXTENSION: &str = "gif";
 
 #[derive(Serialize)]
 pub struct PickedProjectFile {
@@ -233,6 +234,7 @@ async fn save_file(
             let variable = match extension {
                 GLB_EXTENSION => "LOWPOLY_WDIO_GLB_PATH",
                 SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
+                GIF_EXTENSION => "LOWPOLY_WDIO_GIF_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
@@ -350,6 +352,23 @@ pub async fn save_sprites_file(
     .await
 }
 
+#[tauri::command]
+pub async fn save_gif_file(
+    app: tauri::AppHandle,
+    suggested_name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    save_file(
+        app,
+        "Export GIF",
+        "GIF image",
+        GIF_EXTENSION,
+        &suggested_name,
+        bytes,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +403,49 @@ mod tests {
             keep_extension(PathBuf::from("/tmp/model-sprites"), SPRITE_SHEET_EXTENSION),
             PathBuf::from("/tmp/model-sprites.png")
         );
+    }
+
+    #[test]
+    fn keeps_a_suggested_gif_name_and_adds_the_extension_when_missing() {
+        assert_eq!(
+            keep_extension(
+                PathBuf::from("/tmp/model-walk.gif"),
+                GIF_EXTENSION
+            ),
+            PathBuf::from("/tmp/model-walk.gif")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk"), GIF_EXTENSION),
+            PathBuf::from("/tmp/model-walk.gif")
+        );
+    }
+
+    #[test]
+    fn gif_write_creates_the_selected_file_with_exact_bytes() {
+        let dir = TestDir::new("gif create");
+        let path = dir.0.join("model-walk.gif");
+        let bytes: &[u8] = b"GIF89a\x01\x00\x01\x00";
+
+        assert_eq!(
+            write_saved_file(GIF_EXTENSION, &path, bytes).unwrap(),
+            "model-walk.gif"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.gif".to_string()]);
+    }
+
+    #[test]
+    fn gif_write_failure_is_actionable_and_creates_no_file() {
+        let dir = TestDir::new("gif failure");
+        let path = dir.0.join("missing").join("model-walk.gif");
+
+        let result = write_saved_file(GIF_EXTENSION, &path, b"GIF89a");
+        let message = result.unwrap_err();
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!path.exists());
     }
 
     #[test]

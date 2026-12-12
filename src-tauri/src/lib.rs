@@ -66,6 +66,7 @@ pub fn run() {
             files::clear_active_project_file,
             files::save_glb_file,
             files::save_sprites_file,
+            files::save_gif_file,
             mcp_setup::mcp_setup_command,
             scene::scene_subscribe,
             scene::scene_project_changed,

@@ -1,0 +1,457 @@
+import { describe, expect, it } from 'vitest'
+import {
+  GIF_ALPHA_THRESHOLD,
+  GIF_DISPOSAL_METHOD,
+  encodeGif,
+  encodeGifSync,
+  type GifRgbaFrame,
+} from './gifEncoder'
+import { gifDelaySchedule } from './gifPlan'
+
+/**
+ * Independent GIF89a decoder for these tests. It parses the container,
+ * graphic control extensions and LZW image data from scratch (sharing no
+ * code with the encoder) and composites frames under disposal semantics:
+ * disposal 2 restores the frame rectangle to transparent (or to the solid
+ * background for opaque output) before the next frame is drawn.
+ */
+
+interface DecodedFrame {
+  delayCs: number
+  disposal: number
+  transparentIndex: number | null
+  /** Composited RGBA pixels (alpha 0 where the decoded index is transparent). */
+  rgba: Uint8Array
+}
+
+interface DecodedGif {
+  width: number
+  height: number
+  hasLoopExtension: boolean
+  loopCount: number | null
+  frames: DecodedFrame[]
+}
+
+class BitReader {
+  private byteIndex = 0
+  private bitIndex = 0
+
+  constructor(private readonly data: Uint8Array) {}
+
+  readBits(count: number): number {
+    let value = 0
+    for (let bit = 0; bit < count; bit += 1) {
+      const byte = this.data[this.byteIndex]
+      if (byte === undefined) {
+        throw new Error('LZW data ended unexpectedly')
+      }
+      value |= ((byte >> this.bitIndex) & 1) << bit
+      this.bitIndex += 1
+      if (this.bitIndex === 8) {
+        this.bitIndex = 0
+        this.byteIndex += 1
+      }
+    }
+    return value
+  }
+}
+
+function lzwDecode(
+  data: Uint8Array,
+  minCodeSize: number,
+  expectedPixels: number,
+): Uint8Array {
+  const clearCode = 1 << minCodeSize
+  const eoiCode = clearCode + 1
+  const reader = new BitReader(data)
+  const output: number[] = []
+  let dictionary: number[][] = []
+  let codeSize = minCodeSize + 1
+  let previous: number[] | null = null
+
+  const reset = (): void => {
+    dictionary = []
+    for (let code = 0; code < clearCode; code += 1) {
+      dictionary.push([code])
+    }
+    dictionary.push([], [])
+    codeSize = minCodeSize + 1
+    previous = null
+  }
+  reset()
+
+  for (;;) {
+    const code = reader.readBits(codeSize)
+    if (code === clearCode) {
+      reset()
+      continue
+    }
+    if (code === eoiCode) {
+      break
+    }
+    let entry: number[]
+    if (code < dictionary.length) {
+      entry = dictionary[code]
+    } else if (code === dictionary.length && previous !== null) {
+      entry = [...previous, previous[0]]
+    } else {
+      throw new Error(`Invalid LZW code ${code} with dictionary ${dictionary.length}`)
+    }
+    output.push(...entry)
+    if (previous !== null) {
+      dictionary.push([...previous, entry[0]])
+      if (dictionary.length === 1 << codeSize && codeSize < 12) {
+        codeSize += 1
+      }
+    }
+    previous = entry
+    if (output.length > expectedPixels) {
+      throw new Error('LZW decoded more pixels than the image holds')
+    }
+  }
+  if (output.length !== expectedPixels) {
+    throw new Error(
+      `LZW decoded ${output.length} pixels, expected ${expectedPixels}`,
+    )
+  }
+  return Uint8Array.from(output)
+}
+
+function decodeGif(bytes: Uint8Array): DecodedGif {
+  const text = (start: number, length: number): string =>
+    String.fromCharCode(...bytes.subarray(start, start + length))
+  expect(text(0, 6)).toBe('GIF89a')
+
+  let offset = 6
+  const width = bytes[offset] | (bytes[offset + 1] << 8)
+  const height = bytes[offset + 2] | (bytes[offset + 3] << 8)
+  const packed = bytes[offset + 4]
+  const backgroundIndex = bytes[offset + 5]
+  offset += 7
+
+  const globalTable: Array<readonly [number, number, number]> = []
+  if ((packed & 0x80) !== 0) {
+    const size = 2 << (packed & 0x07)
+    for (let index = 0; index < size; index += 1) {
+      globalTable.push([bytes[offset], bytes[offset + 1], bytes[offset + 2]])
+      offset += 3
+    }
+  }
+  const backgroundColor = globalTable[backgroundIndex] ?? [0, 0, 0]
+
+  let hasLoopExtension = false
+  let loopCount: number | null = null
+  const frames: DecodedFrame[] = []
+  // Composited canvas, initially fully transparent.
+  const canvas = new Uint8Array(width * height * 4)
+  let pendingDelay = 0
+  let pendingDisposal = 0
+  let pendingTransparent: number | null = null
+
+  const readSubBlocks = (): Uint8Array => {
+    const chunks: number[] = []
+    for (;;) {
+      const size = bytes[offset]
+      offset += 1
+      if (size === 0) {
+        break
+      }
+      chunks.push(...bytes.subarray(offset, offset + size))
+      offset += size
+    }
+    return Uint8Array.from(chunks)
+  }
+
+  for (;;) {
+    const marker = bytes[offset]
+    offset += 1
+    if (marker === 0x3b) {
+      break
+    }
+    if (marker === 0x21) {
+      const label = bytes[offset]
+      offset += 1
+      if (label === 0xf9) {
+        const blockSize = bytes[offset]
+        offset += 1
+        expect(blockSize).toBe(4)
+        const gcePacked = bytes[offset]
+        pendingDisposal = (gcePacked >> 2) & 0x07
+        pendingDelay = bytes[offset + 1] | (bytes[offset + 2] << 8)
+        pendingTransparent = (gcePacked & 1) !== 0 ? bytes[offset + 3] : null
+        offset += 4
+        expect(bytes[offset]).toBe(0)
+        offset += 1
+      } else if (label === 0xff) {
+        const appSize = bytes[offset]
+        offset += 1
+        const appId = text(offset, appSize)
+        offset += appSize
+        const data = readSubBlocks()
+        if (appId === 'NETSCAPE2.0') {
+          hasLoopExtension = true
+          expect(data[0]).toBe(1)
+          loopCount = data[1] | (data[2] << 8)
+        }
+      } else {
+        readSubBlocks()
+      }
+      continue
+    }
+    if (marker === 0x2c) {
+      const imageWidth = bytes[offset + 4] | (bytes[offset + 5] << 8)
+      const imageHeight = bytes[offset + 6] | (bytes[offset + 7] << 8)
+      const imagePacked = bytes[offset + 8]
+      offset += 9
+      if ((imagePacked & 0x80) !== 0) {
+        offset += 3 * (2 << (imagePacked & 0x07))
+      }
+      const minCodeSize = bytes[offset]
+      offset += 1
+      const compressed = readSubBlocks()
+      const indices = lzwDecode(
+        compressed,
+        minCodeSize,
+        imageWidth * imageHeight,
+      )
+
+      // Restore-before-draw semantics of the previous frame's disposal were
+      // applied when that frame was presented (below). Draw this frame.
+      const presented = canvas.slice()
+      for (let pixel = 0; pixel < indices.length; pixel += 1) {
+        const index = indices[pixel]
+        const out = pixel * 4
+        if (pendingTransparent !== null && index === pendingTransparent) {
+          continue
+        }
+        const color = globalTable[index]
+        if (color === undefined) {
+          throw new Error(`Palette index ${index} out of range`)
+        }
+        presented[out] = color[0]
+        presented[out + 1] = color[1]
+        presented[out + 2] = color[2]
+        presented[out + 3] = 255
+      }
+      frames.push({
+        delayCs: pendingDelay,
+        disposal: pendingDisposal,
+        transparentIndex: pendingTransparent,
+        rgba: presented,
+      })
+
+      // Apply this frame's disposal to the canvas for the next frame.
+      canvas.set(presented)
+      if (pendingDisposal === 2) {
+        const restoreToBackground =
+          pendingTransparent === null
+        for (let pixel = 0; pixel < indices.length; pixel += 1) {
+          const out = pixel * 4
+          if (restoreToBackground) {
+            canvas[out] = backgroundColor[0]
+            canvas[out + 1] = backgroundColor[1]
+            canvas[out + 2] = backgroundColor[2]
+            canvas[out + 3] = 255
+          } else {
+            canvas[out] = 0
+            canvas[out + 1] = 0
+            canvas[out + 2] = 0
+            canvas[out + 3] = 0
+          }
+        }
+      }
+      pendingDelay = 0
+      pendingDisposal = 0
+      pendingTransparent = null
+      continue
+    }
+    throw new Error(`Unexpected GIF block marker 0x${marker.toString(16)}`)
+  }
+
+  return { width, height, hasLoopExtension, loopCount, frames }
+}
+
+function solidFrame(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+  delayCs: number,
+  paint?: (x: number, y: number) => readonly [number, number, number, number] | null,
+): GifRgbaFrame {
+  const pixels = new Uint8Array(width * height * 4)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const color = paint?.(x, y) ?? rgba
+      pixels.set(color, (y * width + x) * 4)
+    }
+  }
+  return { rgba: pixels, width, height, delayCs }
+}
+
+function pixelAt(frame: DecodedFrame, x: number, y: number, width: number): number[] {
+  const offset = (y * width + x) * 4
+  return [...frame.rgba.subarray(offset, offset + 4)]
+}
+
+describe('encodeGifSync decoded with an independent decoder', () => {
+  it('round-trips a 24-frame repeating fixture lasting exactly 1.00 s', async () => {
+    const delays = gifDelaySchedule(24)
+    const frames = delays.map((delayCs, index) =>
+      solidFrame(16, 16, [index * 10, 40, 200, 255], delayCs),
+    )
+    const bytes = await encodeGif(frames, { repeat: true, transparent: true })
+    const decoded = decodeGif(bytes)
+
+    expect(decoded.width).toBe(16)
+    expect(decoded.height).toBe(16)
+    expect(decoded.frames).toHaveLength(24)
+    expect(decoded.hasLoopExtension).toBe(true)
+    expect(decoded.loopCount).toBe(0)
+
+    const totalCs = decoded.frames.reduce((sum, frame) => sum + frame.delayCs, 0)
+    expect(totalCs).toBe(100)
+    expect(Math.abs(totalCs / 100 - 1)).toBeLessThanOrEqual(0.01)
+    expect(decoded.frames.map((frame) => frame.delayCs)).toEqual(delays)
+
+    // Frame order: each frame's center pixel carries its source red channel.
+    decoded.frames.forEach((frame, index) => {
+      expect(pixelAt(frame, 8, 8, 16)).toEqual([index * 10, 40, 200, 255])
+      expect(frame.disposal).toBe(GIF_DISPOSAL_METHOD)
+      expect(frame.transparentIndex).toBe(0)
+    })
+  })
+
+  it('omits loop metadata for play-once output', () => {
+    const frames = [
+      solidFrame(8, 8, [255, 0, 0, 255], 4),
+      solidFrame(8, 8, [0, 255, 0, 255], 4),
+    ]
+    const decoded = decodeGif(
+      encodeGifSync(frames, { repeat: false, transparent: true }),
+    )
+    expect(decoded.hasLoopExtension).toBe(false)
+    expect(decoded.loopCount).toBeNull()
+    expect(decoded.frames).toHaveLength(2)
+  })
+
+  it('leaves no trails in transparent output (disposal 2 restore)', () => {
+    const transparent: readonly [number, number, number, number] = [0, 0, 0, 0]
+    const frames = [
+      // Frame 0: red block on the left half. Frame 1: red block moves right.
+      solidFrame(8, 4, transparent, 5, (x) =>
+        x < 4 ? [255, 0, 0, 255] : transparent,
+      ),
+      solidFrame(8, 4, transparent, 5, (x) =>
+        x >= 4 ? [255, 0, 0, 255] : transparent,
+      ),
+    ]
+    const decoded = decodeGif(
+      encodeGifSync(frames, { repeat: true, transparent: true }),
+    )
+    expect(pixelAt(decoded.frames[0], 1, 1, 8)).toEqual([255, 0, 0, 255])
+    // The vacated left half is transparent again, not a red trail.
+    expect(pixelAt(decoded.frames[1], 1, 1, 8)).toEqual([0, 0, 0, 0])
+    expect(pixelAt(decoded.frames[1], 6, 1, 8)).toEqual([255, 0, 0, 255])
+  })
+
+  it('applies the binary alpha threshold at 128', () => {
+    const frames = [
+      solidFrame(4, 1, [0, 0, 0, 0], 10, (x) =>
+        x === 0
+          ? [200, 0, 0, GIF_ALPHA_THRESHOLD - 1]
+          : x === 1
+            ? [0, 200, 0, GIF_ALPHA_THRESHOLD]
+            : x === 2
+              ? [0, 0, 200, 255]
+              : [9, 9, 9, 1],
+      ),
+    ]
+    const decoded = decodeGif(
+      encodeGifSync(frames, { transparent: true }),
+    )
+    const frame = decoded.frames[0]
+    expect(pixelAt(frame, 0, 0, 4)[3]).toBe(0)
+    expect(pixelAt(frame, 1, 0, 4)).toEqual([0, 200, 0, 255])
+    expect(pixelAt(frame, 2, 0, 4)).toEqual([0, 0, 200, 255])
+    expect(pixelAt(frame, 3, 0, 4)[3]).toBe(0)
+    expect(frame.transparentIndex).toBe(0)
+  })
+
+  it('composites semi-transparent pixels onto the solid background', () => {
+    // 50%-ish alpha red over blue: a=128/255 → r≈128, b≈127.
+    const frames = [solidFrame(2, 1, [255, 0, 0, 128], 10)]
+    const decoded = decodeGif(
+      encodeGifSync(frames, {
+        transparent: false,
+        background: [0, 0, 255],
+      }),
+    )
+    expect(decoded.frames[0].transparentIndex).toBeNull()
+    expect(pixelAt(decoded.frames[0], 0, 0, 2)).toEqual([128, 0, 127, 255])
+  })
+
+  it('round-trips a larger noisy frame through many LZW code-width growths', () => {
+    const width = 64
+    const height = 64
+    const delays = gifDelaySchedule(3)
+    const frames = delays.map((delayCs, frameIndex) =>
+      solidFrame(width, height, [0, 0, 0, 255], delayCs, (x, y) => [
+        (x * 37 + y * 91 + frameIndex * 13) % 256,
+        (x * 17 + y * 29) % 256,
+        (x * 7 + y * 53) % 256,
+        255,
+      ]),
+    )
+    const decoded = decodeGif(
+      encodeGifSync(frames, { transparent: true, repeat: false }),
+    )
+    expect(decoded.frames).toHaveLength(3)
+    // Spot-check quantization closeness: exact colors may be reduced, but
+    // every decoded channel stays within a small distance of the source
+    // (median cut over synthetic gradients), and structure decodes fully.
+    decoded.frames.forEach((frame, frameIndex) => {
+      expect(frame.rgba.length).toBe(width * height * 4)
+      const source = frames[frameIndex].rgba
+      let maxError = 0
+      for (let pixel = 0; pixel < width * height; pixel += 1) {
+        for (let channel = 0; channel < 3; channel += 1) {
+          maxError = Math.max(
+            maxError,
+            Math.abs(frame.rgba[pixel * 4 + channel] - source[pixel * 4 + channel]),
+          )
+        }
+      }
+      expect(maxError).toBeLessThanOrEqual(64)
+    })
+  })
+
+  it('rejects mismatched frame sizes and missing solid background', () => {
+    expect(() =>
+      encodeGifSync(
+        [
+          solidFrame(4, 4, [0, 0, 0, 255], 5),
+          solidFrame(2, 2, [0, 0, 0, 255], 5),
+        ],
+        { transparent: true },
+      ),
+    ).toThrow(/same dimensions/)
+    expect(() =>
+      encodeGifSync([solidFrame(2, 2, [0, 0, 0, 255], 5)], {}),
+    ).toThrow(/background/)
+    expect(() => encodeGifSync([], { transparent: true })).toThrow(/without frames/)
+  })
+
+  it('honors cancellation between frames', async () => {
+    const controller = new AbortController()
+    const frames = Array.from({ length: 4 }, () =>
+      solidFrame(4, 4, [255, 0, 0, 255], 5),
+    )
+    await expect(
+      encodeGif(frames, {
+        transparent: true,
+        signal: controller.signal,
+        onFrameEncoded: () => controller.abort(),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})

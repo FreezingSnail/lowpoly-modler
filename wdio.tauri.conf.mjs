@@ -10,6 +10,7 @@ const SPRITE_EVIDENCE = path.join(
   'lowpoly-modler-cv6.5',
   'wdio',
 )
+const GIF_EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-mym', 'wdio')
 const APP = process.env.LOWPOLY_WDIO_APP
   ? path.resolve(process.env.LOWPOLY_WDIO_APP)
   : path.join(ROOT, 'src-tauri', 'target', 'wdio', 'release', 'lowpoly-modler')
@@ -17,6 +18,7 @@ const FIXTURE = path.join(ROOT, 'test', 'desktop', 'fixtures', 'example-project.
 
 mkdirSync(EVIDENCE, { recursive: true })
 mkdirSync(SPRITE_EVIDENCE, { recursive: true })
+mkdirSync(GIF_EVIDENCE, { recursive: true })
 
 // The test-only native file branch reads these paths. Production builds ignore
 // them because the whole branch is behind the `wdio-webdriver` Cargo feature.
@@ -27,6 +29,10 @@ process.env.LOWPOLY_WDIO_GLB_PATH ??= path.join(EVIDENCE, 'exported.glb')
 process.env.LOWPOLY_WDIO_SPRITES_PATH ??= path.join(
   SPRITE_EVIDENCE,
   `${process.env.LOWPOLY_WDIO_FILE_MODE}-sprites.png`,
+)
+process.env.LOWPOLY_WDIO_GIF_PATH ??= path.join(
+  GIF_EVIDENCE,
+  `${process.env.LOWPOLY_WDIO_FILE_MODE}-export.gif`,
 )
 
 export const config = {

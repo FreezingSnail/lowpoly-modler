@@ -10,6 +10,7 @@ import {
   hasActiveProjectFileDesktop,
   openProjectFileDesktop,
   saveActiveProjectFileDesktop,
+  saveGifFileDesktop,
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './projectIo'
@@ -298,5 +299,46 @@ describe('saveSpriteSheetPngDesktop', () => {
     await expect(
       saveSpriteSheetPngDesktop(project.name, png),
     ).rejects.toThrow('Could not export sprite sheet')
+  })
+})
+
+describe('saveGifFileDesktop', () => {
+  const gif = new Uint8Array([71, 73, 70, 56, 57, 97, 1, 2, 3])
+
+  it('suggests the planner filename and returns the written file', async () => {
+    invokeMock.mockResolvedValue('Crate project-Walk.gif')
+
+    const saved = await saveGifFileDesktop('Crate project-Walk.gif', gif)
+
+    expect(invokeMock).toHaveBeenCalledWith('save_gif_file', {
+      suggestedName: 'Crate project-Walk.gif',
+      bytes: Array.from(gif),
+    })
+    expect(saved?.filename).toBe('Crate project-Walk.gif')
+    expect(saved?.bytes).toBe(gif)
+  })
+
+  it('keeps the export available for retry when the dialog is cancelled', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      saveGifFileDesktop('Crate project-Walk.gif', gif),
+    ).resolves.toBeNull()
+  })
+
+  it('propagates a native write failure intact without false success', async () => {
+    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+
+    await expect(
+      saveGifFileDesktop('Crate project-Walk.gif', gif),
+    ).rejects.toThrow('Could not write the selected file: denied')
+  })
+
+  it('wraps a non-text native failure with a recoverable message', async () => {
+    invokeMock.mockRejectedValue({ unexpected: true })
+
+    await expect(
+      saveGifFileDesktop('Crate project-Walk.gif', gif),
+    ).rejects.toThrow('Could not save GIF')
   })
 })

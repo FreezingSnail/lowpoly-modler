@@ -154,6 +154,34 @@ export interface SavedSpriteSheetPngFile {
  * Cancellation returns null so the caller can keep the dialog open. Any
  * dialog or write failure is rethrown with the native message intact.
  */
+export interface SavedGifFile {
+  filename: string
+  bytes: Uint8Array
+}
+
+/**
+ * Let the native GIF save dialog write finished animated-GIF bytes under the
+ * planner's suggested filename. Cancellation returns null so the caller can
+ * keep the export available for retry; any dialog or write failure is
+ * rethrown with the native message intact and never reports success.
+ */
+export async function saveGifFileDesktop(
+  filename: string,
+  bytes: Uint8Array,
+): Promise<SavedGifFile | null> {
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_gif_file', {
+      suggestedName: filename,
+      bytes: Array.from(bytes),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not save GIF')
+  }
+
+  return savedName === null ? null : { filename: savedName, bytes }
+}
+
 export async function saveSpriteSheetPngDesktop(
   projectName: string,
   bytes: Uint8Array,

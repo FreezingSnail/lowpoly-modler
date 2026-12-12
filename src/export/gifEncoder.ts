@@ -1,0 +1,602 @@
+/**
+ * GIF89a encoder written for this project (no third-party encoder code).
+ *
+ * Format choices, deliberately conservative for decoders:
+ *
+ * - One global color table built once from an aggregate sample of every
+ *   captured frame, so colors never shift between frames (no flicker).
+ *   Exact palettes are used when the sampled frames contain at most 256
+ *   colors (the common low-poly case); otherwise a deterministic median-cut
+ *   quantizer reduces to 256 (255 + transparent index when transparent).
+ * - Binary transparency: pixels with alpha below `GIF_ALPHA_THRESHOLD`
+ *   (128) become the reserved transparent palette index 0; pixels at or
+ *   above it are opaque. Opaque output instead alpha-composites every pixel
+ *   onto the selected solid background color.
+ * - Disposal method 2 (restore to background) on every frame. Each frame is
+ *   full-size, so restoring between frames guarantees a moving part leaves
+ *   no trail in either transparent or opaque output.
+ * - `NETSCAPE2.0` infinite-loop extension only when repeat is enabled;
+ *   play-once output omits repetition metadata entirely.
+ *
+ * Threading: encoding runs on the main thread, chunked per frame with an
+ * abort check (and a macrotask yield in the async entry point) between
+ * frames. The project has no worker/CSP precedent for export encoding
+ * (the Weld worker is bundled separately), and the planner's hard budgets
+ * bound the work, so a worker would add Vite/Tauri CSP risk for no
+ * correctness gain. Cancellation is honored between frames and all pixel
+ * buffers are caller-owned and released by the caller.
+ */
+
+export interface GifRgbaFrame {
+  readonly rgba: Uint8Array
+  readonly width: number
+  readonly height: number
+  /** Delay in GIF centiseconds (from the planner schedule). */
+  readonly delayCs: number
+}
+
+export interface GifEncodeOptions {
+  /** Emit NETSCAPE2.0 infinite-loop metadata. */
+  readonly repeat?: boolean
+  /** Reserve palette index 0 for binary transparency. */
+  readonly transparent?: boolean
+  /** Solid background RGB for opaque compositing (required when opaque). */
+  readonly background?: readonly [number, number, number]
+  readonly signal?: AbortSignal
+  readonly onFrameEncoded?: (completedFrames: number, totalFrames: number) => void
+}
+
+/** Alpha below this value is transparent; at or above it is opaque. */
+export const GIF_ALPHA_THRESHOLD = 128
+
+/** Disposal method used by every frame: restore to background. */
+export const GIF_DISPOSAL_METHOD = 2
+
+const MAX_PALETTE_COLORS = 256
+const LZW_TABLE_LIMIT = 4096
+
+function abortError(): Error {
+  const error = new Error('GIF encoding cancelled.')
+  error.name = 'AbortError'
+  return error
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw abortError()
+  }
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0)
+  })
+}
+
+function validateFrames(frames: readonly GifRgbaFrame[]): { width: number; height: number } {
+  if (frames.length === 0) {
+    throw new Error('Cannot encode a GIF without frames.')
+  }
+  const { width, height } = frames[0]
+  if (!Number.isInteger(width) || width < 1 || width > 65535) {
+    throw new RangeError(`GIF width must be from 1 to 65535; received ${width}.`)
+  }
+  if (!Number.isInteger(height) || height < 1 || height > 65535) {
+    throw new RangeError(`GIF height must be from 1 to 65535; received ${height}.`)
+  }
+  for (const frame of frames) {
+    if (frame.width !== width || frame.height !== height) {
+      throw new Error('All GIF frames must share the same dimensions.')
+    }
+    if (frame.rgba.length !== width * height * 4) {
+      throw new RangeError(
+        `RGBA buffer length ${frame.rgba.length} does not match ${width} x ${height}.`,
+      )
+    }
+    if (!Number.isInteger(frame.delayCs) || frame.delayCs < 0 || frame.delayCs > 65535) {
+      throw new RangeError(`GIF frame delay must be from 0 to 65535 centiseconds; received ${frame.delayCs}.`)
+    }
+  }
+  return { width, height }
+}
+
+/** Composited opaque RGB color key (0xRRGGBB), or -1 for transparent. */
+function colorKeyAt(
+  rgba: Uint8Array,
+  pixelIndex: number,
+  transparent: boolean,
+  background: readonly [number, number, number] | undefined,
+): number {
+  const offset = pixelIndex * 4
+  const alpha = rgba[offset + 3]
+  if (transparent) {
+    if (alpha < GIF_ALPHA_THRESHOLD) {
+      return -1
+    }
+    return (rgba[offset] << 16) | (rgba[offset + 1] << 8) | rgba[offset + 2]
+  }
+  const bg = background ?? [0, 0, 0]
+  const a = alpha / 255
+  const inverse = 1 - a
+  const r = Math.round(rgba[offset] * a + bg[0] * inverse)
+  const g = Math.round(rgba[offset + 1] * a + bg[1] * inverse)
+  const b = Math.round(rgba[offset + 2] * a + bg[2] * inverse)
+  return (r << 16) | (g << 8) | b
+}
+
+interface PaletteBox {
+  entries: Array<{ key: number; count: number }>
+}
+
+function channelOf(key: number, channel: number): number {
+  return (key >> (16 - channel * 8)) & 0xff
+}
+
+function boxRange(box: PaletteBox, channel: number): number {
+  let min = 255
+  let max = 0
+  for (const entry of box.entries) {
+    const value = channelOf(entry.key, channel)
+    if (value < min) min = value
+    if (value > max) max = value
+  }
+  return max - min
+}
+
+function boxPopulation(box: PaletteBox): number {
+  return box.entries.reduce((sum, entry) => sum + entry.count, 0)
+}
+
+/** Deterministic median-cut reduction to at most `limit` palette colors. */
+function medianCutColors(
+  histogram: ReadonlyMap<number, number>,
+  limit: number,
+): number[] {
+  const boxes: PaletteBox[] = [
+    {
+      entries: [...histogram.entries()].map(([key, count]) => ({ key, count })),
+    },
+  ]
+
+  while (boxes.length < limit) {
+    let bestIndex = -1
+    let bestScore = -1
+    let bestChannel = 0
+    for (let index = 0; index < boxes.length; index += 1) {
+      const box = boxes[index]
+      if (box.entries.length < 2) {
+        continue
+      }
+      let channel = 0
+      let range = -1
+      for (let candidate = 0; candidate < 3; candidate += 1) {
+        const candidateRange = boxRange(box, candidate)
+        if (candidateRange > range) {
+          range = candidateRange
+          channel = candidate
+        }
+      }
+      const score = boxPopulation(box) * range
+      if (score > bestScore) {
+        bestScore = score
+        bestIndex = index
+        bestChannel = channel
+      }
+    }
+    if (bestIndex < 0) {
+      break
+    }
+
+    const box = boxes[bestIndex]
+    box.entries.sort((left, right) => {
+      const byChannel = channelOf(left.key, bestChannel) - channelOf(right.key, bestChannel)
+      return byChannel !== 0 ? byChannel : left.key - right.key
+    })
+    const total = boxPopulation(box)
+    let accumulated = 0
+    let splitAt = box.entries.length - 1
+    for (let index = 0; index < box.entries.length - 1; index += 1) {
+      accumulated += box.entries[index].count
+      if (accumulated >= total / 2) {
+        splitAt = index + 1
+        break
+      }
+    }
+    const right: PaletteBox = { entries: box.entries.slice(splitAt) }
+    box.entries = box.entries.slice(0, splitAt)
+    boxes.splice(bestIndex + 1, 0, right)
+  }
+
+  return boxes.map((box) => {
+    let r = 0
+    let g = 0
+    let b = 0
+    let total = 0
+    for (const entry of box.entries) {
+      r += channelOf(entry.key, 0) * entry.count
+      g += channelOf(entry.key, 1) * entry.count
+      b += channelOf(entry.key, 2) * entry.count
+      total += entry.count
+    }
+    if (total === 0) {
+      return 0
+    }
+    return (
+      (Math.round(r / total) << 16) |
+      (Math.round(g / total) << 8) |
+      Math.round(b / total)
+    )
+  })
+}
+
+interface BuiltPalette {
+  /** RGB triples in palette order; index 0 is transparent when transparent. */
+  readonly colors: readonly (readonly [number, number, number])[]
+  readonly transparentIndex: number
+  /** Exact color key -> palette index (exact-palette path). */
+  readonly exactIndexByKey: ReadonlyMap<number, number>
+  /** Nearest-color cache over quantized colors (median-cut path). */
+  readonly nearestCache: Map<number, number>
+  readonly transparent: boolean
+  readonly background?: readonly [number, number, number]
+}
+
+function buildPalette(
+  frames: readonly GifRgbaFrame[],
+  width: number,
+  height: number,
+  options: GifEncodeOptions,
+): BuiltPalette {
+  const transparent = options.transparent ?? false
+  const background = options.background
+  if (!transparent && background === undefined) {
+    throw new Error('Opaque GIF encoding requires a solid background color.')
+  }
+  const maxColors = transparent ? MAX_PALETTE_COLORS - 1 : MAX_PALETTE_COLORS
+  const pixelsPerFrame = width * height
+  const totalPixels = pixelsPerFrame * frames.length
+  // Deterministic aggregate sample of at most ~64k pixels across all frames.
+  const stride = Math.max(1, Math.ceil(totalPixels / 65536))
+
+  const histogram = new Map<number, number>()
+  for (const frame of frames) {
+    throwIfAborted(options.signal)
+    for (let pixel = 0; pixel < pixelsPerFrame; pixel += stride) {
+      const key = colorKeyAt(frame.rgba, pixel, transparent, background)
+      if (key < 0) {
+        continue
+      }
+      histogram.set(key, (histogram.get(key) ?? 0) + 1)
+    }
+  }
+  const colors: Array<readonly [number, number, number]> = []
+  if (transparent) {
+    colors.push([0, 0, 0])
+  }
+  const exactIndexByKey = new Map<number, number>()
+
+  if (histogram.size <= maxColors) {
+    const sorted = [...histogram.entries()].sort((left, right) => {
+      return right[1] - left[1] || left[0] - right[0]
+    })
+    for (const [key] of sorted) {
+      exactIndexByKey.set(key, colors.length)
+      colors.push([
+        (key >> 16) & 0xff,
+        (key >> 8) & 0xff,
+        key & 0xff,
+      ])
+    }
+  } else {
+    for (const key of medianCutColors(histogram, maxColors)) {
+      colors.push([(key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff])
+    }
+  }
+
+  if (transparent && histogram.size === 0) {
+    // Fully transparent animation: palette is just the transparent entry.
+  }
+
+  return {
+    colors,
+    transparentIndex: transparent ? 0 : -1,
+    exactIndexByKey,
+    nearestCache: new Map(),
+    transparent,
+    ...(background === undefined ? {} : { background }),
+  }
+}
+
+function nearestIndex(palette: BuiltPalette, key: number): number {
+  const cached = palette.nearestCache.get(key)
+  if (cached !== undefined) {
+    return cached
+  }
+  const r = (key >> 16) & 0xff
+  const g = (key >> 8) & 0xff
+  const b = key & 0xff
+  let bestIndex = palette.transparent ? 1 : 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let index = palette.transparent ? 1 : 0; index < palette.colors.length; index += 1) {
+    const color = palette.colors[index]
+    const dr = r - color[0]
+    const dg = g - color[1]
+    const db = b - color[2]
+    const distance = dr * dr + dg * dg + db * db
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestIndex = index
+    }
+  }
+  if (palette.colors.length === 0 || (palette.transparent && palette.colors.length === 1)) {
+    bestIndex = palette.transparentIndex
+  }
+  palette.nearestCache.set(key, bestIndex)
+  return bestIndex
+}
+
+function mapFrameToIndices(
+  frame: GifRgbaFrame,
+  palette: BuiltPalette,
+): Uint8Array {
+  const pixelCount = frame.width * frame.height
+  const indices = new Uint8Array(pixelCount)
+  const exact = palette.exactIndexByKey.size > 0
+  for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+    const key = colorKeyAt(frame.rgba, pixel, palette.transparent, palette.background)
+    if (key < 0) {
+      indices[pixel] = palette.transparentIndex
+    } else if (exact) {
+      const index = palette.exactIndexByKey.get(key)
+      indices[pixel] = index === undefined ? nearestIndex(palette, key) : index
+    } else {
+      indices[pixel] = nearestIndex(palette, key)
+    }
+  }
+  return indices
+}
+
+/**
+ * GIF LZW compression of one frame's palette indices.
+ *
+ * Code width is governed by a simulation of the decoder's dictionary: a
+ * decoder adds an entry one code later than the encoder assigns it, so the
+ * width grows only after the decoder has added the entry whose code equals
+ * the current width limit. Emitting with the encoder-side assignment time
+ * would desynchronize by one code at every width boundary.
+ */
+function lzwEncode(indices: Uint8Array, minCodeSize: number): Uint8Array {
+  const clearCode = 1 << minCodeSize
+  const eoiCode = clearCode + 1
+  const bytes: number[] = []
+  let accumulator = 0
+  let accumulatorBits = 0
+  let codeSize = minCodeSize + 1
+  let nextCode = eoiCode + 1
+  let dictionary = new Map<number, number>()
+  // Decoder-side simulation: next code the decoder will assign, and whether
+  // a data code has been emitted since the last clear (the decoder adds its
+  // first entry only when it reads the second code).
+  let decoderNextCode = eoiCode + 1
+  let havePreviousCode = false
+
+  const pack = (code: number, width: number): void => {
+    accumulator |= code << accumulatorBits
+    accumulatorBits += width
+    while (accumulatorBits >= 8) {
+      bytes.push(accumulator & 0xff)
+      accumulator >>= 8
+      accumulatorBits -= 8
+    }
+  }
+
+  const emitClear = (): void => {
+    pack(clearCode, codeSize)
+    dictionary = new Map()
+    nextCode = eoiCode + 1
+    decoderNextCode = eoiCode + 1
+    codeSize = minCodeSize + 1
+    havePreviousCode = false
+  }
+
+  const emitData = (code: number): void => {
+    pack(code, codeSize)
+    if (havePreviousCode) {
+      const assigned = decoderNextCode
+      decoderNextCode += 1
+      // The decoder bumps its read width once its dictionary holds
+      // `1 << codeSize` entries (next assigned code is that limit), which
+      // is exactly when `assigned` reaches the limit minus one.
+      if (assigned === (1 << codeSize) - 1 && codeSize < 12) {
+        codeSize += 1
+      }
+    }
+    havePreviousCode = true
+  }
+
+  emitClear()
+
+  if (indices.length > 0) {
+    let prefix = indices[0]
+    for (let index = 1; index < indices.length; index += 1) {
+      const pixel = indices[index]
+      const key = (prefix << 8) | pixel
+      const extended = dictionary.get(key)
+      if (extended !== undefined) {
+        prefix = extended
+        continue
+      }
+      emitData(prefix)
+      if (nextCode < LZW_TABLE_LIMIT) {
+        dictionary.set(key, nextCode)
+        nextCode += 1
+      } else {
+        emitClear()
+      }
+      prefix = pixel
+    }
+    emitData(prefix)
+  }
+  pack(eoiCode, codeSize)
+  if (accumulatorBits > 0) {
+    bytes.push(accumulator & 0xff)
+  }
+  return Uint8Array.from(bytes)
+}
+
+function paletteTableSize(colorCount: number): number {
+  let size = 2
+  while (size < colorCount) {
+    size *= 2
+  }
+  return size
+}
+
+function minCodeSizeFor(colorCount: number): number {
+  let bits = 1
+  while ((1 << bits) < colorCount) {
+    bits += 1
+  }
+  return Math.max(2, bits)
+}
+
+function headerBytes(
+  width: number,
+  height: number,
+  palette: BuiltPalette,
+  options: GifEncodeOptions,
+): Uint8Array {
+  const tableSize = paletteTableSize(Math.max(2, palette.colors.length))
+  const sizeBits = Math.log2(tableSize) - 1
+  const bytes: number[] = []
+
+  // Header + logical screen descriptor.
+  for (const char of 'GIF89a') {
+    bytes.push(char.charCodeAt(0))
+  }
+  bytes.push(width & 0xff, (width >> 8) & 0xff, height & 0xff, (height >> 8) & 0xff)
+  bytes.push(0x80 | (7 << 4) | sizeBits)
+
+  let backgroundIndex = 0
+  if (!palette.transparent && palette.background !== undefined) {
+    const bgKey =
+      (palette.background[0] << 16) |
+      (palette.background[1] << 8) |
+      palette.background[2]
+    backgroundIndex =
+      palette.exactIndexByKey.get(bgKey) ?? nearestIndex(palette, bgKey)
+  }
+  bytes.push(backgroundIndex, 0)
+
+  // Global color table, padded with black.
+  for (let index = 0; index < tableSize; index += 1) {
+    const color = palette.colors[index] ?? [0, 0, 0]
+    bytes.push(color[0], color[1], color[2])
+  }
+
+  if (options.repeat === true) {
+    bytes.push(0x21, 0xff, 11)
+    for (const char of 'NETSCAPE2.0') {
+      bytes.push(char.charCodeAt(0))
+    }
+    bytes.push(3, 1, 0, 0, 0)
+  }
+
+  return Uint8Array.from(bytes)
+}
+
+function frameBytes(
+  indices: Uint8Array,
+  frame: GifRgbaFrame,
+  palette: BuiltPalette,
+): Uint8Array {
+  const bytes: number[] = []
+  // Graphic control extension.
+  const packed = (GIF_DISPOSAL_METHOD << 2) | (palette.transparent ? 1 : 0)
+  bytes.push(
+    0x21, 0xf9, 4, packed,
+    frame.delayCs & 0xff, (frame.delayCs >> 8) & 0xff,
+    palette.transparent ? palette.transparentIndex : 0,
+    0,
+  )
+  // Image descriptor (full frame, global color table).
+  bytes.push(
+    0x2c, 0, 0, 0, 0,
+    frame.width & 0xff, (frame.width >> 8) & 0xff,
+    frame.height & 0xff, (frame.height >> 8) & 0xff,
+    0,
+  )
+  const minCodeSize = minCodeSizeFor(Math.max(2, palette.colors.length))
+  bytes.push(minCodeSize)
+  const compressed = lzwEncode(indices, minCodeSize)
+  for (let offset = 0; offset < compressed.length; offset += 255) {
+    const chunk = compressed.subarray(offset, offset + 255)
+    bytes.push(chunk.length)
+    for (const byte of chunk) {
+      bytes.push(byte)
+    }
+  }
+  bytes.push(0)
+  return Uint8Array.from(bytes)
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+/**
+ * Encode captured RGBA frames synchronously. Checks the abort signal
+ * between frames and reports progress after each frame.
+ */
+export function encodeGifSync(
+  frames: readonly GifRgbaFrame[],
+  options: GifEncodeOptions = {},
+): Uint8Array {
+  const { width, height } = validateFrames(frames)
+  throwIfAborted(options.signal)
+  const palette = buildPalette(frames, width, height, options)
+  const chunks: Uint8Array[] = [headerBytes(width, height, palette, options)]
+  for (let index = 0; index < frames.length; index += 1) {
+    throwIfAborted(options.signal)
+    chunks.push(
+      frameBytes(mapFrameToIndices(frames[index], palette), frames[index], palette),
+    )
+    options.onFrameEncoded?.(index + 1, frames.length)
+  }
+  throwIfAborted(options.signal)
+  chunks.push(Uint8Array.from([0x3b]))
+  return concatBytes(chunks)
+}
+
+/**
+ * Async encoding entry point: identical bytes to `encodeGifSync`, but yields
+ * to the event loop between frames so cancellation and UI updates stay
+ * responsive on the main thread (see the threading note above).
+ */
+export async function encodeGif(
+  frames: readonly GifRgbaFrame[],
+  options: GifEncodeOptions = {},
+): Promise<Uint8Array> {
+  const { width, height } = validateFrames(frames)
+  throwIfAborted(options.signal)
+  const palette = buildPalette(frames, width, height, options)
+  const chunks: Uint8Array[] = [headerBytes(width, height, palette, options)]
+  for (let index = 0; index < frames.length; index += 1) {
+    throwIfAborted(options.signal)
+    chunks.push(
+      frameBytes(mapFrameToIndices(frames[index], palette), frames[index], palette),
+    )
+    options.onFrameEncoded?.(index + 1, frames.length)
+    await nextTask()
+  }
+  throwIfAborted(options.signal)
+  chunks.push(Uint8Array.from([0x3b]))
+  return concatBytes(chunks)
+}

@@ -240,6 +240,7 @@ import {
   openProjectFileDesktop,
   saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
+  saveGifFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
 import {
@@ -286,6 +287,10 @@ import {
   downloadSpriteSheetPng,
   spriteSheetFileName,
 } from './ui/spriteSheetFile'
+import GifExportDialog, {
+  type GifExportDialogSnapshot,
+} from './ui/GifExportDialog'
+import { downloadGif } from './ui/gifFile'
 import {
   agentAttentionLabel,
   resolveSidebarTabKey,
@@ -591,6 +596,9 @@ export default function App() {
   const [turntableOpen, setTurntableOpen] = useState(false)
   const [turntableSnapshot, setTurntableSnapshot] =
     useState<TurntableDialogSnapshot | null>(null)
+  const [gifOpen, setGifOpen] = useState(false)
+  const [gifSnapshot, setGifSnapshot] =
+    useState<GifExportDialogSnapshot | null>(null)
   const [importing, setImporting] = useState(false)
   const [importPhase, setImportPhase] = useState<ImportModelPhase | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
@@ -689,6 +697,16 @@ export default function App() {
   const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
   const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
+  const exportGifButtonRef = useRef<HTMLButtonElement>(null)
+  const gifOpenIdRef = useRef(0)
+  const closeGifExportDialog = useCallback((): void => {
+    gifOpenIdRef.current += 1
+    setGifOpen(false)
+    setGifSnapshot(null)
+    requestAnimationFrame(() => {
+      exportGifButtonRef.current?.focus()
+    })
+  }, [])
   const exportGlbButtonRef = useRef<HTMLButtonElement>(null)
   const closeTurntableDialog = useCallback((): void => {
     // Invalidate the closing operation so a late export callback from it cannot
@@ -837,6 +855,18 @@ export default function App() {
       closeTurntableDialog()
     }
   }, [document, turntableOpen, turntableSnapshot, closeTurntableDialog])
+
+  // Same frozen-snapshot rule for the GIF dialog (document identity covers
+  // both edits and project replacement).
+  useEffect(() => {
+    if (
+      gifOpen &&
+      gifSnapshot !== null &&
+      gifSnapshot.document !== document
+    ) {
+      closeGifExportDialog()
+    }
+  }, [document, gifOpen, gifSnapshot, closeGifExportDialog])
 
   // Same frozen-snapshot rule for the GLB choices dialog: any committed
   // change (scripting edit or project replacement) closes it rather than
@@ -3903,6 +3933,54 @@ export default function App() {
       { generation: snapshot.generation, operationId: snapshot.openId },
     )
 
+  const handleOpenGifExport = (): void => {
+    setExportError(null)
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before exporting')
+      return
+    }
+    const camera = viewportRef.current?.getCaptureCamera() ?? {
+      headingDegrees: 0,
+      tiltDegrees: 0,
+    }
+    setAddOpen(false)
+    gifOpenIdRef.current += 1
+    setGifSnapshot({
+      document: session.document,
+      generation: projectLifecycle.generation,
+      openId: gifOpenIdRef.current,
+      revision: session.revision,
+      activeClipId: animation.activeClipId,
+      hiddenPartIds: new Set(hiddenPartIds),
+      headingDegrees: camera.headingDegrees,
+      tiltDegrees: camera.tiltDegrees,
+      ditheredLighting,
+      hasStagedPoses: animation.stagedNodeIds.length > 0,
+    })
+    setGifOpen(true)
+  }
+
+  const handleSaveGif = async (
+    filename: string,
+    bytes: Uint8Array,
+  ): Promise<string | null> => {
+    if (desktopRuntime) {
+      const saved = await saveGifFileDesktop(filename, bytes)
+      return saved?.filename ?? null
+    }
+    downloadGif(bytes, filename)
+    return filename
+  }
+
+  const isGifSnapshotCurrent = (
+    snapshot: GifExportDialogSnapshot,
+  ): boolean =>
+    isOperationCurrent(
+      projectLifecycle.generation,
+      gifOpenIdRef.current,
+      { generation: snapshot.generation, operationId: snapshot.openId },
+    )
+
   const cancelActiveGestures = (): void => {
     // Invalidate the originating gesture before touching session state so a
     // late pointer release, sample or Escape cannot act on the new project.
@@ -3911,6 +3989,9 @@ export default function App() {
     // A replacement invalidates any pending sprite-sheet callback from the
     // previous project before the new dialog can be opened.
     turntableOpenIdRef.current += 1
+    gifOpenIdRef.current += 1
+    setGifOpen(false)
+    setGifSnapshot(null)
     // An in-flight Weld belongs to the replaced project: cancel its worker
     // job and invalidate its operation identity so a late completion can
     // never commit (or publish status) against the new project.
@@ -5712,6 +5793,16 @@ export default function App() {
               Export Sprite Sheet
             </button>
             <button
+              ref={exportGifButtonRef}
+              type="button"
+              data-project-export-gif=""
+              aria-haspopup="dialog"
+              title="Export the active animation clip as an animated GIF"
+              onClick={handleOpenGifExport}
+            >
+              Export GIF
+            </button>
+            <button
               type="button"
               data-simplify-model=""
               aria-label="Simplify Model"
@@ -7340,6 +7431,23 @@ export default function App() {
           savePng={(bytes) =>
             handleSaveTurntablePng(turntableSnapshot.document.name, bytes)
           }
+        />
+      )}
+
+      {gifOpen && gifSnapshot !== null && (
+        <GifExportDialog
+          snapshot={gifSnapshot}
+          onClose={() => {
+            if (isGifSnapshotCurrent(gifSnapshot)) {
+              closeGifExportDialog()
+            }
+          }}
+          onStatus={(message) => {
+            if (isGifSnapshotCurrent(gifSnapshot)) {
+              setStatus(message)
+            }
+          }}
+          saveGif={(bytes, filename) => handleSaveGif(filename, bytes)}
         />
       )}
 
