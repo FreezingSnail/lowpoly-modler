@@ -161,6 +161,7 @@ import {
 } from '../viewport/partTransform'
 import { createPartWorldMatrix } from '../scene/sceneMath'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
+import { pullFaceWithUvs } from '../editor/pullFaceUv'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
@@ -597,6 +598,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'animate-pulse',
   'simplify-parts',
   'move-vertices',
+  'pull-face',
 ])
 
 function issue(
@@ -8503,6 +8505,149 @@ function applyMoveVertices(
 }
 
 /**
+ * Pull one face along its outward normal through the editor's
+ * `pullFaceWithUvs` operation (explicit pull only, no auto-join). The cap
+ * keeps its id, colour, texture, slot and UVs; each new side quad receives
+ * an allocated paint region in the same candidate. Every target resolves
+ * against the working document first (part, lock, face-on-part), and the
+ * kernel is pure — it builds a replacement document — so any failure
+ * discards the candidate and leaves the committed document untouched.
+ * Side allocation is best-effort inside the kernel (`uvAllocated=false`
+ * with the geometry-only document); for this command that outcome rejects
+ * the whole batch with `paint-allocation-failed` instead of publishing
+ * unmapped sides.
+ */
+function applyPullFace(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'pull-face' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  if (!part.mesh.faces.some((face) => face.id === command.faceId)) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        locateFace(working, command.faceId) !== null
+          ? `face "${command.faceId}" is not on part "${part.id}"`
+          : `unknown face "${command.faceId}" on part "${part.id}"`,
+      ),
+    )
+  }
+
+  if (!Number.isFinite(command.distance)) {
+    fail(
+      issue(
+        'invalid-distance',
+        `${commandPath}.distance`,
+        index,
+        'distance',
+        'face pull distance must be a finite number',
+      ),
+    )
+  }
+  if (command.distance <= 0) {
+    fail(
+      issue(
+        'invalid-distance',
+        `${commandPath}.distance`,
+        index,
+        'distance',
+        'face pull distance must be greater than zero',
+      ),
+    )
+  }
+
+  let result: ReturnType<typeof pullFaceWithUvs>
+  try {
+    result = pullFaceWithUvs(working, part.id, command.faceId, command.distance)
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          `could not allocate paint regions for the new side faces on part "${part.id}"`,
+        ),
+      )
+    }
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('distance')) {
+      fail(
+        issue(
+          'invalid-distance',
+          `${commandPath}.distance`,
+          index,
+          'distance',
+          message,
+        ),
+      )
+    }
+    if (
+      message.includes('degenerate') ||
+      message.includes('fewer than three corners') ||
+      message.includes('unknown corner vertex')
+    ) {
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        message || 'failed to pull the face',
+      ),
+    )
+  }
+
+  if (!result.uvAllocated) {
+    fail(
+      issue(
+        'paint-allocation-failed',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `could not allocate paint regions for the new side faces on part "${part.id}"`,
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  recordAffected(affected, 'face', result.capFaceId)
+  for (const faceId of result.sideFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const vertexId of result.capVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  recordTextureChanges(working, result.document, affected)
+  return result.document
+}
+
+/**
  * Set or clear the authored smooth-shading flag through the editor's
  * `setFaceSmoothShading` operation. Omission selects every face on the part;
  * sidedness and paint are preserved by that operation.
@@ -9880,6 +10025,8 @@ function applyPlannedCommand(
       return applySetPrimitiveSegments(working, command, index, baseRevision, viewState, affected)
     case 'move-vertices':
       return applyMoveVertices(working, command, index, viewState, affected)
+    case 'pull-face':
+      return applyPullFace(working, command, index, viewState, affected)
   }
 }
 

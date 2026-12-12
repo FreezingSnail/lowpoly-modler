@@ -47,6 +47,9 @@
  * - `move-vertices` translates 1-256 distinct vertices of one part by one
  *   shared part-local delta through the editor's `translateVertices`
  *   kernel, preserving shared vertices, loops, UVs and shading.
+ * - `pull-face` extrudes one face along its outward normal through the
+ *   editor's `pullFaceWithUvs` kernel (explicit pull only), preserving the
+ *   cap's paint while allocating paint for the new side quads.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -231,6 +234,7 @@ import {
   MIN_RESIZE_FACTOR,
   MOVE_KEY_DECLARATION,
   MOVE_VERTICES_DECLARATION,
+  PULL_FACE_DECLARATION,
   PRIMITIVE_KIND_VALUES,
   RADIAL_ARRAY_DECLARATION,
   REPARENT_NODE_DECLARATION,
@@ -1011,6 +1015,26 @@ export interface MoveVerticesCommand {
   vertexIds: string[]
   /** Finite part-local offset added to every selected vertex position. */
   delta: Vec3
+}
+
+/**
+ * Pull one face along its outward normal, preserving the cap's paint.
+ *
+ * Runs through the editor's `pullFaceWithUvs` operation with explicit pull
+ * only (no neighbouring auto-join): the cap keeps its id, colour, texture,
+ * slot and UVs, each perimeter edge gains an outward-wound side quad with
+ * its own allocated paint region, and the original corners stay for
+ * neighbouring faces. `distance` is a finite nonzero part-local offset;
+ * the kernel requires it to be positive.
+ */
+export interface PullFaceCommand {
+  type: 'pull-face'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Exact stored id of a face on that part. */
+  faceId: string
+  /** Finite nonzero (kernel-positive) distance along the outward normal. */
+  distance: number
 }
 
 /**
@@ -1896,6 +1920,7 @@ export type EditCommand =
   | SimplifyPartsCommand
   | SetPrimitiveSegmentsCommand
   | MoveVerticesCommand
+  | PullFaceCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3357,6 +3382,8 @@ export type EditDslIssueCode =
   | 'invalid-vertex-pair'
   | 'invalid-vertex-ids'
   | 'invalid-delta'
+  | 'invalid-distance'
+  | 'unsupported-geometry'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3535,6 +3562,9 @@ const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
 const SET_PRIMITIVE_SEGMENTS_FIELDS =
   SET_PRIMITIVE_SEGMENTS_DECLARATION.fields.map((field) => field.name)
 const MOVE_VERTICES_FIELDS = MOVE_VERTICES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PULL_FACE_FIELDS = PULL_FACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -6139,6 +6169,40 @@ function validateMoveVertices(
   validateMoveDelta(command, path, commandIndex, issues)
 }
 
+function validatePullFace(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PULL_FACE_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  if (!('distance' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.distance`,
+        commandIndex,
+        'distance',
+        'missing distance',
+      ),
+    )
+  } else if (!isFiniteNumber(command.distance) || command.distance === 0) {
+    issues.push(
+      issue(
+        'invalid-distance',
+        `${path}.distance`,
+        commandIndex,
+        'distance',
+        'expected distance to be a finite nonzero number',
+      ),
+    )
+  }
+}
+
 function validateSetFaceShading(
   command: Record<string, unknown>,
   path: string,
@@ -8396,6 +8460,9 @@ function validateCommand(
       return
     case 'move-vertices':
       validateMoveVertices(value, path, index, issues)
+      return
+    case 'pull-face':
+      validatePullFace(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
