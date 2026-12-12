@@ -565,7 +565,11 @@ export interface FillFaceCommand {
  * Create one primitive from the editor's canonical primitive kinds.
  *
  * The new part receives a deterministic stable id derived from the batch
- * `baseRevision`, the command index and the primitive kind. `position` is
+ * `baseRevision`, the command index and the primitive kind, unless the
+ * caller supplies `partId`: an optional stable id that must be unused
+ * across parts and groups in the working document (`duplicate-id`), so
+ * later commands in the same batch can address the part by that id.
+ * `position` is
  * required and is the part's local pivot location; `rotation` defaults to the
  * identity quaternion and `scale` to `{ x: 1, y: 1, z: 1 }`. The optional
  * `name`, `baseColor` and `parentGroupId` create a named, solid-colour part
@@ -579,6 +583,11 @@ export interface AddPartCommand {
   primitive: PrimitiveKind
   /** Local pivot position in the parent's space. */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id for the new part, unique across
+   * parts and groups; omitted uses the legacy generated id unchanged.
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -4961,6 +4970,16 @@ function validateAddPart(
     )
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+
+  if ('partId' in command) {
+    validateStableId(
+      command.partId,
+      `${path}.partId`,
+      commandIndex,
+      'partId',
+      issues,
+    )
   }
 
   if ('rotation' in command) {

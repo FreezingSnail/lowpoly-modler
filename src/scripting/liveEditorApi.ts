@@ -4015,7 +4015,29 @@ function applyAddPart(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const id = generatePartId(working, command.primitive, baseRevision, index)
+  // A caller-supplied partId is checked against both namespaces in the
+  // working document before any mesh id is created; a collision rejects
+  // here and the whole batch rolls back. Omitted partId keeps the legacy
+  // generated id exactly.
+  if (command.partId !== undefined) {
+    const usedIds = new Set<string>([
+      ...working.groups.map((group) => group.id),
+      ...working.parts.map((part) => part.id),
+    ])
+    if (usedIds.has(command.partId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `id "${command.partId}" is already used by another node`,
+        ),
+      )
+    }
+  }
+  const id = command.partId
+    ?? generatePartId(working, command.primitive, baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,

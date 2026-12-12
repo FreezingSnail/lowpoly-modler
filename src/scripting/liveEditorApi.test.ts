@@ -5154,6 +5154,204 @@ describe('live editor api empty-scene creation', () => {
     expect(session.canUndo).toBe(false)
   })
 
+  it('creates a part at a caller-supplied partId and transforms it in the same batch', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Named hull',
+      commands: [
+        {
+          type: 'add-part',
+          partId: 'hull-main',
+          primitive: 'box',
+          position: { x: 1, y: 0.5, z: -2 },
+          name: 'Hull',
+        },
+        {
+          type: 'transform-part',
+          partId: 'hull-main',
+          position: { x: 3, y: 0.5, z: -2 },
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['hull-main'], faceIds: [] },
+      label: 'Named hull',
+    })
+    const created = findPart(session.document, 'hull-main')
+    expect(created).toMatchObject({
+      name: 'Hull',
+      position: { x: 3, y: 0.5, z: -2 },
+    })
+    expect(created.mesh.vertices[0].id).toBe('hull-main-vertex-0')
+    expect(created.mesh.faces[0].id).toBe('hull-main-face-bottom')
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('omitted partId keeps the generated legacy ids', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 1, y: 0.5, z: -2 },
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const created = findPart(session.document, 'part-box-r0-0')
+    expect(created.mesh.vertices[0].id).toBe('part-box-r0-0-vertex-0')
+    expect(created.mesh.faces[0].id).toBe('part-box-r0-0-face-bottom')
+  })
+
+  it('rejects caller partIds colliding with parts or groups, rolling back the batch', () => {
+    const start = createProject({
+      id: 'project-taken',
+      name: 'Taken',
+      parts: [createPart({ id: 'taken-part', name: 'Taken part' })],
+    })
+    const collidesWithPart = new EditorSession(start)
+    const partApi = createLiveEditorApi({ session: collidesWithPart })
+    const partResult = partApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        {
+          type: 'add-part',
+          partId: 'taken-part',
+          primitive: 'sphere',
+          position: { x: 2, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(partResult.ok ? [] : partResult.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'duplicate-id',
+        path: 'commands[1].partId',
+        commandIndex: 1,
+        field: 'partId',
+      }),
+    )
+    expect(collidesWithPart.document).toBe(start)
+    expect(collidesWithPart.revision).toBe(0)
+    expect(collidesWithPart.canUndo).toBe(false)
+
+    const groupStart = emptyProject()
+    const collidesWithGroup = new EditorSession(groupStart)
+    const groupApi = createLiveEditorApi({ session: collidesWithGroup })
+    const groupResult = groupApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-group', groupId: 'shared-id', name: 'Shared' },
+        {
+          type: 'add-part',
+          partId: 'shared-id',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(groupResult.ok ? [] : groupResult.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'duplicate-id',
+        path: 'commands[1].partId',
+        commandIndex: 1,
+        field: 'partId',
+      }),
+    )
+    expect(collidesWithGroup.document).toBe(groupStart)
+    expect(collidesWithGroup.revision).toBe(0)
+    expect(collidesWithGroup.canUndo).toBe(false)
+
+    const repeatedStart = emptyProject()
+    const repeated = new EditorSession(repeatedStart)
+    const repeatedApi = createLiveEditorApi({ session: repeated })
+    const repeatedResult = repeatedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'add-part',
+          partId: 'hull-twice',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        {
+          type: 'add-part',
+          partId: 'hull-twice',
+          primitive: 'sphere',
+          position: { x: 2, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(repeatedResult.ok ? [] : repeatedResult.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'duplicate-id',
+        path: 'commands[1].partId',
+        commandIndex: 1,
+        field: 'partId',
+      }),
+    )
+    expect(repeated.document).toBe(repeatedStart)
+    expect(repeated.revision).toBe(0)
+  })
+
+  it('rejects malformed caller partIds atomically', () => {
+    const start = emptyProject()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    for (const partId of ['', 'bad id!', '-leading-dash', 'x'.repeat(129), 7]) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'add-part',
+            partId,
+            primitive: 'box',
+            position: { x: 0, y: 0, z: 0 },
+          },
+        ],
+      })
+      expect(result).toMatchObject({ ok: false, code: 'invalid-batch', revision: 0 })
+      expect(result.ok ? [] : result.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'invalid-id',
+          path: 'commands[0].partId',
+          commandIndex: 0,
+          field: 'partId',
+        }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
   it.each([8, 16, 32] as const)(
     'creates a %i-sided tube, cylinder and sphere from add-part segments',
     (segments) => {

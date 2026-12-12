@@ -595,6 +595,13 @@ export const ADD_PART_DECLARATION: EditCommandDeclaration = {
       values: PRIMITIVE_KIND_VALUES,
     },
     { name: 'position', required: true, kind: 'vec3' },
+    {
+      name: 'partId',
+      required: false,
+      kind: 'stableId',
+      description:
+        'Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked before any mesh is created). Omitted: the legacy generated id is used unchanged.',
+    },
     { name: 'rotation', required: false, kind: 'quaternion' },
     { name: 'scale', required: false, kind: 'positiveScale' },
     { name: 'name', required: false, kind: 'clipName' },
@@ -2574,7 +2581,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'add-part',
-    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value; segments, when present, must be 8, 16 or 32 and pairs only with cylinder/tube/sphere (invalid-segments); smoothShading, when present, must be a boolean and pairs only with cylinder/tube/sphere (invalid-smooth-shading) — the schema cannot express either pairing.',
+    rule: 'parentGroupId, when non-null, must name an existing group in the working document; primitive must be a known PRIMITIVE_KINDS value; partId, when present, is a caller-supplied stable id that must be unused across parts and groups in the working document, checked before any mesh id is created (duplicate-id on partId; the whole batch rolls back), and later commands in the batch may address the new part by it; omitted partId keeps the legacy generated id; segments, when present, must be 8, 16 or 32 and pairs only with cylinder/tube/sphere (invalid-segments); smoothShading, when present, must be a boolean and pairs only with cylinder/tube/sphere (invalid-smooth-shading) — the schema cannot express either pairing.',
   },
   {
     command: 'transform-part',
