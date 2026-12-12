@@ -134,7 +134,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with four tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with six tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -155,6 +155,37 @@ exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_save_project` and `lowpoly_modler_snapshot_project`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
+
+#### Diagnose helper/host capability drift
+
+If the session shows fewer tools than the six names above, do not assume a
+helper defect: the host's own catalog can lag a rebuilt helper until it
+reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
+no `tools/list` entry and never reads or modifies host configuration) checks
+one helper directly over stdio:
+
+```sh
+modler-mcp-diagnose --helper "<command[0]>" \
+  --host-tools inspect_scene,apply_edits,render_scene,export_scene
+```
+
+It runs `initialize` + `tools/list` with bounded stdout (1 MiB / 512 records)
+and a 10s overall deadline, reaps the child on every path, and reports the
+helper's `serverInfo`, advertised tool names, any expected tools missing
+from the helper, and an `apply_edits` schema fingerprint (FNV-1a 64 over
+canonical JSON of the advertised `inputSchema`, compared with the embedded
+`schema/apply-edits.generated.json`). Pass `--json` for the machine-readable
+report. Exit codes: `0` helper matches expected capabilities, `1` drift
+detected in the helper, `2` diagnostic failure (spawn, handshake, timeout,
+oversized output).
+
+`--host-tools` takes a comma-separated list of tool names the host reported
+(copy them from the host yourself). That comparison is reported in a separate
+section and never changes the helper verdict: with the four-name list above
+against a current helper, the report shows `save_project` and
+`snapshot_project` as missing **from the host list only**, with the helper
+section clean — reload the host and start a fresh session rather than
+rebuilding the helper.
 
 ### Recover a failed connection
 
