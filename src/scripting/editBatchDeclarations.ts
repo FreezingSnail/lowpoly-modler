@@ -880,6 +880,105 @@ export const OFFSET_ALONG_AXIS_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
+/**
+ * `fit-between`: stretch and aim a centered primitive part so its long
+ * axis spans two world endpoints (N12).
+ */
+export const FIT_BETWEEN_DECLARATION: EditCommandDeclaration = {
+  type: 'fit-between',
+  schemaName: 'fitBetween',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'fit-between' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Node-local long axis (finite, non-zero; must align with a canonical ±X/±Y/±Z axis). Only this dimension is scaled.',
+    },
+    {
+      name: 'from',
+      required: true,
+      kind: 'vec3',
+      description: 'First world endpoint (finite).',
+    },
+    {
+      name: 'to',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Second world endpoint (finite, distinct from from). The part pivot lands on the midpoint and its long-axis extents meet both endpoints.',
+    },
+  ],
+}
+
+/**
+ * `attach-to-node`: reparent a node under a group at an explicit
+ * parent-local pivot offset (N13), preserving world orientation by
+ * default.
+ */
+export const ATTACH_TO_NODE_DECLARATION: EditCommandDeclaration = {
+  type: 'attach-to-node',
+  schemaName: 'attachToNode',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'attach-to-node' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'parentGroupId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Existing parent group to attach under.',
+    },
+    {
+      name: 'offset',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Parent-local pivot offset: the child pivot lands at this point in the parent frame (default: the parent node\'s pivot).',
+    },
+    {
+      name: 'preserveWorld',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true (default), the child keeps its world rotation and scale across the reparent; when false, its local rotation and scale are kept verbatim.',
+    },
+  ],
+}
+
+/**
+ * `place-on-face`: place a part flush on a face of another part (N14),
+ * using the world normal and face center with a selected contact axis
+ * and optional clearance gap.
+ */
+export const PLACE_ON_FACE_DECLARATION: EditCommandDeclaration = {
+  type: 'place-on-face',
+  schemaName: 'placeOnFace',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'place-on-face' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
+    {
+      name: 'axis',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Node-local signed contact axis pointing into the target face (finite, non-zero; normalized). Defaults to the signed canonical axis most anti-aligned with the face world normal.',
+    },
+    {
+      name: 'gap',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Clearance along the face normal between the facet plane and the part contact extent (finite, >= 0; default 0 = flush).',
+    },
+  ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
+}
+
 /** `set-part`: existing part plus at least one of name or baseColor. */
 export const SET_PART_DECLARATION: EditCommandDeclaration = {
   type: 'set-part',
@@ -2696,6 +2795,45 @@ export const CREATE_SOCKET_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-3vw.2 create-socket command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
+/** `save-camera`: append one named camera record with a validated explicit pose (R06). */
+export const SAVE_CAMERA_DECLARATION: EditCommandDeclaration = {
+  type: 'save-camera',
+  schemaName: 'saveCamera',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'save-camera' },
+    { name: 'cameraId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'target', required: true, kind: 'vec3' },
+    { name: 'up', required: false, kind: 'vec3' },
+    {
+      name: 'projection',
+      required: false,
+      kind: 'enum',
+      values: ['perspective', 'orthographic'],
+    },
+    {
+      name: 'fovDegrees',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      maximum: 180,
+      description:
+        'Perspective lens only: vertical FOV, finite and >0 and <180. Incompatible with orthographic projection.',
+    },
+    {
+      name: 'orthoHeight',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection.',
+    },
+  ],
+  description:
+    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved. The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step.',
+}
+
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -2707,6 +2845,9 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ROTATE_NODE_DECLARATION,
   LOOK_AT_DECLARATION,
   OFFSET_ALONG_AXIS_DECLARATION,
+  FIT_BETWEEN_DECLARATION,
+  ATTACH_TO_NODE_DECLARATION,
+  PLACE_ON_FACE_DECLARATION,
   ALIGN_AXIS_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
@@ -2767,6 +2908,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_ASSET_PROFILE_DECLARATION,
   SET_SHEET_LAYOUT_DECLARATION,
   CREATE_SOCKET_DECLARATION,
+  SAVE_CAMERA_DECLARATION,
 ]
 
 /**
@@ -2842,6 +2984,18 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'offset-along-axis',
     rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis must be a finite non-zero vector (invalid-axis) and distance a finite signed number in scene units (invalid-distance; zero is a no-op); the offset is applied in the node local frame through the world conversion helper — world displacement equals the parent-transformed local offset — with the reconstructed world matrix verified within relative 1e-6 (transform-not-representable for sheared/degenerate parent chains); rotation, scale and pivot are preserved; locked targets reject with part-locked.',
+  },
+  {
+    command: 'fit-between',
+    rule: 'nodeId must name an existing part (unknown-part; a centered primitive whose local bounds centre sits on its pivot — off-center parts reject transform-not-representable); axis must be a finite non-zero canonical-aligned vector (invalid-axis); from/to must be finite distinct world points (invalid-target when coincident); the measured local extent along the axis must be positive (zero-extent); only that dimension is scaled (other dimensions of the world scale are preserved) and the part is rotated about its pivot to the endpoint direction through the working hierarchy, verified by reconstruction within relative 1e-6 (transform-not-representable for sheared/degenerate parent chains); locked parts reject with part-locked.',
+  },
+  {
+    command: 'attach-to-node',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject) and parentGroupId an existing group in the working document (unknown-group; a part id rejects invalid-parent); attaching a group under itself or a descendant rejects reparent-cycle, a keyed subtree rejects keyed-subtree, and the conversion follows the reparent hierarchy checks (singular-parent / reparent-shear when the new parent transform cannot represent the preserved world pose within relative 1e-6); offset is the child pivot position in the new parent frame (default the parent pivot itself); preserveWorld (default true) keeps world rotation/scale, false keeps local rotation/scale verbatim; locked children reject with part-locked.',
+  },
+  {
+    command: 'place-on-face',
+    rule: 'nodeId must name an existing part (unknown-part; a group id is the wrong kind) and exactly one face target must be supplied: faceId naming an existing face, or faceRef {partId, name} resolving by exact primitive suffix membership on that part (unknown-face; both forms reject with invalid-face-reference, as in fill-face); the face owner must differ from the moving part (invalid-target self-target); axis (when present) must be a finite non-zero vector (invalid-axis) and gap a finite number >= 0 (invalid-distance); degenerate faces (zero area/collinear) reject unsupported-geometry; the part is rotated about its pivot so the contact axis aligns anti-parallel to the world face normal and translated so the measured contact extent sits gap above the facet plane, converted through the working hierarchy and verified by reconstruction within relative 1e-6 (transform-not-representable for sheared/degenerate chains); locked parts reject with part-locked.',
   },
   {
     command: 'resize-part',

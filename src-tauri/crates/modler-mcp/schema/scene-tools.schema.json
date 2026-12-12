@@ -495,6 +495,15 @@
                   "$ref": "#/$defs/offsetAlongAxis"
                 },
                 {
+                  "$ref": "#/$defs/fitBetween"
+                },
+                {
+                  "$ref": "#/$defs/attachToNode"
+                },
+                {
+                  "$ref": "#/$defs/placeOnFace"
+                },
+                {
                   "$ref": "#/$defs/alignAxis"
                 },
                 {
@@ -673,6 +682,9 @@
                 },
                 {
                   "$ref": "#/$defs/createSocket"
+                },
+                {
+                  "$ref": "#/$defs/saveCamera"
                 }
               ]
             }
@@ -1264,6 +1276,127 @@
                 "description": "Signed distance in scene units along the local axis (finite; negative reverses, zero is a no-op). The world displacement is the parent-transformed local offset."
               }
             }
+          },
+          "fitBetween": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "axis",
+              "from",
+              "to"
+            ],
+            "properties": {
+              "type": {
+                "const": "fit-between"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "Node-local long axis (finite, non-zero; must align with a canonical ±X/±Y/±Z axis). Only this dimension is scaled."
+              },
+              "from": {
+                "$ref": "#/$defs/vec3",
+                "description": "First world endpoint (finite)."
+              },
+              "to": {
+                "$ref": "#/$defs/vec3",
+                "description": "Second world endpoint (finite, distinct from from). The part pivot lands on the midpoint and its long-axis extents meet both endpoints."
+              }
+            }
+          },
+          "attachToNode": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "parentGroupId"
+            ],
+            "properties": {
+              "type": {
+                "const": "attach-to-node"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "parentGroupId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Existing parent group to attach under."
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "description": "Parent-local pivot offset: the child pivot lands at this point in the parent frame (default: the parent node's pivot)."
+              },
+              "preserveWorld": {
+                "type": "boolean",
+                "description": "When true (default), the child keeps its world rotation and scale across the reparent; when false, its local rotation and scale are kept verbatim."
+              }
+            }
+          },
+          "placeOnFace": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId"
+            ],
+            "properties": {
+              "type": {
+                "const": "place-on-face"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "Node-local signed contact axis pointing into the target face (finite, non-zero; normalized). Defaults to the signed canonical axis most anti-aligned with the face world normal."
+              },
+              "gap": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Clearance along the face normal between the facet plane and the part contact extent (finite, >= 0; default 0 = flush)."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "faceId"
+                ]
+              },
+              {
+                "required": [
+                  "faceRef"
+                ]
+              }
+            ]
           },
           "alignAxis": {
             "type": "object",
@@ -4410,6 +4543,55 @@
               }
             },
             "description": "Creates one empty unit-scale group (scale exactly 1, pivot 0) under an existing parent group, carrying extras.socket {version:1, name, role, spanM?}; rotation is normalized before storage. groupId must be unused across parts and groups (duplicate-id) and name must be unique among sockets in the same top-level root subtree (duplicate-socket-name; the same name under a different root is fine). parentGroupId must name an existing group (unknown-group; a part id rejects with invalid-parent). Locked parents (self, ancestors, locked descendants) reject with part-locked. The socket draws editor-only axes/name guides (never exported) and later edits go through group transforms. One undo step; reports the new group and its parent."
+          },
+          "saveCamera": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "cameraId",
+              "name",
+              "position",
+              "target"
+            ],
+            "properties": {
+              "type": {
+                "const": "save-camera"
+              },
+              "cameraId": {
+                "$ref": "#/$defs/stableId"
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "target": {
+                "$ref": "#/$defs/vec3"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3"
+              },
+              "projection": {
+                "enum": [
+                  "perspective",
+                  "orthographic"
+                ]
+              },
+              "fovDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 180,
+                "description": "Perspective lens only: vertical FOV, finite and >0 and <180. Incompatible with orthographic projection."
+              },
+              "orthoHeight": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection."
+              }
+            },
+            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved. The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
           }
         }
       }

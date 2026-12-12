@@ -5901,6 +5901,841 @@ describe('live editor api offset-along-axis (N11)', () => {
   })
 })
 
+describe('live editor api fit-between (N12)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+  const yaw45 = {
+    x: 0,
+    y: Math.sin(Math.PI / 8),
+    z: 0,
+    w: Math.cos(Math.PI / 8),
+  }
+
+  function braceFixture(): ProjectDocument {
+    const brace = createPart({
+      id: 'part-brace',
+      name: 'Brace',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 2, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-brace' }),
+    })
+    const childBrace = createPart({
+      id: 'part-child-brace',
+      name: 'Child brace',
+      parentGroupId: 'g-rot',
+      transform: {
+        position: { x: 1, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 2, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-child-brace' }),
+    })
+    const offCenter = createPart({
+      id: 'part-offcenter',
+      name: 'Off center',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0.4, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-offcenter' }),
+    })
+    const flat = createPart({
+      id: 'part-flat',
+      name: 'Flat',
+      transform: {
+        position: { x: 9, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 0, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-flat' }),
+    })
+    return createProject({
+      id: 'project-fit',
+      name: 'Fit',
+      groups: [
+        createGroup({
+          id: 'g-rot', name: 'Rot', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw45,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [brace, childBrace, offCenter, flat],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function endpointsOf(row: SpatialInspectionResult, axis: 'x' | 'y' | 'z') {
+    const half = row.bounds!.oriented!.halfExtents[axis]
+    const direction = row.bounds!.oriented!.axes[axis]
+    const center = row.bounds!.oriented!.center
+    return {
+      minus: {
+        x: center.x - direction.x * half,
+        y: center.y - direction.y * half,
+        z: center.z - direction.z * half,
+      },
+      plus: {
+        x: center.x + direction.x * half,
+        y: center.y + direction.y * half,
+        z: center.z + direction.z * half,
+      },
+    }
+  }
+
+  function fitCommand(overrides: Record<string, unknown> = {}) {
+    return {
+      type: 'fit-between',
+      nodeId: 'part-brace',
+      axis: { x: 0, y: 1, z: 0 },
+      from: { x: -3, y: 0, z: -4 },
+      to: { x: 3, y: 0, z: 4 },
+      ...overrides,
+    }
+  }
+
+  it('fits a centered brace between diagonal endpoints, scaling only the long axis', () => {
+    const session = new EditorSession(braceFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand()],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-brace'] },
+    })
+
+    const after = spatialOf(api, 'part-brace')
+    // Midpoint of the endpoints is the (unchanged) pivot at the origin.
+    expect(after.worldPivot).toEqual({ x: 0, y: 0, z: 0 })
+    // Only the long (Y) dimension scaled: world scale (1,10,1), others kept.
+    expect(after.worldTrs!.scale.x).toBeCloseTo(1, 9)
+    expect(after.worldTrs!.scale.y).toBeCloseTo(10, 9)
+    expect(after.worldTrs!.scale.z).toBeCloseTo(1, 9)
+    expect(after.local.scale).toEqual({ x: 1, y: 10, z: 1 })
+    expect(after.basis.y!.x).toBeCloseTo(0.6, 9)
+    expect(after.basis.y!.z).toBeCloseTo(0.8, 9)
+    // Measured endpoints meet the requested points.
+    const endpoints = endpointsOf(after, 'y')
+    const closeToEither = (
+      point: { x: number; y: number; z: number },
+      a: { x: number; y: number; z: number },
+      b: { x: number; y: number; z: number },
+    ) =>
+      (Math.abs(point.x - a.x) < 1e-9 && Math.abs(point.z - a.z) < 1e-9)
+      || (Math.abs(point.x - b.x) < 1e-9 && Math.abs(point.z - b.z) < 1e-9)
+    expect(closeToEither(endpoints.minus, { x: -3, y: 0, z: -4 }, { x: 3, y: 0, z: 4 })).toBe(true)
+    expect(closeToEither(endpoints.plus, { x: -3, y: 0, z: -4 }, { x: 3, y: 0, z: 4 })).toBe(true)
+    expect(after.bounds!.oriented!.halfExtents.y).toBeCloseTo(5, 9)
+  })
+
+  it('fits under a rotated parent through the working hierarchy', () => {
+    const session = new EditorSession(braceFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-child-brace')
+    const from = {
+      x: before.worldPivot.x,
+      y: before.worldPivot.y,
+      z: before.worldPivot.z + 3,
+    }
+    const to = {
+      x: before.worldPivot.x,
+      y: before.worldPivot.y,
+      z: before.worldPivot.z - 3,
+    }
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand({ nodeId: 'part-child-brace', from, to })],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-child-brace')
+    expect(after.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(after.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+    expect(after.basis.y!.z).toBeCloseTo(-1, 9)
+    expect(after.bounds!.oriented!.halfExtents.y).toBeCloseTo(3, 9)
+  })
+
+  it('rejects coincident endpoints, zero extents, non-centered parts, non-canonical axes and locked targets atomically', () => {
+    const start = braceFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-brace'] }),
+    })
+
+    const coincident = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand({ to: { x: -3, y: 0, z: -4 } })],
+    })
+    expect(coincident.ok ? [] : coincident.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].to',
+        commandIndex: 0,
+        field: 'to',
+      }),
+    )
+
+    const nonCanonical = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand({ axis: { x: 1, y: 1, z: 0 } })],
+    })
+    expect(nonCanonical.ok ? [] : nonCanonical.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const zeroExtent = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand({ nodeId: 'part-flat' })],
+    })
+    expect(zeroExtent.ok ? [] : zeroExtent.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'zero-extent',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const offCenter = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [fitCommand({ nodeId: 'part-offcenter' })],
+    })
+    expect(offCenter.ok ? [] : offCenter.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'transform-not-representable',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-node',
+          nodeId: 'part-child-brace',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        fitCommand(),
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api attach-to-node (N13)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function attachFixture(): ProjectDocument {
+    return createProject({
+      id: 'project-attach',
+      name: 'Attach',
+      groups: [
+        createGroup({
+          id: 'g-parent', name: 'Parent', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw(90),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({
+          id: 'g-child', name: 'Child group', parentGroupId: 'g-parent',
+        }),
+        createGroup({
+          id: 'g-shear', name: 'Shear', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        createPart({
+          id: 'part-antenna',
+          name: 'Antenna',
+          transform: {
+            position: { x: 0, y: 1, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0.5, z: 0 },
+          },
+          mesh: createBoxMesh({ idPrefix: 'part-antenna' }),
+        }),
+        createPart({
+          id: 'part-other',
+          name: 'Other',
+          transform: {
+            position: { x: 9, y: 9, z: 9 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+          mesh: createBoxMesh({ idPrefix: 'part-other' }),
+        }),
+      ],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  it('attach at a parent-local offset preserves world orientation; rotating the parent moves the tip', () => {
+    const session = new EditorSession(attachFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const attached = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-antenna',
+        parentGroupId: 'g-parent',
+        offset: { x: 1, y: 0, z: 0 },
+      }],
+    })
+    expect(attached).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: expect.objectContaining({ partIds: ['part-antenna'] }),
+    })
+    const afterAttach = spatialOf(api, 'part-antenna')
+    expect(afterAttach.parentGroupId).toBe('g-parent')
+    expect(afterAttach.local.position.x).toBeCloseTo(1, 9)
+    expect(afterAttach.local.position.y).toBeCloseTo(0, 9)
+    expect(afterAttach.local.position.z).toBeCloseTo(0, 9)
+    // Parent (5,0,0) rotY90 scale(2,1,1): pivot lands at (5,0,-2);
+    // world orientation preserved (identity), so local rotation compensates.
+    expect(afterAttach.worldPivot.x).toBeCloseTo(5, 9)
+    expect(afterAttach.worldPivot.z).toBeCloseTo(-2, 9)
+    expect(afterAttach.basis.x!.x).toBeCloseTo(1, 9)
+    expect(afterAttach.basis.x!.z).toBeCloseTo(0, 9)
+    expect(afterAttach.local.pivot).toEqual({ x: 0, y: 0.5, z: 0 })
+
+    const rotated = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'g-parent',
+        axis: { x: 0, y: 1, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(rotated).toMatchObject({ ok: true, revision: 2 })
+    const afterRotate = spatialOf(api, 'part-antenna')
+    // Parent world rotation is now 180°: tip pivot swings to (3,0,0),
+    // while the antenna's local offset is unchanged.
+    expect(afterRotate.worldPivot.x).toBeCloseTo(3, 9)
+    expect(afterRotate.worldPivot.z).toBeCloseTo(0, 9)
+    expect(afterRotate.local.position.x).toBeCloseTo(1, 9)
+    expect(afterRotate.local.position.y).toBeCloseTo(0, 9)
+    expect(afterRotate.local.position.z).toBeCloseTo(0, 9)
+    expect(afterRotate.basis.x!.x).toBeCloseTo(0, 9)
+    expect(afterRotate.basis.x!.z).toBeCloseTo(-1, 9)
+  })
+
+  it('preserveWorld=false keeps the authored local rotation', () => {
+    const session = new EditorSession(attachFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-antenna',
+        parentGroupId: 'g-parent',
+        preserveWorld: false,
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-antenna')
+    expect(after.local.rotation).toEqual(identity)
+    // Default offset (0,0,0): pivot lands exactly on the parent pivot.
+    expect(after.worldPivot).toEqual({ x: 5, y: 0, z: 0 })
+    expect(after.basis.x!.z).toBeCloseTo(-1, 9)
+  })
+
+  it('default offset lands exactly on a nonzero parent pivot in both preserve modes', () => {
+    const doc = createProject({
+      id: 'project-attach-pivot',
+      name: 'Attach pivot',
+      groups: [
+        createGroup({
+          id: 'g-pivot-parent', name: 'Pivot parent', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw(90),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0.5, y: 0.25, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        createPart({
+          id: 'part-antenna',
+          name: 'Antenna',
+          transform: {
+            position: { x: 0, y: 1, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0.5, z: 0 },
+          },
+          mesh: createBoxMesh({ idPrefix: 'part-antenna' }),
+        }),
+      ],
+    })
+
+    // Preserve-world (default): child pivot coincides with parent pivot.
+    const preservedSession = new EditorSession(doc)
+    const preservedApi = createLiveEditorApi({
+      session: preservedSession,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const preserved = preservedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-antenna',
+        parentGroupId: 'g-pivot-parent',
+      }],
+    })
+    expect(preserved).toMatchObject({ ok: true, revision: 1 })
+    const preservedRow = spatialOf(preservedApi, 'part-antenna')
+    const parentRow = spatialOf(preservedApi, 'g-pivot-parent')
+    expect(preservedRow.worldPivot.x).toBeCloseTo(parentRow.worldPivot.x, 9)
+    expect(preservedRow.worldPivot.y).toBeCloseTo(parentRow.worldPivot.y, 9)
+    expect(preservedRow.worldPivot.z).toBeCloseTo(parentRow.worldPivot.z, 9)
+    expect(preservedRow.worldPivot).toEqual({ x: 5, y: 0, z: 0 })
+
+    // preserveWorld:false: child local position is exactly parent.pivot.
+    const localSession = new EditorSession(doc)
+    const localApi = createLiveEditorApi({
+      session: localSession,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const local = localApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-antenna',
+        parentGroupId: 'g-pivot-parent',
+        preserveWorld: false,
+      }],
+    })
+    expect(local).toMatchObject({ ok: true, revision: 1 })
+    const localRow = spatialOf(localApi, 'part-antenna')
+    expect(localRow.local.position).toEqual({ x: 0.5, y: 0.25, z: 0 })
+    expect(localRow.worldPivot.x).toBeCloseTo(5, 9)
+    expect(localRow.worldPivot.y).toBeCloseTo(0, 9)
+    expect(localRow.worldPivot.z).toBeCloseTo(0, 9)
+  })
+
+  it('rejects cycles, unknown parents, unsafe shear conversion and locked children atomically', () => {
+    const start = attachFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const cycle = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'g-parent',
+        parentGroupId: 'g-child',
+      }],
+    })
+    expect(cycle.ok ? [] : cycle.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'reparent-cycle',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+        field: 'parentGroupId',
+      }),
+    )
+
+    const unknownParent = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-antenna',
+        parentGroupId: 'g-missing',
+      }],
+    })
+    expect(unknownParent.ok ? [] : unknownParent.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-group',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+        field: 'parentGroupId',
+      }),
+    )
+
+    const shear = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'attach-to-node',
+        nodeId: 'part-other',
+        parentGroupId: 'g-shear',
+      }],
+    })
+    expect(shear.ok ? [] : shear.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'reparent-shear',
+        path: 'commands[0].parentGroupId',
+        commandIndex: 0,
+        field: 'parentGroupId',
+      }),
+    )
+
+    const lockedApi = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-antenna'] }),
+    })
+    const locked = lockedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-node',
+          nodeId: 'g-parent',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'attach-to-node',
+          nodeId: 'part-antenna',
+          parentGroupId: 'g-parent',
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api place-on-face (N14)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+  const roll45 = {
+    x: 0,
+    y: 0,
+    z: Math.sin(Math.PI / 8),
+    w: Math.cos(Math.PI / 8),
+  }
+
+  function placeFixture(): ProjectDocument {
+    const slab = createPart({
+      id: 'part-slab',
+      name: 'Slab',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: roll45,
+        scale: { x: 4, y: 1, z: 4 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-slab' }),
+    })
+    const light = createPart({
+      id: 'part-light',
+      name: 'Light',
+      transform: {
+        position: { x: 5, y: 5, z: 5 }, rotation: identity,
+        scale: { x: 1, y: 0.5, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-light' }),
+    })
+    const degenerate = createPart({
+      id: 'part-degen',
+      name: 'Degenerate',
+      transform: {
+        position: { x: 9, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: {
+        vertices: [
+          { id: 'part-degen-vertex-0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'part-degen-vertex-1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'part-degen-vertex-2', position: { x: 2, y: 0, z: 0 } },
+        ],
+        faces: [{
+          id: 'part-degen-face-flat',
+          vertexIds: [
+            'part-degen-vertex-0',
+            'part-degen-vertex-1',
+            'part-degen-vertex-2',
+          ],
+          baseColor: [200, 200, 200, 255],
+          textureId: null,
+          slot: null,
+          uvs: null,
+        }],
+      },
+    })
+    return createProject({
+      id: 'project-place',
+      name: 'Place',
+      parts: [slab, light, degenerate],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function worldVertices(
+    doc: ProjectDocument,
+    partId: string,
+    worldMatrix: number[],
+  ): Array<{ x: number; y: number; z: number }> {
+    const part = doc.parts.find((candidate) => candidate.id === partId)!
+    const matrix = new THREE.Matrix4().fromArray(worldMatrix)
+    return part.mesh.vertices.map((vertex) => {
+      const point = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(matrix)
+      return { x: point.x, y: point.y, z: point.z }
+    })
+  }
+
+  const FACET_NORMAL = { x: -Math.SQRT1_2, y: Math.SQRT1_2, z: 0 }
+  const FACET_CENTER = { x: -0.5 * Math.SQRT1_2, y: 0.5 * Math.SQRT1_2, z: 0 }
+
+  function contactGap(
+    doc: ProjectDocument,
+    row: SpatialInspectionResult,
+  ): number {
+    const verts = worldVertices(doc, row.nodeId, row.worldMatrix)
+    return Math.min(
+      ...verts.map((v) =>
+        (v.x - FACET_CENTER.x) * FACET_NORMAL.x
+        + (v.y - FACET_CENTER.y) * FACET_NORMAL.y
+        + (v.z - FACET_CENTER.z) * FACET_NORMAL.z),
+    )
+  }
+
+  it('sits a light flush on a tilted facet with stated clearance', () => {
+    const session = new EditorSession(placeFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'place-on-face',
+        nodeId: 'part-light',
+        faceRef: { partId: 'part-slab', name: 'top' },
+        axis: { x: 0, y: -1, z: 0 },
+        gap: 0.25,
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-light'] },
+    })
+
+    const after = spatialOf(api, 'part-light')
+    // Flush orientation: local +Y now aligns with the facet normal.
+    expect(after.basis.y!.x).toBeCloseTo(FACET_NORMAL.x, 9)
+    expect(after.basis.y!.y).toBeCloseTo(FACET_NORMAL.y, 9)
+    expect(after.basis.y!.z).toBeCloseTo(0, 9)
+    // Pivot sits gap + half-height (0.25) above the facet plane, keeping
+    // its lateral offset from the initial placement (normal-only move).
+    const pivotPlaneDistance =
+      (after.worldPivot.x - FACET_CENTER.x) * FACET_NORMAL.x
+      + (after.worldPivot.y - FACET_CENTER.y) * FACET_NORMAL.y
+      + (after.worldPivot.z - FACET_CENTER.z) * FACET_NORMAL.z
+    expect(pivotPlaneDistance).toBeCloseTo(0.5, 9)
+    // Measured contact gap along the normal equals the requested gap.
+    expect(contactGap(session.document, after)).toBeCloseTo(0.25, 9)
+  })
+
+  it('default contact axis picks the signed canonical axis most anti-aligned with the normal', () => {
+    const session = new EditorSession(placeFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'place-on-face',
+        nodeId: 'part-light',
+        faceId: 'part-slab-face-top',
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-light')
+    // Some signed canonical world axis is anti-parallel to the normal and
+    // the contact gap is zero (flush).
+    const dots = [after.basis.x, after.basis.y, after.basis.z].map((axis) =>
+      Math.max(
+        Math.abs(axis!.x * FACET_NORMAL.x + axis!.y * FACET_NORMAL.y + axis!.z * FACET_NORMAL.z),
+      ))
+    expect(Math.max(...dots)).toBeCloseTo(1, 9)
+    expect(contactGap(session.document, after)).toBeCloseTo(0, 9)
+  })
+
+  it('rejects degenerate faces, self-targets, negative gap and locked parts atomically', () => {
+    const start = placeFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const degenerate = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'place-on-face',
+        nodeId: 'part-light',
+        faceRef: { partId: 'part-degen', name: 'flat' },
+        axis: { x: 0, y: -1, z: 0 },
+      }],
+    })
+    expect(degenerate.ok ? [] : degenerate.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unsupported-geometry',
+        path: 'commands[0].faceRef.name',
+        commandIndex: 0,
+        field: 'faceRef.name',
+      }),
+    )
+
+    const selfTarget = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'place-on-face',
+        nodeId: 'part-slab',
+        faceRef: { partId: 'part-slab', name: 'top' },
+      }],
+    })
+    expect(selfTarget.ok ? [] : selfTarget.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].faceRef.partId',
+        commandIndex: 0,
+        field: 'faceRef.partId',
+      }),
+    )
+
+    const negativeGap = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'place-on-face',
+        nodeId: 'part-light',
+        faceRef: { partId: 'part-slab', name: 'top' },
+        gap: -1,
+      }],
+    })
+    expect(negativeGap.ok ? [] : negativeGap.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-distance',
+        path: 'commands[0].gap',
+        commandIndex: 0,
+        field: 'gap',
+      }),
+    )
+
+    const lockedApi = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-light'] }),
+    })
+    const locked = lockedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-node',
+          nodeId: 'part-slab',
+          axis: { x: 0, y: 0, z: 1 },
+          degrees: 10,
+        },
+        {
+          type: 'place-on-face',
+          nodeId: 'part-light',
+          faceRef: { partId: 'part-slab', name: 'top' },
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -11710,5 +12545,109 @@ describe('D03 modeling example execution: rotate-child-group', () => {
       expect(key.rotation.z, `key ${key.frame} rotation.z`).toBeCloseTo(expected.z, 9)
       expect(key.rotation.w, `key ${key.frame} rotation.w`).toBeCloseTo(expected.w, 9)
     })
+  })
+})
+
+// --- R06 save-camera (completion hunk; split from N12/N13 regions) ---
+describe('save-camera (R06)', () => {
+  it('saves two named poses in one batch and undoes as one step', () => {
+    const start = createProject({ id: 'project-r06', name: 'R06' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'save-camera',
+          cameraId: 'camera-front',
+          name: 'Front',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+        {
+          type: 'save-camera',
+          cameraId: 'camera-top',
+          name: 'Top orthographic',
+          position: { x: 0, y: 10, z: 0.001 },
+          target: { x: 0, y: 0, z: 0 },
+          up: { x: 0, y: 0, z: -1 },
+          projection: 'orthographic',
+          orthoHeight: 8,
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { cameraIds: ['camera-front', 'camera-top'] },
+    })
+    expect(session.document.cameras).toEqual([
+      {
+        id: 'camera-front',
+        name: 'Front',
+        position: { x: 0, y: 2, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 50,
+      },
+      {
+        id: 'camera-top',
+        name: 'Top orthographic',
+        position: { x: 0, y: 10, z: 0.001 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 0, z: -1 },
+        projection: 'orthographic',
+        orthoHeight: 8,
+      },
+    ])
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.cameras).toBeUndefined()
+  })
+
+  it('rejects a duplicate camera id atomically without mutating', () => {
+    const start = createProject({ id: 'project-r06-dup', name: 'R06 dup' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const save = (cameraId: string) => ({
+      type: 'save-camera' as const,
+      cameraId,
+      name: 'View',
+      position: { x: 0, y: 1, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    const first = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [save('camera-main')],
+    })
+    expect(first.ok).toBe(true)
+    const before = session.document
+
+    const duplicate = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [save('camera-main')],
+    })
+    expect(duplicate).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 1,
+      issues: [
+        expect.objectContaining({
+          code: 'duplicate-id',
+          path: 'commands[0].cameraId',
+          field: 'cameraId',
+        }),
+      ],
+    })
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(1)
   })
 })

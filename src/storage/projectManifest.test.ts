@@ -160,7 +160,7 @@ describe('validateProjectManifest', () => {
 
   it('rejects unknown versions, wrong formats, and malformed top levels', () => {
     const unknownVersion = validManifest()
-    unknownVersion.formatVersion = 12 as unknown as ProjectManifest['formatVersion']
+    unknownVersion.formatVersion = 99 as unknown as ProjectManifest['formatVersion']
 
     expect(
       validateProjectManifest(unknownVersion).some(
@@ -1039,5 +1039,67 @@ describe('shared rig declaration (format version 5)', () => {
     expect(() => parseProjectManifest(manifest, () => signPixels())).toThrow(
       ProjectManifestValidationError,
     )
+  })
+})
+
+describe('named cameras (R06)', () => {
+  const cameras = [
+    {
+      id: 'camera-front',
+      name: 'Front',
+      position: { x: 0, y: 2, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    },
+    {
+      id: 'camera-top',
+      name: 'Top orthographic',
+      position: { x: 0, y: 10, z: 0.001 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 0, z: -1 },
+      projection: 'orthographic' as const,
+      orthoHeight: 8,
+    },
+  ]
+
+  it('round-trips two named poses through the manifest at version 12', () => {
+    const document = createRoundTripDocument()
+    document.cameras = cameras.map((camera) => structuredClone(camera))
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(12)
+    expect(manifest.cameras).toEqual(cameras)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.cameras).toEqual(cameras)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps camera-less projects on their legacy manifest shape', () => {
+    const manifest = serializeProjectManifest(createRoundTripDocument())
+    expect(manifest).not.toHaveProperty('cameras')
+    expect(manifest.formatVersion).toBeLessThan(12)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.cameras).toBeUndefined()
+  })
+
+  it('rejects camera records in older manifest versions', () => {
+    const document = createRoundTripDocument()
+    document.cameras = cameras.map((camera) => structuredClone(camera))
+    const manifest = serializeProjectManifest(document) as unknown as Record<
+      string,
+      unknown
+    >
+    manifest.formatVersion = 11
+    expect(validateProjectManifest(manifest).length).toBeGreaterThan(0)
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
   })
 })

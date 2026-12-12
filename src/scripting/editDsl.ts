@@ -235,6 +235,7 @@ import {
   MIN_LATHE_SEGMENTS,
   CREATE_GROUP_DECLARATION,
   CREATE_SOCKET_DECLARATION,
+  SAVE_CAMERA_DECLARATION,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
   DELETE_PART_DECLARATION,
@@ -310,6 +311,9 @@ import {
   STABLE_ID_PATTERN_SOURCE,
   ALIGN_AXIS_DECLARATION,
   LOOK_AT_DECLARATION,
+  ATTACH_TO_NODE_DECLARATION,
+  FIT_BETWEEN_DECLARATION,
+  PLACE_ON_FACE_DECLARATION,
   OFFSET_ALONG_AXIS_DECLARATION,
   ROTATE_GROUP_DECLARATION,
   ROTATE_NODE_DECLARATION,
@@ -809,6 +813,66 @@ export interface OffsetAlongAxisCommand {
 }
 
 /**
+ * Fit a centered primitive part between two world points (N12
+ * fit-between): the part pivot lands on the midpoint, its long `axis`
+ * aligns to the endpoint direction, and only that dimension scales so
+ * the measured extents meet both endpoints.
+ */
+export interface FitBetweenCommand {
+  type: 'fit-between'
+  /** Exact stored id of an existing centered part. */
+  nodeId: string
+  /** Node-local long axis; must align with canonical ±X/±Y/±Z. */
+  axis: Vec3
+  /** First world endpoint (finite). */
+  from: Vec3
+  /** Second world endpoint (finite, distinct from `from`). */
+  to: Vec3
+}
+
+/**
+ * Attach one node under a group at a parent-local pivot offset (N13).
+ * `offset` is the child pivot position in the new parent frame
+ * (default the parent pivot itself). With `preserveWorld` (default),
+ * the child keeps its world rotation and scale across the reparent.
+ */
+export interface AttachToNodeCommand {
+  type: 'attach-to-node'
+  /** Exact stored id of an existing part or group (the child). */
+  nodeId: string
+  /** Exact stored id of the existing parent group. */
+  parentGroupId: string
+  /** Child pivot position in the new parent frame; defaults to the parent node's pivot. */
+  offset?: Vec3
+  /** Keep world rotation/scale (default true); false keeps local rotation/scale verbatim. */
+  preserveWorld?: boolean
+}
+
+/**
+ * Place a part flush on a face of another part (N14 place-on-face):
+ * the part rotates about its pivot so its contact axis aligns
+ * anti-parallel to the face world normal, then translates so the
+ * measured contact extent sits `gap` above the facet plane.
+ */
+export interface PlaceOnFaceCommand {
+  type: 'place-on-face'
+  /** Exact stored id of the existing part to place. */
+  nodeId: string
+  /** Exact stored face id on another part. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic face reference on the target part, mutually exclusive with `faceId` (N02). */
+  faceRef?: FaceRef
+  /**
+   * Node-local signed contact axis pointing into the target face.
+   * Defaults to the signed canonical axis most anti-aligned with the
+   * face world normal.
+   */
+  axis?: Vec3
+  /** Clearance along the face normal (finite, >= 0; default 0 = flush contact). */
+  gap?: number
+}
+
+/**
  * Rename an existing part and/or recolour every unmapped face.
  *
  * The stable part id and any animation track references are retained. Mapped
@@ -867,6 +931,33 @@ export interface CreateSocketCommand {
   rotation: Quaternion
   /** Optional guide span in meters; finite and > 0 when present. */
   spanM?: number
+}
+
+/**
+ * Save one named camera record at a caller-supplied stable id (R06).
+ * Pose fields follow the explicit fixed-camera rules: position must
+ * differ from target, up (when present) is nonzero and not parallel
+ * to the view, and only the lens matching the effective projection
+ * may be supplied.
+ */
+export interface SaveCameraCommand {
+  type: 'save-camera'
+  /** New stable camera id, unused among saved cameras. */
+  cameraId: string
+  /** Nonblank display name of at most 120 code points. */
+  name: string
+  /** Absolute camera position (finite). */
+  position: Vec3
+  /** Absolute look-at target (finite, differs from position). */
+  target: Vec3
+  /** Camera up hint (finite, nonzero, not parallel to the view). */
+  up?: Vec3
+  /** 'perspective' (default when orthoHeight absent) or 'orthographic'. */
+  projection?: 'perspective' | 'orthographic'
+  /** Perspective only: vertical FOV, finite and >0 and <180. */
+  fovDegrees?: number
+  /** Orthographic only: frustum height in world units, finite and >0. */
+  orthoHeight?: number
 }
 
 export interface SetPartCommand {
@@ -2379,11 +2470,15 @@ export type EditCommand =
   | AlignAxisCommand
   | LookAtCommand
   | OffsetAlongAxisCommand
+  | FitBetweenCommand
+  | AttachToNodeCommand
+  | PlaceOnFaceCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
   | SetAssetProfileCommand
   | CreateSocketCommand
+  | SaveCameraCommand
   | SetPivotCommand
   | DeletePartCommand
   | DuplicatePartCommand
@@ -2475,6 +2570,8 @@ export interface EditBatchAffectedIds {
   textureIds?: string[]
   /** Material ids created, updated or deleted, omitted when none changed. */
   materialIds?: string[]
+  /** Camera ids saved by save-camera, omitted when none changed. */
+  cameraIds?: string[]
   /**
    * Vertex ids edited or newly allocated by the discrete modeling commands,
    * in first-effective-command order. Omitted for legacy commands and for
@@ -4193,6 +4290,7 @@ export type EditDslIssueCode =
   | 'invalid-axis'
   | 'invalid-degrees'
   | 'invalid-target'
+  | 'invalid-preserve-world'
   | 'invalid-factor'
   | 'invalid-segments'
   | 'invalid-color'
@@ -4404,6 +4502,9 @@ const CREATE_GROUP_FIELDS = CREATE_GROUP_DECLARATION.fields.map(
 const CREATE_SOCKET_FIELDS = CREATE_SOCKET_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -4426,6 +4527,15 @@ const LOOK_AT_FIELDS = LOOK_AT_DECLARATION.fields.map(
   (field) => field.name,
 )
 const OFFSET_ALONG_AXIS_FIELDS = OFFSET_ALONG_AXIS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const FIT_BETWEEN_FIELDS = FIT_BETWEEN_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ATTACH_TO_NODE_FIELDS = ATTACH_TO_NODE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PLACE_ON_FACE_FIELDS = PLACE_ON_FACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
@@ -5973,6 +6083,197 @@ function validateOffsetAlongAxis(
   }
 }
 
+function validateFitBetween(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, FIT_BETWEEN_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  const finiteVec3 = (
+    field: 'axis' | 'from' | 'to',
+    code: 'invalid-axis' | 'invalid-target',
+  ): Record<string, unknown> | null => {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+      return null
+    }
+    const value = command[field]
+    const valid = isRecord(value)
+      && Number.isFinite(value.x)
+      && Number.isFinite(value.y)
+      && Number.isFinite(value.z)
+    if (!valid) {
+      issues.push(
+        issue(
+          code,
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a finite ${field} vector`,
+        ),
+      )
+      return null
+    }
+    return value
+  }
+
+  const axis = finiteVec3('axis', 'invalid-axis')
+  if (axis !== null) {
+    const length = Math.hypot(axis.x as number, axis.y as number, axis.z as number)
+    if (!(length > 0)) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.axis`,
+          commandIndex,
+          'axis',
+          'expected a finite non-zero axis vector',
+        ),
+      )
+    } else {
+      const components = [
+        Math.abs((axis.x as number) / length),
+        Math.abs((axis.y as number) / length),
+        Math.abs((axis.z as number) / length),
+      ]
+      const sorted = [...components].sort((a, b) => b - a)
+      if (sorted[1] > 1e-6) {
+        issues.push(
+          issue(
+            'invalid-axis',
+            `${path}.axis`,
+            commandIndex,
+            'axis',
+            'fit-between axis must align with a canonical X, Y or Z axis',
+          ),
+        )
+      }
+    }
+  }
+
+  const from = finiteVec3('from', 'invalid-target')
+  const to = finiteVec3('to', 'invalid-target')
+  if (from !== null && to !== null) {
+    const distance = Math.hypot(
+      (to.x as number) - (from.x as number),
+      (to.y as number) - (from.y as number),
+      (to.z as number) - (from.z as number),
+    )
+    if (!(distance > 1e-12)) {
+      issues.push(
+        issue(
+          'invalid-target',
+          `${path}.to`,
+          commandIndex,
+          'to',
+          'coincident endpoints: from and to must differ',
+        ),
+      )
+    }
+  }
+}
+
+function validateAttachToNode(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    ATTACH_TO_NODE_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+  validateRequiredReferenceId(
+    command,
+    path,
+    commandIndex,
+    'parentGroupId',
+    issues,
+  )
+  if ('offset' in command) {
+    validatePosition(command.offset, `${path}.offset`, commandIndex, issues)
+  }
+  if (
+    'preserveWorld' in command
+    && typeof command.preserveWorld !== 'boolean'
+  ) {
+    issues.push(
+      issue(
+        'invalid-preserve-world',
+        `${path}.preserveWorld`,
+        commandIndex,
+        'preserveWorld',
+        'expected a boolean preserveWorld value',
+      ),
+    )
+  }
+}
+
+function validatePlaceOnFace(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PLACE_ON_FACE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
+
+  if ('axis' in command) {
+    const axis = command.axis
+    const valid = isRecord(axis)
+      && Number.isFinite(axis.x)
+      && Number.isFinite(axis.y)
+      && Number.isFinite(axis.z)
+      && Math.hypot(axis.x as number, axis.y as number, axis.z as number) > 0
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.axis`,
+          commandIndex,
+          'axis',
+          'expected a finite non-zero axis vector',
+        ),
+      )
+    }
+  }
+
+  if (
+    'gap' in command
+    && (typeof command.gap !== 'number'
+      || !Number.isFinite(command.gap)
+      || command.gap < 0)
+  ) {
+    issues.push(
+      issue(
+        'invalid-distance',
+        `${path}.gap`,
+        commandIndex,
+        'gap',
+        'expected a finite gap >= 0',
+      ),
+    )
+  }
+}
+
 function validateResizePart(
   command: Record<string, unknown>,
   path: string,
@@ -6262,6 +6563,192 @@ function validateCreateSocket(
           commandIndex,
           'spanM',
           'spanM must be a finite number > 0',
+        ),
+      )
+    }
+  }
+}
+
+function validateSaveCamera(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SAVE_CAMERA_FIELDS, path, commandIndex, issues)
+
+  if (!('cameraId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.cameraId`, commandIndex, 'cameraId', 'missing cameraId'),
+    )
+  } else {
+    validateStableId(command.cameraId, `${path}.cameraId`, commandIndex, 'cameraId', issues)
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  for (const field of ['position', 'target'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else {
+      validatePosition(command[field], `${path}.${field}`, commandIndex, issues)
+    }
+  }
+
+  const finiteVec = (field: string): { x: number; y: number; z: number } | null => {
+    const value = command[field]
+    return isRecord(value) &&
+      isFiniteNumber(value.x) &&
+      isFiniteNumber(value.y) &&
+      isFiniteNumber(value.z)
+      ? { x: value.x as number, y: value.y as number, z: value.z as number }
+      : null
+  }
+
+  const position = finiteVec('position')
+  const target = finiteVec('target')
+  let up: { x: number; y: number; z: number } | null = null
+  if ('up' in command) {
+    up = finiteVec('up')
+    if (up === null) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.up`,
+          commandIndex,
+          'up',
+          'expected a finite { x, y, z } up vector',
+        ),
+      )
+    }
+  }
+
+  if (position !== null && target !== null) {
+    const viewX = target.x - position.x
+    const viewY = target.y - position.y
+    const viewZ = target.z - position.z
+    const distance = Math.hypot(viewX, viewY, viewZ)
+    if (!(distance > 1e-12)) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.target`,
+          commandIndex,
+          'target',
+          'target must differ from position',
+        ),
+      )
+    } else if (up !== null) {
+      const upLength = Math.hypot(up.x, up.y, up.z)
+      if (!(upLength > 1e-12)) {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.up`,
+            commandIndex,
+            'up',
+            'up must be nonzero',
+          ),
+        )
+      } else {
+        const crossX = (viewY / distance) * up.z - (viewZ / distance) * up.y
+        const crossY = (viewZ / distance) * up.x - (viewX / distance) * up.z
+        const crossZ = (viewX / distance) * up.y - (viewY / distance) * up.x
+        if (Math.hypot(crossX, crossY, crossZ) / upLength <= 1e-9) {
+          issues.push(
+            issue(
+              'invalid-transform',
+              `${path}.up`,
+              commandIndex,
+              'up',
+              'up must not be parallel to the view direction',
+            ),
+          )
+        }
+      }
+    }
+  }
+
+  let projection: string | undefined
+  if ('projection' in command) {
+    if (command.projection !== 'perspective' && command.projection !== 'orthographic') {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.projection`,
+          commandIndex,
+          'projection',
+          "projection must be 'perspective' or 'orthographic'",
+        ),
+      )
+    } else {
+      projection = command.projection
+    }
+  }
+  let fovValid = true
+  if ('fovDegrees' in command) {
+    const fov = command.fovDegrees
+    fovValid =
+      typeof fov === 'number' && Number.isFinite(fov) && fov > 0 && fov < 180
+    if (!fovValid) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.fovDegrees`,
+          commandIndex,
+          'fovDegrees',
+          'fovDegrees must be a finite number > 0 and < 180',
+        ),
+      )
+    }
+  }
+  let orthoValid = true
+  if ('orthoHeight' in command) {
+    const height = command.orthoHeight
+    orthoValid =
+      typeof height === 'number' && Number.isFinite(height) && height > 0
+    if (!orthoValid) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.orthoHeight`,
+          commandIndex,
+          'orthoHeight',
+          'orthoHeight must be a finite number > 0',
+        ),
+      )
+    }
+  }
+  if (fovValid && orthoValid) {
+    const effective =
+      projection ?? ('orthoHeight' in command ? 'orthographic' : 'perspective')
+    if ('fovDegrees' in command && effective === 'orthographic') {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.fovDegrees`,
+          commandIndex,
+          'fovDegrees',
+          'fovDegrees is incompatible with orthographic projection',
+        ),
+      )
+    }
+    if ('orthoHeight' in command && effective === 'perspective') {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.orthoHeight`,
+          commandIndex,
+          'orthoHeight',
+          'orthoHeight is incompatible with perspective projection',
         ),
       )
     }
@@ -11111,6 +11598,15 @@ function validateCommand(
     case 'offset-along-axis':
       validateOffsetAlongAxis(value, path, index, issues)
       return
+    case 'fit-between':
+      validateFitBetween(value, path, index, issues)
+      return
+    case 'attach-to-node':
+      validateAttachToNode(value, path, index, issues)
+      return
+    case 'place-on-face':
+      validatePlaceOnFace(value, path, index, issues)
+      return
     case 'resize-part':
       validateResizePart(value, path, index, issues)
       return
@@ -11125,6 +11621,9 @@ function validateCommand(
       return
     case 'create-socket':
       validateCreateSocket(value, path, index, issues)
+      return
+    case 'save-camera':
+      validateSaveCamera(value, path, index, issues)
       return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)

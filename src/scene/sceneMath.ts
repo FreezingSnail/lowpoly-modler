@@ -511,6 +511,71 @@ export function transformedAxisOffset(
   }
 }
 
+/**
+ * Canonical axis index (0=x, 1=y, 2=z) an axis vector aligns with
+ * within 1e-6 after normalization, or null when it is diagonal (N12
+ * fit-between scales exactly one canonical dimension).
+ */
+export function canonicalAxisIndex(axis: Vec3): 0 | 1 | 2 | null {
+  const length = Math.hypot(axis.x, axis.y, axis.z)
+  if (!(length > 0) || !Number.isFinite(length)) {
+    return null
+  }
+  const components = [Math.abs(axis.x / length), Math.abs(axis.y / length), Math.abs(axis.z / length)]
+  let best = 0
+  for (let index = 1; index < 3; index += 1) {
+    if (components[index] > components[best]) {
+      best = index
+    }
+  }
+  const others = components.filter((_, index) => index !== best)
+  return Math.max(...others) <= 1e-6 ? (best as 0 | 1 | 2) : null
+}
+
+/** Projected extent of points along a normalized axis (N12 fit). */
+export function axisExtentOfPoints(
+  points: readonly Vec3[],
+  axis: Vec3,
+): { min: number; max: number; length: number } | null {
+  if (points.length === 0) {
+    return null
+  }
+  let min = Number.POSITIVE_INFINITY
+  let max = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    const projected = point.x * axis.x + point.y * axis.y + point.z * axis.z
+    min = Math.min(min, projected)
+    max = Math.max(max, projected)
+  }
+  return { min, max, length: max - min }
+}
+
+/**
+ * Polygon normal from ordered points via Newell's method (N14), or null
+ * when the polygon is degenerate (zero area / collinear / fewer than
+ * three points). Direction follows the winding order.
+ */
+export function polygonNormal(points: readonly Vec3[]): Vec3 | null {
+  if (points.length < 3) {
+    return null
+  }
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    x += (current.y - next.y) * (current.z + next.z)
+    y += (current.z - next.z) * (current.x + next.x)
+    z += (current.x - next.x) * (current.y + next.y)
+  }
+  const length = Math.hypot(x, y, z)
+  if (!(length > 1e-12) || !Number.isFinite(length)) {
+    return null
+  }
+  return { x: x / length, y: y / length, z: z / length }
+}
+
 export function lookAtWorldRotation(args: {
   readonly currentRotation: Quaternion
   readonly forward: Vec3

@@ -671,12 +671,12 @@ struct ReferenceRow {
 /// drift marker: tests require every generated command to be classified.
 fn reference_category(name: &str) -> &'static str {
     match name {
-        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
+        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
         | "delete-part" | "duplicate-part" | "move-vertices" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" => "part",
         "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "set-group-pivot"
-        | "group-parts" | "mirror-group" | "create-socket" => "group",
+        | "group-parts" | "mirror-group" | "create-socket" | "attach-to-node" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
@@ -684,7 +684,7 @@ fn reference_category(name: &str) -> &'static str {
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "loft-profile" => "creation",
+        | "sweep-profile" | "loft-profile" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -706,6 +706,9 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "align-axis" => "Aligns one node's axis to a world direction, pivot fixed.",
         "look-at" => "Aims a node's signed forward axis at a world point or another node's pivot, pivot fixed.",
         "offset-along-axis" => "Translates a node a signed distance along a local axis (world displacement follows the parent transform).",
+        "fit-between" => "Stretches and aims a centered part so its long axis spans two points.",
+        "attach-to-node" => "Attaches a node under an existing parent group, preserving world placement by default.",
+        "place-on-face" => "Places a part flush on a face with a stated clearance gap.",
         "create-group" => "Creates a named group with a caller-supplied stable id.",
         "reparent-node" => "Moves a node under a new parent group, preserving world placement.",
         "transform-group" => "Moves, rotates or rescales one group by groupId.",
@@ -3598,6 +3601,9 @@ mod tests {
                 "rotate-node",
                 "look-at",
                 "offset-along-axis",
+                "fit-between",
+                "attach-to-node",
+                "place-on-face",
                 "align-axis",
                 "resize-part",
                 "set-part",
@@ -3657,7 +3663,8 @@ mod tests {
                 "transform-uv",
                 "set-asset-profile",
                 "set-sheet-layout",
-                "create-socket"
+                "create-socket",
+                "save-camera"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -3673,13 +3680,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 70 command defs.
+        // envelope and all 74 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 82);
+        assert_eq!(generated_defs.len(), 86);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -5850,7 +5857,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 70);
+        assert_eq!(expected.len(), 74);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

@@ -207,6 +207,27 @@ export function documentMaterials(
   return document.materials ?? []
 }
 
+/** The named saved cameras of a document; absence means an empty list. */
+export function namedCameras(
+  document: Pick<ProjectDocument, 'cameras'>,
+): readonly NamedCameraRecord[] {
+  return document.cameras ?? []
+}
+
+/** Deep-copy one named camera record (pose vec3s cloned, optionals kept exact). */
+export function cloneNamedCameraRecord(camera: NamedCameraRecord): NamedCameraRecord {
+  return {
+    id: camera.id,
+    name: camera.name,
+    position: { ...camera.position },
+    target: { ...camera.target },
+    ...(camera.up === undefined ? {} : { up: { ...camera.up } }),
+    ...(camera.projection === undefined ? {} : { projection: camera.projection }),
+    ...(camera.fovDegrees === undefined ? {} : { fovDegrees: camera.fovDegrees }),
+    ...(camera.orthoHeight === undefined ? {} : { orthoHeight: camera.orthoHeight }),
+  }
+}
+
 /** A face's named material assignment; absence means null (unassigned). */
 export function faceMaterialId(face: Pick<Face, 'materialId'>): string | null {
   return face.materialId ?? null
@@ -755,6 +776,26 @@ export const DEFAULT_TEXTURE_PAGE_SIZE: TexturePageSize = {
   height: 265,
 }
 
+/**
+ * One named saved camera (R06): an explicit pose with optional lens,
+ * validated with the same rules as the fixed-camera render request
+ * (position != target, up non-parallel when present, perspective-only
+ * fovDegrees, orthographic-only orthoHeight). Omitted `projection`
+ * derives from the lens fields; records store supplied fields verbatim.
+ */
+export interface NamedCameraRecord {
+  id: string
+  name: string
+  position: Vec3
+  target: Vec3
+  up?: Vec3
+  projection?: 'perspective' | 'orthographic'
+  /** Perspective only: vertical FOV, finite and >0 and <180. */
+  fovDegrees?: number
+  /** Orthographic only: frustum height in world units, finite and >0. */
+  orthoHeight?: number
+}
+
 export interface ProjectDocument {
   id: string
   name: string
@@ -769,6 +810,11 @@ export interface ProjectDocument {
    * documents to an explicit empty list.
    */
   materials?: MaterialRecord[]
+  /**
+   * Named saved cameras (R06). Omitted in older projects and by default;
+   * absence means no saved cameras. Only version 12 manifests carry it.
+   */
+  cameras?: NamedCameraRecord[]
   /**
    * Project-level size for new shared atlas pages. Omitted in older projects
    * and when the default 256 x 265 size is selected.
@@ -799,6 +845,7 @@ export interface CreateProjectOptions {
   parts?: PartRecord[]
   textures?: TextureRecord[]
   materials?: MaterialRecord[]
+  cameras?: NamedCameraRecord[]
   textureSize?: TexturePageSize
   clips?: AnimationClip[]
   sharedRig?: SharedRigDefinition
@@ -855,6 +902,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
       ...(options.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
     },
     clips: options.clips ? [...options.clips] : [],
+    ...(options.cameras === undefined
+      ? {}
+      : { cameras: options.cameras.map(cloneNamedCameraRecord) }),
     ...(options.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(options.sharedRig) }),
@@ -1882,6 +1932,126 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         validateEmissiveTriple(material.mapTint, `${path}.mapTint`, issues)
       }
       validateAlphaFields(material, path, issues)
+    })
+  }
+
+  // Named cameras (R06) are optional in older documents (absence means
+  // none); when present every record needs a unique id, a non-empty
+  // name and a valid explicit pose (R04 fixed-camera rules).
+  if (value.cameras !== undefined) {
+    const cameras = readArray(value.cameras, 'cameras', issues)
+    const cameraIds = new Set<string>()
+    cameras.forEach((camera, index) => {
+      const path = `cameras[${index}]`
+      if (!isRecord(camera)) {
+        pushIssue(issues, path, 'expected a camera object')
+        return
+      }
+      if (validateId(camera.id, `${path}.id`, issues)) {
+        if (cameraIds.has(camera.id)) {
+          pushIssue(
+            issues,
+            `${path}.id`,
+            `duplicate camera id "${camera.id}"`,
+          )
+        }
+        cameraIds.add(camera.id)
+      }
+      if (!isNonEmptyString(camera.name) || camera.name.length > 120) {
+        pushIssue(issues, `${path}.name`, 'expected a non-empty name')
+      }
+      validateVec3(camera.position, `${path}.position`, issues)
+      validateVec3(camera.target, `${path}.target`, issues)
+      if (camera.up !== undefined) {
+        validateVec3(camera.up, `${path}.up`, issues)
+      }
+      const projectionValid =
+        camera.projection === undefined ||
+        camera.projection === 'perspective' ||
+        camera.projection === 'orthographic'
+      if (!projectionValid) {
+        pushIssue(
+          issues,
+          `${path}.projection`,
+          "expected 'perspective' or 'orthographic'",
+        )
+      }
+      const fovValid =
+        camera.fovDegrees === undefined ||
+        (isFiniteNumber(camera.fovDegrees) &&
+          camera.fovDegrees > 0 &&
+          camera.fovDegrees < 180)
+      if (!fovValid) {
+        pushIssue(
+          issues,
+          `${path}.fovDegrees`,
+          'expected a finite number > 0 and < 180',
+        )
+      }
+      const orthoValid =
+        camera.orthoHeight === undefined ||
+        (isFiniteNumber(camera.orthoHeight) && camera.orthoHeight > 0)
+      if (!orthoValid) {
+        pushIssue(
+          issues,
+          `${path}.orthoHeight`,
+          'expected a finite number > 0',
+        )
+      }
+      if (projectionValid && fovValid && orthoValid) {
+        const effectiveProjection =
+          camera.projection ??
+          (camera.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+        if (camera.fovDegrees !== undefined && effectiveProjection === 'orthographic') {
+          pushIssue(
+            issues,
+            `${path}.fovDegrees`,
+            'fovDegrees is incompatible with orthographic projection',
+          )
+        }
+        if (camera.orthoHeight !== undefined && effectiveProjection === 'perspective') {
+          pushIssue(
+            issues,
+            `${path}.orthoHeight`,
+            'orthoHeight is incompatible with perspective projection',
+          )
+        }
+      }
+      const position = camera.position as { x?: unknown; y?: unknown; z?: unknown } | undefined
+      const target = camera.target as { x?: unknown; y?: unknown; z?: unknown } | undefined
+      const up = camera.up as { x?: unknown; y?: unknown; z?: unknown } | undefined
+      if (
+        isRecord(position) && isRecord(target)
+        && isFiniteNumber(position.x) && isFiniteNumber(position.y) && isFiniteNumber(position.z)
+        && isFiniteNumber(target.x) && isFiniteNumber(target.y) && isFiniteNumber(target.z)
+      ) {
+        const viewX = (target.x as number) - (position.x as number)
+        const viewY = (target.y as number) - (position.y as number)
+        const viewZ = (target.z as number) - (position.z as number)
+        const distance = Math.hypot(viewX, viewY, viewZ)
+        if (!(distance > 1e-12)) {
+          pushIssue(issues, `${path}.target`, 'target must differ from position')
+        } else if (
+          up !== undefined
+          && isFiniteNumber(up.x) && isFiniteNumber(up.y) && isFiniteNumber(up.z)
+        ) {
+          const upLength = Math.hypot(up.x as number, up.y as number, up.z as number)
+          if (!(upLength > 1e-12)) {
+            pushIssue(issues, `${path}.up`, 'up must be nonzero')
+          } else {
+            const crossX = (viewY / distance) * (up.z as number) - (viewZ / distance) * (up.y as number)
+            const crossY = (viewZ / distance) * (up.x as number) - (viewX / distance) * (up.z as number)
+            const crossZ = (viewX / distance) * (up.y as number) - (viewY / distance) * (up.x as number)
+            if (Math.hypot(crossX, crossY, crossZ) / upLength <= 1e-9) {
+              pushIssue(
+                issues,
+                `${path}.up`,
+                'up must not be parallel to the view direction',
+              )
+            }
+          }
+        }
+      }
     })
   }
 

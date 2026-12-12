@@ -139,6 +139,7 @@ import type {
 } from '../editor/document'
 import {
   cloneJsonRecord,
+  cloneNamedCameraRecord,
   createGroup,
   validateAssetProfile,
   socketOf,
@@ -181,6 +182,9 @@ import {
 import {
   analyzeWorldMatrix,
   axisAlignedBounds,
+  axisExtentOfPoints,
+  canonicalAxisIndex,
+  createNodeLocalMatrix,
   createNodeMatrixRelativeToAncestor,
   createNodeWorldMatrix,
   createParentWorldMatrix,
@@ -190,6 +194,7 @@ import {
   rotateWorldRotation,
   leastAlignedCanonicalAxis,
   lookAtWorldRotation,
+  polygonNormal,
   shortestArcQuaternion,
   transformedAxisOffset,
   worldMatrixToLocalTransform,
@@ -891,6 +896,7 @@ interface MutableAffected {
   clipIds: Set<string>
   textureIds: Set<string>
   materialIds: Set<string>
+  cameraIds: Set<string>
   vertexIds: Set<string>
   sharedRigChanged: boolean
   /**
@@ -3692,6 +3698,7 @@ type AffectedKind =
   | 'clip'
   | 'texture'
   | 'material'
+  | 'camera'
   | 'vertex'
 
 const AFFECTED_SET_BY_KIND: Record<
@@ -3702,6 +3709,7 @@ const AFFECTED_SET_BY_KIND: Record<
   | 'clipIds'
   | 'textureIds'
   | 'materialIds'
+  | 'cameraIds'
   | 'vertexIds'
 > = {
   part: 'partIds',
@@ -3710,6 +3718,7 @@ const AFFECTED_SET_BY_KIND: Record<
   clip: 'clipIds',
   texture: 'textureIds',
   material: 'materialIds',
+  camera: 'cameraIds',
   vertex: 'vertexIds',
 }
 
@@ -3738,6 +3747,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.materialIds.length > 0) {
     result.materialIds = affected.materialIds
+  }
+  if (affected.cameraIds.length > 0) {
+    result.cameraIds = affected.cameraIds
   }
   if (affected.vertexIds.length > 0) {
     result.vertexIds = affected.vertexIds
@@ -6232,6 +6244,884 @@ function applyOffsetAlongAxis(
           entry.id === node.id ? (candidate as GroupRecord) : entry,
         ),
       }
+}
+
+/**
+ * Fit a centered primitive part between two world points (N12
+ * fit-between): pivot lands on the midpoint, the long axis aligns to
+ * the endpoint direction by shortest arc, and only that dimension
+ * scales (measured local extents) so the extents meet both endpoints.
+ * Converted through the working hierarchy and verified by
+ * reconstruction (relative 1e-6) before anything is written.
+ */
+function applyFitBetween(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'fit-between' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const partIndex = working.parts.findIndex((part) => part.id === command.nodeId)
+  if (partIndex === -1) {
+    const wrongKind = working.groups.some((group) => group.id === command.nodeId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        wrongKind
+          ? `"${command.nodeId}" is a group, not a part`
+          : `unknown part "${command.nodeId}"`,
+      ),
+    )
+  }
+  const part = working.parts[partIndex]
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const axisLength = Math.hypot(command.axis.x, command.axis.y, command.axis.z)
+  const axisNorm = {
+    x: command.axis.x / axisLength,
+    y: command.axis.y / axisLength,
+    z: command.axis.z / axisLength,
+  }
+  const canonical = canonicalAxisIndex(command.axis)
+  if (canonical === null) {
+    fail(
+      issue(
+        'invalid-axis',
+        `${commandPath}.axis`,
+        index,
+        'axis',
+        'fit-between axis must align with a canonical X, Y or Z axis',
+      ),
+    )
+  }
+
+  // Measured local extents in the part's parent frame, relative to the
+  // pivot (its local position): centered parts span symmetric extents.
+  const localMatrix = createNodeLocalMatrix(part)
+  const relPoints: Array<{ x: number; y: number; z: number }> = []
+  for (const vertex of part.mesh.vertices) {
+    const point = new THREE.Vector3(
+      vertex.position.x,
+      vertex.position.y,
+      vertex.position.z,
+    ).applyMatrix4(localMatrix)
+    relPoints.push({
+      x: point.x - part.position.x,
+      y: point.y - part.position.y,
+      z: point.z - part.position.z,
+    })
+  }
+  const localExtent = axisExtentOfPoints(relPoints, axisNorm)
+  if (localExtent === null || !(localExtent.length > 1e-12)) {
+    fail(
+      issue(
+        'zero-extent',
+        `${commandPath}.axis`,
+        index,
+        'axis',
+        `part "${part.id}" has zero extent along the fit axis`,
+      ),
+    )
+  }
+  // Centered primitive: the full local bounds centre sits on the pivot.
+  const relBounds = axisAlignedBounds(relPoints)
+  const boundsCenter = relBounds === null
+    ? { x: 0, y: 0, z: 0 }
+    : {
+        x: (relBounds.min.x + relBounds.max.x) / 2,
+        y: (relBounds.min.y + relBounds.max.y) / 2,
+        z: (relBounds.min.z + relBounds.max.z) / 2,
+      }
+  const centerOffset = Math.hypot(boundsCenter.x, boundsCenter.y, boundsCenter.z)
+  if (centerOffset > 1e-6 * Math.max(1, localExtent!.length)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `part "${part.id}" is not centered on its pivot; fit-between requires a centered primitive`,
+      ),
+    )
+  }
+
+  const currentWorld = createNodeWorldMatrix(part, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${part.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const elements = currentWorld.elements
+  const axisWorld = new THREE.Vector3(
+    elements[0] * axisNorm.x + elements[4] * axisNorm.y + elements[8] * axisNorm.z,
+    elements[1] * axisNorm.x + elements[5] * axisNorm.y + elements[9] * axisNorm.z,
+    elements[2] * axisNorm.x + elements[6] * axisNorm.y + elements[10] * axisNorm.z,
+  )
+  const axisWorldLength = axisWorld.length()
+  if (!(axisWorldLength > 0) || !Number.isFinite(axisWorldLength)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `axis of "${part.id}" has no world direction (degenerate world scale)`,
+      ),
+    )
+  }
+  const axisWorldUnit = {
+    x: axisWorld.x / axisWorldLength,
+    y: axisWorld.y / axisWorldLength,
+    z: axisWorld.z / axisWorldLength,
+  }
+  const worldPoints: Array<{ x: number; y: number; z: number }> = []
+  for (const vertex of part.mesh.vertices) {
+    const point = new THREE.Vector3(
+      vertex.position.x,
+      vertex.position.y,
+      vertex.position.z,
+    ).applyMatrix4(currentWorld)
+    worldPoints.push({ x: point.x, y: point.y, z: point.z })
+  }
+  const worldExtent = axisExtentOfPoints(worldPoints, axisWorldUnit)
+  if (worldExtent === null || !(worldExtent.length > 1e-12)) {
+    fail(
+      issue(
+        'zero-extent',
+        `${commandPath}.axis`,
+        index,
+        'axis',
+        `part "${part.id}" has zero world extent along the fit axis`,
+      ),
+    )
+  }
+
+  const direction = {
+    x: command.to.x - command.from.x,
+    y: command.to.y - command.from.y,
+    z: command.to.z - command.from.z,
+  }
+  const span = Math.hypot(direction.x, direction.y, direction.z)
+  const midpoint = {
+    x: (command.from.x + command.to.x) / 2,
+    y: (command.from.y + command.to.y) / 2,
+    z: (command.from.z + command.to.z) / 2,
+  }
+  const turn = shortestArcQuaternion(axisWorldUnit, direction)
+  const worldRotation = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
+    .multiply(new THREE.Quaternion(
+      analysis.trs!.rotation.x,
+      analysis.trs!.rotation.y,
+      analysis.trs!.rotation.z,
+      analysis.trs!.rotation.w,
+    ))
+  const worldScale = { ...analysis.trs!.scale }
+  const scaleKeys = ['x', 'y', 'z'] as const
+  worldScale[scaleKeys[canonical!]] *= span / worldExtent!.length
+  const handleWorld = new THREE.Matrix4().compose(
+    new THREE.Vector3(midpoint.x, midpoint.y, midpoint.z),
+    worldRotation,
+    new THREE.Vector3(worldScale.x, worldScale.y, worldScale.z),
+  )
+  const local = worldMatrixToLocalTransform(part, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `fit for "${part.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = {
+    ...part,
+    position: local.position,
+    rotation: local.rotation,
+    scale: local.scale,
+  }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-part.pivot.x, -part.pivot.y, -part.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `fit for "${part.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, part.position)
+    && quaternionEqual(local.rotation, part.rotation)
+    && vec3Equal(local.scale, part.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, 'part', part.id)
+  return {
+    ...working,
+    parts: working.parts.map((entry) =>
+      entry.id === part.id ? candidate : entry,
+    ),
+  }
+}
+
+/**
+ * Attach one node under a group at a parent-local pivot offset (N13):
+ * reparent plus explicit offset, preserving world orientation by
+ * default. Reuses the reparent hierarchy checks (cycle, keyed subtree,
+ * singular parent, shear) and converts through the working hierarchy
+ * with reconstruction verification (relative 1e-6) before anything is
+ * written, so rejected attachments leave the hierarchy unchanged.
+ */
+function applyAttachToNode(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'attach-to-node' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = part !== undefined
+  const node = part ?? group!
+  requireUnlocked(
+    nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const parent = working.groups.find(
+    (candidate) => candidate.id === command.parentGroupId,
+  )
+  if (parent === undefined) {
+    const wrongKind = working.parts.some(
+      (candidate) => candidate.id === command.parentGroupId,
+    )
+    fail(
+      issue(
+        wrongKind ? 'invalid-parent' : 'unknown-group',
+        `${commandPath}.parentGroupId`,
+        index,
+        'parentGroupId',
+        wrongKind
+          ? `"${command.parentGroupId}" is a part, not a parent group`
+          : `unknown parent group "${command.parentGroupId}"`,
+      ),
+    )
+  }
+
+  // Cycle: a group cannot attach under itself or a descendant.
+  if (!isPart) {
+    let ancestorId: string | null = command.parentGroupId
+    const seen = new Set<string>()
+    while (ancestorId !== null && !seen.has(ancestorId)) {
+      if (ancestorId === node.id) {
+        fail(
+          issue(
+            'reparent-cycle',
+            `${commandPath}.parentGroupId`,
+            index,
+            'parentGroupId',
+            `Cannot attach group "${node.id}" under its descendant "${command.parentGroupId}"`,
+          ),
+        )
+      }
+      seen.add(ancestorId)
+      ancestorId = working.groups.find(
+        (candidate) => candidate.id === ancestorId,
+      )?.parentGroupId ?? null
+    }
+  }
+
+  // Keyed subtree: reparenting a keyed subtree would silently drop keys.
+  const subtreeIds = new Set<string>([node.id])
+  if (!isPart) {
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const candidate of working.groups) {
+        if (
+          candidate.parentGroupId !== null
+          && subtreeIds.has(candidate.parentGroupId)
+          && !subtreeIds.has(candidate.id)
+        ) {
+          subtreeIds.add(candidate.id)
+          expanded = true
+        }
+      }
+    }
+    for (const candidate of working.parts) {
+      if (
+        candidate.parentGroupId !== null
+        && subtreeIds.has(candidate.parentGroupId)
+      ) {
+        subtreeIds.add(candidate.id)
+      }
+    }
+  }
+  const keyed = working.clips.some((clip) =>
+    clip.tracks.some(
+      (track) => subtreeIds.has(track.nodeId) && track.keys.length > 0,
+    ),
+  )
+  if (keyed) {
+    fail(
+      issue(
+        'keyed-subtree',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `Cannot attach node "${node.id}": its subtree contains animation keys`,
+      ),
+    )
+  }
+
+  const preserveWorld = command.preserveWorld !== false
+  const offset = command.offset ?? { ...parent!.pivot }
+  const parentWorld = createNodeWorldMatrix(parent!, working)
+
+  let nextNode: PartRecord | GroupRecord
+  if (preserveWorld) {
+    const parentDeterminant = parentWorld.determinant()
+    if (!(Number.isFinite(parentDeterminant) && parentDeterminant !== 0)) {
+      fail(
+        issue(
+          'singular-parent',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `Cannot attach node "${node.id}": parent "${parent!.id}" has a non-invertible transform`,
+        ),
+      )
+    }
+    const currentWorld = createNodeWorldMatrix(node, working)
+    const analysis = analyzeWorldMatrix(currentWorld)
+    if (analysis.trs === null) {
+      fail(
+        issue(
+          'reparent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `Cannot attach node "${node.id}": its current world transform would require shear (${analysis.diagnostic})`,
+        ),
+      )
+    }
+    const desiredPivot = new THREE.Vector3(offset.x, offset.y, offset.z)
+      .applyMatrix4(parentWorld)
+    const handleWorld = new THREE.Matrix4().compose(
+      desiredPivot,
+      new THREE.Quaternion(
+        analysis.trs!.rotation.x,
+        analysis.trs!.rotation.y,
+        analysis.trs!.rotation.z,
+        analysis.trs!.rotation.w,
+      ),
+      new THREE.Vector3(
+        analysis.trs!.scale.x,
+        analysis.trs!.scale.y,
+        analysis.trs!.scale.z,
+      ),
+    )
+    const candidateNode = { ...node, parentGroupId: parent!.id }
+    const local = worldMatrixToLocalTransform(candidateNode, working, handleWorld)
+    const localValid =
+      Number.isFinite(local.position.x)
+      && Number.isFinite(local.position.y)
+      && Number.isFinite(local.position.z)
+      && Number.isFinite(local.rotation.x)
+      && Number.isFinite(local.rotation.y)
+      && Number.isFinite(local.rotation.z)
+      && Number.isFinite(local.rotation.w)
+      && Number.isFinite(local.scale.x)
+      && Number.isFinite(local.scale.y)
+      && Number.isFinite(local.scale.z)
+      && local.scale.x !== 0
+      && local.scale.y !== 0
+      && local.scale.z !== 0
+    if (!localValid) {
+      fail(
+        issue(
+          'reparent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `Cannot attach node "${node.id}": the new parent transform would require shear (degenerate local scale)`,
+        ),
+      )
+    }
+    nextNode = {
+      ...node,
+      parentGroupId: parent!.id,
+      position: local.position,
+      rotation: local.rotation,
+      scale: local.scale,
+    }
+    const candidateDocument = isPart
+      ? {
+          ...working,
+          parts: working.parts.map((entry) =>
+            entry.id === node.id ? (nextNode as PartRecord) : entry,
+          ),
+        }
+      : {
+          ...working,
+          groups: working.groups.map((entry) =>
+            entry.id === node.id ? (nextNode as GroupRecord) : entry,
+          ),
+        }
+    const expectedWorld = handleWorld
+      .clone()
+      .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+    const actualWorld = createNodeWorldMatrix(nextNode, candidateDocument)
+    const magnification = Math.max(
+      1,
+      ...expectedWorld.elements.map((value) => Math.abs(value)),
+    )
+    const maxDifference = expectedWorld.elements.reduce(
+      (worst, value, elementIndex) =>
+        Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+      0,
+    )
+    if (!(maxDifference <= 1e-6 * magnification)) {
+      fail(
+        issue(
+          'reparent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `Cannot attach node "${node.id}": the new parent transform would require shear`,
+        ),
+      )
+    }
+  } else {
+    nextNode = {
+      ...node,
+      parentGroupId: parent!.id,
+      position: { ...offset },
+    }
+  }
+
+  if (
+    nextNode.parentGroupId === node.parentGroupId
+    && vec3Equal(nextNode.position, node.position)
+    && quaternionEqual(nextNode.rotation, node.rotation)
+    && vec3Equal(nextNode.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  if (node.parentGroupId !== null && node.parentGroupId !== parent!.id) {
+    recordAffected(affected, 'group', node.parentGroupId)
+  }
+  recordAffected(affected, 'group', parent!.id)
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((entry) =>
+          entry.id === node.id ? (nextNode as PartRecord) : entry,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((entry) =>
+          entry.id === node.id ? (nextNode as GroupRecord) : entry,
+        ),
+      }
+}
+
+/**
+ * Place a part flush on a face of another part (N14 place-on-face): the
+ * part rotates about its pivot so its contact axis aligns
+ * anti-parallel to the face world normal, then translates along the
+ * normal so the measured contact extent sits `gap` above the facet
+ * plane. Converted through the working hierarchy and verified by
+ * reconstruction (relative 1e-6) before anything is written.
+ */
+function applyPlaceOnFace(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'place-on-face' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const partIndex = working.parts.findIndex((part) => part.id === command.nodeId)
+  if (partIndex === -1) {
+    const wrongKind = working.groups.some((group) => group.id === command.nodeId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        wrongKind
+          ? `"${command.nodeId}" is a group, not a part`
+          : `unknown part "${command.nodeId}"`,
+      ),
+    )
+  }
+  const part = working.parts[partIndex]
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const target = resolveFaceTarget(working, command, commandPath, index)
+  const located = locateFace(working, target.faceId)
+  if (located === null) {
+    fail(
+      issue(
+        'unknown-face',
+        target.path,
+        index,
+        target.field,
+        `unknown face "${target.faceId}"`,
+      ),
+    )
+  }
+  const owner = working.parts[located!.partIndex]
+  if (owner.id === part.id) {
+    const selfPath = command.faceRef !== undefined
+      ? `${commandPath}.faceRef.partId`
+      : target.path
+    const selfField = command.faceRef !== undefined ? 'faceRef.partId' : target.field
+    fail(
+      issue(
+        'invalid-target',
+        selfPath,
+        index,
+        selfField,
+        `part "${part.id}" cannot be placed on its own face "${target.faceId}"`,
+      ),
+    )
+  }
+
+  const ownerWorld = createNodeWorldMatrix(owner, working)
+  const faceWorldPoints = located!.face.vertexIds.map((vertexId) => {
+    const vertex = owner.mesh.vertices.find((candidate) => candidate.id === vertexId)
+    if (vertex === undefined) {
+      fail(
+        issue(
+          'unsupported-geometry',
+          target.path,
+          index,
+          target.field,
+          `face "${target.faceId}" references missing vertex "${vertexId}"`,
+        ),
+      )
+    }
+    const point = new THREE.Vector3(
+      vertex!.position.x,
+      vertex!.position.y,
+      vertex!.position.z,
+    ).applyMatrix4(ownerWorld)
+    return { x: point.x, y: point.y, z: point.z }
+  })
+  const normal = polygonNormal(faceWorldPoints)
+  if (normal === null) {
+    fail(
+      issue(
+        'unsupported-geometry',
+        target.path,
+        index,
+        target.field,
+        `face "${target.faceId}" is degenerate (zero area)`,
+      ),
+    )
+  }
+  const faceCenter = {
+    x: faceWorldPoints.reduce((sum, point) => sum + point.x, 0) / faceWorldPoints.length,
+    y: faceWorldPoints.reduce((sum, point) => sum + point.y, 0) / faceWorldPoints.length,
+    z: faceWorldPoints.reduce((sum, point) => sum + point.z, 0) / faceWorldPoints.length,
+  }
+
+  const currentWorld = createNodeWorldMatrix(part, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${part.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const elements = currentWorld.elements
+  const transformDirection = (axis: { x: number; y: number; z: number }) => {
+    const vec = new THREE.Vector3(
+      elements[0] * axis.x + elements[4] * axis.y + elements[8] * axis.z,
+      elements[1] * axis.x + elements[5] * axis.y + elements[9] * axis.z,
+      elements[2] * axis.x + elements[6] * axis.y + elements[10] * axis.z,
+    )
+    const length = vec.length()
+    return length > 0 && Number.isFinite(length) ? vec.divideScalar(length) : null
+  }
+
+  let contactAxis: { x: number; y: number; z: number }
+  if (command.axis !== undefined) {
+    const axisLength = Math.hypot(command.axis.x, command.axis.y, command.axis.z)
+    contactAxis = {
+      x: command.axis.x / axisLength,
+      y: command.axis.y / axisLength,
+      z: command.axis.z / axisLength,
+    }
+  } else {
+    const candidates = [
+      { x: 1, y: 0, z: 0 },
+      { x: -1, y: 0, z: 0 },
+      { x: 0, y: 1, z: 0 },
+      { x: 0, y: -1, z: 0 },
+      { x: 0, y: 0, z: 1 },
+      { x: 0, y: 0, z: -1 },
+    ]
+    let best: { x: number; y: number; z: number } = candidates[0]
+    let bestDot = Number.POSITIVE_INFINITY
+    for (const candidate of candidates) {
+      const worldDir = transformDirection(candidate)
+      const dot = worldDir === null
+        ? Number.POSITIVE_INFINITY
+        : worldDir.x * normal!.x + worldDir.y * normal!.y + worldDir.z * normal!.z
+      if (dot < bestDot) {
+        bestDot = dot
+        best = candidate
+      }
+    }
+    contactAxis = best
+  }
+  const contactWorldDir = transformDirection(contactAxis)
+  if (contactWorldDir === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `contact axis of "${part.id}" has no world direction (degenerate world scale)`,
+      ),
+    )
+  }
+
+  const worldPivot = new THREE.Vector3(part.pivot.x, part.pivot.y, part.pivot.z)
+    .applyMatrix4(currentWorld)
+  const turn = shortestArcQuaternion(
+    { x: contactWorldDir!.x, y: contactWorldDir!.y, z: contactWorldDir!.z },
+    { x: -normal!.x, y: -normal!.y, z: -normal!.z },
+  )
+  const rotatedWorldRotation = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
+    .multiply(new THREE.Quaternion(
+      analysis.trs!.rotation.x,
+      analysis.trs!.rotation.y,
+      analysis.trs!.rotation.z,
+      analysis.trs!.rotation.w,
+    ))
+  const rotatedHandle = new THREE.Matrix4().compose(
+    worldPivot,
+    rotatedWorldRotation,
+    new THREE.Vector3(
+      analysis.trs!.scale.x,
+      analysis.trs!.scale.y,
+      analysis.trs!.scale.z,
+    ),
+  )
+  const rotatedLocal = worldMatrixToLocalTransform(part, working, rotatedHandle)
+  const rotatedCandidate = {
+    ...part,
+    position: rotatedLocal.position,
+    rotation: rotatedLocal.rotation,
+    scale: rotatedLocal.scale,
+  }
+  const rotatedWorldPoints: Array<{ x: number; y: number; z: number }> = []
+  const rotatedWorldMatrix = createNodeWorldMatrix(rotatedCandidate, working)
+  for (const vertex of part.mesh.vertices) {
+    const point = new THREE.Vector3(
+      vertex.position.x,
+      vertex.position.y,
+      vertex.position.z,
+    ).applyMatrix4(rotatedWorldMatrix)
+    rotatedWorldPoints.push({ x: point.x, y: point.y, z: point.z })
+  }
+  const gap = command.gap ?? 0
+  const minAlongNormal = Math.min(
+    ...rotatedWorldPoints.map((point) =>
+      (point.x - faceCenter.x) * normal!.x
+      + (point.y - faceCenter.y) * normal!.y
+      + (point.z - faceCenter.z) * normal!.z),
+  )
+  const shift = gap - minAlongNormal
+  const desiredPivot = {
+    x: worldPivot.x + normal!.x * shift,
+    y: worldPivot.y + normal!.y * shift,
+    z: worldPivot.z + normal!.z * shift,
+  }
+  if (
+    !Number.isFinite(desiredPivot.x)
+    || !Number.isFinite(desiredPivot.y)
+    || !Number.isFinite(desiredPivot.z)
+  ) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `placement for "${part.id}" overflows to a non-finite pivot`,
+      ),
+    )
+  }
+  const handleWorld = new THREE.Matrix4().compose(
+    new THREE.Vector3(desiredPivot.x, desiredPivot.y, desiredPivot.z),
+    rotatedWorldRotation,
+    new THREE.Vector3(
+      analysis.trs!.scale.x,
+      analysis.trs!.scale.y,
+      analysis.trs!.scale.z,
+    ),
+  )
+  const local = worldMatrixToLocalTransform(part, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `placement for "${part.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = {
+    ...part,
+    position: local.position,
+    rotation: local.rotation,
+    scale: local.scale,
+  }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-part.pivot.x, -part.pivot.y, -part.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `placement for "${part.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, part.position)
+    && quaternionEqual(local.rotation, part.rotation)
+    && vec3Equal(local.scale, part.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, 'part', part.id)
+  return {
+    ...working,
+    parts: working.parts.map((entry) =>
+      entry.id === part.id ? candidate : entry,
+    ),
+  }
 }
 
 function applyResizePart(
@@ -9247,6 +10137,45 @@ function applyCreateMaterial(
   }
   recordAffected(affected, 'material', command.materialId)
   return result.document
+}
+
+/**
+ * `save-camera`: append one named camera record at a caller-supplied
+ * stable id (R06). Pose/lens validity is enforced by the DSL
+ * validator; a duplicate camera id rejects with `duplicate-id` and
+ * nothing is saved.
+ */
+function applySaveCamera(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'save-camera' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const cameras = working.cameras ?? []
+  if (cameras.some((camera) => camera.id === command.cameraId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        `duplicate camera id "${command.cameraId}"`,
+      ),
+    )
+  }
+  const record = cloneNamedCameraRecord({
+    id: command.cameraId,
+    name: command.name,
+    position: command.position,
+    target: command.target,
+    ...(command.up === undefined ? {} : { up: command.up }),
+    ...(command.projection === undefined ? {} : { projection: command.projection }),
+    ...(command.fovDegrees === undefined ? {} : { fovDegrees: command.fovDegrees }),
+    ...(command.orthoHeight === undefined ? {} : { orthoHeight: command.orthoHeight }),
+  })
+  recordAffected(affected, 'camera', command.cameraId)
+  return { ...working, cameras: [...cameras, record] }
 }
 
 /**
@@ -13053,6 +13982,12 @@ function applyPlannedCommand(
       return applyLookAt(working, command, index, viewState, affected)
     case 'offset-along-axis':
       return applyOffsetAlongAxis(working, command, index, viewState, affected)
+    case 'fit-between':
+      return applyFitBetween(working, command, index, viewState, affected)
+    case 'attach-to-node':
+      return applyAttachToNode(working, command, index, viewState, affected)
+    case 'place-on-face':
+      return applyPlaceOnFace(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':
@@ -13147,6 +14082,8 @@ function applyPlannedCommand(
       return applyPaintStripes(working, command, index, viewState, affected)
     case 'create-material':
       return applyCreateMaterial(working, command, index, affected)
+    case 'save-camera':
+      return applySaveCamera(working, command, index, affected)
     case 'update-material':
       return applyUpdateMaterial(working, command, index, viewState, affected)
     case 'delete-material':
@@ -13280,6 +14217,7 @@ function newMutableAffected(): MutableAffected {
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
     materialIds: new Set<string>(),
+    cameraIds: new Set<string>(),
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -13330,6 +14268,7 @@ function finishPlannedBatch(
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
       materialIds: [...affected.materialIds],
+      cameraIds: [...affected.cameraIds],
       vertexIds: [...affected.vertexIds],
       sharedRigChanged: affected.sharedRigChanged,
     },

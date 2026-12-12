@@ -16,6 +16,8 @@ import {
   validateExtrasRecord,
   validateProjectDocument,
   validateProjectExtras,
+  cloneNamedCameraRecord,
+  type NamedCameraRecord,
   type JsonRecord,
   type Face,
   type GroupRecord,
@@ -68,14 +70,15 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * only); older versions omit and reject. Version 11 adds explicit alpha
  * mode/cutoff (record/face `alphaMode`/`alphaCutoff`) and optional
  * per-texture paint layouts (record `layout`); older versions omit and
- * reject those fields explicitly.
+ * reject those fields explicitly. Version 12 adds named saved cameras
+ * (`cameras`, R06); older versions omit and reject the field explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 11
+export const PROJECT_FORMAT_VERSION = 12
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -122,6 +125,11 @@ export interface ProjectManifest {
    * load with an empty list and null assignments.
    */
   materials?: MaterialRecord[]
+  /**
+   * Named saved cameras (R06). Only version 12 manifests written by this
+   * codec carry it; older versions reject the field explicitly.
+   */
+  cameras?: NamedCameraRecord[]
   /**
    * Imported glTF `asset.extras` source contract. Only version 7 manifests
    * written by this codec carry it; older versions reject the field.
@@ -1049,6 +1057,75 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     })
   }
 
+  if (value.cameras !== undefined) {
+    if (knownFormatVersion && formatVersion < 12) {
+      pushIssue(
+        issues,
+        'cameras',
+        `named cameras require formatVersion 12, received ${formatVersion}`,
+      )
+    }
+    const cameras = readArray(value.cameras, 'cameras', issues)
+    const cameraIds = new Set<string>()
+    cameras.forEach((camera, index) => {
+      const path = `cameras[${index}]`
+      if (!isRecord(camera)) {
+        pushIssue(issues, path, 'expected a camera object')
+        return
+      }
+      if (isNonEmptyString(camera.id)) {
+        if (cameraIds.has(camera.id)) {
+          pushIssue(
+            issues,
+            `${path}.id`,
+            `duplicate camera id "${camera.id}"`,
+          )
+        }
+        cameraIds.add(camera.id)
+      } else {
+        pushIssue(issues, `${path}.id`, 'expected a non-empty string id')
+      }
+      validateString(
+        camera.name,
+        `${path}.name`,
+        'expected a non-empty name',
+        issues,
+      )
+      validateVec3Shape(camera.position, `${path}.position`, issues)
+      validateVec3Shape(camera.target, `${path}.target`, issues)
+      if (camera.up !== undefined) {
+        validateVec3Shape(camera.up, `${path}.up`, issues)
+      }
+      if (
+        camera.projection !== undefined &&
+        camera.projection !== 'perspective' &&
+        camera.projection !== 'orthographic'
+      ) {
+        pushIssue(
+          issues,
+          `${path}.projection`,
+          "expected 'perspective' or 'orthographic'",
+        )
+      }
+      if (
+        camera.fovDegrees !== undefined &&
+        !(isFiniteNumber(camera.fovDegrees) && camera.fovDegrees > 0 && camera.fovDegrees < 180)
+      ) {
+        pushIssue(
+          issues,
+          `${path}.fovDegrees`,
+          'expected a finite number > 0 and < 180',
+        )
+      }
+      if (
+        camera.orthoHeight !== undefined &&
+        !(isFiniteNumber(camera.orthoHeight) && camera.orthoHeight > 0)
+      ) {
+        pushIssue(issues, `${path}.orthoHeight`, 'expected a finite number > 0')
+      }
+    })
+  }
+
   if (value.assetExtras !== undefined) {
     if (knownFormatVersion && formatVersion < 7) {
       pushIssue(
@@ -1218,7 +1295,11 @@ export function serializeProjectManifest(
     (texture) => texture.layout !== undefined,
   )
 
-  const formatVersion: ProjectFormatVersion = hasAlpha || hasLayout
+  const hasCameras = (document.cameras?.length ?? 0) > 0
+
+  const formatVersion: ProjectFormatVersion = hasCameras
+    ? 12
+    : hasAlpha || hasLayout
     ? 11
     : hasMapTint
       ? 10
@@ -1312,7 +1393,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1332,8 +1413,11 @@ export function serializeProjectManifest(
           })),
         }
       : {}),
-    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11) && document.assetExtras !== undefined
+    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12) && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
+      : {}),
+    ...(formatVersion === 12
+      ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
       : {}),
   }
 }
@@ -1449,6 +1533,9 @@ export function parseProjectManifest(
     ...(manifest.assetExtras === undefined
       ? {}
       : { assetExtras: cloneJsonRecord(manifest.assetExtras) }),
+    ...(manifest.cameras === undefined
+      ? {}
+      : { cameras: manifest.cameras.map(cloneNamedCameraRecord) }),
   }
 
   const documentIssues = validateProjectDocument(document)

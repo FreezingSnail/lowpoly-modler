@@ -930,6 +930,9 @@ describe('MCP scene tool schema', () => {
       'rotateNode',
       'lookAt',
       'offsetAlongAxis',
+      'fitBetween',
+      'attachToNode',
+      'placeOnFace',
       'alignAxis',
       'resizePart',
       'setPart',
@@ -990,6 +993,7 @@ describe('MCP scene tool schema', () => {
       'setAssetProfile',
       'setSheetLayout',
       'createSocket',
+      'saveCamera',
     ])
 
     const definitions = schemaDefinitions()
