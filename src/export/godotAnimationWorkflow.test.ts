@@ -352,9 +352,30 @@ describe('godot workflow car (shared library on two variants)', () => {
     expect(modelB.animations).toBeUndefined()
 
     // Differently meshed: variant B wheel/door meshes differ from A.
-    const meshOf = (json: GlbJson, nodeName: string) =>
-      json.meshes?.[json.nodes.find((n) => n.name === nodeName)!.mesh as number]
-    expect(meshOf(modelA, 'Wheel Mesh body')).not.toEqual(meshOf(modelB, 'Wheel Mesh B body'))
+    // (Mesh definitions may now coincide — one batched primitive each with
+    // exporter-assigned accessor indices — so compare decoded triangle
+    // counts: box wheel vs cylinder wheel.)
+    const triangleCountOf = (json: GlbJson, nodeName: string): number => {
+      const raw = json as unknown as {
+        meshes: {
+          primitives: { indices?: number; attributes: { POSITION: number } }[]
+        }[]
+        accessors: { count: number }[]
+      }
+      const mesh = raw.meshes[json.nodes.find((n) => n.name === nodeName)!.mesh as number]
+      return (mesh?.primitives ?? []).reduce(
+        (total: number, primitive) =>
+          total +
+          (primitive.indices === undefined
+            ? raw.accessors[primitive.attributes.POSITION].count
+            : raw.accessors[primitive.indices].count) /
+            3,
+        0,
+      )
+    }
+    expect(triangleCountOf(modelA, 'Wheel Mesh body')).not.toBe(
+      triangleCountOf(modelB, 'Wheel Mesh B body'),
+    )
     const namesB = modelB.nodes.map((n) => n.name)
     expect(namesB).toContain('Spoiler')
     expect(namesB).not.toContain('Wheel Mesh body')

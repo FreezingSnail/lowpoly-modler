@@ -241,28 +241,79 @@ function createPartMesh(
   derived.geometry.deleteAttribute('geometricNormal')
   writeDocumentUvs(part, derived)
 
-  const materials = derived.materials.map((info) => {
-    const material = createExportMaterial(info, textureFor)
-    // Match the viewport per material: effective two-sided faces (explicit
-    // flag or the legacy one-face card rule) stay visible from either side.
-    if (info.twoSided) {
-      material.side = THREE.DoubleSide
+  // Batch spans into one surface per compatible bucket within this mesh
+  // (E2): bucket key = derived materialKey (resolved colour/texture, with
+  // sidedness already encoded) + span sidedness + resolved named-material
+  // binding. The derived key alone does not encode materialId, so distinct
+  // bindings with equal colours stay separate surfaces here; the viewport
+  // derivation is untouched. Buckets keep first-use (span) order and each
+  // bucket keeps its triangles in derivation order. One index buffer holds
+  // bucket-contiguous ranges; GLTFExporter emits one primitive per group.
+  const infoByKey = new Map(derived.materials.map((info) => [info.key, info]))
+  const facesById = new Map(part.mesh.faces.map((face) => [face.id, face]))
+  const materialIds = new Set((options.materials ?? []).map((material) => material.id))
+  const bindingForSpan = (span: (typeof derived.faceSpans)[number]): string => {
+    const face = facesById.get(span.faceId)
+    if (face === undefined || face.textureId !== null) {
+      return ''
     }
-    return material
-  })
-  const materialIndexByKey = new Map(
-    derived.materials.map((info, index) => [info.key, index]),
-  )
-
-  if (materials.length === 0) {
-    materials.push(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }))
+    const materialId = face.materialId ?? null
+    return materialId !== null && materialIds.has(materialId)
+      ? `material:${materialId}`
+      : ''
   }
 
+  interface ExportBucket {
+    info: DerivedMaterialInfo
+    binding: string
+    triangleIndices: number[]
+  }
+  const buckets: ExportBucket[] = []
+  const bucketByKey = new Map<string, ExportBucket>()
   for (const span of derived.faceSpans) {
-    const materialIndex = materialIndexByKey.get(span.materialKey)
-    if (materialIndex !== undefined) {
-      derived.geometry.addGroup(span.start * 3, span.count * 3, materialIndex)
+    const info = infoByKey.get(span.materialKey)
+    if (info === undefined) {
+      continue
     }
+    const binding = bindingForSpan(span)
+    const bucketKey = `${span.materialKey}|${span.twoSided ? 'two-sided' : 'front'}|${binding}`
+    let bucket = bucketByKey.get(bucketKey)
+    if (bucket === undefined) {
+      bucket = { info, binding, triangleIndices: [] }
+      bucketByKey.set(bucketKey, bucket)
+      buckets.push(bucket)
+    }
+    for (let triangle = span.start; triangle < span.start + span.count; triangle += 1) {
+      bucket.triangleIndices.push(triangle)
+    }
+  }
+
+  const materials: THREE.Material[] = []
+  if (buckets.length === 0) {
+    materials.push(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }))
+  } else {
+    const indices: number[] = []
+    const seenInfoKeys = new Set<string>()
+    buckets.forEach((bucket, bucketIndex) => {
+      const material = createExportMaterial(bucket.info, textureFor)
+      // Match the viewport per material: effective two-sided faces (explicit
+      // flag or the legacy one-face card rule) stay visible from either side.
+      if (bucket.info.twoSided) {
+        material.side = THREE.DoubleSide
+      }
+      if (seenInfoKeys.has(bucket.info.key)) {
+        material.name = `${bucket.info.key}@${bucket.binding}`
+      }
+      seenInfoKeys.add(bucket.info.key)
+      materials.push(material)
+
+      const start = indices.length
+      for (const triangle of bucket.triangleIndices) {
+        indices.push(triangle * 3, triangle * 3 + 1, triangle * 3 + 2)
+      }
+      derived.geometry.addGroup(start, indices.length - start, bucketIndex)
+    })
+    derived.geometry.setIndex(indices)
   }
 
   const mesh = new THREE.Mesh(derived.geometry, materials)
