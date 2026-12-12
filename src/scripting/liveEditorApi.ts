@@ -122,12 +122,10 @@ import {
 } from './editDsl'
 import * as THREE from 'three'
 import type {
-  AlphaMode,
   Face,
   GroupRecord,
   MappedFace,
   JsonRecord,
-  MaterialRecord,
   PartRecord,
   ProjectDocument,
   Quaternion,
@@ -188,6 +186,12 @@ import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
+import {
+  createMaterialDocument,
+  normalizeEmissiveField,
+  normalizeMapTintField,
+  patchMaterialDocument,
+} from '../editor/materialOps'
 import {
   deletePartWithPolicy,
   faceLockedBlock,
@@ -7732,59 +7736,10 @@ function requireMaterial(
   return material
 }
 
-function normalizeEmissiveField(
-  value: [number, number, number] | null | undefined,
-): [number, number, number] | undefined {
-  if (value === undefined || value === null) return undefined
-  if (value[0] === 0 && value[1] === 0 && value[2] === 0) return undefined
-  return [value[0], value[1], value[2]]
-}
-
-function normalizeMapTintField(
-  value: [number, number, number] | null | undefined,
-): [number, number, number] | undefined {
-  if (value === undefined || value === null) return undefined
-  if (value[0] === 1 && value[1] === 1 && value[2] === 1) return undefined
-  return [value[0], value[1], value[2]]
-}
-
-function assertSupportedAppearanceCombo(
-  candidate: {
-    unlit?: boolean
-    emissive?: [number, number, number]
-    alphaMode?: AlphaMode
-    alphaCutoff?: number
-  },
-  commandPath: string,
-  index: number,
-): void {
-  if (candidate.unlit === true && candidate.emissive !== undefined) {
-    fail(
-      issue(
-        'invalid-material-appearance',
-        `${commandPath}.emissive`,
-        index,
-        'emissive',
-        'unlit materials cannot carry emissive',
-      ),
-    )
-  }
-  if (candidate.alphaCutoff !== undefined && candidate.alphaMode !== 'MASK') {
-    fail(
-      issue(
-        'invalid-material-appearance',
-        `${commandPath}.alphaCutoff`,
-        index,
-        'alphaCutoff',
-        'alphaCutoff requires alphaMode MASK',
-      ),
-    )
-  }
-}
-
 /**
  * `create-material`: append one named material at a caller-supplied stable
  * id. A duplicate id rejects with `duplicate-material`; nothing is created.
+ * Thin wrapper over the shared pure op in `materialOps` (M6).
  */
 function applyCreateMaterial(
   working: ProjectDocument,
@@ -7793,49 +7748,21 @@ function applyCreateMaterial(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  if (workingMaterials(working).some((m) => m.id === command.materialId)) {
-    fail(
-      issue(
-        'duplicate-material',
-        `${commandPath}.materialId`,
-        index,
-        'materialId',
-        `material "${command.materialId}" already exists`,
-      ),
-    )
+  const result = createMaterialDocument(working, {
+    id: command.materialId,
+    name: command.name,
+    color: command.color,
+    unlit: command.unlit,
+    emissive: command.emissive,
+    mapTint: command.mapTint,
+    alphaMode: command.alphaMode,
+    alphaCutoff: command.alphaCutoff,
+  })
+  if (!result.ok) {
+    fail(issue(result.code, `${commandPath}.${result.field}`, index, result.field, result.message))
   }
-  const emissive = normalizeEmissiveField(command.emissive)
-  const mapTint = normalizeMapTintField(command.mapTint)
-  const alphaMode = command.alphaMode ?? undefined
-  const alphaCutoff =
-    alphaMode === 'MASK' ? (command.alphaCutoff ?? undefined) : undefined
-  assertSupportedAppearanceCombo(
-    {
-      ...(command.unlit === true ? { unlit: true } : {}),
-      ...(emissive === undefined ? {} : { emissive }),
-      ...(alphaMode === undefined ? {} : { alphaMode }),
-      ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
-    },
-    commandPath,
-    index,
-  )
   recordAffected(affected, 'material', command.materialId)
-  return {
-    ...working,
-    materials: [
-      ...workingMaterials(working),
-      {
-        id: command.materialId,
-        name: command.name,
-        color: cloneRgba(command.color),
-        ...(command.unlit === true ? { unlit: true } : {}),
-        ...(emissive === undefined ? {} : { emissive }),
-        ...(mapTint === undefined ? {} : { mapTint }),
-        ...(alphaMode === undefined ? {} : { alphaMode }),
-        ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
-      },
-    ],
-  }
+  return result.document
 }
 
 /**
@@ -7843,6 +7770,7 @@ function applyCreateMaterial(
  * Omitted fields preserve; explicit null resets that field. Every
  * assigned face resolves through the shared resolvers, so no face
  * record changes. Locked dependent parts reject; identical is a no-op.
+ * Thin wrapper over the shared pure op in `materialOps` (M6).
  */
 function applyUpdateMaterial(
   working: ProjectDocument,
@@ -7852,94 +7780,29 @@ function applyUpdateMaterial(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const material = requireMaterial(working, command.materialId, commandPath, index)
-  const name = command.name ?? material.name
-  const color =
-    command.color === undefined ? material.color : cloneRgba(command.color)
-  const unlit =
-    command.unlit === undefined ? material.unlit : command.unlit === true ? true : undefined
-  const emissive =
-    command.emissive === undefined
-      ? material.emissive === undefined
-        ? undefined
-        : normalizeEmissiveField(material.emissive)
-      : normalizeEmissiveField(command.emissive)
-  const mapTint =
-    command.mapTint === undefined
-      ? material.mapTint === undefined
-        ? undefined
-        : normalizeMapTintField(material.mapTint)
-      : normalizeMapTintField(command.mapTint)
-  const alphaMode =
-    command.alphaMode === undefined ? material.alphaMode : (command.alphaMode ?? undefined)
-  const alphaCutoff =
-    command.alphaCutoff === undefined
-      ? material.alphaCutoff
-      : (command.alphaCutoff ?? undefined)
-
-  assertSupportedAppearanceCombo(
+  requireMaterial(working, command.materialId, commandPath, index)
+  const result = patchMaterialDocument(
+    working,
+    command.materialId,
     {
-      ...(unlit === true ? { unlit: true } : {}),
-      ...(emissive === undefined ? {} : { emissive }),
-      ...(alphaMode === undefined ? {} : { alphaMode }),
-      ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+      name: command.name,
+      color: command.color,
+      unlit: command.unlit,
+      emissive: command.emissive,
+      mapTint: command.mapTint,
+      alphaMode: command.alphaMode,
+      alphaCutoff: command.alphaCutoff,
     },
-    commandPath,
-    index,
+    viewState.lockedPartIds,
   )
-
-  const unchanged =
-    name === material.name &&
-    rgbaEqual(color, material.color) &&
-    unlit === material.unlit &&
-    jsonValuesEqual(emissive ?? null, material.emissive ?? null) &&
-    jsonValuesEqual(mapTint ?? null, material.mapTint ?? null) &&
-    alphaMode === material.alphaMode &&
-    alphaCutoff === material.alphaCutoff
-  if (unchanged) {
+  if (!result.ok) {
+    fail(issue(result.code, `${commandPath}.${result.field}`, index, result.field, result.message))
+  }
+  if (!result.changed) {
     return working
   }
-
-  // Locked dependents: any referencing face on a locked part rejects.
-  for (const part of working.parts) {
-    if (
-      part.mesh.faces.some((face) => face.materialId === material.id) &&
-      isPartLocked(part.id, viewState)
-    ) {
-      fail(
-        issue(
-          'part-locked',
-          `${commandPath}.materialId`,
-          index,
-          'materialId',
-          `material "${material.id}" is used by locked part "${part.id}"`,
-        ),
-      )
-    }
-  }
-
-  recordAffected(affected, 'material', material.id)
-  const next: MaterialRecord = {
-    ...material,
-    name,
-    color,
-    ...(unlit === true ? { unlit: true } : {}),
-    ...(emissive === undefined ? {} : { emissive }),
-    ...(mapTint === undefined ? {} : { mapTint }),
-    ...(alphaMode === undefined ? {} : { alphaMode }),
-    ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
-  }
-  if (unlit !== true) delete next.unlit
-  if (emissive === undefined) delete next.emissive
-  if (mapTint === undefined) delete next.mapTint
-  if (alphaMode === undefined) delete next.alphaMode
-  if (alphaCutoff === undefined) delete next.alphaCutoff
-  return {
-    ...working,
-    materials: workingMaterials(working).map((candidate) =>
-      candidate.id === material.id ? next : candidate,
-    ),
-  }
+  recordAffected(affected, 'material', command.materialId)
+  return result.document
 }
 
 /**

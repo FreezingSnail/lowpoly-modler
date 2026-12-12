@@ -31,6 +31,7 @@ import type { StrokeSample } from '../paint/stroke'
 import SheetUvPanel, {
   type SheetUvPreviewPolygon,
 } from './SheetUvPanel'
+import MaterialInspector from './MaterialInspector'
 import {
   clampTextureZoom,
   displayPointToImagePoint,
@@ -1205,6 +1206,17 @@ export default function TextureCanvas({
               }}
               sheetPreviewGeneration={sheetPreviewGeneration}
               sheetPreviewLinkTextureId={sheetPreviewLinkTextureId}
+            />
+          )}
+          {onApplyUvDocument !== undefined && (
+            <MaterialInspector
+              document={document}
+              faceIds={
+                uvSelectionFaceIds ??
+                (selectedFaceId !== null ? [selectedFaceId] : [])
+              }
+              viewState={{ hiddenPartIds, lockedPartIds }}
+              onCommit={onApplyUvDocument}
             />
           )}
         </>
