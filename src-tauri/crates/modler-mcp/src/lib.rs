@@ -38,7 +38,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 53 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 54 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -1459,7 +1459,8 @@ mod tests {
                 "simplify-parts",
                 "set-primitive-segments",
                 "move-vertices",
-                "pull-face"
+                "pull-face",
+                "inset-face"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1475,13 +1476,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 53 command defs.
+        // envelope and all 54 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 64);
+        assert_eq!(generated_defs.len(), 65);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -1642,6 +1643,24 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("paint-allocation-failed"));
+        let inset_face = &generated_defs["insetFace"];
+        assert_eq!(
+            inset_face["properties"]["type"]["const"],
+            json!("inset-face")
+        );
+        assert_eq!(
+            inset_face["required"].as_array().unwrap(),
+            &vec![json!("type"), json!("partId"), json!("faceId")]
+        );
+        assert_eq!(
+            inset_face["properties"]["faceId"]["$ref"],
+            json!("#/$defs/referenceId")
+        );
+        assert_eq!(inset_face["properties"].as_object().unwrap().len(), 3);
+        assert!(inset_face["description"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported-geometry"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

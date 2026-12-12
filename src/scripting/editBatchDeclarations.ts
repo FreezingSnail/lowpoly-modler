@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 53 commands (migrated in
+ * command-field metadata of all 54 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1997,8 +1997,21 @@ export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
     'Pulls one face along its outward normal through the editor pullFaceWithUvs operation (explicit pull only, no neighbouring auto-join): the cap keeps its id, colour, texture, UVs and slot, each perimeter edge gains a new outward-wound side quad with its own allocated paint region, and the original corners stay for neighbouring faces. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Degenerate or otherwise ineligible geometry rejects with unsupported-geometry, and a side-paint allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed pull reports the part, the cap and new side face ids, the new cap vertex ids and any touched texture ids. One undo step.',
 }
 
+/** `inset-face`: shrink one face to its centre, preserving paint along the borders. */
+export const INSET_FACE_DECLARATION: EditCommandDeclaration = {
+  type: 'inset-face',
+  schemaName: 'insetFace',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'inset-face' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Insets one face at the editor fixed INSET_FACE_SCALE (0.75) through the paint-preserving insetFaceWithPaint operation: the centre keeps the requested face id (and, for a shared-atlas mapped face, its texture, slot and paint with UVs cropped by the same factor), each perimeter edge gains a border quad with its own allocated paint region sampled from the original mapping, and the original outer corners stay for neighbouring faces. Unmapped faces are remapped by allocation. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Non-convex, nonplanar or degenerate faces and unsupported (legacy or imported) paint mappings reject with unsupported-geometry; a full atlas or allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed inset reports affected.faceIds with the centre id first, then the border ids in loop order, plus the centre vertex ids and any touched texture ids, so the centre id can be consumed directly by a later pull-face revision. One undo step.',
+}
+
 /**
- * All 53 command declarations in published `oneOf` order (the order the
+ * All 54 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2018,7 +2031,8 @@ export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
  * multi-target motion commands, then the lowpoly-modler-1p3.18 revision-pinned
  * simplify-parts command, then the lowpoly-modler-1p3.19
  * set-primitive-segments command, then the lowpoly-modler-e9n.1
- * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command).
+ * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command, then
+ * the lowpoly-modler-e9n.3 inset-face command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2075,6 +2089,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
+  INSET_FACE_DECLARATION,
 ]
 
 /**
@@ -2318,6 +2333,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'pull-face',
     rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message, and a face removed by an earlier command rejects as unknown). distance must be finite and nonzero (invalid-distance at shape validation) and positive at planning (invalid-distance); the kernel also requires at least three corners and a nondegenerate normal, rejecting otherwise with unsupported-geometry on faceId. The pull runs through the editor pullFaceWithUvs kernel on the candidate (explicit pull only, no auto-join): the cap keeps its id, colour, texture, slot and UVs while each new side quad receives an allocated paint region; if side allocation fails the whole batch rejects with paint-allocation-failed on faceId and publishes nothing. A changed pull reports the part, cap and side face ids, new cap vertex ids and touched texture ids.',
+  },
+  {
+    command: 'inset-face',
+    rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message, and a face removed by an earlier command rejects as unknown). The inset runs through the editor insetFaceWithPaint kernel on the candidate at the fixed INSET_FACE_SCALE: the centre keeps the requested face id (shared-atlas mapped faces keep texture, slot and paint with cropped UVs; unmapped faces are remapped by allocation) and each border quad receives its own allocated slot sampled from the original mapping. Faces that are non-convex, nonplanar, degenerate or under three corners, and paint mappings the helper cannot preserve (legacy per-part pages, imported textures, missing texture, UVs leaving the atlas slot), reject with unsupported-geometry on faceId. A full atlas or any side/centre allocation failure rejects with paint-allocation-failed on faceId and publishes nothing. A changed inset reports the part, centre-then-border face ids in loop order, centre vertex ids and touched texture ids.',
   },
 ]
 
@@ -2797,7 +2816,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 53) and the shared defs
+ * envelope plus one `$defs` entry per command (all 54) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

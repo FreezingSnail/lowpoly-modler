@@ -872,6 +872,21 @@
           }
         ]
       }
+    },
+    {
+      "name": "inset-face-painted-panel",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Inset the painted cabinet front at the fixed editor scale",
+        "commands": [
+          {
+            "type": "inset-face",
+            "partId": "part-wall",
+            "faceId": "face-wall-front"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2411,6 +2426,22 @@
             "type": "pull-face",
             "partId": "part-wall",
             "faceId": "face-wall-front"
+          }
+        ]
+      }
+    },
+    {
+      "name": "inset-face-extra-field",
+      "expectedCodes": ["unknown-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "inset-face",
+            "partId": "part-wall",
+            "faceId": "face-wall-front",
+            "scale": 0.5
           }
         ]
       }

@@ -163,6 +163,7 @@ import {
 import { createPartWorldMatrix } from '../scene/sceneMath'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
+import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
@@ -601,6 +602,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'simplify-parts',
   'move-vertices',
   'pull-face',
+  'inset-face',
 ])
 
 function issue(
@@ -8667,6 +8669,131 @@ function applyPullFace(
 }
 
 /**
+ * Inset one face at the fixed editor scale through the paint-preserving
+ * `insetFaceWithPaint` document edit (the pure helper behind the Shape HUD
+ * action, without its session transaction). The centre keeps the requested
+ * face id, so `affected.faceIds` lists the centre first and the border ids
+ * after it in loop order — callers can feed the centre straight into a
+ * later `pull-face`. The kernel is pure and throws before building any
+ * replacement on unsupported geometry, unsupported paint mappings and
+ * atlas/allocation failures, so the candidate is simply discarded.
+ */
+function applyInsetFace(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'inset-face' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  if (!part.mesh.faces.some((face) => face.id === command.faceId)) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        locateFace(working, command.faceId) !== null
+          ? `face "${command.faceId}" is not on part "${part.id}"`
+          : `unknown face "${command.faceId}" on part "${part.id}"`,
+      ),
+    )
+  }
+
+  let result: ReturnType<typeof insetFaceWithPaint>
+  try {
+    result = insetFaceWithPaint(working, part.id, command.faceId)
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          `could not allocate paint regions for the inset faces on part "${part.id}"`,
+        ),
+      )
+    }
+    const message = error instanceof Error ? error.message : ''
+    // Allocation failures surface as wrapped allocator messages (the kernel
+    // catches PaintAllocationError into a plain Error) or the explicit
+    // full-atlas guard. Check them before geometry phrases: a wrapped
+    // allocator message can itself mention a degenerate projection.
+    if (
+      message.includes('atlas is full') ||
+      message.includes('Cannot allocate') ||
+      message.includes('Cannot map a degenerate') ||
+      message.includes('received no paint slot') ||
+      message.includes('paint allocation failed')
+    ) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          `could not allocate paint regions for the inset faces on part "${part.id}"`,
+        ),
+      )
+    }
+    if (
+      message.includes('unsupported legacy') ||
+      message.includes('leave atlas slot') ||
+      message.includes('does not belong to atlas page') ||
+      message.includes('is missing') ||
+      message.includes('degenerate') ||
+      message.includes('nonplanar') ||
+      message.includes('concave') ||
+      message.includes('fewer than three corners') ||
+      message.includes('unknown corner vertex') ||
+      message.includes('collinear') ||
+      message.includes('zero-length edge') ||
+      message.includes('zero area') ||
+      message.includes('repeated corner')
+    ) {
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.faceId`,
+          index,
+          'faceId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'edit-failed',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        message || 'failed to inset the face',
+      ),
+    )
+  }
+
+  recordAffected(affected, 'part', part.id)
+  recordAffected(affected, 'face', result.centerFaceId)
+  for (const faceId of result.borderFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const vertexId of result.centerVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  recordTextureChanges(working, result.document, affected)
+  return result.document
+}
+
+/**
  * Set or clear the authored smooth-shading flag through the editor's
  * `setFaceSmoothShading` operation. Omission selects every face on the part;
  * sidedness and paint are preserved by that operation.
@@ -10046,6 +10173,8 @@ function applyPlannedCommand(
       return applyMoveVertices(working, command, index, viewState, affected)
     case 'pull-face':
       return applyPullFace(working, command, index, viewState, affected)
+    case 'inset-face':
+      return applyInsetFace(working, command, index, viewState, affected)
   }
 }
 
