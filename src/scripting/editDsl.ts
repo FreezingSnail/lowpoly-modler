@@ -2843,6 +2843,16 @@ export interface NodeMetadataInspectionQuery {
   nodeId: string
 }
 
+/**
+ * Read one node's world transform by stable id (N04). Exact record.
+ * Rest-pose only: the committed document transforms, no clip sampling.
+ */
+export interface SpatialInspectionQuery {
+  kind: 'spatial'
+  /** Exact stored part or group id. */
+  nodeId: string
+}
+
 /** Paged named-materials inspection sorted by id (M5). */
 export interface MaterialsInspectionQuery {
   kind: 'materials'
@@ -3526,6 +3536,7 @@ export type SceneInspectionQuery =
   | GeometryInspectionQuery
   | ExportBudgetInspectionQuery
   | NodeMetadataInspectionQuery
+  | SpatialInspectionQuery
   | MaterialsInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
@@ -3807,6 +3818,59 @@ export interface NodeMetadataInspectionResult {
   extras: JsonRecord | null
 }
 
+/** World `T * R * S` decomposition of a spatial result's world matrix. */
+export interface SpatialWorldTrs {
+  /** Image of the local origin under the world matrix (no pivot term). */
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+}
+
+/** Normalized signed world basis columns; null per degenerate column. */
+export interface SpatialInspectionBasis {
+  x: Vec3 | null
+  y: Vec3 | null
+  z: Vec3 | null
+}
+
+/**
+ * Result of a spatial query (N04): one node's local TRS+pivot, column-major
+ * parent and world matrices composed via sceneMath
+ * (`T(position) * R * S * T(-pivot)` per node along the ancestor chain),
+ * the world pivot, normalized basis columns, and the world TRS
+ * decomposition. When the world matrix shears or degenerates, `worldTrs`
+ * is null and `worldTrsDiagnostic` says why — no rotation is fabricated.
+ */
+export interface SpatialInspectionResult {
+  kind: 'spatial'
+  revision: ProjectRevision
+  nodeId: string
+  nodeKind: 'part' | 'group'
+  name: string
+  parentGroupId: string | null
+  /** Authored local transform, cloned verbatim (rest pose). */
+  local: {
+    position: Vec3
+    rotation: Quaternion
+    scale: Vec3
+    pivot: Vec3
+  }
+  /** Column-major 16-number parent-chain world matrix (identity at root). */
+  parentMatrix: number[]
+  /** Column-major 16-number world matrix including the node's local matrix. */
+  worldMatrix: number[]
+  /** World-space image of the node's pivot point. */
+  worldPivot: Vec3
+  /** Normalized signed columns of the world linear part, if non-degenerate. */
+  basis: SpatialInspectionBasis
+  /** Determinant of the world matrix. */
+  determinant: number
+  /** Verified world TRS decomposition, or null when nonrepresentable. */
+  worldTrs: SpatialWorldTrs | null
+  /** Why `worldTrs` is null (shear/degenerate/nonrepresentable), else null. */
+  worldTrsDiagnostic: string | null
+}
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
@@ -3815,6 +3879,7 @@ export type SceneInspectionQueryResult =
   | GeometryInspectionResult
   | ExportBudgetInspectionResult
   | NodeMetadataInspectionResult
+  | SpatialInspectionResult
   | MaterialsInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
@@ -10883,7 +10948,8 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
-    case 'node-metadata': {
+    case 'node-metadata':
+    case 'spatial': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'nodeId'].includes(field)) {
           issues.push(

@@ -42,6 +42,121 @@ export interface NodeLocalTransform {
   scale: Vec3
 }
 
+/** Normalized signed basis columns of a world matrix (null per degenerate column). */
+export interface WorldMatrixBasis {
+  readonly x: Vec3 | null
+  readonly y: Vec3 | null
+  readonly z: Vec3 | null
+}
+
+/**
+ * Result of analyzing one world matrix: its normalized basis columns and,
+ * when the matrix is representable as `T * R * S`, that decomposition.
+ */
+export interface WorldMatrixAnalysis {
+  /** Normalized linear columns, signed as authored; null where zero-length. */
+  readonly basis: WorldMatrixBasis
+  /** Determinant of the full 4x4 matrix. */
+  readonly determinant: number
+  /**
+   * `T * R * S` decomposition of the whole matrix, verified by
+   * reconstruction; null when the matrix shears, degenerates, or the
+   * decomposition does not reproduce it. Never a fabricated rotation.
+   */
+  readonly trs: NodeLocalTransform | null
+  /** Why `trs` is null (shear/degenerate/nonrepresentable), else null. */
+  readonly diagnostic: string | null
+}
+
+/** Column lengths at or below this are degenerate (no representable axis). */
+const DEGENERATE_COLUMN_LENGTH = 1e-12
+/** Pairwise normalized-column dot above this is shear, not rotation+scale. */
+const SHEAR_DOT_TOLERANCE = 1e-6
+/** Relative reconstruction tolerance for accepting a TRS decomposition. */
+const RECONSTRUCTION_TOLERANCE = 1e-6
+
+/**
+ * Analyze a composed world matrix for spatial inspection: normalized basis
+ * columns, determinant, and a world TRS decomposition using the node's
+ * convention (`T * R * S`, no pivot term). A matrix built from rotated
+ * non-uniform scales shears — its columns are not orthogonal — so it (and
+ * any zero-length column) returns `trs: null` with a diagnostic instead of
+ * a rotation invented by an unchecked decompose.
+ */
+export function analyzeWorldMatrix(matrix: THREE.Matrix4): WorldMatrixAnalysis {
+  const elements = matrix.elements
+  const columns = [
+    new THREE.Vector3(elements[0], elements[1], elements[2]),
+    new THREE.Vector3(elements[4], elements[5], elements[6]),
+    new THREE.Vector3(elements[8], elements[9], elements[10]),
+  ]
+  const normalized = columns.map((column) => {
+    const length = column.length()
+    return length > DEGENERATE_COLUMN_LENGTH ? column.clone().divideScalar(length) : null
+  })
+  const basis: WorldMatrixBasis = {
+    x: normalized[0] === null ? null : toVec3(normalized[0]),
+    y: normalized[1] === null ? null : toVec3(normalized[1]),
+    z: normalized[2] === null ? null : toVec3(normalized[2]),
+  }
+  const determinant = matrix.determinant()
+
+  if (normalized.some((column) => column === null)) {
+    return {
+      basis,
+      determinant,
+      trs: null,
+      diagnostic:
+        'degenerate world basis column (zero length): the matrix is not representable as TRS',
+    }
+  }
+  const axes = normalized as THREE.Vector3[]
+  const shears =
+    Math.abs(axes[0].dot(axes[1])) > SHEAR_DOT_TOLERANCE
+    || Math.abs(axes[0].dot(axes[2])) > SHEAR_DOT_TOLERANCE
+    || Math.abs(axes[1].dot(axes[2])) > SHEAR_DOT_TOLERANCE
+  if (shears) {
+    return {
+      basis,
+      determinant,
+      trs: null,
+      diagnostic:
+        'shear: world basis columns are not orthogonal, so no TRS rotation represents this matrix',
+    }
+  }
+
+  const position = new THREE.Vector3()
+  const rotation = new THREE.Quaternion()
+  const scale = new THREE.Vector3()
+  matrix.decompose(position, rotation, scale)
+  const rebuilt = new THREE.Matrix4().compose(position, rotation, scale)
+  const magnitudes = [...elements, ...rebuilt.elements].map((value) => Math.abs(value))
+  const tolerance = RECONSTRUCTION_TOLERANCE * Math.max(1, ...magnitudes)
+  const maxDifference = elements.reduce(
+    (worst, value, index) => Math.max(worst, Math.abs(value - rebuilt.elements[index])),
+    0,
+  )
+  if (!(maxDifference <= tolerance)) {
+    return {
+      basis,
+      determinant,
+      trs: null,
+      diagnostic:
+        'nonrepresentable world matrix: the decomposed TRS does not reconstruct the matrix',
+    }
+  }
+  return {
+    basis,
+    determinant,
+    trs: {
+      position: toVec3(position),
+      rotation: toQuaternion(rotation),
+      scale: toVec3(scale),
+    },
+    diagnostic: null,
+  }
+}
+
 function toVector3(value: Vec3): THREE.Vector3 {
   return new THREE.Vector3(value.x, value.y, value.z)
 }

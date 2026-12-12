@@ -41,6 +41,7 @@ import type {
   ExportBudgetInspectionResult,
   MaterialsInspectionResult,
   NodeMetadataInspectionResult,
+  SpatialInspectionResult,
   GeometryInspectionResult,
   GeometryInspectionTotals,
   GeometryPartBudgetRow,
@@ -175,6 +176,8 @@ import {
   setNodeLocalTransforms,
 } from '../viewport/partTransform'
 import {
+  analyzeWorldMatrix,
+  createNodeWorldMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
 } from '../scene/sceneMath'
@@ -2419,6 +2422,59 @@ function inspectExportBudget(
     revision,
     mode: 'model-only',
     ...countModelExport(document),
+  }
+}
+
+/**
+ * Spatial query (N04): one node's rest-pose world transform, composed with
+ * the sceneMath pivot convention along the working parent chain.
+ */
+function inspectSpatial(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'spatial' }>,
+): SpatialInspectionResult {
+  const part = document.parts.find((candidate) => candidate.id === query.nodeId)
+  const group = document.groups.find((candidate) => candidate.id === query.nodeId)
+  if (part !== undefined && group !== undefined) {
+    failInspection(
+      'unknown-node',
+      `ambiguous node "${query.nodeId}" matches both a part and a group`,
+    )
+  }
+  const node = part ?? group
+  if (node === undefined) {
+    failInspection('unknown-node', `unknown node "${query.nodeId}"`)
+  }
+  const found = node!
+  const worldMatrix = createNodeWorldMatrix(found, document)
+  const parentMatrix = createParentWorldMatrix(found, document)
+  const analysis = analyzeWorldMatrix(worldMatrix)
+  const worldPivot = new THREE.Vector3(
+    found.pivot.x,
+    found.pivot.y,
+    found.pivot.z,
+  ).applyMatrix4(worldMatrix)
+  return {
+    kind: 'spatial',
+    revision,
+    nodeId: found.id,
+    nodeKind: 'mesh' in found ? 'part' : 'group',
+    name: found.name,
+    parentGroupId: found.parentGroupId,
+    local: {
+      position: { ...found.position },
+      rotation: { ...found.rotation },
+      scale: { ...found.scale },
+      pivot: { ...found.pivot },
+    },
+    parentMatrix: [...parentMatrix.elements],
+    worldMatrix: [...worldMatrix.elements],
+    worldPivot: { x: worldPivot.x, y: worldPivot.y, z: worldPivot.z },
+    basis: analysis.basis,
+    determinant: analysis.determinant,
+    worldTrs: analysis.trs,
+    worldTrsDiagnostic: analysis.diagnostic,
   }
 }
 
@@ -12501,6 +12557,8 @@ export function createLiveEditorApi(
           return inspectExportBudget(document, revision)
         case 'node-metadata':
           return inspectNodeMetadata(document, revision, query)
+        case 'spatial':
+          return inspectSpatial(document, revision, query)
         case 'materials':
           return inspectMaterials(document, revision, query)
         case 'primitive-segments-preview':

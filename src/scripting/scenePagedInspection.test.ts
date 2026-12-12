@@ -13,12 +13,17 @@ import {
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
 import {
+  createNodeWorldMatrix,
+  createParentWorldMatrix,
+} from '../scene/sceneMath'
+import {
   InspectionError,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   validateInspectionQuery,
   type FacesInspectionResult,
   type PartsInspectionResult,
+  type SpatialInspectionResult,
 } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
 
@@ -595,6 +600,185 @@ describe('scoped parts and faces inspection', () => {
     expect(full.faces).toHaveLength(8)
     const summary = api.inspectDetails({ kind: 'summary' }) as { totals: unknown }
     expect(summary.totals).toMatchObject({ partCount: 5, groupCount: 4, faceCount: 8 })
+  })
+})
+
+describe('spatial inspection (N04)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+  const unit = { x: 1, y: 1, z: 1 }
+
+  function spatialFixture(): ProjectDocument {
+    return createProject({
+      id: 'p-spatial',
+      name: 'Spatial',
+      groups: [
+        createGroup({
+          id: 'g-rot', name: 'Rot', parentGroupId: null,
+          transform: {
+            position: { x: 10, y: 0, z: 0 }, rotation: yaw(90),
+            scale: unit, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({
+          id: 'g-shear', name: 'Shear', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        part('part-child', 'g-rot', [], {
+          name: 'Child',
+          transform: {
+            position: { x: 1, y: 0, z: 0 }, rotation: identity,
+            scale: unit, pivot: { x: 0.5, y: 0, z: 0 },
+          },
+        }),
+        part('part-shear', 'g-shear', [], {
+          name: 'Shear child',
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: yaw(45),
+            scale: unit, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        part('part-flat', null, [], {
+          name: 'Flat',
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: identity,
+            scale: { x: 0, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+    })
+  }
+
+  function spatialPage(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function closeVec(
+    actual: { x: number; y: number; z: number },
+    expected: { x: number; y: number; z: number },
+  ): void {
+    expect(actual.x).toBeCloseTo(expected.x, 9)
+    expect(actual.y).toBeCloseTo(expected.y, 9)
+    expect(actual.z).toBeCloseTo(expected.z, 9)
+  }
+
+  it('rotated parent moves child world pivot and basis exactly as sceneMath predicts', () => {
+    const doc = spatialFixture()
+    const api = apiFor(doc)
+    const result = spatialPage(api, 'part-child')
+
+    expect(result.kind).toBe('spatial')
+    expect(result.revision).toBe(0)
+    expect(result.nodeId).toBe('part-child')
+    expect(result.nodeKind).toBe('part')
+    expect(result.parentGroupId).toBe('g-rot')
+    expect(result.local).toEqual({
+      position: { x: 1, y: 0, z: 0 },
+      rotation: identity,
+      scale: unit,
+      pivot: { x: 0.5, y: 0, z: 0 },
+    })
+
+    const node = doc.parts.find((candidate) => candidate.id === 'part-child')!
+    expect(result.worldMatrix).toEqual([...createNodeWorldMatrix(node, doc).elements])
+    expect(result.parentMatrix).toEqual([...createParentWorldMatrix(node, doc).elements])
+
+    // Independent oracle: R_y(+90) maps +X to -Z and +Z to +X; the parent
+    // at x=10 carries the child pivot (its local position) to (10, 0, -1).
+    closeVec(result.worldPivot, { x: 10, y: 0, z: -1 })
+    expect(result.basis.x).not.toBeNull()
+    expect(result.basis.y).not.toBeNull()
+    expect(result.basis.z).not.toBeNull()
+    closeVec(result.basis.x!, { x: 0, y: 0, z: -1 })
+    closeVec(result.basis.y!, { x: 0, y: 1, z: 0 })
+    closeVec(result.basis.z!, { x: 1, y: 0, z: 0 })
+    expect(result.determinant).toBeCloseTo(1, 9)
+
+    expect(result.worldTrsDiagnostic).toBeNull()
+    expect(result.worldTrs).not.toBeNull()
+    closeVec(result.worldTrs!.position, { x: 10, y: 0, z: -0.5 })
+    expect(result.worldTrs!.rotation.y).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(result.worldTrs!.rotation.w).toBeCloseTo(Math.SQRT1_2, 9)
+    closeVec(result.worldTrs!.scale, unit)
+
+    // The parent group itself: identity parent matrix, pivot at its position.
+    const parent = spatialPage(api, 'g-rot')
+    expect(parent.nodeKind).toBe('group')
+    expect(parent.parentGroupId).toBeNull()
+    expect(parent.parentMatrix).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+    closeVec(parent.worldPivot, { x: 10, y: 0, z: 0 })
+  })
+
+  it('sheared and degenerate world matrices return matrix + diagnostic, never a fabricated rotation', () => {
+    const doc = spatialFixture()
+    const api = apiFor(doc)
+
+    const sheared = spatialPage(api, 'part-shear')
+    const shearNode = doc.parts.find((candidate) => candidate.id === 'part-shear')!
+    expect(sheared.worldMatrix).toEqual([...createNodeWorldMatrix(shearNode, doc).elements])
+    expect(sheared.worldTrs).toBeNull()
+    expect(sheared.worldTrsDiagnostic).toContain('shear')
+    expect(sheared.determinant).toBeCloseTo(2, 9)
+    expect(sheared.basis.x).not.toBeNull()
+    expect(sheared.basis.z).not.toBeNull()
+    const dotXz =
+      sheared.basis.x!.x * sheared.basis.z!.x
+      + sheared.basis.x!.y * sheared.basis.z!.y
+      + sheared.basis.x!.z * sheared.basis.z!.z
+    expect(Math.abs(dotXz)).toBeGreaterThan(0.1)
+
+    const flat = spatialPage(api, 'part-flat')
+    expect(flat.worldTrs).toBeNull()
+    expect(flat.worldTrsDiagnostic).toContain('degenerate')
+    expect(flat.basis.x).toBeNull()
+    expect(flat.basis.y).not.toBeNull()
+    expect(flat.basis.z).not.toBeNull()
+  })
+
+  it('rejects unknown and ambiguous nodes without writes, and validates the exact query shape', () => {
+    expect(validateInspectionQuery({ kind: 'spatial', nodeId: 'part-child' })).toEqual([])
+    for (const query of [
+      { kind: 'spatial' },
+      { kind: 'spatial', nodeId: '  ' },
+      { kind: 'spatial', nodeId: 3 },
+      { kind: 'spatial', nodeId: 'part-child', cursor: { revision: 0, offset: 1 } },
+    ]) {
+      expect(validateInspectionQuery(query).length).toBeGreaterThan(0)
+    }
+
+    const doc = spatialFixture()
+    const session = new EditorSession(doc)
+    const api = createLiveEditorApi({ session })
+    expectInspectionError(() => spatialPage(api, 'part-missing'), 'unknown-node')
+    expect(session.revision).toBe(0)
+    expect(session.committedDocument).toBe(doc)
+
+    // A validated session can never hold duplicate node ids, so the
+    // ambiguity guard is defense for a corrupt in-memory document:
+    // mutate the fixture after construction to prove the query rejects
+    // instead of silently picking the part over the group.
+    const ambiguousSession = new EditorSession(doc)
+    const ambiguousApi = createLiveEditorApi({ session: ambiguousSession })
+    doc.groups.push(group('part-child'))
+    let caught: unknown
+    try {
+      spatialPage(ambiguousApi, 'part-child')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(InspectionError)
+    expect((caught as InspectionError).code).toBe('unknown-node')
+    expect((caught as InspectionError).message).toContain('ambiguous')
   })
 })
 
