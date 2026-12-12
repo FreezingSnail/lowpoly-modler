@@ -16,6 +16,8 @@ import {
   createNodeWorldMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
+  leastAlignedCanonicalAxis,
+  shortestArcQuaternion,
   worldMatrixToLocalTransform,
 } from './sceneMath'
 
@@ -216,6 +218,44 @@ describe('sceneMath decomposition', () => {
 
     expect(nextPart.pivot).toEqual(part.pivot)
     expectMatrixClose(composed, targetWorld)
+  })
+})
+
+describe('shortestArcQuaternion (N09)', () => {
+  function rotated(q: { x: number; y: number; z: number; w: number }, v: Vec3): Vec3 {
+    const result = new THREE.Vector3(v.x, v.y, v.z)
+      .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w))
+    return { x: result.x, y: result.y, z: result.z }
+  }
+
+  it('maps parallel inputs to identity and general inputs onto the target', () => {
+    expect(shortestArcQuaternion({ x: 0, y: 2, z: 0 }, { x: 0, y: 1, z: 0 }))
+      .toEqual({ x: 0, y: 0, z: 0, w: 1 })
+    const diagonal = shortestArcQuaternion({ x: 0, y: 1, z: 0 }, { x: 2, y: 2, z: 0 })
+    expectVec3Close(rotated(diagonal, { x: 0, y: 1, z: 0 }), {
+      x: Math.SQRT1_2,
+      y: Math.SQRT1_2,
+      z: 0,
+    })
+  })
+
+  it('antiparallel fallback is deterministic, finite, and uses the least-aligned canonical axis', () => {
+    expect(leastAlignedCanonicalAxis({ x: 0, y: 1, z: 0 })).toEqual({ x: 1, y: 0, z: 0 })
+    expect(leastAlignedCanonicalAxis({ x: 0.5, y: 0.5, z: Math.SQRT1_2 })).toEqual({ x: 1, y: 0, z: 0 })
+    const first = shortestArcQuaternion({ x: 0, y: 1, z: 0 }, { x: 0, y: -2, z: 0 })
+    const second = shortestArcQuaternion({ x: 0, y: 1, z: 0 }, { x: 0, y: -2, z: 0 })
+    expect(second).toEqual(first)
+    for (const value of [first.x, first.y, first.z, first.w]) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+    expectVec3Close(rotated(first, { x: 0, y: 1, z: 0 }), { x: 0, y: -1, z: 0 })
+  })
+
+  it('rejects zero directions', () => {
+    expect(() => shortestArcQuaternion({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }))
+      .toThrow(RangeError)
+    expect(() => shortestArcQuaternion({ x: 1, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }))
+      .toThrow(RangeError)
   })
 })
 
