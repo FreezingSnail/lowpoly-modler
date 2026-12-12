@@ -481,11 +481,16 @@ describe('createExportScene', () => {
         (group) => materials[group.materialIndex!].name === 'texture:texture-painted',
       )
       expect(mappedGroup).toBeDefined()
-      const uvStart = mappedGroup!.start
+      // Geometry is indexed (one index buffer, bucket-contiguous groups):
+      // group offsets are index-buffer positions, resolved to attribute
+      // vertices through the index.
+      const index = painted.geometry.index
+      expect(index).not.toBeNull()
+      const uvStart = index!.getX(mappedGroup!.start)
       expect(uv.getX(uvStart)).toBeCloseTo(SOURCE_UVS[0].u)
       expect(uv.getY(uvStart)).toBeCloseTo(SOURCE_UVS[0].v)
-      expect(uv.getX(uvStart + 2)).toBeCloseTo(SOURCE_UVS[2].u)
-      expect(uv.getY(uvStart + 2)).toBeCloseTo(SOURCE_UVS[2].v)
+      expect(uv.getX(index!.getX(mappedGroup!.start + 2))).toBeCloseTo(SOURCE_UVS[2].u)
+      expect(uv.getY(index!.getX(mappedGroup!.start + 2))).toBeCloseTo(SOURCE_UVS[2].v)
 
       const normals = painted.geometry.getAttribute('normal')
       const positions = painted.geometry.getAttribute('position')
