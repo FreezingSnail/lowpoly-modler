@@ -88,12 +88,13 @@ pub const REFERENCE_CATALOG_VERSION: u64 = 1;
 const REFERENCE_TOPIC_INDEX: &str = "index";
 const REFERENCE_TOPIC_COMMAND: &str = "command";
 const REFERENCE_TOPIC_PRIMITIVES: &str = "primitives";
+const REFERENCE_TOPIC_QUERY: &str = "query";
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
 const REFERENCE_NAME_MAX_LEN: usize = 128;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, or { topic: \"primitives\" } with no other fields";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, or { topic: \"primitives\" } or { topic: \"query\" } with no other fields";
 const REFERENCE_CURSOR_INVALID: &str =
     "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
 const REFERENCE_UNKNOWN_COMMAND: &str =
@@ -1448,6 +1449,251 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
     }))
 }
 
+/// Result field lists for the published inspection recipes, matching
+/// the canonical result shapes in `src/scripting/editDsl.ts`.
+fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "face-paint" => vec!["kind", "revision", "faceId", "partId", "texture", "paintBounds"],
+        "part-topology" => vec!["kind", "revision", "partId", "element", "items", "nextCursor"],
+        "export-budget" => vec![
+            "kind",
+            "revision",
+            "mode",
+            "meshes",
+            "primitives",
+            "triangles",
+            "materials",
+            "textures",
+            "textureBytes",
+        ],
+        "materials" => vec!["kind", "revision", "items", "nextCursor"],
+        "changes" => vec![
+            "kind",
+            "revision",
+            "generation",
+            "sinceRevision",
+            "resyncRequired",
+            "reason",
+            "createdPartIds",
+            "modifiedPartIds",
+            "removedPartIds",
+            "createdGroupIds",
+            "modifiedGroupIds",
+            "removedGroupIds",
+            "createdClipIds",
+            "modifiedClipIds",
+            "removedClipIds",
+            "createdFaceIds",
+            "modifiedFaceIds",
+            "removedFaceIds",
+            "createdTextureIds",
+            "modifiedTextureIds",
+            "removedTextureIds",
+            "paintChanges",
+            "keyChanges",
+            "sharedRigChanged",
+            "totals",
+            "nextCursor",
+        ],
+        "geometry" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "rankBy",
+            "totals",
+            "parts",
+            "groups",
+            "candidates",
+            "totalCandidateCount",
+            "candidatesTruncated",
+            "pairChecksPerformed",
+            "searchTruncated",
+            "nextCursor",
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Worked examples per recipe. The face-paint example is a complete
+/// result so an agent can find a face's texture slot and paint bounds
+/// from the published recipe alone, without unpacking a snapshot.
+fn reference_query_example(kind: &str) -> Value {
+    match kind {
+        "face-paint" => json!({
+            "query": { "kind": "face-paint", "faceId": "part-sign-face-front" },
+            "result": {
+                "kind": "face-paint",
+                "revision": 3,
+                "faceId": "part-sign-face-front",
+                "partId": "part-sign",
+                "texture": {
+                    "textureId": "texture-main",
+                    "width": 256,
+                    "height": 256,
+                    "kind": "atlas",
+                    "slot": 2,
+                },
+                "paintBounds": { "x": 16, "y": 32, "width": 64, "height": 64 },
+            },
+        }),
+        "part-topology" => json!({
+            "query": { "kind": "part-topology", "partId": "part-sign", "element": "vertices" },
+        }),
+        "changes" => json!({
+            "query": { "kind": "changes", "sinceRevision": 2 },
+        }),
+        "geometry" => json!({
+            "query": { "kind": "geometry", "rankBy": "triangles" },
+        }),
+        other => json!({ "query": { "kind": other } }),
+    }
+}
+
+/// Compact summary of one query-variant property schema: the raw schema
+/// with any description reduced to its first sentence.
+fn reference_query_field_summary(schema: &Value) -> Value {
+    let mut summary = schema.clone();
+    if let Some(description) = schema["description"].as_str() {
+        summary["description"] = json!(reference_purpose(description));
+    }
+    summary
+}
+
+/// Serve `topic=query`: inspection recipes backed by the embedded
+/// catalog's `inspect_scene` query variants (kind, required/optional
+/// keys and field constraints derived from those variants), the shared
+/// cursor/scope rules, and worked examples. Offline and bounded;
+/// invalid shapes never echo request text.
+fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Value> {
+    let invalid = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_INVALID_ARGUMENTS,
+        })
+    };
+    let keys_valid = arguments.len() == 1 && arguments.contains_key("topic");
+    let topic_valid = matches!(
+        arguments.get("topic"),
+        Some(Value::String(topic)) if topic == REFERENCE_TOPIC_QUERY
+    );
+    if !keys_valid || !topic_valid {
+        return Err(invalid());
+    }
+
+    let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA)
+        .expect("checked-in scene tool catalog must parse");
+    let empty: Map<String, Value> = Map::new();
+    let inspect = catalog["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == INSPECT_SCENE)
+        })
+        .expect("catalog must carry inspect_scene");
+    let defs = inspect["inputSchema"]["$defs"]
+        .as_object()
+        .unwrap_or(&empty);
+    let variant_of = |kind: &str| -> Option<Value> {
+        defs.values()
+            .find(|definition| definition["properties"]["kind"]["const"] == kind)
+            .cloned()
+    };
+
+    let available_kinds: Vec<Value> = inspect["inputSchema"]["properties"]["query"]["oneOf"]
+        .as_array()
+        .map(|refs| {
+            refs.iter()
+                .filter_map(|reference| {
+                    reference["$ref"]
+                        .as_str()
+                        .and_then(|text| text.strip_prefix("#/$defs/"))
+                })
+                .filter_map(|name| defs.get(name))
+                .filter_map(|definition| {
+                    definition["properties"]["kind"]["const"].as_str()
+                })
+                .map(|kind| json!(kind))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let cursor_def = defs.get("inspectionCursor");
+    let cursor_required: Vec<Value> = cursor_def
+        .and_then(|definition| definition["required"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let cursor_fields: Vec<Value> = cursor_def
+        .and_then(|definition| definition["properties"].as_object())
+        .map(|properties| {
+            properties
+                .keys()
+                .map(|field| json!(field))
+                .collect::<Vec<Value>>()
+        })
+        .unwrap_or_default();
+    let geometry_def = variant_of("geometry").unwrap_or(Value::Null);
+    let scope_fields: Vec<Value> = ["groupId", "partId", "includeDescendants"]
+        .iter()
+        .filter(|field| geometry_def["properties"][**field].is_object())
+        .map(|field| json!(field))
+        .collect();
+
+    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"]
+        .iter()
+        .filter_map(|kind| {
+            let variant = variant_of(kind)?;
+            let properties = variant["properties"].as_object()?;
+            let required_names: Vec<&str> = variant["required"]
+                .as_array()
+                .map(|fields| {
+                    fields
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|field| *field != "kind")
+                        .collect()
+                })
+                .unwrap_or_default();
+            let required: Vec<Value> =
+                required_names.iter().map(|field| json!(field)).collect();
+            let optional: Vec<Value> = properties
+                .keys()
+                .filter(|field| *field != "kind" && !required_names.contains(&field.as_str()))
+                .map(|field| json!(field))
+                .collect();
+            let fields: Map<String, Value> = properties
+                .iter()
+                .filter(|(field, _)| *field != "kind")
+                .map(|(field, schema)| (field.clone(), reference_query_field_summary(schema)))
+                .collect();
+            Some(json!({
+                "kind": kind,
+                "required": required,
+                "optional": optional,
+                "fields": Value::Object(fields),
+                "resultFields": reference_query_result_fields(kind),
+                "example": reference_query_example(kind),
+            }))
+        })
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "topic": REFERENCE_TOPIC_QUERY,
+        "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "availableKinds": available_kinds,
+        "cursorScope": {
+            "cursor": {
+                "required": cursor_required,
+                "fields": cursor_fields,
+            },
+            "scopeFields": scope_fields,
+            "note": "Reuse the returned nextCursor verbatim as cursor with the same kind and scope; cursors are pinned to the revision they were minted at. There is no limit field: page size is server-bounded.",
+        },
+        "recipes": recipes,
+    }))
+}
+
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
@@ -1511,6 +1757,16 @@ impl SceneServer {
         );
         if is_primitives {
             return match modeling_reference_primitives(&arguments) {
+                Ok(value) => tool_result(value, false),
+                Err(error) => tool_result(error, true),
+            };
+        }
+        let is_query = matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_QUERY
+        );
+        if is_query {
+            return match modeling_reference_query(&arguments) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -2470,7 +2726,7 @@ mod tests {
         assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
         assert_eq!(
             schema["properties"]["topic"]["enum"],
-            json!(["index", "command", "primitives"])
+            json!(["index", "command", "primitives", "query"])
         );
         assert_eq!(schema["properties"]["name"]["type"], "string");
         assert_eq!(schema["properties"]["name"]["minLength"], json!(1));
@@ -5530,6 +5786,192 @@ mod tests {
             json!({ "topic": "primitives", "cursor": "abc" }),
             json!({ "topic": "primitives", "name": "/Users/example-user/secret-token-xyz" }),
             json!({ "topic": "primitive" }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(!text_of(&result).contains("secret-token-xyz"));
+            assert!(!text_of(&result).contains("example-user"));
+        }
+    }
+
+    fn catalog_query_variant(kind: &str) -> Value {
+        let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let defs = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == INSPECT_SCENE)
+            .unwrap()["inputSchema"]["$defs"]
+            .as_object()
+            .unwrap();
+        defs.values()
+            .find(|definition| definition["properties"]["kind"]["const"] == kind)
+            .unwrap_or_else(|| panic!("catalog must carry inspection variant {kind}"))
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_query_publishes_recipes_with_face_uv_example() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let result = reference_command(&server, json!({ "topic": "query" })).await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result).clone();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["topic"], "query");
+        assert!(
+            compact_json(&value).len() <= 16 * 1024,
+            "query detail exceeds the 16 KiB bound"
+        );
+
+        let cursor = &value["cursorScope"]["cursor"];
+        assert_eq!(cursor["required"], json!(["revision", "offset"]));
+        let scope_fields = value["cursorScope"]["scopeFields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(scope_fields, ["groupId", "partId", "includeDescendants"]);
+        assert!(
+            value["cursorScope"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("nextCursor")
+        );
+
+        let available: Vec<&str> = value["availableKinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        assert!(
+            available.len() >= 6,
+            "availableKinds must list catalog inspection variants: {available:?}"
+        );
+        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"] {
+            assert!(available.contains(&expected), "availableKinds contains {expected}");
+        }
+
+        let recipes = value["recipes"].as_array().unwrap();
+        let kinds: Vec<&str> = recipes
+            .iter()
+            .map(|recipe| recipe["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"]
+        );
+
+        for recipe in recipes {
+            let kind = recipe["kind"].as_str().unwrap();
+            let variant = catalog_query_variant(kind);
+            let properties = variant["properties"].as_object().unwrap();
+            let required: Vec<&str> = variant["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .filter(|field| *field != "kind")
+                .collect();
+            let own_required: Vec<&str> = recipe["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect();
+            assert_eq!(own_required, required, "{kind} required keys");
+            let optional: Vec<&str> = recipe["optional"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect();
+            for field in &optional {
+                assert!(properties.contains_key(*field), "{kind} optional {field}");
+                assert!(!required.contains(field), "{kind} optional {field} required");
+            }
+            for field in properties.keys() {
+                if field == "kind" {
+                    continue;
+                }
+                assert!(
+                    required.contains(&field.as_str())
+                        || optional.contains(&field.as_str()),
+                    "{kind} field {field} classified"
+                );
+                assert!(recipe["fields"][field].is_object(), "{kind} field {field} summary");
+            }
+            // Every published example query must validate against the
+            // catalog variant: known fields only, never a `limit` field.
+            let example_query = recipe["example"]["query"].as_object().unwrap();
+            assert!(!example_query.contains_key("limit"), "{kind} example has no limit");
+            for field in example_query.keys() {
+                assert!(
+                    properties.contains_key(field),
+                    "{kind} example field {field} must exist in the variant"
+                );
+            }
+            assert_eq!(example_query["kind"], json!(kind));
+            assert!(
+                !recipe["resultFields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| field == "limit"),
+                "{kind} result fields must not invent limit"
+            );
+        }
+
+        let face_paint = recipes
+            .iter()
+            .find(|recipe| recipe["kind"] == "face-paint")
+            .unwrap();
+        assert_eq!(face_paint["required"], json!(["faceId"]));
+        let example = &face_paint["example"];
+        assert_eq!(
+            example["query"],
+            json!({ "kind": "face-paint", "faceId": "part-sign-face-front" })
+        );
+        let found = &example["result"];
+        assert_eq!(found["faceId"], "part-sign-face-front");
+        assert_eq!(found["partId"], "part-sign");
+        assert_eq!(found["texture"]["slot"], json!(2));
+        assert!(found["texture"]["textureId"].as_str().unwrap().len() > 0);
+        for bound_field in ["x", "y", "width", "height"] {
+            assert!(
+                found["paintBounds"][bound_field].is_number(),
+                "paintBounds.{bound_field} published"
+            );
+        }
+
+        let topology = recipes
+            .iter()
+            .find(|recipe| recipe["kind"] == "part-topology")
+            .unwrap();
+        assert_eq!(topology["required"], json!(["partId", "element"]));
+        assert_eq!(
+            topology["fields"]["element"]["enum"],
+            json!(["vertices", "edges", "faces"])
+        );
+        let budget = recipes
+            .iter()
+            .find(|recipe| recipe["kind"] == "export-budget")
+            .unwrap();
+        assert_eq!(budget["required"], json!([]));
+        assert_eq!(budget["optional"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_query_rejects_bad_arguments_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for arguments in [
+            json!({ "topic": "query", "name": "add-part" }),
+            json!({ "topic": "query", "limit": 5 }),
+            json!({ "topic": "query", "cursor": "abc" }),
+            json!({ "topic": "query", "name": "/Users/example-user/secret-token-xyz" }),
+            json!({ "topic": "queries" }),
         ] {
             let result = reference_command(&server, arguments.clone()).await;
             assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
