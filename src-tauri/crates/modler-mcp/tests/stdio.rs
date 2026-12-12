@@ -224,7 +224,8 @@ fn detached_server_initializes_and_lists_tools() {
             "new_project",
             "open_project",
             "import_model",
-            "insert_component"
+            "insert_component",
+            "get_modeling_reference"
         ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -240,6 +241,8 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[8]["annotations"]["destructiveHint"], false);
     assert_eq!(tools[9]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[9]["annotations"]["destructiveHint"], false);
+    assert_eq!(tools[10]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[10]["annotations"]["destructiveHint"], false);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -268,6 +271,44 @@ fn detached_server_initializes_and_lists_tools() {
         assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
         assert_text_matches_structured(&invalid);
     }
+
+    // The modeling reference is served offline (no app): page topic=index
+    // to completion and confirm every command appears exactly once.
+    let mut names: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut arguments = json!({ "topic": "index" });
+        if let Some(cursor) = &cursor {
+            arguments["cursor"] = json!(cursor);
+        }
+        let page = client.call_tool("get_modeling_reference", arguments);
+        assert_eq!(page["isError"], false);
+        assert_text_matches_structured(&page);
+        let structured = &page["structuredContent"];
+        assert_eq!(structured["topic"], "index");
+        assert_eq!(structured["total"], 64);
+        for row in structured["commands"].as_array().unwrap() {
+            names.push(row["name"].as_str().unwrap().to_owned());
+            assert!(!row["category"].as_str().unwrap().is_empty());
+            assert!(!row["purpose"].as_str().unwrap().is_empty());
+        }
+        match structured["nextCursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(names.len(), 64);
+    assert!(names.iter().any(|name| name == "animate-rotation"));
+    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "each command must appear once");
+
+    let forged = client.call_tool(
+        "get_modeling_reference",
+        json!({ "topic": "index", "cursor": "v1:index:16:0000000000000000" }),
+    );
+    assert_eq!(forged["isError"], true);
+    assert_eq!(forged["structuredContent"]["code"], "invalid-arguments");
+    assert_text_matches_structured(&forged);
 
     client.finish();
 }
@@ -686,7 +727,8 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
             "new_project",
             "open_project",
             "import_model",
-            "insert_component"
+            "insert_component",
+            "get_modeling_reference"
         ]
     );
     let stderr = client.finish();

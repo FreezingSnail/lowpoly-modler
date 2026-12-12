@@ -62,10 +62,11 @@ pub const NEW_PROJECT: &str = "new_project";
 pub const OPEN_PROJECT: &str = "open_project";
 pub const IMPORT_MODEL: &str = "import_model";
 pub const INSERT_COMPONENT: &str = "insert_component";
+pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 10] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 11] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -76,7 +77,22 @@ pub const EXPECTED_TOOL_NAMES: [&str; 10] = [
     OPEN_PROJECT,
     IMPORT_MODEL,
     INSERT_COMPONENT,
+    GET_MODELING_REFERENCE,
 ];
+
+/// Version of the offline modeling-reference index. Cursors are bound to
+/// this version (and to fingerprints of the index rows), so a cursor minted
+/// by another catalog release is rejected instead of paging a changed index.
+pub const REFERENCE_CATALOG_VERSION: u64 = 1;
+
+const REFERENCE_TOPIC_INDEX: &str = "index";
+const REFERENCE_PAGE_MAX_ROWS: usize = 32;
+const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
+const REFERENCE_CURSOR_MAX_LEN: usize = 128;
+const REFERENCE_INVALID_ARGUMENTS: &str =
+    "get_modeling_reference accepts exactly { topic } with topic \"index\" and an optional opaque cursor from an earlier index page";
+const REFERENCE_CURSOR_INVALID: &str =
+    "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
 /// tests. Diagnostics request this version during `initialize`.
@@ -606,6 +622,241 @@ fn load_catalog() -> ToolCatalog {
     catalog
 }
 
+/// One row of the offline command index: canonical command name from the
+/// generated schema, its category, and a one-line purpose.
+struct ReferenceRow {
+    name: String,
+    category: &'static str,
+    purpose: String,
+}
+
+/// Category for one canonical edit command. The fallback (`edit`) is a
+/// drift marker: tests require every generated command to be classified.
+fn reference_category(name: &str) -> &'static str {
+    match name {
+        "add-part" | "transform-part" | "resize-part" | "set-part" | "set-pivot"
+        | "delete-part" | "duplicate-part" | "move-vertices" | "pull-face" | "inset-face"
+        | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
+        | "transform-parts" | "weld-parts" => "part",
+        "create-group" | "reparent-node" | "transform-group" | "set-group-pivot"
+        | "group-parts" | "mirror-group" | "create-socket" => "group",
+        "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
+        | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
+        | "animate-oscillate" | "animate-pulse" => "animation",
+        "fill-face" | "make-face-paintable" | "draw-face-shape" | "recolor-faces"
+        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
+        "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
+        "linear-array" | "radial-array" | "scatter-parts" | "create-arc" | "lathe-profile"
+        | "sweep-profile" | "loft-profile" => "creation",
+        "create-material" | "update-material" | "delete-material" | "assign-material"
+        | "detach-material" => "material",
+        "capture-shared-rig" | "clear-shared-rig" => "rig",
+        "set-metadata" | "set-asset-profile" | "set-sheet-layout" => "metadata",
+        "project-uv" | "transform-uv" => "uv",
+        _ => "edit",
+    }
+}
+
+/// One-line purposes for generated commands whose schema definition carries
+/// no description of its own.
+fn reference_fallback_purpose(name: &str) -> &'static str {
+    match name {
+        "add-part" => "Creates a primitive part at a parent-local position.",
+        "transform-part" => "Moves, rotates or rescales one part by partId.",
+        "create-group" => "Creates a named group with a caller-supplied stable id.",
+        "reparent-node" => "Moves a node under a new parent group, preserving world placement.",
+        "transform-group" => "Moves, rotates or rescales one group by groupId.",
+        "resize-part" => "Scales one part along one axis by a factor.",
+        "set-part" => "Renames a part and/or sets its solid base colour.",
+        "fill-face" => "Fills one face with a solid RGBA colour.",
+        "create-clip" => "Creates an empty animation clip.",
+        "update-clip" => "Renames a clip, changes its end frame or loop flag.",
+        "delete-clip" => "Deletes a clip and its tracks.",
+        "move-key" => "Moves one key frame to a new frame.",
+        "delete-key" => "Deletes one key frame.",
+        "make-face-paintable" => "Allocates paint storage for one face.",
+        "draw-face-shape" => "Draws a line or shape on one paintable face.",
+        _ => "Applies the edit command.",
+    }
+}
+
+/// First sentence of a schema description, collapsed to one line and capped
+/// so an index row stays compact.
+fn reference_purpose(description: &str) -> String {
+    let one_line: String = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sentence = match one_line.find(". ") {
+        Some(end) => &one_line[..=end],
+        None => &one_line,
+    };
+    if sentence.chars().count() <= 140 {
+        return sentence.to_owned();
+    }
+    let truncated: String = sentence.chars().take(140).collect();
+    match truncated.rfind(' ') {
+        Some(end) => format!("{}…", &truncated[..end]),
+        None => format!("{truncated}…"),
+    }
+}
+
+/// Build the offline index from the embedded generated schema: canonical
+/// command names (in generated order) plus each definition's type
+/// description. No editor transport is consulted.
+fn reference_index_rows() -> Vec<ReferenceRow> {
+    let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
+        .expect("checked-in generated apply_edits schema must parse");
+    let mut descriptions: std::collections::HashMap<String, String> = Default::default();
+    if let Some(defs) = generated["inputSchema"]["$defs"].as_object() {
+        for definition in defs.values() {
+            let name = definition["properties"]["type"]["const"].as_str();
+            let description = definition["description"].as_str();
+            if let (Some(name), Some(description)) = (name, description) {
+                descriptions.entry(name.to_owned()).or_insert_with(|| description.to_owned());
+            }
+        }
+    }
+    let commands = generated["commands"]
+        .as_array()
+        .expect("generated schema must carry the canonical command list");
+    commands
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|name| ReferenceRow {
+            purpose: descriptions
+                .get(name)
+                .map(|description| reference_purpose(description))
+                .unwrap_or_else(|| reference_fallback_purpose(name).to_owned()),
+            category: reference_category(name),
+            name: name.to_owned(),
+        })
+        .collect()
+}
+
+fn reference_fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Fingerprint of the full index rows, binding cursors to the exact catalog
+/// content they were minted against.
+fn reference_fingerprint(rows: &[ReferenceRow]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for row in rows {
+        hash = reference_fnv1a(hash, row.name.as_bytes());
+        hash = reference_fnv1a(hash, &[0]);
+        hash = reference_fnv1a(hash, row.category.as_bytes());
+        hash = reference_fnv1a(hash, &[0]);
+        hash = reference_fnv1a(hash, row.purpose.as_bytes());
+        hash = reference_fnv1a(hash, &[0]);
+    }
+    hash
+}
+
+fn reference_cursor_tag(topic: &str, offset: usize, fingerprint: u64) -> u64 {
+    let material = format!(
+        "lowpoly-modler-reference:{REFERENCE_CATALOG_VERSION}:{topic}:{offset}:{fingerprint:016x}"
+    );
+    reference_fnv1a(0xcbf2_9ce4_8422_2325, material.as_bytes())
+}
+
+fn reference_cursor(topic: &str, offset: usize, fingerprint: u64) -> String {
+    format!(
+        "v{REFERENCE_CATALOG_VERSION}:{topic}:{offset}:{:016x}",
+        reference_cursor_tag(topic, offset, fingerprint)
+    )
+}
+
+/// Parse a cursor back to its offset. Wrong version, wrong topic, an
+/// out-of-range offset, or any tag mismatch (a forged or edited cursor)
+/// yields `None`; callers report one static message and restart advice.
+fn reference_cursor_offset(
+    cursor: &str,
+    topic: &str,
+    fingerprint: u64,
+    total: usize,
+) -> Option<usize> {
+    let mut parts = cursor.split(':');
+    let version = parts.next()?.strip_prefix('v')?.parse::<u64>().ok()?;
+    let cursor_topic = parts.next()?;
+    let offset: usize = parts.next()?.parse().ok()?;
+    let tag = u64::from_str_radix(parts.next()?, 16).ok()?;
+    if parts.next().is_some()
+        || version != REFERENCE_CATALOG_VERSION
+        || cursor_topic != topic
+        || offset == 0
+        || offset >= total
+        || tag != reference_cursor_tag(topic, offset, fingerprint)
+    {
+        return None;
+    }
+    Some(offset)
+}
+
+/// Serve one bounded `topic=index` page. Pages hold at most
+/// [`REFERENCE_PAGE_MAX_ROWS`] rows and at most [`REFERENCE_PAGE_MAX_BYTES`]
+/// serialized UTF-8 bytes, splitting only between rows. Purely offline:
+/// every row comes from the embedded generated schema.
+fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'static str> {
+    let keys_valid = arguments.keys().all(|key| key == "topic" || key == "cursor")
+        && arguments.contains_key("topic");
+    let topic_valid = matches!(
+        arguments.get("topic"),
+        Some(Value::String(topic)) if topic == REFERENCE_TOPIC_INDEX
+    );
+    if !keys_valid || !topic_valid {
+        return Err(REFERENCE_INVALID_ARGUMENTS);
+    }
+
+    let rows = reference_index_rows();
+    let fingerprint = reference_fingerprint(&rows);
+    let offset = match arguments.get("cursor") {
+        None => 0,
+        Some(Value::String(cursor))
+            if !cursor.is_empty() && cursor.len() <= REFERENCE_CURSOR_MAX_LEN =>
+        {
+            reference_cursor_offset(cursor, REFERENCE_TOPIC_INDEX, fingerprint, rows.len())
+                .ok_or(REFERENCE_CURSOR_INVALID)?
+        }
+        Some(_) => return Err(REFERENCE_CURSOR_INVALID),
+    };
+
+    let build_page = |end: usize| {
+        let commands: Vec<Value> = rows[offset..end]
+            .iter()
+            .map(|row| {
+                json!({
+                    "name": row.name,
+                    "category": row.category,
+                    "purpose": row.purpose,
+                })
+            })
+            .collect();
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_INDEX,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "total": rows.len(),
+            "commands": commands,
+            "nextCursor": if end < rows.len() {
+                Value::String(reference_cursor(REFERENCE_TOPIC_INDEX, end, fingerprint))
+            } else {
+                Value::Null
+            },
+        })
+    };
+
+    let mut end = rows.len().min(offset + REFERENCE_PAGE_MAX_ROWS);
+    loop {
+        let page = build_page(end);
+        if compact_json(&page).len() <= REFERENCE_PAGE_MAX_BYTES || end - offset <= 1 {
+            return Ok(page);
+        }
+        end -= 1;
+    }
+}
+
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
@@ -641,10 +892,21 @@ impl SceneServer {
             OPEN_PROJECT => Ok(self.open_value(arguments).await.into()),
             IMPORT_MODEL => Ok(self.import_value(arguments).await.into()),
             INSERT_COMPONENT => Ok(self.insert_value(arguments).await.into()),
+            // Offline by construction: served from the embedded generated
+            // schema without touching the transport, so it works with no
+            // app running and can never trigger a recovery write.
+            GET_MODELING_REFERENCE => Ok(self.modeling_reference_value(arguments).into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
             )),
+        }
+    }
+
+    fn modeling_reference_value(&self, arguments: JsonObject) -> CallToolResult {
+        match modeling_reference_index(&arguments) {
+            Ok(value) => tool_result(value, false),
+            Err(message) => tool_error("invalid-arguments", message),
         }
     }
 
@@ -1304,7 +1566,11 @@ impl ServerHandler for SceneServer {
                  changes queries return the bounded delta since a cached revision \
                  (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
-                 infers revision, coerces input or retries an edit. render_scene \
+                 infers revision, coerces input or retries an edit. \
+                 get_modeling_reference with topic index serves the paged offline \
+                 command index (names, categories, purposes) from the embedded \
+                 schema without the app; its cursor is bound to the catalog \
+                 version and topic. render_scene \
                  returns one revision-pinned PNG of the committed rest pose, or \
                  samples committed clips when frame is supplied (frame alone samples every clip with per-clip clamping); targetPartIds/targetGroupIds, padding, zoom and named views frame a close-up. \
                  export_scene returns one revision-pinned GLB blob in model-with-animations (default), \
@@ -1553,7 +1819,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_ten_scene_tools() {
+    fn catalog_exposes_exactly_the_eleven_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -1569,9 +1835,44 @@ mod tests {
                 NEW_PROJECT,
                 OPEN_PROJECT,
                 IMPORT_MODEL,
-                INSERT_COMPONENT
+                INSERT_COMPONENT,
+                GET_MODELING_REFERENCE
             ]
         );
+    }
+
+    #[test]
+    fn embedded_schema_advertises_offline_modeling_reference() {
+        let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let reference = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == GET_MODELING_REFERENCE)
+            .expect("published catalog must advertise get_modeling_reference");
+        assert_eq!(reference["annotations"]["readOnlyHint"], true);
+        assert_eq!(reference["annotations"]["destructiveHint"], false);
+        assert_eq!(reference["annotations"]["idempotentHint"], true);
+        let schema = &reference["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
+        assert_eq!(
+            schema["properties"]["topic"]["enum"],
+            json!(["index"])
+        );
+        assert_eq!(
+            schema["properties"]["cursor"]["$ref"],
+            "#/$defs/referenceCursor"
+        );
+        assert_eq!(
+            schema["$defs"]["referenceCursor"]["maxLength"],
+            json!(128)
+        );
+        assert!(reference["description"]
+            .as_str()
+            .unwrap()
+            .contains("without opening the editor"));
     }
 
     #[test]
@@ -1579,7 +1880,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -4075,5 +4376,159 @@ mod tests {
             timeout.apply(json!({})).await.unwrap_err().code,
             codes::TIMEOUT
         );
+    }
+
+    fn complete_result(response: CallToolResponse) -> CallToolResult {
+        match response {
+            CallToolResponse::Complete(result) => result,
+            other => panic!("expected complete tool response, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_index_enumerates_generated_commands_once_offline() {
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
+        let expected: Vec<String> = generated["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(expected.len(), 64);
+        assert!(expected.iter().any(|name| name == "animate-rotation"));
+
+        // Detached transport: no app is running, so this only passes when the
+        // reference is served from the embedded schema in-process.
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let mut names: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(pages <= 8, "index paging must terminate");
+            let mut arguments = json!({ "topic": "index" });
+            if let Some(cursor) = &cursor {
+                arguments["cursor"] = json!(cursor);
+            }
+            let response = server
+                .dispatch(
+                    "get_modeling_reference",
+                    arguments.as_object().unwrap().clone(),
+                )
+                .await
+                .expect("offline modeling reference must dispatch without an app");
+            let result = complete_result(response);
+            assert_eq!(result.is_error, Some(false));
+            let page = structured(&result).clone();
+            assert_eq!(page["ok"], true);
+            assert_eq!(page["topic"], "index");
+            assert_eq!(page["total"], json!(expected.len()));
+            assert!(
+                page["catalogVersion"].as_u64().is_some(),
+                "cursor must be bindable to a catalog version: {page}"
+            );
+            assert!(
+                compact_json(&page).len() <= 16 * 1024,
+                "reference page exceeds the 16 KiB bound"
+            );
+            let rows = page["commands"].as_array().unwrap();
+            assert!(!rows.is_empty(), "index must not return an empty page");
+            for row in rows {
+                let category = row["category"].as_str().unwrap();
+                assert!(!category.trim().is_empty(), "row needs a category: {row}");
+                assert_ne!(category, "edit", "row category unclassified: {row}");
+                let purpose = row["purpose"].as_str().unwrap();
+                assert!(!purpose.trim().is_empty(), "row needs a purpose: {row}");
+                assert_ne!(
+                    purpose, "Applies the edit command.",
+                    "row purpose is the unclassified fallback: {row}"
+                );
+                assert!(!purpose.contains('\n'), "row purpose must be one line: {row}");
+                names.push(row["name"].as_str().unwrap().to_owned());
+            }
+            match &page["nextCursor"] {
+                Value::Null => break,
+                Value::String(next) => cursor = Some(next.clone()),
+                other => panic!("nextCursor must be a string or null, got {other:?}"),
+            }
+        }
+        assert!(pages > 1, "index must be paged, got {pages} page(s)");
+        assert_eq!(names, expected);
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_rejects_forged_cursors_without_echoing_input() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let first = complete_result(
+            server
+                .dispatch("get_modeling_reference", json!({ "topic": "index" }).as_object().unwrap().clone())
+                .await
+                .expect("index first page must dispatch"),
+        );
+        let valid_cursor = structured(&first)["nextCursor"]
+            .as_str()
+            .expect("first index page must mint a cursor")
+            .to_owned();
+
+        let mut forged = valid_cursor.clone();
+        forged.push('x');
+        let sentinel = "forged-sentinel-text";
+        for arguments in [
+            json!({ "topic": "index", "cursor": forged }),
+            json!({ "topic": "index", "cursor": sentinel }),
+            json!({ "topic": sentinel }),
+            json!({ "topic": "index", sentinel: true }),
+            json!({ "topic": "command" }),
+        ] {
+            let result = complete_result(
+                server
+                    .dispatch(
+                        "get_modeling_reference",
+                        arguments.as_object().unwrap().clone(),
+                    )
+                    .await
+                    .expect("invalid reference requests are tool errors, not dispatch errors"),
+            );
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(
+                !text_of(&result).contains(sentinel),
+                "reference errors must never echo arbitrary request text: {}",
+                text_of(&result)
+            );
+            assert!(
+                !text_of(&result).contains(&valid_cursor),
+                "reference errors must never echo the supplied cursor"
+            );
+        }
+
+        // Tampered offset, cross-topic and wrong-version cursors are forged
+        // even though each field is individually well-formed.
+        let fingerprint = reference_fingerprint(&reference_index_rows());
+        let mut tampered_parts: Vec<&str> = valid_cursor.split(':').collect();
+        let offset: usize = tampered_parts[2].parse().unwrap();
+        let tampered_offset = (offset + 1).to_string();
+        tampered_parts[2] = &tampered_offset;
+        for forged in [
+            tampered_parts.join(":"),
+            reference_cursor("command", offset, fingerprint),
+            valid_cursor.replacen('v', "v999", 1),
+        ] {
+            let result = complete_result(
+                server
+                    .dispatch(
+                        "get_modeling_reference",
+                        json!({ "topic": "index", "cursor": forged })
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    )
+                    .await
+                    .expect("forged cursors are tool errors, not dispatch errors"),
+            );
+            assert_eq!(result.is_error, Some(true), "cursor: {forged}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(!text_of(&result).contains(&forged));
+        }
     }
 }

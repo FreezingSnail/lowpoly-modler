@@ -4328,6 +4328,42 @@
           }
         }
       }
+    },
+    {
+      "name": "get_modeling_reference",
+      "title": "Get offline modeling reference",
+      "description": "Serve checked-in modeling reference from the embedded generated schema without opening the editor and without editor IPC, so a disconnected client can discover the editing surface while Modler is closed. With topic=index it returns one bounded page of the compact command index (at most 32 rows and 16384 UTF-8 bytes per page): every supported apply_edits command exactly once, in canonical generated order, each with its name, category and one-line purpose, plus total, catalogVersion and a nextCursor (null on the last page). The cursor is opaque and bound to the catalog version and topic; a forged, edited or cross-topic cursor is rejected with invalid-arguments and a static restart message that never echoes request text. Invalid topics, extra fields and malformed cursors likewise return invalid-arguments without echoing arbitrary request text, and this tool never makes a recovery write. Read-only and idempotent; no revision is required or consulted.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/get-modeling-reference.json",
+        "title": "GetModelingReferenceInput",
+        "description": "get_modeling_reference accepts exactly {topic} with topic \"index\", plus an optional opaque cursor echoed verbatim from an earlier index page's nextCursor. No other fields are accepted; invalid values are rejected with a static invalid-arguments message that never echoes request text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic"],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "enum": ["index"],
+            "description": "Reference topic. index enumerates every supported editing command once with its category and one-line purpose."
+          },
+          "cursor": { "$ref": "#/$defs/referenceCursor" }
+        },
+        "$defs": {
+          "referenceCursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque paging cursor minted by an earlier get_modeling_reference index page, bound to the catalog version, topic and index content. Forged or edited cursors are rejected; restart from topic index without a cursor."
+          }
+        }
+      }
     }
   ]
 }

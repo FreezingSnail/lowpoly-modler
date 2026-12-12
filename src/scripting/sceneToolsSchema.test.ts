@@ -138,7 +138,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly ten scene tools', () => {
+  it('publishes the released server and exactly eleven scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -151,7 +151,34 @@ describe('MCP scene tool schema', () => {
       'open_project',
       'import_model',
       'insert_component',
+      'get_modeling_reference',
     ])
+  })
+
+  it('publishes a bounded offline get_modeling_reference index contract', () => {
+    const reference = tool('get_modeling_reference')
+    expect(reference.annotations.readOnlyHint).toBe(true)
+    expect(reference.annotations.destructiveHint).toBe(false)
+    expect(reference.annotations.idempotentHint).toBe(true)
+    expect(reference.inputSchema.type).toBe('object')
+    expect(reference.inputSchema.required).toEqual(['topic'])
+    expect(reference.inputSchema.additionalProperties).toBe(false)
+    const properties = object(reference.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual(['topic', 'cursor'])
+    expect(object(properties.topic)).toMatchObject({
+      type: 'string',
+      enum: ['index'],
+    })
+    expect(object(properties.cursor).$ref).toBe('#/$defs/referenceCursor')
+    const cursor = object(object(reference.inputSchema.$defs).referenceCursor)
+    expect(cursor.type).toBe('string')
+    expect(cursor.minLength).toBe(1)
+    expect(cursor.maxLength).toBe(128)
+    expect(reference.description).toContain('without opening the editor')
+    expect(reference.description).toContain('16384')
+    expect(reference.description).toContain('nextCursor')
+    expect(reference.description).toContain('never echoes request text')
+    expect(reference.description).toContain('never makes a recovery write')
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {
