@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 55 commands (migrated in
+ * command-field metadata of all 56 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -381,6 +381,7 @@ export type EditFieldSchemaKind =
   | 'vertexIdPair'
   | 'vertexIdList'
   | 'alignPartIdList'
+  | 'partDimensions'
   | 'referenceIdList'
   | 'enum'
   | 'const'
@@ -2052,8 +2053,27 @@ export const ALIGN_PARTS_DECLARATION: EditCommandDeclaration = {
     'Aligns the listed parts so each world-bounds centre coordinate on axis matches the anchor part\'s, through the editor alignPartsToAnchor operation: only that one world coordinate moves, and rotations, scales, pivots and the anchor record are preserved (local positions are recomputed through each part\'s parent chain, so rotated or non-uniformly scaled parents translate exactly). Every listed part — anchor included — must exist and be editable: unknown or group ids reject with unknown-part, locked parts with part-locked and hidden parts with part-hidden, each on the offending partIds[i], mirroring the editor align action. A part whose parent transform is singular rejects with singular-parent. Keyed parts align at rest like transform-part (clips are preserved). Vertex-less parts contribute no bounds and are skipped, following the kernel. Already-aligned sets are no-ops. A changed alignment reports only the moved part ids (never the anchor). One undo step.',
 }
 
+/** `set-dimensions`: exact part-local lengths per axis via local scale. */
+export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
+  type: 'set-dimensions',
+  schemaName: 'setDimensions',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-dimensions' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'dimensions',
+      required: true,
+      kind: 'partDimensions',
+      description:
+        'One or more exact part-local lengths { x?, y?, z? }, each finite and greater than zero. Length on an axis is (local mesh extent on that axis) × |local scale on that axis|, measured before ancestor transforms, so a scaled or rotated parent does not enter the definition. Omitted axes keep their current scale.',
+    },
+  ],
+  description:
+    'Sets exact part-local lengths on the requested axes by adjusting only the part local scale (sign preserved): newScale = scale × (target / (extent × |scale|)), with extent measured from the part mesh vertices. Position, rotation, pivot and mesh (including UVs) are untouched, and unspecified axes keep their scale. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked). A requested axis with zero local extent (or a vertex-less mesh) rejects with zero-extent; the required factor must lie within the resize-part bounds (0.001-1000) and produce a finite nonzero scale, otherwise invalid-factor. A changed set reports only the part. One undo step.',
+}
+
 /**
- * All 55 command declarations in published `oneOf` order (the order the
+ * All 56 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2075,7 +2095,8 @@ export const ALIGN_PARTS_DECLARATION: EditCommandDeclaration = {
  * set-primitive-segments command, then the lowpoly-modler-e9n.1
  * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command, then
  * the lowpoly-modler-e9n.3 inset-face command, then the
- * lowpoly-modler-e9n.4 align-parts command).
+ * lowpoly-modler-e9n.4 align-parts command, then the
+ * lowpoly-modler-e9n.5 set-dimensions command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2134,6 +2155,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   PULL_FACE_DECLARATION,
   INSET_FACE_DECLARATION,
   ALIGN_PARTS_DECLARATION,
+  SET_DIMENSIONS_DECLARATION,
 ]
 
 /**
@@ -2385,6 +2407,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'align-parts',
     rule: 'partIds must hold 2-64 distinct stored ids (invalid-part-ids at shape validation); every entry must name an existing part in the working document (unknown-part on partIds[i], with a distinct group-id message). anchorId must be one of partIds (invalid-part-ids on anchorId at planning). axis must be x, y or z (invalid-axis). Locked parts reject with part-locked and hidden parts with part-hidden on partIds[i] — the anchor included, mirroring the editor align action — while keyed parts align at rest with clips preserved like transform-part. A non-anchor part whose parent world matrix is singular (determinant zero or non-finite) rejects with singular-parent on partIds[i]. The alignment runs through alignPartsToAnchor on the candidate with the anchor ordered last: only the chosen world-bounds centre coordinate moves, other coordinates, rotations, scales, pivots and the anchor record are preserved, and vertex-less parts are skipped. Already-aligned sets are no-ops; a changed alignment reports only moved part ids, never the anchor.',
+  },
+  {
+    command: 'set-dimensions',
+    rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. dimensions must be an exact record with at least one of x/y/z and no other keys (unknown-field); each present length must be finite and greater than zero (invalid-dimensions). Length on an axis is defined as the part local mesh extent on that axis times the absolute local scale on that axis, before ancestor transforms. A requested axis whose local extent is zero (including a vertex-less mesh) rejects with zero-extent on dimensions.<axis>. The required factor target/currentLength must be finite and within the resize-part bounds 0.001-1000, and the resulting signed scale finite and nonzero, otherwise invalid-factor on dimensions.<axis>. Only the local scale changes (sign, pivot, position, rotation and mesh preserved); unspecified axes are untouched. An already-exact set is a no-op. A changed set reports only the part.',
   },
 ]
 
@@ -2670,6 +2696,16 @@ function colorListSchema(): Record<string, unknown> {
 }
 
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
+function partDimensionsSchema(): Record<string, unknown> {
+  const length = { type: 'number', exclusiveMinimum: 0 }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    anyOf: [{ required: ['x'] }, { required: ['y'] }, { required: ['z'] }],
+    properties: { x: length, y: length, z: length },
+  }
+}
+
 function scalarRangeSchema(): Record<string, unknown> {
   return {
     type: 'object',
@@ -2772,6 +2808,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           items: refSchema('referenceId'),
         }
         break
+      case 'partDimensions':
+        schema = partDimensionsSchema()
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -2872,7 +2911,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 55) and the shared defs
+ * envelope plus one `$defs` entry per command (all 56) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

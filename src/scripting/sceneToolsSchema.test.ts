@@ -652,7 +652,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all fifty-five commands with canonical kinds and limits', () => {
+  it('documents all fifty-six commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -709,6 +709,7 @@ describe('MCP scene tool schema', () => {
       'pullFace',
       'insetFace',
       'alignParts',
+      'setDimensions',
     ])
 
     const definitions = schemaDefinitions()
@@ -1530,6 +1531,7 @@ describe('MCP scene tool schema', () => {
       'reparent-node',
       'resize-part',
       'scatter-parts',
+      'set-dimensions',
       'set-edge-length',
       'set-face-shading',
       'set-group-pivot',

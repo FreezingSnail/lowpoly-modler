@@ -65,6 +65,7 @@ import {
   INSET_FACE_DECLARATION,
   ALIGN_PARTS_DECLARATION,
   MAX_ALIGN_PARTS,
+  SET_DIMENSIONS_DECLARATION,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -255,7 +256,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 55 command defs, in declaration order after the shared set.
+    // 11 shared defs + 56 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -329,6 +330,7 @@ describe('generated MCP apply_edits schema', () => {
       'pull-face',
       'inset-face',
       'align-parts',
+      'set-dimensions',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -440,6 +442,33 @@ describe('generated MCP apply_edits schema', () => {
       'y',
       'z',
     ])
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_DIMENSIONS_DECLARATION)
+    const setDimensionsSchema = object(
+      generatedDefs().setDimensions,
+      'setDimensions',
+    )
+    expect(setDimensionsSchema.required).toEqual([
+      'type',
+      'partId',
+      'dimensions',
+    ])
+    expect(object(object(setDimensionsSchema.properties).type).const).toBe(
+      'set-dimensions',
+    )
+    const dimensionsSchema = object(
+      object(setDimensionsSchema.properties).dimensions,
+      'dimensions',
+    )
+    expect(dimensionsSchema.additionalProperties).toBe(false)
+    expect(dimensionsSchema.anyOf).toEqual([
+      { required: ['x'] },
+      { required: ['y'] },
+      { required: ['z'] },
+    ])
+    expect(object(object(dimensionsSchema.properties).x)).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+    })
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1097,11 +1126,16 @@ describe('generated MCP apply_edits schema', () => {
           anchorId: 'part-sign',
           axis: 'y',
         },
+        {
+          type: 'set-dimensions',
+          partId: 'wheel-0',
+          dimensions: { x: 0.5, y: 2, z: 2 },
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 55
+    // The generated catalog describes the same batch: the demo covers all 56
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

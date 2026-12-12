@@ -56,6 +56,9 @@
  * - `align-parts` matches several parts' world-bounds centres on one axis
  *   to an explicit anchor part through `alignPartsToAnchor`, preserving
  *   the anchor, other coordinates, rotations, scales and pivots.
+ * - `set-dimensions` sets exact part-local lengths (local mesh extent ×
+ *   absolute local scale, before ancestors) on requested axes by
+ *   adjusting only the signed local scale within resize-part bounds.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -151,6 +154,7 @@ import {
   ADD_PART_DECLARATION,
   ALIGN_PARTS_DECLARATION,
   MAX_ALIGN_PARTS,
+  SET_DIMENSIONS_DECLARATION,
   ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
@@ -1082,6 +1086,32 @@ export interface AlignPartsCommand {
   axis: EditAxis
 }
 
+/** Exact part-local lengths requested by `set-dimensions`, per axis. */
+export interface PartDimensionsInput {
+  /** Exact local length on x: mesh x extent × |scale.x|. */
+  x?: number
+  /** Exact local length on y: mesh y extent × |scale.y|. */
+  y?: number
+  /** Exact local length on z: mesh z extent × |scale.z|. */
+  z?: number
+}
+
+/**
+ * Set exact part-local lengths on the requested axes via local scale.
+ *
+ * Length on an axis is defined as the local mesh extent on that axis
+ * times the absolute local scale on that axis, before ancestor
+ * transforms. Only the local scale changes (sign preserved); position,
+ * rotation, pivot, mesh and unspecified axes are untouched.
+ */
+export interface SetDimensionsCommand {
+  type: 'set-dimensions'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** One or more positive finite lengths keyed by axis. */
+  dimensions: PartDimensionsInput
+}
+
 /**
  * Set or clear the authored smooth-shading flag on faces of one part.
  *
@@ -1968,6 +1998,7 @@ export type EditCommand =
   | PullFaceCommand
   | InsetFaceCommand
   | AlignPartsCommand
+  | SetDimensionsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3459,6 +3490,8 @@ export type EditDslIssueCode =
   | 'invalid-delta'
   | 'invalid-distance'
   | 'unsupported-geometry'
+  | 'invalid-dimensions'
+  | 'zero-extent'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3646,6 +3679,9 @@ const INSET_FACE_FIELDS = INSET_FACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const ALIGN_PARTS_FIELDS = ALIGN_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_DIMENSIONS_FIELDS = SET_DIMENSIONS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -6395,6 +6431,87 @@ function validateAlignParts(
   }
 }
 
+function validateSetDimensions(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_DIMENSIONS_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('dimensions' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.dimensions`,
+        commandIndex,
+        'dimensions',
+        'missing dimensions',
+      ),
+    )
+    return
+  }
+
+  const value = command.dimensions
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-dimensions',
+        `${path}.dimensions`,
+        commandIndex,
+        'dimensions',
+        'expected a { x?, y?, z? } dimensions object',
+      ),
+    )
+    return
+  }
+
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.dimensions.${key}`,
+          commandIndex,
+          'dimensions',
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+
+  if (!('x' in value) && !('y' in value) && !('z' in value)) {
+    issues.push(
+      issue(
+        'invalid-dimensions',
+        `${path}.dimensions`,
+        commandIndex,
+        'dimensions',
+        'expected at least one of dimensions.x, dimensions.y or dimensions.z',
+      ),
+    )
+  }
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!(axis in value)) {
+      continue
+    }
+    if (!isFiniteNumber(value[axis]) || value[axis] <= 0) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.dimensions.${axis}`,
+          commandIndex,
+          'dimensions',
+          `expected dimensions.${axis} to be a finite positive number`,
+        ),
+      )
+    }
+  }
+}
+
 function validateSetFaceShading(
   command: Record<string, unknown>,
   path: string,
@@ -8661,6 +8778,9 @@ function validateCommand(
       return
     case 'align-parts':
       validateAlignParts(value, path, index, issues)
+      return
+    case 'set-dimensions':
+      validateSetDimensions(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

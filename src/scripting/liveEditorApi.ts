@@ -107,8 +107,10 @@ import {
   MAX_SIMPLIFY_PREVIEW_PARTS,
   MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
   MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS,
+  MAX_RESIZE_FACTOR,
   MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
+  MIN_RESIZE_FACTOR,
   PART_INSPECTION_FIELDS,
   validateEditBatch,
   validateInspectionQuery,
@@ -679,6 +681,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'pull-face',
   'inset-face',
   'align-parts',
+  'set-dimensions',
 ])
 
 function issue(
@@ -9379,6 +9382,153 @@ function applyTransformParts(
 }
 
 /**
+ * Set exact part-local lengths on the requested axes by adjusting only
+ * the local scale. A length on an axis is defined as the local mesh
+ * extent on that axis times the absolute local scale on that axis,
+ * measured before any ancestor transform, so parent scale/rotation never
+ * distort the definition. The required factor reuses the resize-part
+ * bounds (MIN_RESIZE_FACTOR..MAX_RESIZE_FACTOR); position, rotation,
+ * pivot and mesh are untouched, scale sign is preserved, and unspecified
+ * axes keep their scale.
+ */
+function applySetDimensions(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-dimensions' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const nextScale = { ...part.scale }
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const target = command.dimensions[axis]
+    if (target === undefined) {
+      continue
+    }
+    const axisPath = `${commandPath}.dimensions.${axis}`
+    if (!Number.isFinite(target) || target <= 0) {
+      fail(
+        issue(
+          'invalid-dimensions',
+          axisPath,
+          index,
+          'dimensions',
+          `expected dimensions.${axis} to be a finite positive number`,
+        ),
+      )
+    }
+
+    let extent = 0
+    if (part.mesh.vertices.length > 0) {
+      let min = Infinity
+      let max = -Infinity
+      for (const vertex of part.mesh.vertices) {
+        const value = vertex.position[axis]
+        if (value < min) min = value
+        if (value > max) max = value
+      }
+      extent = max - min
+    }
+    if (part.mesh.vertices.length === 0 || extent === 0) {
+      fail(
+        issue(
+          'zero-extent',
+          axisPath,
+          index,
+          'dimensions',
+          part.mesh.vertices.length === 0
+            ? `part "${part.id}" has no vertices to measure on axis "${axis}"`
+            : `part "${part.id}" has zero local extent on axis "${axis}"`,
+        ),
+      )
+    }
+
+    const currentLength = extent * Math.abs(part.scale[axis])
+    if (currentLength === 0) {
+      fail(
+        issue(
+          'invalid-factor',
+          axisPath,
+          index,
+          'dimensions',
+          `part "${part.id}" axis "${axis}" has a zero current length (zero scale)`,
+        ),
+      )
+    }
+    if (!Number.isFinite(currentLength)) {
+      fail(
+        issue(
+          'invalid-factor',
+          axisPath,
+          index,
+          'dimensions',
+          `part "${part.id}" axis "${axis}" has a non-finite current length`,
+        ),
+      )
+    }
+
+    const factor = target / currentLength
+    if (!Number.isFinite(factor)) {
+      fail(
+        issue(
+          'invalid-factor',
+          axisPath,
+          index,
+          'dimensions',
+          `setting part "${part.id}" axis "${axis}" to ${target} would produce a non-finite scale factor`,
+        ),
+      )
+    }
+    if (factor < MIN_RESIZE_FACTOR || factor > MAX_RESIZE_FACTOR) {
+      fail(
+        issue(
+          'invalid-factor',
+          axisPath,
+          index,
+          'dimensions',
+          `setting part "${part.id}" axis "${axis}" to ${target} requires factor ${factor} outside the ${MIN_RESIZE_FACTOR}-${MAX_RESIZE_FACTOR} resize range`,
+        ),
+      )
+    }
+
+    const value = part.scale[axis] * factor
+    if (!Number.isFinite(value) || value === 0) {
+      fail(
+        issue(
+          'invalid-factor',
+          axisPath,
+          index,
+          'dimensions',
+          `setting part "${part.id}" axis "${axis}" to ${target} would produce a non-finite or zero scale`,
+        ),
+      )
+    }
+    nextScale[axis] = value
+  }
+
+  if (vec3Equal(nextScale, part.scale)) {
+    return working
+  }
+
+  recordAffected(affected, 'part', part.id)
+  const nextPart: PartRecord = { ...part, scale: nextScale }
+  return {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id ? nextPart : candidate,
+    ),
+  }
+}
+
+/**
  * Align listed parts' world-bounds centres on one axis to an explicit
  * anchor through the editor's `alignPartsToAnchor` operation. The kernel
  * anchors on the last selected part, so the anchor is ordered last here.
@@ -10373,6 +10523,8 @@ function applyPlannedCommand(
       return applyInsetFace(working, command, index, viewState, affected)
     case 'align-parts':
       return applyAlignParts(working, command, index, viewState, affected)
+    case 'set-dimensions':
+      return applySetDimensions(working, command, index, viewState, affected)
   }
 }
 

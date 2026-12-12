@@ -1119,7 +1119,8 @@ the active clip, scrub range and staged-pose preview valid after a batch.
 ### Discrete modeling commands
 
 `set-edge-length`, `set-face-shading`, `cut-face`, `bevel-edge`,
-`move-vertices`, `pull-face`, `inset-face` and `align-parts` plan
+`move-vertices`, `pull-face`, `inset-face`, `align-parts` and
+`set-dimensions` plan
 against the working candidate document with the same geometry functions the
 editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
 `bevelEdge`, `translateVertices`, `pullFaceWithUvs`, `insetFaceWithPaint`,
@@ -1179,6 +1180,15 @@ exactly one undo step when it succeeds.
   preserved; a non-anchor part under a singular parent rejects with
   `singular-parent`. Vertex-less parts are skipped and already-aligned
   sets are no-ops, following the kernel. Only moved parts are reported.
+- `set-dimensions` sets exact part-local lengths on requested axes by
+  adjusting only the signed local scale: length(axis) is the local mesh
+  extent on that axis times the absolute local scale, measured before
+  ancestor transforms (a scaled/rotated parent does not enter the
+  definition, so world lengths may differ). The factor reuses the
+  resize-part protections (`MIN_RESIZE_FACTOR`..`MAX_RESIZE_FACTOR`,
+  finite nonzero result); zero-extent or vertex-less requested axes
+  reject with `zero-extent`. Position, rotation, pivot, mesh/UVs and
+  unspecified axes are untouched, and only the part is reported.
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.
