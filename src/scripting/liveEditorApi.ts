@@ -133,6 +133,7 @@ import {
   cloneJsonRecord,
   createGroup,
   validateAssetProfile,
+  socketOf,
   type AssetProfile,
   faceMaterialId,
   isEffectivelyTwoSided,
@@ -4263,6 +4264,160 @@ function applyCreateGroup(
     ...working,
     groups: [...working.groups, group],
   }
+}
+
+/**
+ * Create one empty socket group (A2) under an existing group. The socket
+ * name must be unique within the parent's top-level root subtree; the
+ * group starts unit-scale/zero-pivot so later edits are plain group
+ * transforms. Lock gate mirrors group creation under locked parents:
+ * self, ancestors, and locked descendants reject.
+ */
+function applyCreateSocket(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-socket' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const usedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+  ])
+  if (usedIds.has(command.groupId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        `id "${command.groupId}" is already used by another node`,
+      ),
+    )
+  }
+
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  ) as string
+
+  // Lock gate: parent chain (self + ancestors) and locked descendants.
+  const groupsById = new Map(working.groups.map((group) => [group.id, group]))
+  const ancestorChain: string[] = []
+  let cursor: string | null = parentGroupId
+  while (cursor !== null && groupsById.has(cursor) && !ancestorChain.includes(cursor)) {
+    ancestorChain.push(cursor)
+    cursor = groupsById.get(cursor)?.parentGroupId ?? null
+  }
+  for (const ancestorId of ancestorChain) {
+    if (isPartLocked(ancestorId, viewState)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          ancestorId === parentGroupId
+            ? `parent group "${ancestorId}" is locked`
+            : `ancestor group "${ancestorId}" is locked`,
+        ),
+      )
+    }
+  }
+  const descendantGroupIds: string[] = []
+  const walk = (parentId: string): void => {
+    for (const group of working.groups) {
+      if (group.parentGroupId === parentId) {
+        descendantGroupIds.push(group.id)
+        walk(group.id)
+      }
+    }
+  }
+  walk(parentGroupId)
+  const lockedGroup = descendantGroupIds.find((id) => isPartLocked(id, viewState))
+  if (lockedGroup !== undefined) {
+    fail(
+      issue(
+        'part-locked',
+        `${commandPath}.parentGroupId`,
+        index,
+        'parentGroupId',
+        `parent group "${parentGroupId}" contains locked group "${lockedGroup}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    nodeLockedBlock(working, parentGroupId, viewState),
+    commandPath,
+    index,
+    'parentGroupId',
+  )
+
+  // Socket names are unique within the top-level root subtree.
+  const rootId = ancestorChain[ancestorChain.length - 1]
+  const subtreeIds = new Set<string>([rootId, ...descendantGroupIdsOf(working, rootId)])
+  const duplicateSocket = working.groups.find(
+    (group) =>
+      subtreeIds.has(group.id) && socketOf(group)?.name === command.name,
+  )
+  if (duplicateSocket !== undefined) {
+    fail(
+      issue(
+        'duplicate-socket-name',
+        `${commandPath}.name`,
+        index,
+        'name',
+        `socket name "${command.name}" already exists in root "${rootId}" (group "${duplicateSocket.id}")`,
+      ),
+    )
+  }
+
+  const group = createGroup({
+    id: command.groupId,
+    name: command.name,
+    parentGroupId,
+    transform: {
+      position: cloneVec3(command.position),
+      rotation: normalizeQuaternion(command.rotation),
+      scale: cloneVec3(UNIT_SCALE),
+      pivot: cloneVec3(ZERO_PIVOT),
+    },
+    extras: {
+      socket: {
+        version: 1,
+        name: command.name,
+        role: command.role,
+        ...(command.spanM !== undefined ? { spanM: command.spanM } : {}),
+      },
+    } as GroupRecord['extras'],
+  })
+
+  recordAffected(affected, 'group', group.id)
+  recordAffected(affected, 'group', parentGroupId)
+  return {
+    ...working,
+    groups: [...working.groups, group],
+  }
+}
+
+function descendantGroupIdsOf(
+  document: ProjectDocument,
+  rootGroupId: string,
+): string[] {
+  const out: string[] = []
+  const walk = (parentId: string): void => {
+    for (const group of document.groups) {
+      if (group.parentGroupId === parentId) {
+        out.push(group.id)
+        walk(group.id)
+      }
+    }
+  }
+  walk(rootGroupId)
+  return out
 }
 
 function applyReparentNode(
@@ -11121,6 +11276,8 @@ function applyPlannedCommand(
       return applyTransformPart(working, command, index, viewState, affected)
     case 'create-group':
       return applyCreateGroup(working, command, index, affected)
+    case 'create-socket':
+      return applyCreateSocket(working, command, index, viewState, affected)
     case 'reparent-node':
       return applyReparentNode(working, command, index, viewState, affected)
     case 'transform-group':

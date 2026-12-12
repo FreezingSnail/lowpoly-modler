@@ -226,6 +226,7 @@ import {
   MIN_LATHE_PROFILE_POINTS,
   MIN_LATHE_SEGMENTS,
   CREATE_GROUP_DECLARATION,
+  CREATE_SOCKET_DECLARATION,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
   DELETE_PART_DECLARATION,
@@ -699,6 +700,28 @@ export interface SetAssetProfileCommand {
   right: '+X' | '-X' | '+Z' | '-Z'
   /** Finite local-space origin point (root group local space) + label. */
   origin: { position: [number, number, number]; label: string }
+}
+
+/**
+ * Create one empty socket group (A2) under an existing group, carrying
+ * validated `extras.socket`. Unit scale, zero pivot; later edits go
+ * through group transforms.
+ */
+export interface CreateSocketCommand {
+  type: 'create-socket'
+  /** Exact stored id of an existing parent group. */
+  parentGroupId: string
+  /** New stable group id, unused across parts and groups. */
+  groupId: string
+  /** Socket semantic name (also the group display name). */
+  name: string
+  role: 'mount' | 'ground-contact' | 'hitch' | 'placement'
+  /** Parent-local position (finite). */
+  position: Vec3
+  /** Parent-local rotation quaternion (normalized before storage). */
+  rotation: Quaternion
+  /** Optional guide span in meters; finite and > 0 when present. */
+  spanM?: number
 }
 
 export interface SetPartCommand {
@@ -2167,6 +2190,7 @@ export type EditCommand =
   | SetPartCommand
   | SetMetadataCommand
   | SetAssetProfileCommand
+  | CreateSocketCommand
   | SetPivotCommand
   | DeletePartCommand
   | DuplicatePartCommand
@@ -3686,6 +3710,9 @@ export type EditDslIssueCode =
   | 'invalid-metadata'
   | 'invalid-asset-profile'
   | 'invalid-root-group'
+  | 'invalid-span'
+  | 'invalid-role'
+  | 'duplicate-socket-name'
   | 'duplicate-id'
   | 'unknown-group'
   | 'invalid-parent'
@@ -3872,6 +3899,9 @@ const TRANSFORM_PART_FIELDS = TRANSFORM_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_GROUP_FIELDS = CREATE_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_SOCKET_FIELDS = CREATE_SOCKET_DECLARATION.fields.map(
   (field) => field.name,
 )
 const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
@@ -5102,6 +5132,101 @@ function validateFillFace(
     )
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+const ASSET_SOCKET_ROLE_VALUES: readonly string[] = [
+  'mount',
+  'ground-contact',
+  'hitch',
+  'placement',
+]
+
+function validateCreateSocket(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_SOCKET_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'parentGroupId', issues)
+
+  if (!('groupId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.groupId`, commandIndex, 'groupId', 'missing groupId'),
+    )
+  } else {
+    validateStableId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if (!('role' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.role`, commandIndex, 'role', 'missing role'),
+    )
+  } else if (
+    typeof command.role !== 'string' ||
+    !ASSET_SOCKET_ROLE_VALUES.includes(command.role)
+  ) {
+    issues.push(
+      issue(
+        'invalid-role',
+        `${path}.role`,
+        commandIndex,
+        'role',
+        `role must be one of ${ASSET_SOCKET_ROLE_VALUES.join(', ')}`,
+      ),
+    )
+  }
+
+  if (!('position' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.position`,
+        commandIndex,
+        'position',
+        'missing position',
+      ),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+
+  if (!('rotation' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.rotation`,
+        commandIndex,
+        'rotation',
+        'missing rotation',
+      ),
+    )
+  } else {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+
+  if ('spanM' in command) {
+    const span = command.spanM
+    if (typeof span !== 'number' || !Number.isFinite(span) || span <= 0) {
+      issues.push(
+        issue(
+          'invalid-span',
+          `${path}.spanM`,
+          commandIndex,
+          'spanM',
+          'spanM must be a finite number > 0',
+        ),
+      )
+    }
   }
 }
 
@@ -9582,6 +9707,9 @@ function validateCommand(
       return
     case 'set-asset-profile':
       validateSetAssetProfile(value, path, index, issues)
+      return
+    case 'create-socket':
+      validateCreateSocket(value, path, index, issues)
       return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)

@@ -318,6 +318,15 @@ rejects archives where:
 Profiles are descriptive metadata only: they never move geometry, and
 they publish unchanged as the root node's GLB `extras.assetProfile`.
 
+Socket groups (A2) similarly ride version-7 extras as
+`extras.socket = {version: 1, name, role, spanM?}` on an (empty)
+unit-scale group, where `name` must equal the group's display name,
+`role` is one of `mount`/`ground-contact`/`hitch`/`placement`, and
+`spanM` (when present) is finite and `> 0`. Load validation rejects
+mismatched names, unknown roles/versions/fields, and socket records on
+parts. Like profiles, sockets add no top-level manifest fields and do
+not change the archive format version.
+
 ## Reconstruction
 
 1. Unzip the archive and parse `project.json`.

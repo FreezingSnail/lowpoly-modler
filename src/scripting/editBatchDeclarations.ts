@@ -2345,6 +2345,36 @@ export const SET_ASSET_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Stores an explicit spatial contract as extras.assetProfile (version 1) on one existing TOP-LEVEL group (parentGroupId null); other extras keys on the group are preserved and group transforms/children are never touched (no auto-rotation). assetId uses the stable-id grammar and must be unique document-wide across profiles. family is a nonblank name of at most 120 code points. units must be exactly "meters" and up exactly "+Y"; forward/right are signed horizontal axes (+X/-X/+Z/-Z) that must be distinct and not opposite. origin.position is a finite [x,y,z] point in root-group local space with a nonblank label. A part id or nested group rejects with invalid-root-group, an unknown id with unknown-group, a duplicate assetId with duplicate-id, locked self/descendants with part-locked, and collinear axes with invalid-asset-profile. An identical profile is a no-op. Read it back with the node-metadata query; it publishes unchanged as the GLB root node extras.',
 }
 
+/** `create-socket`: create an empty socket group with validated extras (A2). */
+export const CREATE_SOCKET_DECLARATION: EditCommandDeclaration = {
+  type: 'create-socket',
+  schemaName: 'createSocket',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-socket' },
+    { name: 'parentGroupId', required: true, kind: 'referenceId' },
+    { name: 'groupId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+    {
+      name: 'role',
+      required: true,
+      kind: 'enum',
+      values: ['mount', 'ground-contact', 'hitch', 'placement'],
+    },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: true, kind: 'quaternion' },
+    {
+      name: 'spanM',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Optional guide span in meters; when present it must be finite and > 0. Absent means the editor default guide size applies.',
+    },
+  ],
+  description:
+    'Creates one empty unit-scale group (scale exactly 1, pivot 0) under an existing parent group, carrying extras.socket {version:1, name, role, spanM?}; rotation is normalized before storage. groupId must be unused across parts and groups (duplicate-id) and name must be unique among sockets in the same top-level root subtree (duplicate-socket-name; the same name under a different root is fine). parentGroupId must name an existing group (unknown-group; a part id rejects with invalid-parent). Locked parents (self, ancestors, locked descendants) reject with part-locked. The socket draws editor-only axes/name guides (never exported) and later edits go through group transforms. One undo step; reports the new group and its parent.',
+}
+
 /**
  * All command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
@@ -2374,7 +2404,8 @@ export const SET_ASSET_PROFILE_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1fa.1 create-paint-sheet command, then the
  * lowpoly-modler-1fa.2 project-uv command, then the
  * lowpoly-modler-1fa.3 transform-uv command, then the
- * lowpoly-modler-3vw.1 set-asset-profile command).
+ * lowpoly-modler-3vw.1 set-asset-profile command, then the
+ * lowpoly-modler-3vw.2 create-socket command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2440,6 +2471,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   PROJECT_UV_DECLARATION,
   TRANSFORM_UV_DECLARATION,
   SET_ASSET_PROFILE_DECLARATION,
+  CREATE_SOCKET_DECLARATION,
 ]
 
 /**
@@ -2711,6 +2743,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-asset-profile',
     rule: 'rootGroupId must name an existing top-level group (unknown-group; a part id or nested group rejects with invalid-root-group); assetId must be unique document-wide across profiles (duplicate-id); forward/right must be distinct orthogonal signed horizontal axes (invalid-asset-profile); locked self, descendant groups and descendant parts reject with part-locked. An identical profile is a no-op.',
+  },
+  {
+    command: 'create-socket',
+    rule: 'groupId must be unused across parts and groups (duplicate-id); parentGroupId must name an existing group (unknown-group; a part id rejects with invalid-parent); the socket name must be unique among sockets in the same top-level root subtree (duplicate-socket-name); spanM, when present, must be finite and > 0 (invalid-span); locked parents (self, ancestors, locked descendants) reject with part-locked. The created group is empty with unit scale and zero pivot.',
   },
   {
     command: 'project-uv',

@@ -1263,6 +1263,17 @@ moves geometry:
 { "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-asset-profile", "rootGroupId": "g-vehicle", "assetId": "vehicle.camper", "family": "vehicle", "units": "meters", "up": "+Y", "forward": "+X", "right": "+Z", "origin": { "position": [0, 0, 0], "label": "ground-center" } }] }
 ```
 
+Attachment sockets and placement markers are empty unit-scale groups
+created with `create-socket` (roles `mount`, `ground-contact`, `hitch`,
+`placement`; optional `spanM`), carrying validated `extras.socket`.
+They draw editor-only axes/name guides (clickable to select the group;
+never exported or rendered) and publish as transform-only GLB nodes
+with their socket extras intact:
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "create-socket", "parentGroupId": "g-axle", "groupId": "g-socket-wheel-fl", "name": "wheel-fl", "role": "ground-contact", "position": { "x": 1, "y": 0, "z": 0.2 }, "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }, "spanM": 1.2 }] }
+```
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last

@@ -62,7 +62,8 @@
     "set-metadata",
     "project-uv",
     "transform-uv",
-    "set-asset-profile"
+    "set-asset-profile",
+    "create-socket"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -287,6 +288,9 @@
             },
             {
               "$ref": "#/$defs/setAssetProfile"
+            },
+            {
+              "$ref": "#/$defs/createSocket"
             }
           ]
         }
@@ -3416,6 +3420,53 @@
           }
         },
         "description": "Stores an explicit spatial contract as extras.assetProfile (version 1) on one existing TOP-LEVEL group (parentGroupId null); other extras keys on the group are preserved and group transforms/children are never touched (no auto-rotation). assetId uses the stable-id grammar and must be unique document-wide across profiles. family is a nonblank name of at most 120 code points. units must be exactly \"meters\" and up exactly \"+Y\"; forward/right are signed horizontal axes (+X/-X/+Z/-Z) that must be distinct and not opposite. origin.position is a finite [x,y,z] point in root-group local space with a nonblank label. A part id or nested group rejects with invalid-root-group, an unknown id with unknown-group, a duplicate assetId with duplicate-id, locked self/descendants with part-locked, and collinear axes with invalid-asset-profile. An identical profile is a no-op. Read it back with the node-metadata query; it publishes unchanged as the GLB root node extras."
+      },
+      "createSocket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "parentGroupId",
+          "groupId",
+          "name",
+          "role",
+          "position",
+          "rotation"
+        ],
+        "properties": {
+          "type": {
+            "const": "create-socket"
+          },
+          "parentGroupId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "groupId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "role": {
+            "enum": [
+              "mount",
+              "ground-contact",
+              "hitch",
+              "placement"
+            ]
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "spanM": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional guide span in meters; when present it must be finite and > 0. Absent means the editor default guide size applies."
+          }
+        },
+        "description": "Creates one empty unit-scale group (scale exactly 1, pivot 0) under an existing parent group, carrying extras.socket {version:1, name, role, spanM?}; rotation is normalized before storage. groupId must be unused across parts and groups (duplicate-id) and name must be unique among sockets in the same top-level root subtree (duplicate-socket-name; the same name under a different root is fine). parentGroupId must name an existing group (unknown-group; a part id rejects with invalid-parent). Locked parents (self, ancestors, locked descendants) reject with part-locked. The socket draws editor-only axes/name guides (never exported) and later edits go through group transforms. One undo step; reports the new group and its parent."
       }
     }
   }

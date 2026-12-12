@@ -40,9 +40,11 @@ import {
 } from './meshGeometry'
 import {
   createNodeLocalMatrix,
+  createNodeWorldMatrix,
   createPartWorldMatrix,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
+import { socketOf, type AssetSocket } from '../editor/document'
 
 /** One rendered part plus the resources that must be released together. */
 export interface PartObject {
@@ -435,6 +437,116 @@ export function createPartObject(
   }
 }
 
+/** Default socket guide axis length (meters) when no spanM is authored. */
+export const SOCKET_GUIDE_DEFAULT_AXIS_LENGTH = 0.5
+
+export function socketGuideAxisLength(socket: AssetSocket): number {
+  return socket.spanM ?? SOCKET_GUIDE_DEFAULT_AXIS_LENGTH
+}
+
+function socketLabelSprite(text: string, axisLength: number): THREE.Sprite {
+  const canvas = document.createElement('canvas') as unknown as HTMLCanvasElement
+  canvas.width = 256
+  canvas.height = 64
+  const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D
+  context.fillStyle = 'rgba(12, 16, 24, 0.72)'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.font = 'bold 30px sans-serif'
+  context.fillStyle = '#ffd75e'
+  context.fillText(text, 10, 42)
+  const texture = new THREE.CanvasTexture(canvas)
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+  })
+  const sprite = new THREE.Sprite(material)
+  sprite.scale.set(axisLength * 1.8, axisLength * 0.45, 1)
+  sprite.position.y = axisLength * 0.85
+  sprite.renderOrder = 999
+  return sprite
+}
+
+/**
+ * Editor-only socket guides (A2): per socket group, an axes helper sized
+ * by spanM, a name label sprite, and an invisible pick proxy carrying
+ * `userData.socketGroupId`. Guides live in their own overlay root —
+ * never in the part-mesh graph the exporter/renderer builds from the
+ * document — so GLB and render_scene can never contain guide geometry.
+ */
+export function createSocketGuides(
+  document: ProjectDocument,
+  poseOverrides?: PoseOverrideMap,
+): THREE.Group {
+  const root = new THREE.Group()
+  root.name = 'SocketGuides'
+  root.userData.editorOnly = true
+  for (const group of document.groups) {
+    const socket = socketOf(group)
+    if (socket === null) {
+      continue
+    }
+    const axisLength = socketGuideAxisLength(socket)
+    const holder = new THREE.Group()
+    holder.name = group.name
+    holder.userData.socketGroupId = group.id
+    const world = createNodeWorldMatrix(group, document, poseOverrides)
+    const position = new THREE.Vector3()
+    const quaternion = new THREE.Quaternion()
+    const scale = new THREE.Vector3()
+    world.decompose(position, quaternion, scale)
+    holder.position.copy(position)
+    holder.quaternion.copy(quaternion)
+    holder.scale.set(1, 1, 1)
+
+    const axes = new THREE.AxesHelper(axisLength)
+    axes.userData.socketGroupId = group.id
+    holder.add(axes)
+
+    const label = socketLabelSprite(socket.name, axisLength)
+    label.userData.socketGroupId = group.id
+    holder.add(label)
+
+    const hit = new THREE.Mesh(
+      new THREE.SphereGeometry(Math.max(axisLength / 2, 0.05), 8, 6),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      }),
+    )
+    hit.name = `${group.name}-hit`
+    hit.userData.socketGroupId = group.id
+    holder.add(hit)
+
+    root.add(holder)
+  }
+  return root
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh
+    if (mesh.geometry !== undefined) {
+      mesh.geometry.dispose()
+    }
+    const material = (mesh as THREE.Mesh).material as
+      | THREE.Material
+      | THREE.Material[]
+      | undefined
+    if (Array.isArray(material)) {
+      for (const entry of material) entry.dispose()
+    } else if (material !== undefined) {
+      material.dispose()
+    }
+    const sprite = object as THREE.Sprite
+    if (sprite.material !== undefined && 'map' in sprite.material) {
+      sprite.material.map?.dispose()
+    }
+  })
+}
+
 /**
  * Keeps one Three.js mesh per document part in sync. Parts whose mesh and
  * bound texture data are unchanged are reused in place — a part or ancestor
@@ -445,6 +557,13 @@ export function createPartObject(
  */
 export class DocumentScene {
   readonly root = new THREE.Group()
+  /**
+   * Editor-only socket guides (A2). Sibling of `root`, never a child:
+   * part picking and document bounds only ever traverse `root`, and the
+   * exporter/renderer build their own scenes from the document.
+   */
+  readonly guidesRoot = new THREE.Group()
+  private guideSignature = ''
   private readonly parts = new Map<string, PartObject>()
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
@@ -555,9 +674,39 @@ export class DocumentScene {
       }
     }
 
+    // Rebuild socket guides only when socket set/pose signature changes.
+    if (this.refreshSocketGuides(document, poseOverrides)) {
+      sceneChanged = true
+    }
+
     if (sceneChanged) {
       this.root.updateMatrixWorld(true)
     }
+  }
+
+  private refreshSocketGuides(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): boolean {
+    const socketSignature = document.groups
+      .filter((group) => socketOf(group) !== null)
+      .map((group) => {
+        const world = createNodeWorldMatrix(group, document, poseOverrides)
+        return `${group.id}:${group.name}:${JSON.stringify(socketOf(group))}:${world.elements.join(',')}`
+      })
+      .join('|')
+    if (socketSignature === this.guideSignature) {
+      return false
+    }
+    this.guideSignature = socketSignature
+    for (const child of [...this.guidesRoot.children]) {
+      this.guidesRoot.remove(child)
+      disposeObjectTree(child)
+    }
+    if (socketSignature.length > 0) {
+      this.guidesRoot.add(createSocketGuides(document, poseOverrides))
+    }
+    return true
   }
 
   /**
@@ -590,8 +739,12 @@ export class DocumentScene {
       }
     }
 
+    if (this.refreshSocketGuides(document, poseOverrides)) {
+      changed = true
+    }
     if (changed) {
       this.root.updateMatrixWorld(true)
+      this.guidesRoot.updateMatrixWorld(true)
     }
   }
 
@@ -601,6 +754,11 @@ export class DocumentScene {
       partObject.dispose()
     }
     this.parts.clear()
+    for (const child of [...this.guidesRoot.children]) {
+      this.guidesRoot.remove(child)
+      disposeObjectTree(child)
+    }
+    this.guideSignature = ''
     this.textures.dispose()
   }
 }

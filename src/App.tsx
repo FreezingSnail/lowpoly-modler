@@ -6369,6 +6369,15 @@ export default function App() {
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
             onSelectPart={handleViewportSelectPart}
+            onSelectSocketGroup={(groupId) => {
+              selectOnly(null)
+              setSelectedGroupId(groupId)
+              setCollapsedGroupIds((current) =>
+                expandAncestorsForNodeIds(current, document, [groupId]),
+              )
+              pendingRevealRef.current = { kind: 'group', id: groupId }
+              setRevealRequest((current) => current + 1)
+            }}
             onPickShape={handlePickShape}
             onJoinFaces={handleJoinFaces}
             onSimplifyModel={handleSimplifyModel}

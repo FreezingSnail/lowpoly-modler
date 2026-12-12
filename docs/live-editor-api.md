@@ -1361,6 +1361,13 @@ exactly one undo step when it succeeds.
   `duplicate-id` / `invalid-asset-profile` (collinear axes and profile
   shape). Identical re-set is a no-op. The same schema is enforced at
   archive load (see project-archive.md).
+- `create-socket` creates one empty unit-scale socket group under an
+  existing parent group with `extras.socket {version: 1, name, role,
+  spanM?}` (name unique within the top-level root subtree;
+  `duplicate-socket-name`); locked parents reject with `part-locked`.
+  Sockets render editor-only guides in the viewport (never in GLB or
+  `render_scene`) and are excluded from Shared Rig recapture; later
+  edits are ordinary group transforms.
 - `set-metadata` replaces a part's or group's whole extras record
   (`extras` required; `null` clears the field entirely). Limits mirror
   the B3 validator — depth ≤ 8, ≤ 16 KiB serialized, unsafe keys

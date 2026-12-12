@@ -1527,6 +1527,35 @@
           }
         ]
       }
+    },
+    {
+      "name": "create-socket-placement",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Place a rear-wing datum socket",
+        "commands": [
+          {
+            "type": "create-socket",
+            "parentGroupId": "vehicle-root",
+            "groupId": "socket-rear-wing",
+            "name": "rear-wing-datum",
+            "role": "placement",
+            "position": {
+              "x": 0,
+              "y": 1.6,
+              "z": -2.2
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            },
+            "spanM": 1.2
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -3927,6 +3956,37 @@
                 0
               ],
               "label": "ground-center"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-socket-bad-role",
+      "expectedCodes": [
+        "invalid-role"
+      ],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Reject unknown socket role",
+        "commands": [
+          {
+            "type": "create-socket",
+            "parentGroupId": "vehicle-root",
+            "groupId": "socket-x",
+            "name": "datum-x",
+            "role": "other",
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
             }
           }
         ]

@@ -20,6 +20,7 @@ import type {
   ValidationIssue,
   Vec3,
 } from './document'
+import { socketOf } from './document'
 import type { DocumentEdit } from './session'
 
 /** The recorded rest transform of one rig control. */
@@ -293,6 +294,12 @@ export function captureSharedRig(
   const taken = new Set<string>()
   const controls: SharedRigControl[] = []
   const visit = (group: GroupRecord): void => {
+    // Socket marker groups (A2) are placement datums, not rig pivots:
+    // exclude the socket group and its whole subtree from capture so a
+    // later recapture cannot silently turn markers into controls.
+    if (socketOf(group) !== null) {
+      return
+    }
     const bindingName = uniqueBindingName(
       sharedRigBindingNameForLabel(group.name),
       taken,

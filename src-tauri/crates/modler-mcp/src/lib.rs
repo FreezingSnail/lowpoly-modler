@@ -1921,7 +1921,8 @@ mod tests {
                 "set-metadata",
                 "project-uv",
                 "transform-uv",
-                "set-asset-profile"
+                "set-asset-profile",
+                "create-socket"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1943,7 +1944,7 @@ mod tests {
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 74);
+        assert_eq!(generated_defs.len(), 75);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -2356,6 +2357,27 @@ mod tests {
         assert_eq!(
             set_asset_profile["properties"]["forward"]["enum"],
             json!(["+X", "-X", "+Z", "-Z"])
+        );
+        let create_socket = &generated_defs["createSocket"];
+        assert_eq!(
+            create_socket["properties"]["type"]["const"],
+            json!("create-socket")
+        );
+        assert_eq!(
+            create_socket["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("parentGroupId"),
+                json!("groupId"),
+                json!("name"),
+                json!("role"),
+                json!("position"),
+                json!("rotation")
+            ]
+        );
+        assert_eq!(
+            create_socket["properties"]["role"]["enum"],
+            json!(["mount", "ground-contact", "hitch", "placement"])
         );
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
