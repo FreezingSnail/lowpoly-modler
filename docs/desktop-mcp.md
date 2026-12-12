@@ -508,9 +508,11 @@ editor's Shape-mode operations over MCP, `move-vertices` translates 1-256
 distinct vertices of one part by one shared part-local delta through the
 editor's corner-drag kernel, `pull-face` extrudes one face along its
 outward normal while preserving the cap's paint (new sides arrive with
-allocated paint regions), and `inset-face` shrinks a face at the fixed
+allocated paint regions), `inset-face` shrinks a face at the fixed
 editor scale while preserving its centre paint (centre id first in
-`affected.faceIds`, ready for a follow-up pull). Discover the exact part, vertex and
+`affected.faceIds`, ready for a follow-up pull), and `align-parts`
+matches 2-64 parts' world-bounds centres on one axis to an explicit
+anchor part without touching the anchor or lateral coordinates. Discover the exact part, vertex and
 face ids first with a `part-topology` detail query, then send one batch: the
 commands run in order on one candidate document and commit as one undo step.
 Locked parts reject with `part-locked` and hidden parts with `part-hidden`,

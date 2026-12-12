@@ -1119,11 +1119,11 @@ the active clip, scrub range and staged-pose preview valid after a batch.
 ### Discrete modeling commands
 
 `set-edge-length`, `set-face-shading`, `cut-face`, `bevel-edge`,
-`move-vertices`, `pull-face` and `inset-face` plan
+`move-vertices`, `pull-face`, `inset-face` and `align-parts` plan
 against the working candidate document with the same geometry functions the
 editor actions use (`resizeEdgeLength`, `setFaceSmoothShading`, `cutFace`,
-`bevelEdge`, `translateVertices`, `pullFaceWithUvs`, `insetFaceWithPaint`),
-so commands run sequentially and a later
+`bevelEdge`, `translateVertices`, `pullFaceWithUvs`, `insetFaceWithPaint`,
+`alignPartsToAnchor`), so commands run sequentially and a later
 command may name an id preserved by an earlier one. Targets are exact stored part, vertex and
 face ids, intended to be discovered through the `part-topology` detail
 query. Each command mirrors its editor action's gates: a locked part
@@ -1167,6 +1167,18 @@ exactly one undo step when it succeeds.
   rejects with `paint-allocation-failed`, discarding the batch. It reports
   the part, centre-then-border faces, centre `vertexIds` and touched
   textures — the centre id feeds a later `pull-face` directly.
+- `align-parts` matches each listed part's world-bounds centre on `axis`
+  to the explicit anchor's through `alignPartsToAnchor` (the kernel
+  anchors on the last ordered part, so the planner orders the anchor
+  last). Only that world coordinate moves — through each parent chain
+  exactly — while other coordinates, rotations, scales, pivots and the
+  anchor record are preserved. Restrictions mirror the editor align
+  action and `transform-parts`: every listed part (anchor included) must
+  exist and be unlocked and visible (`unknown-part`/`part-locked`/
+  `part-hidden` on `partIds[i]`); keyed parts align at rest with clips
+  preserved; a non-anchor part under a singular parent rejects with
+  `singular-parent`. Vertex-less parts are skipped and already-aligned
+  sets are no-ops, following the kernel. Only moved parts are reported.
 - `set-face-shading` sets or clears the authored smooth flag, selecting
   every face on the part when `faceIds` is omitted; only faces whose flag
   changed are reported.

@@ -160,7 +160,11 @@ import {
   planMultiPartTransform,
   setNodeLocalTransforms,
 } from '../viewport/partTransform'
-import { createPartWorldMatrix } from '../scene/sceneMath'
+import {
+  createParentWorldMatrix,
+  createPartWorldMatrix,
+} from '../scene/sceneMath'
+import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
 import { insetFaceWithPaint } from '../editor/insetFacePaint'
@@ -674,6 +678,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'move-vertices',
   'pull-face',
   'inset-face',
+  'align-parts',
 ])
 
 function issue(
@@ -9374,6 +9379,126 @@ function applyTransformParts(
 }
 
 /**
+ * Align listed parts' world-bounds centres on one axis to an explicit
+ * anchor through the editor's `alignPartsToAnchor` operation. The kernel
+ * anchors on the last selected part, so the anchor is ordered last here.
+ * Editor restrictions mirror the align action and `transform-parts`: every
+ * listed part (anchor included) must exist and be unlocked and visible,
+ * while keyed parts align at rest with clips preserved. A non-anchor part
+ * under a singular parent transform cannot represent the world delta and
+ * rejects with `singular-parent` (the anchor never moves, so its parent is
+ * not checked). The kernel is pure and returns the same document for
+ * already-aligned or vertex-less-anchor selections, which stays a no-op.
+ */
+function applyAlignParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'align-parts' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const parts = command.partIds.map((partId, memberIndex) => {
+    const part = resolveSharedPart(
+      working,
+      partId,
+      memberIndex,
+      commandPath,
+      index,
+    )
+    const lockBlock = partLockedBlock(working, part.id, viewState)
+    if (lockBlock !== null) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          lockBlock.message,
+        ),
+      )
+    }
+    if (isPartHidden(part.id, viewState)) {
+      fail(
+        issue(
+          'part-hidden',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${part.id}" is hidden`,
+        ),
+      )
+    }
+    return part
+  })
+
+  if (!command.partIds.includes(command.anchorId)) {
+    fail(
+      issue(
+        'invalid-part-ids',
+        `${commandPath}.anchorId`,
+        index,
+        'anchorId',
+        `anchor "${command.anchorId}" is not one of partIds`,
+      ),
+    )
+  }
+
+  parts.forEach((part, memberIndex) => {
+    if (part.id === command.anchorId) {
+      return
+    }
+    const determinant = createParentWorldMatrix(part, working).determinant()
+    if (!Number.isFinite(determinant) || determinant === 0) {
+      fail(
+        issue(
+          'singular-parent',
+          `${commandPath}.partIds[${memberIndex}]`,
+          index,
+          'partIds',
+          `part "${part.id}" has a singular parent transform`,
+        ),
+      )
+    }
+  })
+
+  const ordered = [
+    ...command.partIds.filter((partId) => partId !== command.anchorId),
+    command.anchorId,
+  ]
+  let next: ProjectDocument
+  try {
+    next = alignPartsToAnchor(working, ordered, command.axis)
+  } catch (error) {
+    fail(
+      issue(
+        'edit-failed',
+        `${commandPath}.partIds`,
+        index,
+        'partIds',
+        error instanceof Error ? error.message : 'failed to align the parts',
+      ),
+    )
+  }
+
+  if (next === working) {
+    return working
+  }
+
+  command.partIds.forEach((partId) => {
+    if (partId === command.anchorId) {
+      return
+    }
+    const before = parts.find((part) => part.id === partId)!
+    const after = next.parts.find((part) => part.id === partId)!
+    if (!vec3Equal(before.position, after.position)) {
+      recordAffected(affected, 'part', partId)
+    }
+  })
+  return next
+}
+
+/**
  * Group sibling parts under a new caller-supplied identity group through the
  * editor's `groupSiblings` operation. Children keep their local transforms,
  * world placement, pivots and animation tracks; only the parent link
@@ -10246,6 +10371,8 @@ function applyPlannedCommand(
       return applyPullFace(working, command, index, viewState, affected)
     case 'inset-face':
       return applyInsetFace(working, command, index, viewState, affected)
+    case 'align-parts':
+      return applyAlignParts(working, command, index, viewState, affected)
   }
 }
 

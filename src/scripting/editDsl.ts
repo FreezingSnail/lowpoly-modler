@@ -53,6 +53,9 @@
  * - `inset-face` shrinks one face to its centre at the fixed editor scale
  *   through `insetFaceWithPaint`, preserving the centre's paint and
  *   reporting centre-then-border ids for follow-up commands.
+ * - `align-parts` matches several parts' world-bounds centres on one axis
+ *   to an explicit anchor part through `alignPartsToAnchor`, preserving
+ *   the anchor, other coordinates, rotations, scales and pivots.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -146,6 +149,8 @@ import type {
 } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  ALIGN_PARTS_DECLARATION,
+  MAX_ALIGN_PARTS,
   ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
@@ -283,6 +288,7 @@ export {
   MAX_ANIMATE_ROTATION_KEYS,
   MAX_ANIMATE_ROTATION_TURNS,
   MAX_ANIMATE_TARGET_NODES,
+  MAX_ALIGN_PARTS,
   SAMPLES_PER_CYCLE,
   MAX_ROTATION_STEP_DEGREES,
   MAX_ARC_SEGMENTS,
@@ -1055,6 +1061,25 @@ export interface InsetFaceCommand {
   partId: string
   /** Exact stored id of a face on that part. */
   faceId: string
+}
+
+/**
+ * Align several parts' world-bounds centres on one axis to an anchor part.
+ *
+ * Runs through the editor's `alignPartsToAnchor` operation: only the
+ * chosen world coordinate moves (converted through each part's parent
+ * chain), while other coordinates, rotations, scales, pivots and the
+ * anchor record are preserved. The anchor is explicit here (the kernel
+ * anchors on the last selected part, so the planner orders it last).
+ */
+export interface AlignPartsCommand {
+  type: 'align-parts'
+  /** Two to 64 distinct stored part ids, including the anchor. */
+  partIds: string[]
+  /** Exact stored id of the anchor part; must be one of `partIds`. */
+  anchorId: string
+  /** World axis whose bounds-centre coordinate is matched. */
+  axis: EditAxis
 }
 
 /**
@@ -1942,6 +1967,7 @@ export type EditCommand =
   | MoveVerticesCommand
   | PullFaceCommand
   | InsetFaceCommand
+  | AlignPartsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3617,6 +3643,9 @@ const PULL_FACE_FIELDS = PULL_FACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const INSET_FACE_FIELDS = INSET_FACE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ALIGN_PARTS_FIELDS = ALIGN_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -6267,6 +6296,105 @@ function validateInsetFace(
   validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
 }
 
+function validateAlignParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ALIGN_PARTS_FIELDS, path, commandIndex, issues)
+
+  if (!('partIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.partIds`,
+        commandIndex,
+        'partIds',
+        'missing partIds',
+      ),
+    )
+  } else if (!Array.isArray(command.partIds)) {
+    issues.push(
+      issue(
+        'invalid-part-ids',
+        `${path}.partIds`,
+        commandIndex,
+        'partIds',
+        'expected an array of stored part id strings',
+      ),
+    )
+  } else {
+    const value = command.partIds
+    if (value.length < 2) {
+      issues.push(
+        issue(
+          'invalid-part-ids',
+          `${path}.partIds`,
+          commandIndex,
+          'partIds',
+          'expected at least two part ids',
+        ),
+      )
+    } else if (value.length > MAX_ALIGN_PARTS) {
+      issues.push(
+        issue(
+          'invalid-part-ids',
+          `${path}.partIds`,
+          commandIndex,
+          'partIds',
+          `expected at most ${MAX_ALIGN_PARTS} part ids, received ${value.length}`,
+        ),
+      )
+    }
+    const seen = new Set<string>()
+    value.forEach((partId, partIndex) => {
+      validateReferenceId(
+        partId,
+        `${path}.partIds[${partIndex}]`,
+        commandIndex,
+        'partIds',
+        issues,
+      )
+      if (typeof partId === 'string') {
+        if (seen.has(partId)) {
+          issues.push(
+            issue(
+              'invalid-part-ids',
+              `${path}.partIds[${partIndex}]`,
+              commandIndex,
+              'partIds',
+              `duplicate part id "${partId}"`,
+            ),
+          )
+        }
+        seen.add(partId)
+      }
+    })
+  }
+
+  validateRequiredReferenceId(command, path, commandIndex, 'anchorId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+}
+
 function validateSetFaceShading(
   command: Record<string, unknown>,
   path: string,
@@ -8530,6 +8658,9 @@ function validateCommand(
       return
     case 'inset-face':
       validateInsetFace(value, path, index, issues)
+      return
+    case 'align-parts':
+      validateAlignParts(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

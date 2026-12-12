@@ -63,6 +63,8 @@ import {
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
   INSET_FACE_DECLARATION,
+  ALIGN_PARTS_DECLARATION,
+  MAX_ALIGN_PARTS,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -253,7 +255,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 54 command defs, in declaration order after the shared set.
+    // 11 shared defs + 55 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -326,6 +328,7 @@ describe('generated MCP apply_edits schema', () => {
       'move-vertices',
       'pull-face',
       'inset-face',
+      'align-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -415,6 +418,27 @@ describe('generated MCP apply_edits schema', () => {
       'faceId',
       'partId',
       'type',
+    ])
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(ALIGN_PARTS_DECLARATION)
+    const alignPartsSchema = object(generatedDefs().alignParts, 'alignParts')
+    expect(alignPartsSchema.required).toEqual([
+      'type',
+      'partIds',
+      'anchorId',
+      'axis',
+    ])
+    expect(object(object(alignPartsSchema.properties).type).const).toBe(
+      'align-parts',
+    )
+    expect(object(object(alignPartsSchema.properties).partIds)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: MAX_ALIGN_PARTS,
+    })
+    expect(object(object(alignPartsSchema.properties).axis).enum).toEqual([
+      'x',
+      'y',
+      'z',
     ])
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
@@ -1067,11 +1091,17 @@ describe('generated MCP apply_edits schema', () => {
           partId: 'part-wall',
           faceId: 'face-wall-front',
         },
+        {
+          type: 'align-parts',
+          partIds: ['part-wall', 'part-sign'],
+          anchorId: 'part-sign',
+          axis: 'y',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 54
+    // The generated catalog describes the same batch: the demo covers all 55
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
