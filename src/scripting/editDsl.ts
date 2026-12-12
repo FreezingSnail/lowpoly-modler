@@ -555,10 +555,26 @@ export interface ResizePartCommand {
  */
 export interface FillFaceCommand {
   type: 'fill-face'
-  /** Stable id of an existing face, unique across the whole project. */
-  faceId: string
+  /** Stable id of an existing face, unique across the whole project. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /**
+   * Semantic primitive face reference, mutually exclusive with `faceId`:
+   * resolves by exact generated suffix membership on the named part at
+   * command time (N02), so a part created earlier in the batch — including
+   * at a caller-supplied `partId` — can be painted without knowing its
+   * generated face ids.
+   */
+  faceRef?: FaceRef
   /** Integer sRGB paint colour with alpha, each channel 0-255. */
   color: Rgba
+}
+
+/** Semantic primitive face reference: a part plus an exact generated face suffix (N02). */
+export interface FaceRef {
+  /** Exact stored id of the owning part in the working document. */
+  partId: string
+  /** Exact primitive suffix, e.g. `front` or `side-0` (after `${partId}-face-`). */
+  name: string
 }
 
 /**
@@ -1031,8 +1047,10 @@ export interface AnimatePulseCommand extends AnimateMotionFields {
 /** Allocate the shared atlas slot for one face using its base colour. */
 export interface MakeFacePaintableCommand {
   type: 'make-face-paintable'
-  /** Exact stored id of a globally unique face. */
-  faceId: string
+  /** Exact stored id of a globally unique face. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic primitive face reference, mutually exclusive with `faceId` (N02). */
+  faceRef?: FaceRef
 }
 
 /**
@@ -4049,6 +4067,7 @@ export type EditDslIssueCode =
   | 'layout-locked'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
+  | 'invalid-face-reference'
   | 'invalid-cut-direction'
   | 'invalid-cut-fraction'
   | 'invalid-bevel-width'
@@ -5391,6 +5410,129 @@ function validateResizePart(
   }
 }
 
+/** Validate one exact `{ partId, name }` face reference record (N02). */
+function validateFaceRefValue(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        path,
+        commandIndex,
+        'faceRef',
+        'expected a { partId, name } face reference record',
+      ),
+    )
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'partId' && key !== 'name') {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          key,
+          `unknown faceRef field "${key}"`,
+        ),
+      )
+    }
+  }
+  if (!('partId' in value)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.partId`,
+        commandIndex,
+        'faceRef.partId',
+        'missing faceRef partId',
+      ),
+    )
+  } else {
+    validateReferenceId(
+      value.partId,
+      `${path}.partId`,
+      commandIndex,
+      'faceRef.partId',
+      issues,
+    )
+  }
+  if (!('name' in value)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.name`,
+        commandIndex,
+        'faceRef.name',
+        'missing faceRef name',
+      ),
+    )
+  } else if (
+    typeof value.name !== 'string'
+    || value.name.trim().length === 0
+    || value.name.length > MAX_STABLE_ID_LENGTH
+    || /\s/.test(value.name)
+  ) {
+    issues.push(
+      issue(
+        'invalid-id',
+        `${path}.name`,
+        commandIndex,
+        'faceRef.name',
+        'expected a nonblank primitive face suffix without whitespace',
+      ),
+    )
+  }
+}
+
+/**
+ * Validate the mutually exclusive face target shared by `fill-face` and
+ * `make-face-paintable` (N02): exactly one of `faceId`/`faceRef`.
+ */
+function validateFaceTarget(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+  validateFaceId: (value: unknown) => void,
+): void {
+  const hasFaceId = 'faceId' in command
+  const hasFaceRef = 'faceRef' in command
+  if (hasFaceId && hasFaceRef) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        `${path}.faceRef`,
+        commandIndex,
+        'faceRef',
+        'faceId and faceRef are mutually exclusive; supply exactly one',
+      ),
+    )
+    return
+  }
+  if (!hasFaceId && !hasFaceRef) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.faceId`,
+        commandIndex,
+        'faceId',
+        'missing faceId',
+      ),
+    )
+    return
+  }
+  if (hasFaceId) {
+    validateFaceId(command.faceId)
+  } else {
+    validateFaceRefValue(command.faceRef, `${path}.faceRef`, commandIndex, issues)
+  }
+}
+
 function validateFillFace(
   command: Record<string, unknown>,
   path: string,
@@ -5399,13 +5541,9 @@ function validateFillFace(
 ): void {
   validateKnownFields(command, FILL_FACE_FIELDS, path, commandIndex, issues)
 
-  if (!('faceId' in command)) {
-    issues.push(
-      issue('missing-field', `${path}.faceId`, commandIndex, 'faceId', 'missing faceId'),
-    )
-  } else {
-    validateStableId(command.faceId, `${path}.faceId`, commandIndex, 'faceId', issues)
-  }
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateStableId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
 
   if (!('color' in command)) {
     issues.push(
@@ -6628,7 +6766,9 @@ function validateMakeFacePaintable(
     issues,
   )
 
-  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
 }
 
 function validateDrawFaceShape(

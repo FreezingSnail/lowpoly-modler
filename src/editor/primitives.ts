@@ -2505,6 +2505,18 @@ function groundTransform(mesh: Mesh): Transform {
 }
 
 /**
+ * Exact generated face id for a semantic face suffix on one part: builders
+ * name faces `${partId}-face-${suffix}` (box `front`, cylinder `side-0`,
+ * tube `inner-side-0`, sphere `band-0-1`, and so on). Semantic face
+ * references resolve by this exact membership check at command time —
+ * never by parsing revision numbers out of a stored face id and never by
+ * falling back to face indices.
+ */
+export function primitiveFaceIdForName(partId: string, name: string): string {
+  return `${partId}-face-${name}`
+}
+
+/**
  * Build a document part whose mesh is the requested primitive. The default
  * transform rests the part on the ground grid; pass `transform` to override
  * it. Sizing stays in the part's scale and placement in its position.

@@ -404,6 +404,7 @@ export type EditFieldSchemaKind =
   | 'sweepPathPointList'
   | 'sweepSectionPointList'
   | 'faceSelector'
+  | 'faceRef'
   | 'gradientStopList'
   | 'colorList'
   | 'scalarRange'
@@ -723,15 +724,29 @@ export const DUPLICATE_PART_DECLARATION: EditCommandDeclaration = {
     'Copies one part with fresh ids, independent textures and a fresh atlas region, or mirrors it across a parent-origin axis plane. The copy starts without animation tracks and newPartId is usable by later commands.',
 }
 
-/** `fill-face`: stable face id and a solid RGBA colour. */
+/**
+ * Shared `faceRef` field declaration for the mutually exclusive face
+ * target on `fill-face` / `make-face-paintable` (N02).
+ */
+const FACE_REF_FIELD: EditFieldDeclaration = {
+  name: 'faceRef',
+  required: false,
+  kind: 'faceRef',
+  description:
+    'Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time.',
+}
+
+/** `fill-face`: one face target (`faceId` xor `faceRef`) and a solid RGBA colour. */
 export const FILL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'fill-face',
   schemaName: 'fillFace',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'fill-face' },
-    { name: 'faceId', required: true, kind: 'stableId' },
+    { name: 'faceId', required: false, kind: 'stableId' },
+    FACE_REF_FIELD,
     { name: 'color', required: true, kind: 'color' },
   ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
 }
 
 /** `create-clip`: stable clip id and name; endFrame and loop are optional. */
@@ -1070,7 +1085,7 @@ export const ANIMATE_PULSE_DECLARATION: EditCommandDeclaration = {
     'Bakes a scale pulse into ordinary pose keys on an existing clip for one or more nodes, in each node\'s parent-local space. Target i has phase phaseCycles + i*staggerCycles cycles; with p=(frame-startFrame)/(endFrame-startFrame) the factor is 1+amplitude*sin(2*pi*(cycles*p+phase)) and the key scale is restScale*factor on every axis (position and rotation stay at rest verbatim). Amplitude must lie in [0,1) so the factor never reaches zero or flips sign (values >= 1 reject with invalid-pulse-amplitude); amplitude 0 writes the rest scale on every key. Scale is stored on the keys (PoseKey.scale): playback and GLB export treat a key without scale as the node rest scale and interpolate scale linearly between neighbouring keys. Sampling uses SAMPLES_PER_CYCLE (16): steps=ceil(|cycles|*16), exact start/end keys, one distinct frame per step (animate-pulse-range-too-short), at most 2048 keys per target (animate-pulse-key-cap) and 8192 across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-pulse-conflict; onConflict "overwrite" replaces only the in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
 }
 
-/** `make-face-paintable`: allocates the shared atlas slot for a face. */
+/** `make-face-paintable`: allocates the shared atlas slot for one face target (`faceId` xor `faceRef`). */
 export const MAKE_FACE_PAINTABLE_DECLARATION: EditCommandDeclaration = {
   type: 'make-face-paintable',
   schemaName: 'makeFacePaintable',
@@ -1081,8 +1096,10 @@ export const MAKE_FACE_PAINTABLE_DECLARATION: EditCommandDeclaration = {
       kind: 'const',
       constValue: 'make-face-paintable',
     },
-    { name: 'faceId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
   ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
 }
 
 /** `set-group-pivot`: finite node-local pivot; keyed groups reject it at runtime. */
@@ -2621,7 +2638,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'fill-face',
-    rule: 'faceId must name an existing face; locked owning parts reject with part-locked.',
+    rule: 'Exactly one face target: faceId naming an existing face, or faceRef {partId, name} resolving by exact primitive suffix membership on that part at command time (unknown-part / unknown-face; both forms reject with invalid-face-reference; no revision parsing or index fallback). Locked owning parts reject with part-locked.',
   },
   {
     command: 'create-clip',
@@ -2665,7 +2682,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'make-face-paintable',
-    rule: 'faceId must name an existing face; locked owning parts reject with part-locked.',
+    rule: 'Exactly one face target: faceId naming an existing face, or faceRef {partId, name} resolving by exact primitive suffix membership on that part at command time (unknown-part / unknown-face; both forms reject with invalid-face-reference; no revision parsing or index fallback). Locked owning parts reject with part-locked.',
   },
   {
     command: 'draw-face-shape',
@@ -3182,6 +3199,25 @@ function sheetRegionListSchema(): Record<string, unknown> {
   }
 }
 
+function faceRefSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['partId', 'name'],
+    properties: {
+      partId: refSchema('referenceId'),
+      name: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_STABLE_ID_LENGTH,
+        pattern: '\\S',
+        description:
+          'Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face.',
+      },
+    },
+  }
+}
+
 function uvRectSchema(): Record<string, unknown> {
   return {
     type: 'object',
@@ -3401,6 +3437,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'uvRect':
         schema = uvRectSchema()
+        break
+      case 'faceRef':
+        schema = faceRefSchema()
         break
       case 'uvPoint':
         schema = uvPointSchema()

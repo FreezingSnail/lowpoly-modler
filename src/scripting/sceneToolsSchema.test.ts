@@ -929,8 +929,15 @@ describe('MCP scene tool schema', () => {
     expect(factor.maximum).toBe(MAX_RESIZE_FACTOR)
 
     const fillFace = object(definitions.fillFace)
-    expect(fillFace.required).toEqual(['type', 'faceId', 'color'])
+    expect(fillFace.required).toEqual(['type', 'color'])
     expect(object(object(fillFace.properties).type).const).toBe('fill-face')
+    expect((fillFace.anyOf as JsonObject[]).map((entry) => entry.required)).toEqual([
+      ['faceId'],
+      ['faceRef'],
+    ])
+    const fillFaceRef = object(object(fillFace.properties).faceRef)
+    expect(fillFaceRef.required).toEqual(['partId', 'name'])
+    expect(fillFaceRef.additionalProperties).toBe(false)
 
     const setPart = object(definitions.setPart)
     expect(setPart.required).toEqual(['type', 'partId'])
@@ -1058,10 +1065,16 @@ describe('MCP scene tool schema', () => {
     expect(deleteKey.required).toEqual(['type', 'clipId', 'nodeId', 'frame'])
 
     const makeFacePaintable = object(definitions.makeFacePaintable)
-    expect(makeFacePaintable.required).toEqual(['type', 'faceId'])
+    expect(makeFacePaintable.required).toEqual(['type'])
     expect(object(object(makeFacePaintable.properties).faceId).$ref).toBe(
       '#/$defs/referenceId',
     )
+    expect(
+      (makeFacePaintable.anyOf as JsonObject[]).map((entry) => entry.required),
+    ).toEqual([['faceId'], ['faceRef']])
+    const paintableFaceRef = object(object(makeFacePaintable.properties).faceRef)
+    expect(paintableFaceRef.required).toEqual(['partId', 'name'])
+    expect(paintableFaceRef.additionalProperties).toBe(false)
 
     const drawFaceShape = object(definitions.drawFaceShape)
     const variants = drawFaceShape.oneOf as JsonObject[]

@@ -4159,6 +4159,223 @@ describe('live editor api fill-face clipping', () => {
   })
 })
 
+describe('live editor api faceRef (N02)', () => {
+  const FRONT_FILL: Rgba = [200, 30, 30, 255]
+
+  function emptyStart(): ProjectDocument {
+    return createProject({ id: 'project-faceref', name: 'FaceRef' })
+  }
+
+  it('creates a named box and fills its front in one batch via faceRef', () => {
+    const start = emptyStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Paint the hull front',
+      commands: [
+        {
+          type: 'add-part',
+          partId: 'hull-main',
+          primitive: 'box',
+          position: { x: 0, y: 0.5, z: 0 },
+          name: 'Hull',
+        },
+        {
+          type: 'make-face-paintable',
+          faceRef: { partId: 'hull-main', name: 'front' },
+        },
+        {
+          type: 'fill-face',
+          faceRef: { partId: 'hull-main', name: 'front' },
+          color: FRONT_FILL,
+        },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['hull-main'], faceIds: ['hull-main-face-front'] },
+    })
+    const hull = findPart(session.document, 'hull-main')
+    const front = hull.mesh.faces.find((face) => face.id === 'hull-main-face-front')!
+    const back = hull.mesh.faces.find((face) => face.id === 'hull-main-face-back')!
+    expect(front.textureId).not.toBeNull()
+    expect(front.uvs).not.toBeNull()
+    expect(back.textureId).toBeNull()
+    let filledTexels = 0
+    for (const texture of session.document.textures) {
+      for (let i = 0; i < texture.pixels.length; i += 4) {
+        if (
+          texture.pixels[i] === FRONT_FILL[0]
+          && texture.pixels[i + 1] === FRONT_FILL[1]
+          && texture.pixels[i + 2] === FRONT_FILL[2]
+          && texture.pixels[i + 3] === FRONT_FILL[3]
+        ) {
+          filledTexels += 1
+        }
+      }
+    }
+    expect(filledTexels).toBeGreaterThan(0)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects a missing side name without mutation', () => {
+    for (const [primitive, name] of [
+      ['box', 'side-0'],
+      ['sphere', 'front'],
+    ] as const) {
+      const start = emptyStart()
+      const session = new EditorSession(start)
+      const api = createLiveEditorApi({ session })
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'add-part',
+            partId: 'hull-main',
+            primitive,
+            position: { x: 0, y: 0.5, z: 0 },
+          },
+          {
+            type: 'make-face-paintable',
+            faceRef: { partId: 'hull-main', name },
+          },
+        ],
+      })
+      expect(result.ok ? [] : result.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'unknown-face',
+          path: 'commands[1].faceRef.name',
+          commandIndex: 1,
+          field: 'faceRef.name',
+        }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
+  it('rejects supplying both faceId and faceRef, neither form, and malformed faceRefs without mutation', () => {
+    const start = emptyStart()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<{ commands: unknown[]; code: string; path: string }> = [
+      {
+        commands: [{
+          type: 'fill-face',
+          faceId: 'hull-main-face-front',
+          faceRef: { partId: 'hull-main', name: 'front' },
+          color: FRONT_FILL,
+        }],
+        code: 'invalid-face-reference',
+        path: 'commands[0].faceRef',
+      },
+      {
+        commands: [{
+          type: 'make-face-paintable',
+          faceId: 'hull-main-face-front',
+          faceRef: { partId: 'hull-main', name: 'front' },
+        }],
+        code: 'invalid-face-reference',
+        path: 'commands[0].faceRef',
+      },
+      {
+        commands: [{ type: 'fill-face', color: FRONT_FILL }],
+        code: 'missing-field',
+        path: 'commands[0].faceId',
+      },
+      {
+        commands: [{
+          type: 'make-face-paintable',
+          faceRef: { partId: 'hull-main' },
+        }],
+        code: 'missing-field',
+        path: 'commands[0].faceRef.name',
+      },
+      {
+        commands: [{
+          type: 'make-face-paintable',
+          faceRef: { partId: 'hull-main', name: 'front', index: 0 },
+        }],
+        code: 'unknown-field',
+        path: 'commands[0].faceRef.index',
+      },
+      {
+        commands: [{
+          type: 'make-face-paintable',
+          faceRef: { partId: ' ', name: 'front' },
+        }],
+        code: 'invalid-id',
+        path: 'commands[0].faceRef.partId',
+      },
+    ]
+    for (const { commands, code, path } of cases) {
+      const result = api.execute({ dslVersion: 1, baseRevision: 0, commands })
+      expect(result).toMatchObject({ ok: false, code: 'invalid-batch', revision: 0 })
+      expect(result.ok ? [] : result.issues).toContainEqual(
+        expect.objectContaining({ code, path }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
+  it('rejects unknown or wrong-kind faceRef parts atomically', () => {
+    const start = createProject({
+      id: 'project-faceref-groups',
+      name: 'FaceRef groups',
+      groups: [createGroup({ id: 'group-main', name: 'Main' })],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    for (const partId of ['part-missing', 'group-main']) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [
+          {
+            type: 'make-face-paintable',
+            faceRef: { partId, name: 'front' },
+          },
+        ],
+      })
+      const issues = result.ok ? [] : result.issues
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          code: 'unknown-part',
+          path: 'commands[0].faceRef.partId',
+          commandIndex: 0,
+          field: 'faceRef.partId',
+        }),
+      )
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    }
+    expect(
+      (api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [{
+          type: 'make-face-paintable',
+          faceRef: { partId: 'group-main', name: 'front' },
+        }],
+      }) as { issues?: Array<{ message: string }> }).issues?.[0].message,
+    ).toContain('group')
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 

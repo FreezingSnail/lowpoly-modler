@@ -42,6 +42,7 @@ import type {
   MaterialsInspectionResult,
   NodeMetadataInspectionResult,
   SpatialInspectionResult,
+  FaceRef,
   GeometryInspectionResult,
   GeometryInspectionTotals,
   GeometryPartBudgetRow,
@@ -225,6 +226,7 @@ import {
   createSweepPart,
   createPrimitiveMesh,
   createPrimitivePart,
+  primitiveFaceIdForName,
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
   type PrimitiveKind,
@@ -7181,6 +7183,78 @@ function requireMappedFaceTexture(
   return { face: face as MappedFace, textureIndex }
 }
 
+interface ResolvedFaceTarget {
+  readonly faceId: string
+  readonly path: string
+  readonly field: string
+}
+
+/**
+ * Resolve a command's mutually exclusive face target (N02) against the
+ * working document. `faceRef` resolves by exact primitive suffix
+ * membership (`primitiveFaceIdForName`) on the named part's current mesh:
+ * unknown parts, wrong-kind groups, missing suffixes (unsupported for
+ * that part kind or edited away) and ambiguous duplicates all reject
+ * before anything is painted, with the whole batch rolled back.
+ */
+function resolveFaceTarget(
+  working: ProjectDocument,
+  command: { readonly faceId?: string; readonly faceRef?: FaceRef },
+  commandPath: string,
+  index: number,
+): ResolvedFaceTarget {
+  if (command.faceRef === undefined) {
+    return {
+      faceId: command.faceId!,
+      path: `${commandPath}.faceId`,
+      field: 'faceId',
+    }
+  }
+  const { partId, name } = command.faceRef
+  const part = working.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    const isGroup = working.groups.some((candidate) => candidate.id === partId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.faceRef.partId`,
+        index,
+        'faceRef.partId',
+        isGroup ? `"${partId}" is a group, not a part` : `unknown part "${partId}"`,
+      ),
+    )
+  }
+  const faceId = primitiveFaceIdForName(partId, name)
+  const matches = part!.mesh.faces.filter((face) => face.id === faceId)
+  if (matches.length === 0) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceRef.name`,
+        index,
+        'faceRef.name',
+        `part "${partId}" has no face named "${name}"`,
+      ),
+    )
+  }
+  if (matches.length > 1) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceRef.name`,
+        index,
+        'faceRef.name',
+        `ambiguous face name "${name}" on part "${partId}" matches ${matches.length} faces`,
+      ),
+    )
+  }
+  return {
+    faceId,
+    path: `${commandPath}.faceRef.name`,
+    field: 'faceRef.name',
+  }
+}
+
 function applyFillFace(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'fill-face' }>,
@@ -7189,11 +7263,13 @@ function applyFillFace(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const target = resolveFaceTarget(working, command, commandPath, index)
   const { face, textureIndex } = requireMappedFaceTexture(
     working,
-    command.faceId,
+    target.faceId,
     commandPath,
     index,
+    { path: target.path, field: target.field },
   )
   // The fill is clipped to this face's writable region, so only the
   // owning part's lock blocks it; other parts on the same page do not.
@@ -7201,7 +7277,7 @@ function applyFillFace(
     faceLockedBlock(working, face.id, viewState),
     commandPath,
     index,
-    'faceId',
+    target.field,
   )
   const painted = paintMappedFaceInDocument(
     working,
@@ -8039,15 +8115,16 @@ function applyMakeFacePaintable(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const located = locateFace(working, command.faceId)
+  const target = resolveFaceTarget(working, command, commandPath, index)
+  const located = locateFace(working, target.faceId)
   if (located === null) {
     fail(
       issue(
         'unknown-face',
-        `${commandPath}.faceId`,
+        target.path,
         index,
-        'faceId',
-        `unknown face "${command.faceId}"`,
+        target.field,
+        `unknown face "${target.faceId}"`,
       ),
     )
   }
@@ -8062,7 +8139,7 @@ function applyMakeFacePaintable(
     faceLockedBlock(working, located.face.id, viewState),
     commandPath,
     index,
-    'faceId',
+    target.field,
   )
 
   const part = working.parts[located.partIndex]
@@ -8074,10 +8151,10 @@ function applyMakeFacePaintable(
       fail(
         issue(
           'paint-allocation-failed',
-          `${commandPath}.faceId`,
+          target.path,
           index,
-          'faceId',
-          `could not allocate a paint region for face "${command.faceId}"`,
+          target.field,
+          `could not allocate a paint region for face "${target.faceId}"`,
         ),
       )
     }
