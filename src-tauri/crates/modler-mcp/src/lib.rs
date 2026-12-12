@@ -2634,8 +2634,8 @@ topic=examples (fetch rotate-child-group to spin a child group on a named clip),
 topic=command and topic=index. Render early to check the silhouette; render_scene \
 can sample clip poses for motion review. inspect_scene is read-only. \
 Preserve unsaved projects: save and snapshot are revision-pinned and save returns no path. \
-On project-replaced, re-run full inspect_scene, verify identity, and reacquire the revision. \
-Never replay the previous write. Open one project window to connect automatically as the same local user.";
+On project-replaced, only a query-free full inspect_scene clears it: verify identity, reacquire the revision, return to summary, then edit. \
+Never replay the previous write or reuse prior ids. Open one project window to connect automatically as the same local user.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -6626,8 +6626,11 @@ mod tests {
             "Render early",
             "unsaved",
             "project-replaced",
+            "query-free",
+            "identity",
             "reacquire",
             "Never replay",
+            "prior ids",
         ] {
             assert!(instructions.contains(marker), "guide must mention {marker}");
         }
@@ -6638,6 +6641,34 @@ mod tests {
             "read-only",
         ] {
             assert!(instructions.contains(marker), "guide keeps rule: {marker}");
+        }
+    }
+
+    #[test]
+    fn recovery_guidance_is_consistent_across_instructions_and_docs() {
+        let docs = include_str!("../../../../docs/desktop-mcp.md");
+        let start = docs
+            .find("### Recover after a project replacement")
+            .expect("docs carry the replacement recovery section");
+        let rest = &docs[start..];
+        let end = rest
+            .find("\n### ")
+            .unwrap_or(rest.len());
+        let section = &rest[..end];
+        for marker in [
+            "inspect_scene({})",
+            "summary",
+            "identity",
+            "never replayed",
+            "resyncRequired",
+        ] {
+            assert!(section.contains(marker), "docs recovery section mentions {marker}");
+        }
+        for marker in ["query-free", "identity", "reacquire", "prior ids"] {
+            assert!(
+                SERVER_INSTRUCTIONS.contains(marker),
+                "server guide aligned marker: {marker}"
+            );
         }
     }
 }

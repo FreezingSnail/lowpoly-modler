@@ -46,6 +46,15 @@ struct ClientState {
     next_request: u64,
 }
 
+/// Recovery guidance surfaced when a project replacement is identified
+/// (D09): only a query-free full inspection re-establishes the grant;
+/// detail/summary queries and edits before it fail closed, and the
+/// interrupted write is never replayed.
+const PROJECT_REPLACED_GUIDANCE: &str = "The project was replaced. Run a full inspect_scene (no query) to establish the replacement grant, verify the new identity and revision, return to summary queries, then edit. Never replay the previous write or reuse prior ids.";
+
+/// Guidance when an in-flight edit may have committed before replacement.
+const EDIT_OUTCOME_UNKNOWN_GUIDANCE: &str = "The edit may have committed before the project was replaced. Run a full inspect_scene (no query) successfully, verify identity and revision, then edit again; never replay the lost edit.";
+
 /// What an idle connection check found before a request is written.
 enum ExistingConnection {
     /// The socket is still open and holds no pending frame.
@@ -125,7 +134,7 @@ impl SocketTransport {
         if state.replacement_pending && !allow_replacement_reattach {
             return Err(SceneTransportError::new(
                 codes::PROJECT_REPLACED,
-                "The project was replaced. Run a full inspect_scene before another request.",
+                PROJECT_REPLACED_GUIDANCE,
             ));
         }
 
@@ -337,13 +346,13 @@ impl SocketTransport {
             state.unknown_outcome = true;
             SceneTransportError::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
-                "The edit may have committed before the project was replaced. Inspect the scene before editing again.",
+                EDIT_OUTCOME_UNKNOWN_GUIDANCE,
             )
         } else {
             SceneTransportError::new(
                 codes::PROJECT_REPLACED,
                 message.unwrap_or_else(|| {
-                    "The project was replaced. Run a full inspect_scene before another request."
+                    PROJECT_REPLACED_GUIDANCE
                         .to_owned()
                 }),
             )
@@ -1998,6 +2007,120 @@ mod tests {
         // The next explicit full inspection establishes a fresh grant.
         let replacement = transport.inspect(None).await.unwrap();
         assert_eq!(replacement["revision"], 2);
+        server.join().unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn replacement_recovery_guidance_walks_full_inspect_then_summary() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let accepts = Arc::new(AtomicU64::new(0));
+        let accepts_by_server = accepts.clone();
+        let server = std::thread::spawn(move || {
+            let write_data = |stream: &mut UnixStream, id: String, data: Map<String, Value>| {
+                write_envelope(
+                    stream,
+                    &Envelope::Result(ResultFrame { id, data }),
+                )
+                .unwrap();
+            };
+            let (mut first, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let _ = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap();
+            write_attachment(&mut first, AttachmentState::Pending, None);
+            let Envelope::Request(request) = read_envelope(&mut first, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected first inspect");
+            };
+            write_data(
+                &mut first,
+                request.id,
+                Map::from_iter([
+                    ("revision".to_owned(), Value::from(1)),
+                    (
+                        "parts".to_owned(),
+                        Value::Array(vec![serde_json::json!({ "id": "old-part" })]),
+
+
+
+                    ),
+                ]),
+            );
+            write_attachment(
+                &mut first,
+                AttachmentState::Ended,
+                Some(codes::PROJECT_REPLACED),
+            );
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            accepts_by_server.fetch_add(1, Ordering::SeqCst);
+            let _ = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap();
+            write_attachment(&mut second, AttachmentState::Approved, None);
+            let Envelope::Request(full) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected recovery full inspect");
+            };
+            assert!(full.query.is_none(), "recovery inspect must be query-free");
+            write_data(
+                &mut second,
+                full.id,
+                Map::from_iter([
+                    ("revision".to_owned(), Value::from(2)),
+                    (
+                        "parts".to_owned(),
+                        Value::Array(vec![serde_json::json!({ "id": "new-part" })]),
+
+
+
+                    ),
+                ]),
+            );
+            let Envelope::Request(summary) =
+                read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected summary inspect after recovery");
+            };
+            assert!(summary.query.is_some(), "summary is a detail query");
+            write_data(
+                &mut second,
+                summary.id,
+                Map::from_iter([("revision".to_owned(), Value::from(2))]),
+            );
+        });
+
+        let transport = transport(&fixture.path);
+        let first = transport.inspect(None).await.unwrap();
+        assert_eq!(first["parts"][0]["id"], "old-part");
+        std::thread::sleep(Duration::from_millis(40));
+
+        let summary_query =
+            Map::from_iter([("kind".to_owned(), Value::String("summary".to_owned()))]);
+        let rejected = transport.inspect(Some(summary_query.clone())).await.unwrap_err();
+        assert_eq!(rejected.code, codes::PROJECT_REPLACED);
+        for marker in [
+            "full inspect_scene",
+            "no query",
+            "summary",
+            "identity",
+            "Never replay",
+        ] {
+            assert!(
+                rejected.message.contains(marker),
+                "recovery guidance must mention {marker}: {}",
+                rejected.message
+            );
+        }
+
+        let recovered = transport.inspect(None).await.unwrap();
+        assert_eq!(recovered["revision"], 2);
+        assert_eq!(
+            recovered["parts"][0]["id"], "new-part",
+            "identity rechecked from the full inspection, prior ids not reused"
+        );
+        let summary = transport.inspect(Some(summary_query)).await.unwrap();
+        assert_eq!(summary["revision"], 2);
         server.join().unwrap();
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
     }

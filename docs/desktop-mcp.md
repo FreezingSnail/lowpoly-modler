@@ -45,9 +45,10 @@ unsaved projects (save returns no path). Detail that used to be
 repeated inline — command constraints, primitive axes/dimensions,
 inspection recipes, and example batches such as `rotate-child-group`
 for spinning a child group on a named clip — is fetched offline via
-`get_modeling_reference` instead. On project replacement, re-run a
-full `inspect_scene`, verify identity, and reacquire the revision;
-never replay the previous write.
+`get_modeling_reference` instead. On project replacement, only a
+query-free full `inspect_scene({})` clears it: verify identity,
+reacquire the revision, return to summary queries, then edit; never
+replay the previous write or reuse prior ids.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -251,17 +252,30 @@ sends a machine-readable `project-replaced` end reason before the close, so the
 same helper can tell a replacement from a deliberate Disconnect or an opaque
 failure.
 
-The replacement is recovered by the next *full* inspection:
+The replacement is recovered by the next *full* inspection, following the
+returned `project-replaced` guidance step by step:
 
-1. Call `inspect_scene({})` again through the original MCP session. It opens a
-   fresh grant for the replacement window and returns the new project's current
-   `revision`, which becomes the new edit basis.
-2. A detail inspection, `render_scene`, `export_scene` or `apply_edits` sent
-   before that full inspection fails with `project-replaced` and deliberately
-   does not open a grant.
-3. An edit already in flight when the project is replaced is never replayed. If
+1. Call `inspect_scene({})` again through the original MCP session — query-free,
+   with no `query` argument. It opens a fresh grant for the replacement window
+   and returns the new project's current `revision`, which becomes the new
+   edit basis.
+2. Verify identity from that full result: the returned revision and node ids
+   belong to the replacement project. Prior ids and revisions are stale —
+   never reuse prior ids, and never replay an interrupted write.
+3. Return to summary queries (`{query:{kind:"summary"}}`) against the new
+   revision before editing, and pin every edit/render/export to the reacquired
+   revision.
+4. A detail inspection (including a summary query), `render_scene`,
+   `export_scene` or `apply_edits` sent before that full inspection fails with
+   `project-replaced` and deliberately does not open a grant.
+5. An edit already in flight when the project is replaced is never replayed. If
    its result may have been lost, it returns `edit-outcome-unknown`; complete a
    successful full inspection before editing again.
+
+The same recovery applies after a `changes` query reports
+`resyncRequired` with reason `project-replaced`: discard cached ids, run the
+query-free full inspection above, then return to summary and recheck identity
+before editing.
 
 An explicit **Disconnect** is not a replacement. It reports `access-denied` and
 stays terminal. A bare EOF or broken pipe carries no replacement reason; it is
