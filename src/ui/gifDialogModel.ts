@@ -39,12 +39,19 @@ export function gifSettingsKey(input: {
   size: number
   background: GifBackground
   repeat: boolean
+  frameStep: number
 }): string {
   const background =
     input.background.kind === 'transparent'
       ? 'transparent'
       : `solid:${input.background.color.join(',')}`
-  return [input.clipId, input.size, background, input.repeat ? 'repeat' : 'once'].join('|')
+  return [
+    input.clipId,
+    input.size,
+    background,
+    input.repeat ? 'repeat' : 'once',
+    input.frameStep,
+  ].join('|')
 }
 
 /** Estimated duration text, e.g. `1.00 s (24 frames at 24 fps)`. */
@@ -56,7 +63,9 @@ export function gifDurationText(plan: GifExportPlan): string {
 /** Human-readable dimensions and timing for a valid plan. */
 export function gifPlanSummary(plan: GifExportPlan): string {
   const repeatText = plan.repeat ? 'loops' : 'plays once'
-  return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}`
+  const stepText =
+    plan.frameStep > 1 ? ` · every ${plan.frameStep}th frame` : ''
+  return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}`
 }
 
 /**

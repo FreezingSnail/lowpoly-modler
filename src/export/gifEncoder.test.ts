@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   GIF_ALPHA_THRESHOLD,
   GIF_DISPOSAL_METHOD,
+  StreamingGifEncoder,
   encodeGif,
   encodeGifSync,
   type GifRgbaFrame,
@@ -453,5 +454,45 @@ describe('encodeGifSync decoded with an independent decoder', () => {
         onFrameEncoded: () => controller.abort(),
       }),
     ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('StreamingGifEncoder', () => {
+  it('streams byte-identical output to encodeGifSync for the same palette sample', () => {
+    const delays = gifDelaySchedule(6)
+    const frames = delays.map((delayCs, index) =>
+      solidFrame(24, 16, [index * 30, 60, 180, 255], delayCs),
+    )
+    const options = { repeat: true, transparent: true }
+
+    const expected = encodeGifSync(frames, options)
+    const encoder = new StreamingGifEncoder(frames, options)
+    const chunks = frames.map((frame) => encoder.encodeFrame(frame))
+    expect(chunks).toHaveLength(frames.length)
+    const streamed = encoder.finish()
+
+    expect(streamed).toEqual(expected)
+
+    const decoded = decodeGif(streamed)
+    expect(decoded.frames).toHaveLength(frames.length)
+    expect(decoded.hasLoopExtension).toBe(true)
+    decoded.frames.forEach((frame, index) => {
+      expect(pixelAt(frame, 8, 8, 24)).toEqual([
+        index * 30,
+        60,
+        180,
+        255,
+      ])
+    })
+  })
+
+  it('rejects frames whose dimensions differ from the palette sample', () => {
+    const encoder = new StreamingGifEncoder(
+      [solidFrame(4, 4, [255, 0, 0, 255], 5)],
+      { transparent: true },
+    )
+    expect(() =>
+      encoder.encodeFrame(solidFrame(2, 2, [255, 0, 0, 255], 5)),
+    ).toThrow(/same dimensions/)
   })
 })

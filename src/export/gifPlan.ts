@@ -4,10 +4,13 @@
  * The planner freezes every decision that does not need pixels: which clip is
  * eligible, which authored integer frames are sampled at `ANIMATION_FPS`, the
  * GIF centisecond delay schedule, repeat metadata, the download filename and
- * hard resource limits. The capture renderer and the encoder consume only a
+ * per-frame sanity limits. The capture renderer and the encoder consume only a
  * validated plan, so missing/invalid clips, empty or all-hidden scenes,
- * invalid settings and oversized requests fail before any renderer resource
- * is allocated.
+ * invalid settings fail before any renderer resource is allocated. Long clips
+ * are not refused; the renderer streams capture and encoding so total pixel
+ * count only affects duration, not resident memory. An optional frame step
+ * samples every Nth authored frame but holds each sample for N frame
+ * intervals, so export cost drops while duration still matches the clip.
  *
  * Timing contract (from the feature design): repeating output samples frames
  * `0..endFrame-1` (the loop boundary is not duplicated); play-once output
@@ -31,13 +34,22 @@ export type GifExportSize = (typeof GIF_EXPORT_SIZES)[number]
 export const DEFAULT_GIF_EXPORT_SIZE: GifExportSize = 512
 
 /**
- * Hard limits, refused before allocation rather than silently truncated.
- * 360 frames is 15 s at 24 fps; the pixel-frame budget caps total captured
- * RGBA at ~64 MiB (16M pixels * 4 bytes) regardless of aspect of effort.
+ * Preset frame-step values offered by the export dialog. A step of N samples
+ * every Nth authored frame; sampled frames are held for N frame intervals so
+ * the total GIF duration still equals the clip duration.
  */
-export const MAX_GIF_FRAMES = 360
+export const GIF_FRAME_STEPS = [1, 2, 3, 4, 6, 8, 12, 24] as const
+export type GifFrameStep = (typeof GIF_FRAME_STEPS)[number]
+
+/** Default sampling step: capture every authored frame. */
+export const DEFAULT_GIF_FRAME_STEP = 1
+
+/**
+ * Per-frame sanity bound only: no offered export size exceeds this, so it can
+ * never reject a valid size. Long clips are bounded by export time, not by a
+ * frame or pixel-frame budget.
+ */
 export const MAX_GIF_PIXELS_PER_FRAME = 1024 * 1024
-export const MAX_GIF_PIXEL_FRAMES = 16_000_000
 
 /** Output background: binary GIF transparency, or one solid color. */
 export type GifBackground =
@@ -53,6 +65,12 @@ export interface GifExportSettingsInput {
   readonly size?: number
   readonly background?: GifBackgroundInput
   readonly repeat?: boolean
+  /**
+   * Capture every Nth authored frame. Sampled frames are held for N frame
+   * intervals, so the GIF duration stays equal to the clip duration while
+   * frame count and export time drop. Defaults to 1 (every frame).
+   */
+  readonly frameStep?: number
 }
 
 /** A fully validated export ready for capture. */
@@ -63,6 +81,8 @@ export interface GifExportPlan {
   readonly width: number
   readonly height: number
   readonly background: GifBackground
+  /** Sampling step; sampled frames are held for this many frame intervals. */
+  readonly frameStep: number
   /** Authored integer frames to sample, in order. */
   readonly sampleFrames: readonly number[]
   /** Per-frame GIF delays in centiseconds, aligned with `sampleFrames`. */
@@ -73,7 +93,11 @@ export interface GifExportPlan {
   /** Sanitized `<project>-<clip>.gif` download name. */
   readonly filename: string
   readonly pixelFrames: number
-  /** Upper bound of captured RGBA bytes (frameCount * width * height * 4). */
+  /**
+   * Total RGBA bytes captured across the export
+   * (frameCount * width * height * 4). This is a throughput estimate, not
+   * resident memory: the renderer captures one frame at a time.
+   */
   readonly estimatedRgbaBytes: number
 }
 
@@ -140,19 +164,89 @@ function normalizeSize(size: number | undefined): GifExportSize {
   return value as GifExportSize
 }
 
-/** Sampled authored frames for one clip under the repeat setting. */
-export function gifSampleFrames(clip: AnimationClip, repeat: boolean): number[] {
+/**
+ * Sampled authored frames for one clip under the repeat setting and step.
+ * Frames start at 0 and advance by `step`. Repeating output stops before the
+ * loop boundary (`endFrame` is never sampled); play-once output includes the
+ * terminal `endFrame` pose, appending it when the step does not land on it.
+ */
+export function gifSampleFrames(
+  clip: AnimationClip,
+  repeat: boolean,
+  step: number = DEFAULT_GIF_FRAME_STEP,
+): number[] {
   if (!Number.isSafeInteger(clip.endFrame) || clip.endFrame < 1) {
     throw new Error(
       `Animation clip "${clip.name}" has an invalid end frame ${clip.endFrame}.`,
     )
   }
+  if (!Number.isSafeInteger(step) || step < 1) {
+    throw new Error(
+      `GIF frame step must be a positive integer; received ${step}.`,
+    )
+  }
   const last = repeat ? clip.endFrame - 1 : clip.endFrame
   const frames: number[] = []
-  for (let frame = 0; frame <= last; frame += 1) {
+  for (let frame = 0; frame <= last; frame += step) {
     frames.push(frame)
   }
+  if (!repeat && frames[frames.length - 1] !== clip.endFrame) {
+    frames.push(clip.endFrame)
+  }
   return frames
+}
+
+/**
+ * Per-frame GIF delays for stepped sampling, in centiseconds. Delay[i] holds
+ * sample i until the next sampled authored frame; the last sample is held
+ * until `durationFrames` (repeat: `endFrame`; play-once: `endFrame + 1`).
+ * Boundaries are quantized cumulatively as `round(frame * 100 / fps)` and
+ * each delay is the subtraction of consecutive boundaries, so the delays
+ * always sum to the authored clip duration even when the sampled frames are
+ * not spaced evenly against 24 fps (for example endFrame 25, step 8:
+ * frames 0,8,16,24 total exactly 104 cs).
+ */
+export function gifSampleDelays(
+  sampleFrames: readonly number[],
+  durationFrames: number,
+  fps: number = ANIMATION_FPS,
+): number[] {
+  if (sampleFrames.length === 0) {
+    throw new RangeError('GIF sample frames must not be empty.')
+  }
+  if (!Number.isSafeInteger(durationFrames) || durationFrames < 1) {
+    throw new RangeError(
+      `GIF duration frames must be a positive integer; received ${durationFrames}.`,
+    )
+  }
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`GIF frame rate must be positive; received ${fps}.`)
+  }
+  let previousFrame = 0
+  for (const frame of sampleFrames) {
+    if (
+      !Number.isSafeInteger(frame) ||
+      frame < previousFrame ||
+      frame >= durationFrames
+    ) {
+      throw new RangeError(
+        `GIF sample frame ${frame} is invalid for ${durationFrames} duration frames.`,
+      )
+    }
+    previousFrame = frame
+  }
+  const delays: number[] = []
+  let previousBoundary = 0
+  for (let index = 0; index < sampleFrames.length; index += 1) {
+    const boundaryFrame =
+      index + 1 < sampleFrames.length
+        ? sampleFrames[index + 1]
+        : durationFrames
+    const boundary = Math.round((boundaryFrame * 100) / fps)
+    delays.push(Math.max(1, boundary - previousBoundary))
+    previousBoundary = boundary
+  }
+  return delays
 }
 
 /**
@@ -186,9 +280,8 @@ export function gifDelaySchedule(
 /**
  * Validate and freeze one GIF export. Throws a plain `Error` with a
  * user-readable message for: unknown/invalid clip (including tracks that
- * fail resolution), empty or all-hidden visible scenes, invalid settings,
- * and requests over the hard frame/pixel limits. An empty-track clip is
- * eligible and exports as a static animation.
+ * fail resolution), empty or all-hidden visible scenes and invalid settings.
+ * An empty-track clip is eligible and exports as a static animation.
  */
 export function planGifExport(
   document: ProjectDocument,
@@ -226,13 +319,9 @@ export function planGifExport(
   }
 
   const repeat = settings.repeat ?? clip.loop
-  const sampleFrames = gifSampleFrames(clip, repeat)
+  const frameStep = settings.frameStep ?? DEFAULT_GIF_FRAME_STEP
+  const sampleFrames = gifSampleFrames(clip, repeat, frameStep)
   const frameCount = sampleFrames.length
-  if (frameCount > MAX_GIF_FRAMES) {
-    throw new Error(
-      `This clip needs ${frameCount} frames, over the ${MAX_GIF_FRAMES}-frame GIF limit. Shorten the clip to export it.`,
-    )
-  }
 
   const pixelsPerFrame = size * size
   if (pixelsPerFrame > MAX_GIF_PIXELS_PER_FRAME) {
@@ -241,13 +330,9 @@ export function planGifExport(
     )
   }
   const pixelFrames = frameCount * pixelsPerFrame
-  if (pixelFrames > MAX_GIF_PIXEL_FRAMES) {
-    throw new Error(
-      `This ${size} x ${size} x ${frameCount}-frame GIF needs ${pixelFrames.toLocaleString()} pixel-frames, over the ${MAX_GIF_PIXEL_FRAMES.toLocaleString()} limit. Reduce the size or shorten the clip.`,
-    )
-  }
 
-  const delaysCs = gifDelaySchedule(frameCount)
+  const durationFrames = repeat ? clip.endFrame : clip.endFrame + 1
+  const delaysCs = gifSampleDelays(sampleFrames, durationFrames)
   const totalDelayCs = delaysCs.reduce((sum, delay) => sum + delay, 0)
 
   return {
@@ -257,10 +342,11 @@ export function planGifExport(
     width: size,
     height: size,
     background,
+    frameStep,
     sampleFrames,
     delaysCs,
     frameCount,
-    durationSeconds: frameCount / ANIMATION_FPS,
+    durationSeconds: totalDelayCs / 100,
     totalDelayCs,
     filename: gifExportFileName(document.name, clip.name),
     pixelFrames,

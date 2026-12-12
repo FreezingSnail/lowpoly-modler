@@ -97,23 +97,37 @@ describe('gif dialog model', () => {
     expect(gifPlanSummary(oncePlan)).toContain('13 frames')
   })
 
-  it('keys settings by clip, size, background and repeat', () => {
+  it('keys settings by clip, size, background, repeat and frame step', () => {
     expect(
       gifSettingsKey({
         clipId: 'clip-walk',
         size: 512,
         background: { kind: 'transparent' },
         repeat: true,
+        frameStep: 1,
       }),
-    ).toBe('clip-walk|512|transparent|repeat')
+    ).toBe('clip-walk|512|transparent|repeat|1')
     expect(
       gifSettingsKey({
         clipId: 'clip-walk',
         size: 256,
         background: { kind: 'solid', color: [1, 2, 3] },
         repeat: false,
+        frameStep: 8,
       }),
-    ).toBe('clip-walk|256|solid:1,2,3|once')
+    ).toBe('clip-walk|256|solid:1,2,3|once|8')
+  })
+
+  it('notes frame stepping in the plan summary only when sampled', () => {
+    const document = documentWith([loopingClip()])
+    expect(gifPlanSummary(planGifExport(document, 'clip-walk'))).not.toContain(
+      'every',
+    )
+    const stepped = planGifExport(document, 'clip-walk', { frameStep: 4 })
+    expect(stepped.frameStep).toBe(4)
+    expect(gifPlanSummary(stepped)).toBe(
+      '512 × 512 px · 6 frames · 1.00 s (6 frames at 24 fps) · loops · every 4th frame',
+    )
   })
 
   it('converts color input values both ways', () => {
@@ -151,6 +165,9 @@ describe('GifExportDialog markup', () => {
     expect(markup).toMatch(/data-gif-repeat[^>]*checked/)
     expect(markup).toContain('value="clip-walk" selected')
     expect(markup).toContain('value="512" selected')
+    expect(markup).toContain('data-gif-frame-step=""')
+    expect(markup).toContain('value="1" selected')
+    expect(markup).toContain('Every frame')
     expect(markup).toContain('data-gif-background-transparent=""')
     expect(markup).toContain('data-gif-export=""')
     expect(markup).toContain('data-gif-save=""')

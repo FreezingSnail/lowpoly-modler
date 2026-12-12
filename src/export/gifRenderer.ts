@@ -36,7 +36,7 @@ import {
 } from './turntableFraming'
 import { flipRgbaRowsTopLeft } from './turntableRenderer'
 import type { GifExportPlan } from './gifPlan'
-import { encodeGif, type GifRgbaFrame } from './gifEncoder'
+import { StreamingGifEncoder, type GifRgbaFrame } from './gifEncoder'
 
 /** One captured frame in top-left RGBA row order. */
 export interface GifCapturedFrame {
@@ -116,15 +116,55 @@ function addFixedLights(scene: THREE.Scene): void {
   scene.add(fillLight)
 }
 
+/** Palette sampling bounds: long clips sample evenly spaced frames only. */
+const MAX_PALETTE_SAMPLE_FRAMES = 64
+const PALETTE_SAMPLE_PIXEL_BUDGET = 16_000_000
+
 /**
- * Capture every planned sample frame. Clip resolution and union-bounds
- * framing happen before the renderer is created, so invalid clips and
- * empty/all-hidden scenes reject without allocating GPU resources.
+ * Evenly spaced sample-frame indices used to build the global palette. The
+ * total sampled RGBA stays near the ~16M pixel budget (about 64 MiB), so the
+ * palette pass is bounded regardless of clip length.
  */
-export async function captureAnimationGifFrames(
+function paletteSampleIndices(plan: GifExportPlan): number[] {
+  const pixelsPerFrame = plan.width * plan.height
+  const budgetFrames = Math.max(
+    1,
+    Math.floor(PALETTE_SAMPLE_PIXEL_BUDGET / pixelsPerFrame),
+  )
+  const count = Math.min(
+    plan.sampleFrames.length,
+    MAX_PALETTE_SAMPLE_FRAMES,
+    budgetFrames,
+  )
+  if (count <= 1) {
+    return [0]
+  }
+  const last = plan.sampleFrames.length - 1
+  const indices: number[] = []
+  for (let sample = 0; sample < count; sample += 1) {
+    indices.push(Math.round((sample * last) / (count - 1)))
+  }
+  return indices
+}
+
+interface GifCaptureSession {
+  readonly framing: TurntableFraming
+  /** Render one authored frame and return top-left RGBA pixels. */
+  captureFrame(frame: number): Uint8Array
+}
+
+/**
+ * One private capture session shared by the collecting and streaming entry
+ * points: resolve the clip, fit one fixed camera from the union of posed
+ * bounds, create the isolated renderer/target/scene, and dispose everything
+ * on success, cancellation and failure. Poses are sampled on demand so no
+ * per-frame pose array is retained.
+ */
+async function withGifCaptureSession<T>(
   snapshot: GifCaptureSnapshot,
-  options: GifRenderOptions = {},
-): Promise<GifCaptureResult> {
+  options: GifRenderOptions,
+  body: (session: GifCaptureSession) => Promise<T>,
+): Promise<T> {
   throwIfAborted(options.signal)
 
   if (!Number.isFinite(snapshot.headingDegrees)) {
@@ -142,11 +182,10 @@ export async function captureAnimationGifFrames(
   const tracks = resolveClipTracks(snapshot.document, snapshot.clip)
   const hiddenPartIds = new Set(snapshot.hiddenPartIds)
 
-  const posesByFrame: PoseOverrideMap[] = []
   const union = new THREE.Box3()
   for (const frame of plan.sampleFrames) {
-    const poses = sampleClipPose(tracks, frame)
-    posesByFrame.push(poses)
+    throwIfAborted(options.signal)
+    const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
     const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
     if (bounds === null) {
       throw new Error('Cannot export a GIF without visible parts.')
@@ -202,7 +241,10 @@ export async function captureAnimationGifFrames(
       vertexSnap: false,
     })
     documentScene.setHiddenPartIds(hiddenPartIds)
-    documentScene.sync(snapshot.document, posesByFrame[0])
+    documentScene.sync(
+      snapshot.document,
+      sampleClipPose(tracks, plan.sampleFrames[0]),
+    )
 
     const pivotGroup = new THREE.Group()
     pivotGroup.name = 'GifCapturePivot'
@@ -230,46 +272,37 @@ export async function captureAnimationGifFrames(
     camera.updateMatrixWorld(true)
     camera.updateProjectionMatrix()
 
-    const frames: GifCapturedFrame[] = []
     const bottomUp = new Uint8Array(plan.width * plan.height * 4)
+    const activeDocumentScene = documentScene
+    const activeRenderTarget = renderTarget
+    const activeScene = scene
 
-    for (let index = 0; index < plan.sampleFrames.length; index += 1) {
-      throwIfAborted(options.signal)
+    const session: GifCaptureSession = {
+      framing,
+      captureFrame(frame: number): Uint8Array {
+        activeDocumentScene.applyPose(
+          snapshot.document,
+          sampleClipPose(tracks, frame),
+        )
+        pivotGroup.updateMatrixWorld(true)
 
-      documentScene.applyPose(snapshot.document, posesByFrame[index])
-      pivotGroup.updateMatrixWorld(true)
+        renderer.setRenderTarget(activeRenderTarget)
+        renderer.clear(true, true, true)
+        renderer.render(activeScene, camera)
+        renderer.readRenderTargetPixels(
+          activeRenderTarget,
+          0,
+          0,
+          plan.width,
+          plan.height,
+          bottomUp,
+        )
 
-      renderer.setRenderTarget(renderTarget)
-      renderer.clear(true, true, true)
-      renderer.render(scene, camera)
-      renderer.readRenderTargetPixels(
-        renderTarget,
-        0,
-        0,
-        plan.width,
-        plan.height,
-        bottomUp,
-      )
-
-      frames.push({
-        frame: plan.sampleFrames[index],
-        width: plan.width,
-        height: plan.height,
-        rgba: flipRgbaRowsTopLeft(bottomUp, plan.width, plan.height),
-      })
-      options.onProgress?.({
-        stage: 'capture',
-        completed: index + 1,
-        total: plan.sampleFrames.length,
-      })
-
-      // Cancellation between frames, mirroring the turntable capture.
-      await nextTask()
+        return flipRgbaRowsTopLeft(bottomUp, plan.width, plan.height)
+      },
     }
 
-    throwIfAborted(options.signal)
-
-    return { frames, framing }
+    return await body(session)
   } finally {
     renderer.setRenderTarget(null)
     documentScene?.dispose()
@@ -281,33 +314,105 @@ export async function captureAnimationGifFrames(
 }
 
 /**
- * Capture + encode in one cancellable pipeline. The encoded bytes are the
- * exact preview/save payload; nothing is published if the signal fires or
- * the document changed (the caller owns staleness guards).
+ * Capture every planned sample frame. Clip resolution and union-bounds
+ * framing happen before the renderer is created, so invalid clips and
+ * empty/all-hidden scenes reject without allocating GPU resources.
+ */
+export async function captureAnimationGifFrames(
+  snapshot: GifCaptureSnapshot,
+  options: GifRenderOptions = {},
+): Promise<GifCaptureResult> {
+  return withGifCaptureSession(snapshot, options, async (session) => {
+    const { plan } = snapshot
+    const total = plan.sampleFrames.length
+    const frames: GifCapturedFrame[] = []
+
+    for (let index = 0; index < total; index += 1) {
+      throwIfAborted(options.signal)
+
+      frames.push({
+        frame: plan.sampleFrames[index],
+        width: plan.width,
+        height: plan.height,
+        rgba: session.captureFrame(plan.sampleFrames[index]),
+      })
+      options.onProgress?.({
+        stage: 'capture',
+        completed: index + 1,
+        total,
+      })
+
+      // Cancellation between frames, mirroring the turntable capture.
+      await nextTask()
+    }
+
+    throwIfAborted(options.signal)
+
+    return { frames, framing: session.framing }
+  })
+}
+
+/**
+ * Streaming capture + encode in one cancellable pipeline. The palette is
+ * sampled from evenly spaced frames, then every frame is captured, encoded
+ * and discarded in turn, so resident pixel memory stays near one frame plus
+ * the bounded palette sample. The encoded bytes are the exact preview/save
+ * payload; nothing is published if the signal fires or the document changed
+ * (the caller owns staleness guards).
  */
 export async function exportAnimationGif(
   snapshot: GifCaptureSnapshot,
   options: GifRenderOptions = {},
 ): Promise<Uint8Array> {
-  const { frames } = await captureAnimationGifFrames(snapshot, options)
-  const { plan } = snapshot
-  throwIfAborted(options.signal)
+  return withGifCaptureSession(snapshot, options, async (session) => {
+    const { plan } = snapshot
+    const total = plan.sampleFrames.length
 
-  const rgbaFrames: GifRgbaFrame[] = frames.map((frame, index) => ({
-    rgba: frame.rgba,
-    width: frame.width,
-    height: frame.height,
-    delayCs: plan.delaysCs[index],
-  }))
+    const paletteSamples: GifRgbaFrame[] = []
+    for (const sampleIndex of paletteSampleIndices(plan)) {
+      throwIfAborted(options.signal)
+      paletteSamples.push({
+        rgba: session.captureFrame(plan.sampleFrames[sampleIndex]),
+        width: plan.width,
+        height: plan.height,
+        delayCs: plan.delaysCs[sampleIndex],
+      })
+      await nextTask()
+    }
+    throwIfAborted(options.signal)
 
-  return encodeGif(rgbaFrames, {
-    repeat: plan.repeat,
-    transparent: plan.background.kind === 'transparent',
-    ...(plan.background.kind === 'solid'
-      ? { background: plan.background.color }
-      : {}),
-    signal: options.signal,
-    onFrameEncoded: (completed, total) =>
-      options.onProgress?.({ stage: 'encode', completed, total }),
+    const encoder = new StreamingGifEncoder(paletteSamples, {
+      repeat: plan.repeat,
+      transparent: plan.background.kind === 'transparent',
+      ...(plan.background.kind === 'solid'
+        ? { background: plan.background.color }
+        : {}),
+      signal: options.signal,
+    })
+    // The palette is built; release the sampled RGBA frames before the full
+    // capture pass so only one live frame is held at a time.
+    paletteSamples.length = 0
+
+    for (let index = 0; index < total; index += 1) {
+      throwIfAborted(options.signal)
+
+      const rgba = session.captureFrame(plan.sampleFrames[index])
+      options.onProgress?.({ stage: 'capture', completed: index + 1, total })
+
+      throwIfAborted(options.signal)
+      encoder.encodeFrame({
+        rgba,
+        width: plan.width,
+        height: plan.height,
+        delayCs: plan.delaysCs[index],
+      })
+      options.onProgress?.({ stage: 'encode', completed: index + 1, total })
+
+      // Yield between frames so cancellation and UI updates stay responsive.
+      await nextTask()
+    }
+
+    throwIfAborted(options.signal)
+    return encoder.finish()
   })
 }

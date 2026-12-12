@@ -7,10 +7,11 @@ import {
 import type { AnimationClip } from '../editor/animationTypes'
 import { createPrimitivePart } from '../editor/primitives'
 import {
-  MAX_GIF_FRAMES,
-  MAX_GIF_PIXEL_FRAMES,
+  DEFAULT_GIF_FRAME_STEP,
+  GIF_FRAME_STEPS,
   gifDelaySchedule,
   gifExportFileName,
+  gifSampleDelays,
   gifSampleFrames,
   planGifExport,
 } from './gifPlan'
@@ -71,6 +72,68 @@ describe('gifSampleFrames', () => {
     expect(() => gifSampleFrames(clip({ endFrame: 0 }), true)).toThrow(
       /invalid end frame/,
     )
+  })
+
+  it('steps through sampled frames and keeps the loop endpoint out', () => {
+    const frames = gifSampleFrames(clip(), true, 8)
+    expect(frames).toEqual([0, 8, 16])
+    expect(frames).not.toContain(24)
+  })
+
+  it('appends the terminal endFrame for play-once when the step misses it', () => {
+    expect(gifSampleFrames(clip(), false, 8)).toEqual([0, 8, 16, 24])
+    expect(gifSampleFrames(clip({ endFrame: 25 }), false, 8)).toEqual([
+      0, 8, 16, 24, 25,
+    ])
+    // Lands on the terminal frame: no duplicate.
+    expect(gifSampleFrames(clip({ endFrame: 32 }), false, 8)).toEqual([
+      0, 8, 16, 24, 32,
+    ])
+  })
+
+  it('defaults to every frame and exposes the preset steps', () => {
+    expect(DEFAULT_GIF_FRAME_STEP).toBe(1)
+    expect(GIF_FRAME_STEPS).toEqual([1, 2, 3, 4, 6, 8, 12, 24])
+    expect(gifSampleFrames(clip(), true)).toEqual(
+      gifSampleFrames(clip(), true, 1),
+    )
+  })
+
+  it('rejects non-positive and fractional steps', () => {
+    for (const step of [0, -1, 1.5]) {
+      expect(() => gifSampleFrames(clip(), true, step)).toThrow(
+        /frame step must be a positive integer/,
+      )
+    }
+  })
+})
+
+describe('gifSampleDelays', () => {
+  it('sums to the full clip duration for a stepped loop', () => {
+    // endFrame 25 loop, step 8: frames 0,8,16,24 held through frame 25.
+    const delays = gifSampleDelays([0, 8, 16, 24], 25)
+    expect(delays).toEqual([33, 34, 33, 4])
+    expect(delays.reduce((sum, delay) => sum + delay, 0)).toBe(104)
+  })
+
+  it('matches the unstepped schedule for every frame', () => {
+    const frames = gifSampleFrames(clip(), true)
+    const delays = gifSampleDelays(frames, clip().endFrame)
+    expect(delays).toEqual(gifDelaySchedule(frames.length))
+    expect(delays.reduce((sum, delay) => sum + delay, 0)).toBe(100)
+  })
+
+  it('keeps a stepped play-once total at the authored duration', () => {
+    const frames = gifSampleFrames(clip({ endFrame: 25 }), false, 8)
+    const delays = gifSampleDelays(frames, 26)
+    expect(frames).toEqual([0, 8, 16, 24, 25])
+    expect(delays.reduce((sum, delay) => sum + delay, 0)).toBe(108)
+  })
+
+  it('rejects empty or out-of-range sample frames', () => {
+    expect(() => gifSampleDelays([], 24)).toThrow(/must not be empty/)
+    expect(() => gifSampleDelays([0, 24], 24)).toThrow(/invalid/)
+    expect(() => gifSampleDelays([8, 0], 24)).toThrow(/invalid/)
   })
 })
 
@@ -236,23 +299,52 @@ describe('planGifExport', () => {
     expect(planGifExport(short, 'clip-walk', { size: 1024 }).width).toBe(1024)
   })
 
-  it('refuses oversized frame counts before allocation', () => {
-    const document = documentWith([
-      clip({ endFrame: MAX_GIF_FRAMES + 10, loop: false }),
-    ])
-    expect(() => planGifExport(document, 'clip-walk')).toThrow(
-      new RegExp(`${MAX_GIF_FRAMES}-frame GIF limit`),
-    )
+  it('accepts a 2880-frame clip at every offered size', () => {
+    const document = documentWith([clip({ endFrame: 2880, loop: true })])
+    for (const size of [256, 512, 1024] as const) {
+      const plan = planGifExport(document, 'clip-walk', { size })
+      expect(plan.frameCount).toBe(2880)
+      expect(plan.width).toBe(size)
+      expect(plan.pixelFrames).toBe(2880 * size * size)
+    }
   })
 
-  it('refuses pixel-frame budgets over the hard limit', () => {
-    // 1024x1024 with 30 play-once frames is 31M pixel-frames > 16M budget,
-    // while still under the frame-count limit.
-    const document = documentWith([clip({ endFrame: 29, loop: false })])
-    expect(() =>
-      planGifExport(document, 'clip-walk', { size: 1024 }),
-    ).toThrow(/pixel-frames/)
-    expect(MAX_GIF_PIXEL_FRAMES).toBeGreaterThan(0)
+  it('samples every Nth frame while keeping the full clip duration', () => {
+    const document = documentWith([clip({ endFrame: 2880, loop: true })])
+    const plan = planGifExport(document, 'clip-walk', { frameStep: 8 })
+    expect(plan.frameStep).toBe(8)
+    expect(plan.frameCount).toBe(360)
+    expect(plan.sampleFrames[0]).toBe(0)
+    expect(plan.sampleFrames[359]).toBe(2872)
+    expect(plan.totalDelayCs).toBe(12000)
+    expect(plan.durationSeconds).toBe(120)
+  })
+
+  it('quantizes stepped delays so a non-divisible clip keeps its duration', () => {
+    const document = documentWith([clip({ endFrame: 25, loop: true })])
+    const plan = planGifExport(document, 'clip-walk', { frameStep: 8 })
+    expect(plan.sampleFrames).toEqual([0, 8, 16, 24])
+    expect(plan.delaysCs).toEqual([33, 34, 33, 4])
+    expect(plan.totalDelayCs).toBe(104)
+    expect(plan.durationSeconds).toBe(1.04)
+  })
+
+  it('rejects invalid frame steps with a readable message', () => {
+    const document = documentWith([clip()])
+    for (const frameStep of [0, -1, 1.5]) {
+      expect(() => planGifExport(document, 'clip-walk', { frameStep })).toThrow(
+        /frame step must be a positive integer/,
+      )
+    }
+    expect(planGifExport(document, 'clip-walk', { frameStep: 12 }).frameCount).toBe(2)
+  })
+
+  it('plans exports well over the former 16M pixel-frame budget', () => {
+    const document = documentWith([clip({ endFrame: 2880, loop: false })])
+    const plan = planGifExport(document, 'clip-walk', { size: 1024 })
+    expect(plan.frameCount).toBe(2881)
+    expect(plan.pixelFrames).toBeGreaterThan(16_000_000)
+    expect(plan.delaysCs).toHaveLength(2881)
   })
 
   it('does not mutate the document transform of the part', () => {

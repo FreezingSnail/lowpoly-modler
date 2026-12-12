@@ -19,7 +19,9 @@ import {
 } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import {
+  DEFAULT_GIF_FRAME_STEP,
   GIF_EXPORT_SIZES,
+  GIF_FRAME_STEPS,
   planGifExport,
   type GifBackground,
   type GifExportPlan,
@@ -125,6 +127,7 @@ export default function GifExportDialog({
 
   const [clipId, setClipId] = useState(() => initialClipId(snapshot))
   const [size, setSize] = useState(512)
+  const [frameStep, setFrameStep] = useState<number>(DEFAULT_GIF_FRAME_STEP)
   const [backgroundKind, setBackgroundKind] = useState<'transparent' | 'solid'>(
     'transparent',
   )
@@ -147,7 +150,7 @@ export default function GifExportDialog({
     return { kind: 'solid', color: hexToRgbTuple(backgroundColor) ?? [255, 255, 255] }
   }, [backgroundKind, backgroundColor])
 
-  const settingsKey = gifSettingsKey({ clipId, size, background, repeat })
+  const settingsKey = gifSettingsKey({ clipId, size, background, repeat, frameStep })
 
   const plan = useMemo<{
     plan: GifExportPlan | null
@@ -167,7 +170,7 @@ export default function GifExportDialog({
         plan: planGifExport(
           snapshot.document,
           clipId,
-          { size, background, repeat },
+          { size, background, repeat, frameStep },
           snapshot.hiddenPartIds,
         ),
         error: null,
@@ -179,7 +182,7 @@ export default function GifExportDialog({
           error instanceof Error ? error.message : 'Invalid GIF export settings.',
       }
     }
-  }, [snapshot.document, snapshot.hiddenPartIds, clipId, size, background, repeat])
+  }, [snapshot.document, snapshot.hiddenPartIds, clipId, size, background, repeat, frameStep])
 
   const currentPreview =
     preview !== null && preview.key === settingsKey ? preview : null
@@ -465,6 +468,26 @@ export default function GifExportDialog({
                   </option>
                 ))}
               </select>
+            </label>
+
+            <label className="turntable-field">
+              <span>Frame step</span>
+              <select
+                data-gif-frame-step=""
+                value={frameStep}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setFrameStep(Number(event.target.value))
+                }}
+              >
+                {GIF_FRAME_STEPS.map((candidate) => (
+                  <option key={candidate} value={candidate}>
+                    {candidate === 1 ? 'Every frame' : `Every ${candidate}th frame`}
+                  </option>
+                ))}
+              </select>
+              <small>Keeps full clip duration · samples fewer frames</small>
             </label>
 
             <fieldset className="turntable-presets">

@@ -391,4 +391,45 @@ describe('captureAnimationGifFrames', () => {
     expect(bytes[bytes.length - 1]).toBe(0x3b)
     expect(fake.disposed).toBe(true)
   })
+
+  it(
+    'streams a clip longer than the former 360-frame limit end-to-end',
+    async () => {
+      stubCanvas()
+      const { document, clip } = animatedFixture()
+      const longClip: AnimationClip = {
+        ...clip,
+        id: 'clip-long',
+        name: 'Long',
+        endFrame: 361,
+        loop: true,
+      }
+      const longDocument = createProject({
+        name: document.name,
+        groups: document.groups,
+        parts: document.parts,
+        clips: [longClip],
+      })
+      const snapshot = snapshotFor(longDocument, longClip)
+      expect(snapshot.plan.frameCount).toBe(361)
+
+      const fake = new FakeRenderer()
+      let factoryCalls = 0
+      const bytes = await exportAnimationGif(snapshot, {
+        rendererFactory: () => {
+          factoryCalls += 1
+          return fake as unknown as THREE.WebGLRenderer
+        },
+      })
+
+      expect(factoryCalls).toBe(1)
+      expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+      expect(bytes[bytes.length - 1]).toBe(0x3b)
+      // Every authored frame was captured exactly once plus the palette pass.
+      expect(fake.partIdsByFrame.length).toBeGreaterThanOrEqual(361)
+      expect(fake.disposed).toBe(true)
+      expect(fake.contextLost).toBe(true)
+    },
+    30_000,
+  )
 })

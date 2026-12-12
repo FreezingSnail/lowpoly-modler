@@ -21,10 +21,11 @@
  * Threading: encoding runs on the main thread, chunked per frame with an
  * abort check (and a macrotask yield in the async entry point) between
  * frames. The project has no worker/CSP precedent for export encoding
- * (the Weld worker is bundled separately), and the planner's hard budgets
- * bound the work, so a worker would add Vite/Tauri CSP risk for no
- * correctness gain. Cancellation is honored between frames and all pixel
- * buffers are caller-owned and released by the caller.
+ * (the Weld worker is bundled separately), so a worker would add Vite/Tauri
+ * CSP risk for no correctness gain. Long exports stay bounded because the
+ * renderer captures and encodes one frame at a time. Cancellation is honored
+ * between frames and all pixel buffers are caller-owned and released by the
+ * caller.
  */
 
 export interface GifRgbaFrame {
@@ -73,6 +74,24 @@ function nextTask(): Promise<void> {
   })
 }
 
+function validateFrameDimensions(
+  frame: GifRgbaFrame,
+  width: number,
+  height: number,
+): void {
+  if (frame.width !== width || frame.height !== height) {
+    throw new Error('All GIF frames must share the same dimensions.')
+  }
+  if (frame.rgba.length !== width * height * 4) {
+    throw new RangeError(
+      `RGBA buffer length ${frame.rgba.length} does not match ${width} x ${height}.`,
+    )
+  }
+  if (!Number.isInteger(frame.delayCs) || frame.delayCs < 0 || frame.delayCs > 65535) {
+    throw new RangeError(`GIF frame delay must be from 0 to 65535 centiseconds; received ${frame.delayCs}.`)
+  }
+}
+
 function validateFrames(frames: readonly GifRgbaFrame[]): { width: number; height: number } {
   if (frames.length === 0) {
     throw new Error('Cannot encode a GIF without frames.')
@@ -85,17 +104,7 @@ function validateFrames(frames: readonly GifRgbaFrame[]): { width: number; heigh
     throw new RangeError(`GIF height must be from 1 to 65535; received ${height}.`)
   }
   for (const frame of frames) {
-    if (frame.width !== width || frame.height !== height) {
-      throw new Error('All GIF frames must share the same dimensions.')
-    }
-    if (frame.rgba.length !== width * height * 4) {
-      throw new RangeError(
-        `RGBA buffer length ${frame.rgba.length} does not match ${width} x ${height}.`,
-      )
-    }
-    if (!Number.isInteger(frame.delayCs) || frame.delayCs < 0 || frame.delayCs > 65535) {
-      throw new RangeError(`GIF frame delay must be from 0 to 65535 centiseconds; received ${frame.delayCs}.`)
-    }
+    validateFrameDimensions(frame, width, height)
   }
   return { width, height }
 }
@@ -549,6 +558,64 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
     offset += chunk.length
   }
   return out
+}
+
+/**
+ * Streaming GIF encoder for long exports.
+ *
+ * The palette is built once from caller-supplied sample frames (typically an
+ * evenly spaced subset of the clip), then each captured frame is encoded to a
+ * single chunk and its RGBA buffer can be released immediately. With the same
+ * palette sample, the bytes produced by `encodeFrame`/`finish` are identical
+ * to `encodeGifSync` over the same frames.
+ */
+export class StreamingGifEncoder {
+  private readonly width: number
+  private readonly height: number
+  private readonly palette: BuiltPalette
+  private readonly chunks: Uint8Array[]
+  private readonly signal: AbortSignal | undefined
+  private finished = false
+
+  constructor(
+    paletteSampleFrames: readonly GifRgbaFrame[],
+    options: GifEncodeOptions = {},
+  ) {
+    const { width, height } = validateFrames(paletteSampleFrames)
+    throwIfAborted(options.signal)
+    this.width = width
+    this.height = height
+    this.signal = options.signal
+    this.palette = buildPalette(paletteSampleFrames, width, height, options)
+    this.chunks = [headerBytes(width, height, this.palette, options)]
+  }
+
+  /** Encode one captured frame and return its GIF chunk. */
+  encodeFrame(frame: GifRgbaFrame): Uint8Array {
+    throwIfAborted(this.signal)
+    if (this.finished) {
+      throw new Error('GIF encoding has already finished.')
+    }
+    validateFrameDimensions(frame, this.width, this.height)
+    const chunk = frameBytes(
+      mapFrameToIndices(frame, this.palette),
+      frame,
+      this.palette,
+    )
+    this.chunks.push(chunk)
+    return chunk
+  }
+
+  /** Concatenate the header, every encoded frame and the trailer. */
+  finish(): Uint8Array {
+    throwIfAborted(this.signal)
+    if (this.finished) {
+      throw new Error('GIF encoding has already finished.')
+    }
+    this.finished = true
+    this.chunks.push(Uint8Array.from([0x3b]))
+    return concatBytes(this.chunks)
+  }
 }
 
 /**
