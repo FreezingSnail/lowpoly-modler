@@ -36,7 +36,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 49 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 50 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -576,6 +576,9 @@ impl ServerHandler for SceneServer {
                  parts/faces queries page projected rows for one group or part; \
                  geometry queries return ranked polygon/triangle budgets and \
                  bounded duplicate, hidden and enclosed candidates with evidence; \
+                 simplify-preview queries report read-only per-part before/after \
+                 seam-merge counts with skip reasons, and simplify-parts applies \
+                 them pinned by previewRevision (never deletes a part); \
                  changes queries return the bounded delta since a cached revision \
                  (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
                  apply_edits forwards one canonical EditBatchRequest; it never \
@@ -803,6 +806,7 @@ mod tests {
                 "#/$defs/facesQuery",
                 "#/$defs/changesQuery",
                 "#/$defs/geometryQuery",
+                "#/$defs/simplifyPreviewQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -959,6 +963,36 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("geometry query"));
+        let simplify_preview = &defs["simplifyPreviewQuery"];
+        assert_eq!(
+            simplify_preview["properties"]["kind"]["const"],
+            "simplify-preview"
+        );
+        assert_eq!(simplify_preview["additionalProperties"], false);
+        assert_eq!(
+            simplify_preview["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            simplify_preview["properties"]["groupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            simplify_preview["properties"]["partId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            simplify_preview["properties"]["includeDescendants"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            simplify_preview["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("simplify-preview query"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();
@@ -1029,7 +1063,8 @@ mod tests {
                 "animate-rotation",
                 "animate-orbit",
                 "animate-oscillate",
-                "animate-pulse"
+                "animate-pulse",
+                "simplify-parts"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1045,13 +1080,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 49 command defs.
+        // envelope and all 50 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 60);
+        assert_eq!(generated_defs.len(), 61);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -1113,6 +1148,23 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("invalid-pulse-amplitude"));
+        let simplify_parts = &generated_defs["simplifyParts"];
+        assert_eq!(
+            simplify_parts["properties"]["type"]["const"],
+            json!("simplify-parts")
+        );
+        assert_eq!(
+            simplify_parts["required"].as_array().unwrap(),
+            &vec![json!("type"), json!("previewRevision")]
+        );
+        assert_eq!(
+            simplify_parts["properties"]["previewRevision"]["maximum"],
+            json!(9007199254740991u64)
+        );
+        assert!(simplify_parts["properties"]["previewRevision"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("stale-preview"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

@@ -1760,6 +1760,64 @@ queries. Summary and compact-result totals carry `materialCount`.
 Assignment changes appear in the changes journal as modified faces.
 Create/update/delete record the material id in `affected.materialIds`.
 
+### `simplify-parts` (preview, then apply)
+
+Run the editor Simplify Model seam merge over one scoped part set,
+pinned to a prior read-only `simplify-preview` query. The merge removes
+redundant seams inside each part: two faces merge only when they are
+coplanar with the same outward facing and meet along one full clean
+two-face edge (split seam endpoint ids are welded inside the candidate
+faces and orphaned vertices pruned). A merged region needs one safe
+appearance strategy — exactly equal solid colours, one shared affine
+UV map on one texture, or uniform legacy slot paint that Join Faces
+can bake; mixed solid/mapped components, mismatched textures, detailed
+(non-uniform) mapped paint and differing solid colours stay separate.
+The earliest face in a region keeps its id. Part ids, names, parents,
+transforms, pivots and animation membership are preserved, and no part
+is ever deleted — `enclosed-part` hints from the geometry query are
+reported separately and are never acted on by simplification.
+
+```json
+{ "type": "simplify-parts", "groupId": "group-building", "includeDescendants": true, "previewRevision": 7 }
+```
+
+| Field | Contract |
+| --- | --- |
+| `groupId` / `partId` | Optional scope exactly as the scoped reads (omit both for the whole scene). Mutually exclusive (`invalid-simplify-scope`); unknown ids are `unknown-group` / `unknown-part`. |
+| `includeDescendants` | Group scopes only (otherwise `invalid-simplify-scope`); defaults to false. |
+| `previewRevision` | Required nonnegative safe integer (`missing-field` / `invalid-preview-revision`). Must equal the batch `baseRevision`: an older value rejects with `stale-preview`, a value ahead of `baseRevision` with `invalid-preview-revision` (both on `previewRevision`). A stale envelope `baseRevision` stays the pre-existing `stale-revision` result. |
+
+| Skip reason | Meaning | Apply effect |
+| --- | --- | --- |
+| `locked` | Part is locked in the host `PartViewState`. | Strict reject (below). |
+| `hidden` | Part is hidden in the host `PartViewState`. | Strict reject. |
+| `nonuniform-material` | Faces one merged region would consume carry conflicting `materialId` assignments; the merge survivor would drop one side. A uniform assignment across the region is restored onto the survivor instead. | Strict reject. |
+| `unsupported` | The mesh cannot be analysed (e.g. a face references a missing vertex). | Strict reject. |
+
+**Strict apply rule.** Classification is re-derived deterministically
+against the working document (the apply never consumes preview pages).
+If any scoped part classifies as `skipped`, the whole batch rejects
+untouched with `simplify-part-skipped`, naming the first skipped part
+and its reason — narrow the scope (or fix/unlock/show the part) and
+re-preview. This preview-first workflow is deliberate: a batch never
+silently simplifies only part of the named scope. Unchanged parts are
+left untouched and never fail the command; an all-unchanged or empty
+scope is a successful no-op (same revision, empty affected lists).
+More than 512 scoped parts rejects with `simplify-scope-too-large`.
+Component-level refusals inside the merge (nonmanifold seams, split
+shells without a clean seam, holes, point contacts, differing paint)
+are not skips: those faces stay separate while other clean seams in
+the same part still merge.
+
+Changed parts are recorded in `affected.partIds`, with their surviving
+faces/vertices (and any texture records the merge allocated or
+repainted) in the face/vertex/texture lists; the compact result's
+negative `faceDelta` reconciles with the preview's polygon savings.
+The whole command is one undo step: one Undo restores the
+pre-simplify meshes exactly, and Redo reapplies them. See
+[live-editor-api.md](./live-editor-api.md#simplify-preview) for the
+preview result shape and totals semantics.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -2355,7 +2413,7 @@ label }`.
 
 ## Read queries
 
-Detail reads use the eleven strict query objects below. Prefer the `summary`
+Detail reads use the twelve strict query objects below. Prefer the `summary`
 query first: it returns revision, selection counts,
 part/group/face/paintable/clip totals and one bounded page of direct-child
 group counts with a cursor, counted directly from the document with no face
@@ -2382,6 +2440,7 @@ part is `unknown-part`.
 - `{ "kind": "parts", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "name" | "parentGroupId" | "position" | "rotation" | "scale" | "pivot" | "bounds"], "cursor"?: { ... } }`
 - `{ "kind": "faces", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "partId" | "baseColor" | "textureId" | "paintable"], "cursor"?: { ... } }`
 - `{ "kind": "geometry", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "rankBy"?: "triangles" | "polygons" | "vertices", "cursor"?: { ... } }` — ranked per-part/group polygon, triangle, vertex and unique-edge budgets plus bounded redundant-mesh candidates, with the same scope rules as `parts`/`faces`. Read-only; see [live-editor-api.md](./live-editor-api.md#geometry).
+- `{ "kind": "simplify-preview", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — read-only per-part before/after seam-merge counts with skip reasons and full-scope totals (at most 512 scoped parts), with the same scope rules as `parts`/`faces`. Echo its `revision` as `previewRevision` on `simplify-parts`; see [live-editor-api.md](./live-editor-api.md#simplify-preview) and [`simplify-parts`](#simplify-parts-preview-then-apply-simplify-parts).
 - `{ "kind": "changes", "sinceRevision": n, "generation"?: "...", "cursor"?: { ... } }` — bounded net delta (created/modified/removed part, group, clip, face and texture ids, `paintChanges`, per-target key-frame touches, exact `totals`) since the cached revision, paged by a flattened row cursor (64 rows / 4,000 bytes per page). Identity is `(generation, revision)`: a replaced project, evicted journal history (128 entries / 256 KiB, 64 KiB per entry) or a future `sinceRevision` returns `resyncRequired: true` with `reason` (`project-replaced` / `evicted-history` / `unknown-revision`) and empty lists instead of leaking ids; a stale cursor with a retained window stays `stale-revision`. See [live-editor-api.md](./live-editor-api.md#changes).
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`

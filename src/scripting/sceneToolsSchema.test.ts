@@ -23,6 +23,8 @@ import {
   MAX_GEOMETRY_PAIR_CHECKS,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_RESIZE_FACTOR,
+  MAX_SIMPLIFY_PAGE_BYTES,
+  MAX_SIMPLIFY_PREVIEW_PARTS,
   MAX_STABLE_ID_LENGTH,
   MIN_QUATERNION_LENGTH,
   MIN_RESIZE_FACTOR,
@@ -248,6 +250,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/facesQuery',
       '#/$defs/changesQuery',
       '#/$defs/geometryQuery',
+      '#/$defs/simplifyPreviewQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -438,6 +441,35 @@ describe('MCP scene tool schema', () => {
     ])
     expect(inspect.description).toContain('geometry query')
     expect(inspect.inputSchema.description).toContain('geometry query')
+    const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
+    expect(simplifyPreviewQuery.required).toEqual(['kind'])
+    expect(simplifyPreviewQuery.additionalProperties).toBe(false)
+    expect(object(object(simplifyPreviewQuery.properties).kind).const).toBe(
+      'simplify-preview',
+    )
+    expect(object(object(simplifyPreviewQuery.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(simplifyPreviewQuery.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(simplifyPreviewQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(object(object(simplifyPreviewQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(simplifyPreviewQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('simplify-preview')
+    expect(inspect.inputSchema.description).toContain('simplify-preview')
+    expect(MAX_SIMPLIFY_PREVIEW_PARTS).toBe(512)
+    expect(MAX_SIMPLIFY_PAGE_BYTES).toBe(4000)
     expect(MAX_GEOMETRY_CANDIDATES).toBe(64)
     expect(MAX_GEOMETRY_PAGE_BYTES).toBe(4000)
     expect(MAX_GEOMETRY_PAIR_CHECKS).toBe(100_000)
@@ -490,7 +522,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all forty-nine commands with canonical kinds and limits', () => {
+  it('documents all fifty commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -541,6 +573,7 @@ describe('MCP scene tool schema', () => {
       'animateOrbit',
       'animateOscillate',
       'animatePulse',
+      'simplifyParts',
     ])
 
     const definitions = schemaDefinitions()
@@ -1364,6 +1397,7 @@ describe('MCP scene tool schema', () => {
       'set-key',
       'set-part',
       'set-pivot',
+      'simplify-parts',
       'sweep-profile',
       'transform-group',
       'transform-part',

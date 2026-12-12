@@ -1030,6 +1030,43 @@ case candidates found earlier are still returned but their
 intersecting-part evidence may be partial. The whole query is
 read-only: document, revision, selection and undo history are unchanged.
 
+When the geometry budgets show waste worth removing, forecast the seam
+merge before applying it with a read-only `simplify-preview` query, then
+apply it in a second call pinned to the preview revision:
+
+```json
+{ "query": { "kind": "simplify-preview", "groupId": "group-building", "includeDescendants": true } }
+```
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "simplify-parts", "groupId": "group-building", "includeDescendants": true, "previewRevision": 7 }] }
+```
+
+The preview uses the same scope rules as `geometry` (at most 512 scoped
+parts, else the typed `simplify-scope-too-large` error) and returns
+`{ kind: 'simplify-preview', revision, scope, rows, totals, nextCursor }`:
+one row per scoped part in document order with `status`
+(`simplifiable` / `skipped` / `unchanged`), a `skipReason` for skipped
+parts (`locked`, `hidden`, `nonuniform-material`, `unsupported`),
+before/after `{ polygons, triangles, vertices, uniqueEdges }` counts
+(`after` absent for skipped parts) and `savedTriangles`, plus
+full-scope `totals` (triangle sums over the non-skipped parts) on every
+64-row / 4,000-byte page. It runs the editor Simplify Model coplanar
+seam merge on copies of the scoped parts only — document, revision,
+selection and undo history are unchanged, and nothing is deleted:
+enclosed-part candidates above are separate hints that simplification
+never acts on. The `simplify-parts` apply re-derives the classification
+deterministically and is strict: if any scoped part is skipped, the
+whole batch rejects untouched (`simplify-part-skipped`, naming the
+first skipped part and reason) until the scope is narrowed and
+re-previewed; unchanged parts are left alone and an all-unchanged or
+empty scope is a no-op. `previewRevision` must equal `baseRevision` —
+an older preview rejects with `stale-preview` (distinct from a stale
+envelope, which is `stale-revision`), a preview ahead of
+`baseRevision` with `invalid-preview-revision`. Part ids, transforms,
+pivots, paint and uniform material assignments survive the merge, and
+the apply is one undo step: one Undo restores the original meshes.
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last

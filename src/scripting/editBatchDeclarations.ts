@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 49 commands (migrated in
+ * command-field metadata of all 50 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1854,8 +1854,48 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
     'Clears the named-material assignment on every selected face in one atomic command; faces without an assignment are unchanged. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown faces/scopes and any locked matched part (part-locked) reject the whole batch untouched. An empty match is a successful no-op. Detached solid faces resolve to their own baseColor again. One undo step.',
 }
 
+/** `simplify-parts`: scoped seam simplification pinned to a preview revision. */
+export const SIMPLIFY_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'simplify-parts',
+  schemaName: 'simplifyParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'simplify-parts' },
+    {
+      name: 'groupId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId.',
+    },
+    {
+      name: 'partId',
+      required: false,
+      kind: 'referenceId',
+      description: 'Optional exact stored part id scope. Mutually exclusive with groupId.',
+    },
+    {
+      name: 'includeDescendants',
+      required: false,
+      kind: 'boolean',
+      description:
+        'With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects.',
+    },
+    {
+      name: 'previewRevision',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+      description:
+        'Revision returned by the matching simplify-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision).',
+    },
+  ],
+  description:
+    'Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step.',
+}
+
 /**
- * All 49 command declarations in published `oneOf` order (the order the
+ * All 50 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1872,7 +1912,8 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
  * the lowpoly-modler-1p3.14 named-material commands, then the
  * lowpoly-modler-1p3.15 baked-spin animate-rotation command, then the
  * lowpoly-modler-1p3.16 animate-orbit / animate-oscillate / animate-pulse
- * multi-target motion commands).
+ * multi-target motion commands, then the lowpoly-modler-1p3.18 revision-pinned
+ * simplify-parts command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1925,6 +1966,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
   ANIMATE_PULSE_DECLARATION,
+  SIMPLIFY_PARTS_DECLARATION,
 ]
 
 /**
@@ -2152,6 +2194,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'detach-material',
     rule: 'The selector behaves exactly as assign-material (resolution failures, cap, part-locked on selector). Matched faces with an assignment get materialId cleared to null; faces without one are unchanged and record no affected ids. An empty match is a successful no-op.',
+  },
+  {
+    command: 'simplify-parts',
+    rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-simplify-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with simplify-scope-too-large. previewRevision is required and must be a nonnegative safe integer (missing-field / invalid-preview-revision at shape validation); at planning it must equal the batch baseRevision/current revision — an older previewRevision rejects with stale-preview and one ahead of baseRevision with invalid-preview-revision, both on previewRevision. The command re-derives the simplify-preview classification against the working document deterministically; if any scoped part is skipped (hidden, locked, nonuniform-material, unsupported) the whole batch rejects with simplify-part-skipped naming the first skipped part and reason. Unchanged parts are untouched; all-unchanged and empty scopes are no-ops. Merges follow the editor simplifyModel rules (clean two-face coplanar seams only; equal solid colours, shared affine UV maps, or uniform legacy slot paint; nonmanifold seams, split shells without clean seams, holes and differing paint stay separate at component level). A uniform materialId across every face a merge consumes is restored onto the surviving face (the join helpers drop it); conflicting materialIds skip the part. Simplification never deletes a part.',
   },
 ]
 

@@ -94,6 +94,7 @@ import {
   ROUND_PRIMITIVE_SEGMENT_VALUES,
   SET_EDGE_LENGTH_DECLARATION,
   SET_FACE_SHADING_DECLARATION,
+  SIMPLIFY_PARTS_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
   SLICE_COMMAND_DECLARATIONS,
@@ -223,7 +224,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 46 defs', () => {
+  it('is the full published apply schema, envelope and all 61 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -247,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 49 command defs, in declaration order after the shared set.
+    // 11 shared defs + 50 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -315,6 +316,7 @@ describe('generated MCP apply_edits schema', () => {
       'animate-orbit',
       'animate-oscillate',
       'animate-pulse',
+      'simplify-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -347,6 +349,29 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(DELETE_MATERIAL_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(ASSIGN_MATERIAL_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(DETACH_MATERIAL_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SIMPLIFY_PARTS_DECLARATION)
+    const simplifyPartsSchema = object(
+      generatedDefs().simplifyParts,
+      'simplifyParts',
+    )
+    expect(simplifyPartsSchema.required).toEqual(['type', 'previewRevision'])
+    expect(object(object(simplifyPartsSchema.properties).type).const).toBe(
+      'simplify-parts',
+    )
+    expect(object(object(simplifyPartsSchema.properties).previewRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(object(simplifyPartsSchema.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(simplifyPartsSchema.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(simplifyPartsSchema.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
     const createMaterialSchema = object(
       generatedDefs().createMaterial,
       'createMaterial',
@@ -926,11 +951,17 @@ describe('generated MCP apply_edits schema', () => {
           type: 'delete-material',
           materialId: 'mat-demo',
         },
+        {
+          type: 'simplify-parts',
+          groupId: 'group-sign',
+          includeDescendants: true,
+          previewRevision: 7,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 46
+    // The generated catalog describes the same batch: the demo covers all 50
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

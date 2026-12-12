@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The eleven strict query
+`inspectDetails(query)` returns one committed page. The twelve strict query
 objects are:
 
 ```ts
@@ -59,6 +59,7 @@ objects are:
 { kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
+{ kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
@@ -245,6 +246,75 @@ Semantics are pinned by `geometryBudgets.test.ts`:
   exhausted budget — candidates found earlier are still returned, but
   intersecting-part evidence may then be partial. Only scoped parts'
   meshes are read; unscoped parts' faces and vertices are never touched.
+
+### simplify-preview
+
+```json
+{ "query": { "kind": "simplify-preview", "groupId": "group-building", "includeDescendants": true } }
+```
+
+Returns one page of a read-only simplify forecast for the same scope as
+the parts/faces/geometry queries (whole scene, one part, or one group
+with direct children unless `"includeDescendants": true`; unknown
+group/part scopes are `unknown-group`/`unknown-part`):
+`{ kind: 'simplify-preview', revision, scope, rows, totals, nextCursor }`.
+Semantics are pinned by `simplifyPreview.test.ts`:
+
+- Each scoped part is classified by running the editor `simplifyModel`
+  seam merge on a copy of that part only (parts are independent in the
+  merge, so a single-part run is exact). The document, revision,
+  selection and undo history never move — previewing is not an edit. At
+  most 512 scoped parts (`MAX_SIMPLIFY_PREVIEW_PARTS`) are classified;
+  over the cap the query fails with the typed `simplify-scope-too-large`
+  inspection error.
+- Rows are in document order (never ranked), one per scoped part:
+  `partId`, `name`, `status`, optional `skipReason`, `before`,
+  `after` (absent only for skipped parts) and `savedTriangles`. Counts
+  are `{ polygons, triangles, vertices, uniqueEdges }` with the same
+  counting as the geometry query (per-face `max(0, vertexCount - 2)`
+  triangles; per-part unique undirected edges). `savedTriangles` is
+  `before.triangles - after.triangles` (0 for skipped/unchanged rows,
+  and possibly 0 for a simplifiable row that only removes polygons).
+- `status` is `simplifiable` when the merge changes the part,
+  `unchanged` when the output mesh is identical, and `skipped` when the
+  part must not be attempted, with `skipReason` one of: `locked`
+  (host `PartViewState` lock), `hidden` (host hidden flag; hidden is
+  reported before locked when both apply, mirroring
+  `editableBlockReason`), `nonuniform-material` (faces one merged
+  region would consume carry conflicting `materialId` assignments —
+  the join helpers rebuild the survivor without `materialId`, so a
+  uniform assignment is restored onto the survivor and a mixed one
+  skips the part rather than dropping an assignment), or `unsupported`
+  (the mesh cannot be analysed at all, e.g. a face references a missing
+  vertex). Component-level exclusions inside `simplifyModel` are not
+  part-level skips: nonmanifold seams (an edge used by three or more
+  faces), split shells with no clean coplanar seam, holes, point-only
+  contacts, differing solid colours, detailed mapped paint, mixed
+  solid/mapped components and disagreeing authored shading flags stay
+  separate at component level, so such a part is `simplifiable` when
+  another clean seam merges and `unchanged` when none does, with the
+  blocked faces untouched.
+- `totals` cover the full scope on every page and sum triangles over
+  the non-skipped parts only: `beforeTriangles`, `afterTriangles`,
+  `savedTriangles` (their difference), `simplifiableCount`,
+  `skippedCount`, `unchangedCount`. When nothing is skipped — the only
+  case a `simplify-parts` apply accepts — `totals.afterTriangles`
+  equals the scoped geometry query's `triangleCount` after the apply.
+- Rows page in document order (64 rows / 4,000 UTF-8 bytes,
+  `MAX_SIMPLIFY_PAGE_BYTES`) with a revision-pinned cursor, like the
+  other paged queries; totals stay full-scope on every page. A cursor
+  from another revision is `stale-revision`; an out-of-range offset is
+  `invalid-arguments`.
+- Enclosure is separate: `enclosed-part` candidates from the geometry
+  query are hints only. A preview (and the matching apply) never deletes
+  a part, enclosed or not; simplification only merges redundant
+  coplanar seams inside a part.
+
+The intended route is geometry (find the budget) → simplify-preview
+(forecast the savings) → `simplify-parts` with
+`previewRevision` set to this result's `revision` (apply, one undo
+step). The apply re-derives the classification and does not consume
+preview pages.
 
 ### changes
 

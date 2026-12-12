@@ -194,6 +194,26 @@
         "rankBy": "vertices",
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "simplify-preview-whole-scene",
+      "query": { "kind": "simplify-preview" }
+    },
+    {
+      "name": "simplify-preview-group-descendants",
+      "query": {
+        "kind": "simplify-preview",
+        "groupId": "group-building",
+        "includeDescendants": true
+      }
+    },
+    {
+      "name": "simplify-preview-one-part-next-page",
+      "query": {
+        "kind": "simplify-preview",
+        "partId": "part-wall",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
     }
   ],
   "invalid": [
@@ -471,6 +491,34 @@
       "expectedCodes": ["invalid-arguments"],
       "query": {
         "kind": "geometry",
+        "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "simplify-preview-both-group-and-part-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "simplify-preview", "groupId": "group-building", "partId": "part-wall" }
+    },
+    {
+      "name": "simplify-preview-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "simplify-preview", "includeDescendants": true }
+    },
+    {
+      "name": "simplify-preview-blank-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "simplify-preview", "partId": "" }
+    },
+    {
+      "name": "simplify-preview-rankby-not-allowed",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "simplify-preview", "rankBy": "triangles" }
+    },
+    {
+      "name": "simplify-preview-cursor-zero-offset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "simplify-preview",
         "cursor": { "revision": 7, "offset": 0 }
       }
     }

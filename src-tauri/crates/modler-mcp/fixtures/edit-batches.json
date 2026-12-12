@@ -807,6 +807,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "simplify-parts-group-preview-pinned",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Simplify the building group after a preview at revision 7",
+        "commands": [
+          {
+            "type": "simplify-parts",
+            "groupId": "group-building",
+            "includeDescendants": true,
+            "previewRevision": 7
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2143,6 +2159,51 @@
             "cycles": 1,
             "startFrame": 0,
             "endFrame": 288
+          }
+        ]
+      }
+    },
+    {
+      "name": "simplify-parts-missing-preview-revision",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "simplify-parts",
+            "partId": "part-wall"
+          }
+        ]
+      }
+    },
+    {
+      "name": "simplify-parts-negative-preview-revision",
+      "expectedCodes": ["invalid-preview-revision"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "simplify-parts",
+            "partId": "part-wall",
+            "previewRevision": -1
+          }
+        ]
+      }
+    },
+    {
+      "name": "simplify-parts-both-group-and-part-scope",
+      "expectedCodes": ["invalid-simplify-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "simplify-parts",
+            "groupId": "group-building",
+            "partId": "part-wall",
+            "previewRevision": 7
           }
         ]
       }

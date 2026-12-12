@@ -66,6 +66,9 @@ import type {
   SceneInspectionPartRow,
   SceneSummaryTotals,
   SharedRigInspectionResult,
+  SimplifyPreviewResult,
+  SimplifyPreviewRow,
+  SimplifySkipReason,
   SummaryInspectionResult,
 } from './editDsl'
 import {
@@ -96,6 +99,8 @@ import {
   MAX_SCATTER_ATTEMPTS_PER_COPY,
   MAX_SCATTER_ROTATION_DEGREES,
   MAX_SCATTER_SEED,
+  MAX_SIMPLIFY_PAGE_BYTES,
+  MAX_SIMPLIFY_PREVIEW_PARTS,
   MAX_STABLE_ID_LENGTH,
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   PART_INSPECTION_FIELDS,
@@ -116,6 +121,7 @@ import type {
 } from '../editor/document'
 import {
   createGroup,
+  faceMaterialId,
   isEffectivelyTwoSided,
   isFaceSmoothShading,
   isFaceTwoSided,
@@ -131,8 +137,10 @@ import { reparentNode, setNodePivot } from '../editor/rigEdits'
 import {
   EMPTY_PART_VIEW_STATE,
   isPartHidden,
+  isPartLocked,
   type PartViewState,
 } from '../editor/editability'
+import { simplifyModel } from '../editor/simplifyModel'
 import { groupSiblings } from '../editor/partEdits'
 import { directlyKeyedPartIds } from '../editor/joinParts'
 import {
@@ -292,7 +300,8 @@ export interface LiveEditorApi {
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
-   * Read one summary, scoped parts/faces, geometry budgets, changes-since-revision, clip, key,
+   * Read one summary, scoped parts/faces, geometry budgets, simplify-preview,
+   * changes-since-revision, clip, key,
    * face-paint, intersections, shared-rig or part-topology page at the committed
    * revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
@@ -433,6 +442,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'animate-orbit',
   'animate-oscillate',
   'animate-pulse',
+  'simplify-parts',
 ])
 
 function issue(
@@ -1775,7 +1785,11 @@ function geometryRankMetric(counts: GeometryPartCounts, rankBy: GeometryRankBy):
 }
 
 /** Rows of one list fitting the shared row/byte page caps from `offset` (always ≥1 when rows remain). */
-function geometryFittingCount<T>(rows: readonly T[], offset: number): number {
+function geometryFittingCount<T>(
+  rows: readonly T[],
+  offset: number,
+  pageBytes: number = MAX_GEOMETRY_PAGE_BYTES,
+): number {
   let count = 0
   let bytes = 0
   for (let index = offset; index < rows.length; index += 1) {
@@ -1783,7 +1797,7 @@ function geometryFittingCount<T>(rows: readonly T[], offset: number): number {
       break
     }
     const rowBytes = utf8ByteLength(JSON.stringify(rows[index]))
-    if (count > 0 && bytes + rowBytes > MAX_GEOMETRY_PAGE_BYTES) {
+    if (count > 0 && bytes + rowBytes > pageBytes) {
       break
     }
     bytes += rowBytes
@@ -2120,6 +2134,214 @@ function inspectGeometry(
       nextOffset < partRows.length || nextOffset < groupRows.length
         ? { revision, offset: nextOffset }
         : null,
+  }
+}
+
+/** Per-part mesh aggregates in preview-row shape (same counting as geometry). */
+function simplifyPartCounts(part: PartRecord): SimplifyPreviewRow['before'] {
+  const counts = geometryPartCounts(part)
+  return {
+    polygons: counts.polygonCount,
+    triangles: counts.triangleCount,
+    vertices: counts.vertexCount,
+    uniqueEdges: counts.uniqueEdgeCount,
+  }
+}
+
+/** Classification of one scoped part, shared by preview and `simplify-parts`. */
+interface SimplifyClassification {
+  row: SimplifyPreviewRow
+  /** Material-restored simplified part copy; present only when `simplifiable`. */
+  simplifiedPart: PartRecord | null
+  /**
+   * Texture records of the document the part was simplified against; the
+   * legacy paint-baking merge can allocate/copy into new texture records, so
+   * an apply must adopt these or the survivor's texture reference dangles.
+   * Present only when `simplifiable`.
+   */
+  simplifiedTextures: ProjectDocument['textures'] | null
+}
+
+function skippedClassification(
+  part: PartRecord,
+  before: SimplifyPreviewRow['before'],
+  skipReason: SimplifySkipReason,
+): SimplifyClassification {
+  return {
+    row: {
+      partId: part.id,
+      name: part.name,
+      status: 'skipped',
+      skipReason,
+      before,
+      savedTriangles: 0,
+    },
+    simplifiedPart: null,
+    simplifiedTextures: null,
+  }
+}
+
+/**
+ * Classify one part by running the editor `simplifyModel` seam merge on a
+ * copy of the part (parts are independent in `simplifyModel`, so a
+ * single-part scope is exact). Hidden/locked parts skip by host view state,
+ * mirroring `isPartEditable` (hidden reported first, as in
+ * `editableBlockReason`). A part whose mesh `simplifyModel` cannot even
+ * analyse (it throws, e.g. a face referencing a missing vertex) skips as
+ * `unsupported`. Material guard: the join helpers behind a merge rebuild
+ * the surviving face from its anchor and drop `materialId`, so when every
+ * face a merged region consumes agrees on one material assignment it is
+ * restored onto the survivor, and when they disagree the part skips as
+ * `nonuniform-material` instead of silently dropping an assignment.
+ * Component-level refusals inside `simplifyModel` (nonmanifold seams,
+ * split shells with no clean seam, differing solid colours, detailed or
+ * mixed paint) never reach this layer: they surface as `unchanged`, or as
+ * `simplifiable` when a different clean seam still merges.
+ */
+function classifySimplifyPart(
+  document: ProjectDocument,
+  part: PartRecord,
+  viewState: PartViewState,
+): SimplifyClassification {
+  const before = simplifyPartCounts(part)
+  if (isPartHidden(part.id, viewState)) {
+    return skippedClassification(part, before, 'hidden')
+  }
+  if (isPartLocked(part.id, viewState)) {
+    return skippedClassification(part, before, 'locked')
+  }
+
+  const clonedPart = structuredClone(part)
+  const cloneDocument: ProjectDocument = { ...document, parts: [clonedPart] }
+  let result: ReturnType<typeof simplifyModel>
+  try {
+    result = simplifyModel(cloneDocument, viewState, [part.id])
+  } catch {
+    return skippedClassification(part, before, 'unsupported')
+  }
+
+  if (!result.changed) {
+    return {
+      row: {
+        partId: part.id,
+        name: part.name,
+        status: 'unchanged',
+        before,
+        after: before,
+        savedTriangles: 0,
+      },
+      simplifiedPart: null,
+      simplifiedTextures: null,
+    }
+  }
+
+  const simplifiedRaw = result.document.parts.find((candidate) => candidate.id === part.id)
+  if (simplifiedRaw === undefined) {
+    return skippedClassification(part, before, 'unsupported')
+  }
+
+  // Consumed-face groups per survivor, from the merge remap.
+  const groupsBySurvivor = new Map<string, Face[]>()
+  for (const originalFace of part.mesh.faces) {
+    const survivorId = result.faceRemap.get(originalFace.id) ?? originalFace.id
+    const group = groupsBySurvivor.get(survivorId) ?? []
+    group.push(originalFace)
+    groupsBySurvivor.set(survivorId, group)
+  }
+
+  let restoredFaces: Face[] | null = null
+  for (const survivor of simplifiedRaw.mesh.faces) {
+    const group = groupsBySurvivor.get(survivor.id)
+    if (group === undefined || group.length < 2) {
+      continue
+    }
+    const materialIds = new Set(group.map((face) => faceMaterialId(face)))
+    if (materialIds.size > 1) {
+      return skippedClassification(part, before, 'nonuniform-material')
+    }
+    const [agreed] = materialIds
+    if (agreed !== null && agreed !== undefined && survivor.materialId !== agreed) {
+      restoredFaces ??= [...simplifiedRaw.mesh.faces]
+      const at = restoredFaces.findIndex((face) => face.id === survivor.id)
+      restoredFaces[at] = { ...survivor, materialId: agreed }
+    }
+  }
+
+  const simplifiedPart: PartRecord = restoredFaces === null
+    ? simplifiedRaw
+    : { ...simplifiedRaw, mesh: { ...simplifiedRaw.mesh, faces: restoredFaces } }
+  const after = simplifyPartCounts(simplifiedPart)
+  return {
+    row: {
+      partId: part.id,
+      name: part.name,
+      status: 'simplifiable',
+      before,
+      after,
+      savedTriangles: before.triangles - after.triangles,
+    },
+    simplifiedPart,
+    simplifiedTextures: result.document.textures,
+  }
+}
+
+/**
+ * Read-only simplify preview for one scope. Scope resolution reuses
+ * {@link resolveScopedParts} exactly (unknown group/part codes included);
+ * hidden/locked come from the host `PartViewState` captured by
+ * `inspectDetails`. Each scoped part is classified on a copy, so the
+ * document, revision, selection and undo history never move. Rows page in
+ * document order; totals always cover the full non-skipped scope.
+ */
+function inspectSimplifyPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'simplify-preview' }>,
+  partViewState: PartViewState,
+): SimplifyPreviewResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  if (scoped.length > MAX_SIMPLIFY_PREVIEW_PARTS) {
+    failInspection(
+      'simplify-scope-too-large',
+      `simplify preview scope has ${scoped.length} parts, exceeding the cap of ${MAX_SIMPLIFY_PREVIEW_PARTS}`,
+    )
+  }
+
+  const rows = scoped.map((part) => classifySimplifyPart(document, part, partViewState).row)
+  const totals: SimplifyPreviewResult['totals'] = {
+    beforeTriangles: 0,
+    afterTriangles: 0,
+    savedTriangles: 0,
+    simplifiableCount: 0,
+    skippedCount: 0,
+    unchangedCount: 0,
+  }
+  for (const row of rows) {
+    if (row.status === 'skipped') {
+      totals.skippedCount += 1
+      continue
+    }
+    totals.beforeTriangles += row.before.triangles
+    totals.afterTriangles += row.after!.triangles
+    if (row.status === 'simplifiable') {
+      totals.simplifiableCount += 1
+    } else {
+      totals.unchangedCount += 1
+    }
+  }
+  totals.savedTriangles = totals.beforeTriangles - totals.afterTriangles
+
+  const offset = pageOffset(query.cursor, rows.length)
+  const pageCount = geometryFittingCount(rows, offset, MAX_SIMPLIFY_PAGE_BYTES)
+  const nextOffset = offset + pageCount
+  return {
+    kind: 'simplify-preview',
+    revision,
+    scope: scopedEcho(query),
+    rows: rows.slice(offset, nextOffset),
+    totals,
+    nextCursor: nextOffset < rows.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -8624,6 +8846,165 @@ function weldGateIssue(
   return null
 }
 
+/**
+ * Resolve a `simplify-parts` scope against the working document with
+ * planner issue codes (the preview's {@link resolveScopedParts} throws
+ * inspection errors instead). Mirrors the scoped-query semantics and cap.
+ */
+function resolveSimplifyScope(
+  document: ProjectDocument,
+  command: Extract<EditCommand, { type: 'simplify-parts' }>,
+  commandPath: string,
+  index: number,
+): PartRecord[] {
+  let scoped: PartRecord[]
+  let scopeField = 'type'
+  if (command.partId !== undefined) {
+    scopeField = 'partId'
+    const part = document.parts.find((candidate) => candidate.id === command.partId)
+    if (part === undefined) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `unknown part "${command.partId}"`,
+        ),
+      )
+    }
+    scoped = [part]
+  } else if (command.groupId !== undefined) {
+    scopeField = 'groupId'
+    const group = document.groups.find((candidate) => candidate.id === command.groupId)
+    if (group === undefined) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `unknown group "${command.groupId}"`,
+        ),
+      )
+    }
+    if (command.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, command.groupId)
+      scoped = document.parts.filter(
+        (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+      )
+    } else {
+      scoped = document.parts.filter((part) => part.parentGroupId === command.groupId)
+    }
+  } else {
+    scoped = [...document.parts]
+  }
+  if (scoped.length > MAX_SIMPLIFY_PREVIEW_PARTS) {
+    fail(
+      issue(
+        'simplify-scope-too-large',
+        `${commandPath}.${scopeField}`,
+        index,
+        scopeField,
+        `simplify-parts scope has ${scoped.length} parts, exceeding the cap of ${MAX_SIMPLIFY_PREVIEW_PARTS}`,
+      ),
+    )
+  }
+  return scoped
+}
+
+/**
+ * Plan one `simplify-parts` command: pin `previewRevision` to the batch
+ * revision, re-derive the preview classification deterministically in the
+ * working document, and splice the simplified part copies (plus any texture
+ * records the merge allocated or repainted) back in. STRICT: the first
+ * skipped scoped part rejects the whole batch untouched, naming the part
+ * and its skip reason; unchanged parts are left alone, so an
+ * all-unchanged or empty scope returns the working document unwritten (a
+ * planner no-op). Simplification never deletes a part.
+ */
+function applySimplifyParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'simplify-parts' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  if (command.previewRevision > baseRevision) {
+    fail(
+      issue(
+        'invalid-preview-revision',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is ahead of baseRevision ${baseRevision}; run a simplify-preview at the current revision first`,
+      ),
+    )
+  }
+  if (command.previewRevision < baseRevision) {
+    fail(
+      issue(
+        'stale-preview',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is stale; the preview was taken at an older revision than baseRevision ${baseRevision} — re-run simplify-preview`,
+      ),
+    )
+  }
+
+  const scoped = resolveSimplifyScope(working, command, commandPath, index)
+  const scopeField = command.partId !== undefined
+    ? 'partId'
+    : command.groupId !== undefined
+      ? 'groupId'
+      : 'type'
+
+  let next = working
+  for (const scopedPart of scoped) {
+    const currentPart = next.parts.find((candidate) => candidate.id === scopedPart.id)!
+    const classification = classifySimplifyPart(next, currentPart, viewState)
+    if (classification.row.status === 'skipped') {
+      fail(
+        issue(
+          'simplify-part-skipped',
+          `${commandPath}.${scopeField}`,
+          index,
+          scopeField,
+          `part "${currentPart.id}" (${currentPart.name}) is skipped: ${classification.row.skipReason}; narrow the simplify-parts scope or fix the part, then re-preview`,
+        ),
+      )
+    }
+    if (classification.row.status !== 'simplifiable') {
+      continue
+    }
+    const simplifiedPart = classification.simplifiedPart!
+    next = {
+      ...next,
+      textures: classification.simplifiedTextures!,
+      parts: next.parts.map((part) => (part.id === simplifiedPart.id ? simplifiedPart : part)),
+    }
+    recordAffected(affected, 'part', simplifiedPart.id)
+    for (const face of simplifiedPart.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+    for (const vertex of simplifiedPart.mesh.vertices) {
+      recordAffected(affected, 'vertex', vertex.id)
+    }
+    if (simplifiedPart.parentGroupId !== null) {
+      recordAffected(affected, 'group', simplifiedPart.parentGroupId)
+    }
+  }
+
+  if (next !== working) {
+    recordTextureChanges(working, next, affected)
+  }
+  return next
+}
+
 /** Plan one synchronous command against the candidate document. */
 function applyPlannedCommand(
   working: ProjectDocument,
@@ -8740,6 +9121,8 @@ function applyPlannedCommand(
       return applyAssignMaterial(working, command, index, viewState, affected)
     case 'detach-material':
       return applyDetachMaterial(working, command, index, viewState, affected)
+    case 'simplify-parts':
+      return applySimplifyParts(working, command, index, baseRevision, viewState, affected)
   }
 }
 
@@ -9379,6 +9762,15 @@ export function createLiveEditorApi(
           // snapshot like the summary selection above. The document record
           // itself carries no hidden flag.
           return inspectGeometry(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
+        case 'simplify-preview':
+          // Classification reads the same session-only lock/hide state; the
+          // merge runs on copies, so this stays read-only.
+          return inspectSimplifyPreview(
             document,
             revision,
             query,

@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: with {query:{kind:\"summary\"}} it returns one page from liveApi.inspectDetails() with revision, selection counts, part/group/face/paintable/clip totals and bounded direct-child group counts with a cursor, counted directly from the document without constructing full-inspection face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected part or face rows in document order with allowlisted fields and ids always returned. A geometry query ({query:{kind:\"geometry\", groupId|partId, includeDescendants, rankBy, cursor}}) returns ranked per-part and group polygon, triangle, vertex and unique-edge budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates with evidence and uncertainty; it never deletes or simplifies anything. A changes query ({query:{kind:\"changes\", sinceRevision, generation?, cursor?}}) returns the bounded net delta since the caller's cached revision (created, modified and removed part, group, clip, face and texture ids, paint changes and key-frame touches) paged with a revision-pinned cursor; when that delta cannot be expressed (project replaced or generation mismatch, evicted journal history, or a future sinceRevision) it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one other {query} object it returns one committed inspection page: scoped parts or faces projected to allowlisted fields, clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: with {query:{kind:\"summary\"}} it returns one page from liveApi.inspectDetails() with revision, selection counts, part/group/face/paintable/clip totals and bounded direct-child group counts with a cursor, counted directly from the document without constructing full-inspection face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected part or face rows in document order with allowlisted fields and ids always returned. A geometry query ({query:{kind:\"geometry\", groupId|partId, includeDescendants, rankBy, cursor}}) returns ranked per-part and group polygon, triangle, vertex and unique-edge budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates with evidence and uncertainty; it never deletes or simplifies anything. A simplify-preview query ({query:{kind:\"simplify-preview\", groupId|partId, includeDescendants, cursor}}) runs the editor seam merge on copies of the scoped parts only and returns per-part before/after polygon and triangle counts, savedTriangles, skipped parts with reasons and full-scope totals; echo its revision as previewRevision on simplify-parts to apply. A changes query ({query:{kind:\"changes\", sinceRevision, generation?, cursor?}}) returns the bounded net delta since the caller's cached revision (created, modified and removed part, group, clip, face and texture ids, paint changes and key-frame touches) paged with a revision-pinned cursor; when that delta cannot be expressed (project replaced or generation mismatch, evicted journal history, or a future sinceRevision) it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object from liveApi.inspect(): revision, selection, groups, parts and faces, including stable ids, local transforms, bounds, base colours, texture ids and a per-face paintable flag (true when the face has a texture mapping ready for fill or draw, false for a solid face). With exactly one other {query} object it returns one committed inspection page: scoped parts or faces projected to allowlisted fields, clips (optionally with per-clip animation-library eligibility), authored keys for one clip, one face-paint mapping and paint bounds, one page of unique world-space part intersection pairs, one page of the declared Shared Rig controls with canonical GLB carrier paths, recorded rest poses and rest-layout diagnostics, or one page of a single part's vertices, canonical edges or ordered face loops (part-topology). Initialize and tools/list work while Modler is closed; scene calls automatically connect to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -15,7 +15,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. The parts and faces queries accept at most one of groupId/partId plus includeDescendants (group scope only, default direct children) and an allowlisted fields list (omit for all fields, [] for ids only; ids are always returned and unknown fields are rejected). The geometry query accepts the same scope plus an optional rankBy (triangles, polygons or vertices; default triangles) and returns ranked aggregate budgets with bounded redundant-mesh candidates (duplicate-mesh, hidden-part, enclosed-part) instead of face rows; one cursor offset pages the ranked parts and groups lists in parallel. Prefer {query:{kind:\"summary\"}} first: it returns revision, selection counts, part/group/face/paintable/clip totals and one bounded page of direct-child group counts with a cursor, with no face rows. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The changes query requires a nonnegative safe-integer sinceRevision (the cached revision) and accepts an optional generation token echoed from an earlier changes result plus a cursor; a sinceRevision ahead of the current revision, a mismatched generation, or evicted history returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. The parts and faces queries accept at most one of groupId/partId plus includeDescendants (group scope only, default direct children) and an allowlisted fields list (omit for all fields, [] for ids only; ids are always returned and unknown fields are rejected). The geometry query accepts the same scope plus an optional rankBy (triangles, polygons or vertices; default triangles) and returns ranked aggregate budgets with bounded redundant-mesh candidates (duplicate-mesh, hidden-part, enclosed-part) instead of face rows; one cursor offset pages the ranked parts and groups lists in parallel. The simplify-preview query accepts the same scope (at most 512 parts) and returns read-only before/after counts per part in document order with skipped parts and reasons plus full-scope totals on every page; its revision is echoed as previewRevision on the simplify-parts command. Prefer {query:{kind:\"summary\"}} first: it returns revision, selection counts, part/group/face/paintable/clip totals and one bounded page of direct-child group counts with a cursor, with no face rows. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The changes query requires a nonnegative safe-integer sinceRevision (the cached revision) and accepts an optional generation token echoed from an earlier changes result plus a cursor; a sinceRevision ahead of the current revision, a mismatched generation, or evicted history returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists. The clips query accepts an optional includeLibraryEligibility boolean; when true each clip row carries libraryEligibility using the same checks as animation-library export. The part-topology query requires an exact stored partId and an element (vertices, edges or faces) and pages that one part's topology rows.",
         "type": "object",
         "properties": {
           "query": {
@@ -30,7 +30,8 @@
               { "$ref": "#/$defs/partsQuery" },
               { "$ref": "#/$defs/facesQuery" },
               { "$ref": "#/$defs/changesQuery" },
-              { "$ref": "#/$defs/geometryQuery" }
+              { "$ref": "#/$defs/geometryQuery" },
+              { "$ref": "#/$defs/simplifyPreviewQuery" }
             ]
           }
         },
@@ -218,6 +219,22 @@
                 "type": "string",
                 "enum": ["triangles", "polygons", "vertices"],
                 "description": "Per-part ranking metric, descending with document-order tie-breaks; group rows always rank by triangles. Omit for triangles."
+              },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "simplifyPreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Read-only simplify preview for one scope (same scope rules as parts/faces/geometry: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups; at most 512 scoped parts or the query fails with simplify-scope-too-large). Runs the editor Simplify Model coplanar seam merge on copies of the scoped parts only and returns per-part rows in document order (never ranked) with status simplifiable, skipped (with skipReason locked, hidden, nonuniform-material or unsupported) or unchanged, before and after polygon, triangle, vertex and unique-edge counts (after absent for skipped parts) and savedTriangles per row; totals always cover the full non-skipped scope on every page (beforeTriangles, afterTriangles, savedTriangles, simplifiableCount, skippedCount, unchangedCount). Rows page with a revision-pinned cursor at most 64 rows and 4000 UTF-8 bytes per page. Echo the returned revision as previewRevision on the matching simplify-parts command to apply. Never mutates the document, revision, selection or undo history, and never deletes a part; enclosed-part candidates from the geometry query are reported separately and are not acted on.",
+            "properties": {
+              "kind": { "const": "simplify-preview" },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "partId": { "$ref": "#/$defs/referenceId" },
+              "includeDescendants": {
+                "type": "boolean",
+                "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
@@ -419,6 +436,9 @@
                 },
                 {
                   "$ref": "#/$defs/animatePulse"
+                },
+                {
+                  "$ref": "#/$defs/simplifyParts"
                 }
               ]
             }
@@ -2886,6 +2906,38 @@
               }
             },
             "description": "Bakes a scale pulse into ordinary pose keys on an existing clip for one or more nodes, in each node's parent-local space. Target i has phase phaseCycles + i*staggerCycles cycles; with p=(frame-startFrame)/(endFrame-startFrame) the factor is 1+amplitude*sin(2*pi*(cycles*p+phase)) and the key scale is restScale*factor on every axis (position and rotation stay at rest verbatim). Amplitude must lie in [0,1) so the factor never reaches zero or flips sign (values >= 1 reject with invalid-pulse-amplitude); amplitude 0 writes the rest scale on every key. Scale is stored on the keys (PoseKey.scale): playback and GLB export treat a key without scale as the node rest scale and interpolate scale linearly between neighbouring keys. Sampling uses SAMPLES_PER_CYCLE (16): steps=ceil(|cycles|*16), exact start/end keys, one distinct frame per step (animate-pulse-range-too-short), at most 2048 keys per target (animate-pulse-key-cap) and 8192 across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-pulse-conflict; onConflict \"overwrite\" replaces only the in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Like set-key, animation authoring bypasses the part lock policy. One undo step."
+          },
+          "simplifyParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "previewRevision"
+            ],
+            "properties": {
+              "type": {
+                "const": "simplify-parts"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId."
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Optional exact stored part id scope. Mutually exclusive with groupId."
+              },
+              "includeDescendants": {
+                "type": "boolean",
+                "description": "With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects."
+              },
+              "previewRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Revision returned by the matching simplify-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision)."
+              }
+            },
+            "description": "Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step."
           }
         }
       }

@@ -49,7 +49,8 @@
     "animate-rotation",
     "animate-orbit",
     "animate-oscillate",
-    "animate-pulse"
+    "animate-pulse",
+    "simplify-parts"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -235,6 +236,9 @@
             },
             {
               "$ref": "#/$defs/animatePulse"
+            },
+            {
+              "$ref": "#/$defs/simplifyParts"
             }
           ]
         }
@@ -2702,6 +2706,38 @@
           }
         },
         "description": "Bakes a scale pulse into ordinary pose keys on an existing clip for one or more nodes, in each node's parent-local space. Target i has phase phaseCycles + i*staggerCycles cycles; with p=(frame-startFrame)/(endFrame-startFrame) the factor is 1+amplitude*sin(2*pi*(cycles*p+phase)) and the key scale is restScale*factor on every axis (position and rotation stay at rest verbatim). Amplitude must lie in [0,1) so the factor never reaches zero or flips sign (values >= 1 reject with invalid-pulse-amplitude); amplitude 0 writes the rest scale on every key. Scale is stored on the keys (PoseKey.scale): playback and GLB export treat a key without scale as the node rest scale and interpolate scale linearly between neighbouring keys. Sampling uses SAMPLES_PER_CYCLE (16): steps=ceil(|cycles|*16), exact start/end keys, one distinct frame per step (animate-pulse-range-too-short), at most 2048 keys per target (animate-pulse-key-cap) and 8192 across all targets (animate-total-key-cap). Existing in-range keys on any target track reject the whole batch by default with animate-pulse-conflict; onConflict \"overwrite\" replaces only the in-range keys per target. Integer cycles close the loop for any phase; fractional cycles end elsewhere. Like set-key, animation authoring bypasses the part lock policy. One undo step."
+      },
+      "simplifyParts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "previewRevision"
+        ],
+        "properties": {
+          "type": {
+            "const": "simplify-parts"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId."
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Optional exact stored part id scope. Mutually exclusive with groupId."
+          },
+          "includeDescendants": {
+            "type": "boolean",
+            "description": "With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects."
+          },
+          "previewRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision returned by the matching simplify-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision)."
+          }
+        },
+        "description": "Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step."
       }
     }
   }

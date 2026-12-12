@@ -103,6 +103,11 @@
  *   then the assigned material colour on solid faces, then `baseColor`
  *   (a dangling assignment resolves as unassigned). Painting a solid
  *   assigned face clears its assignment; painting a mapped one keeps it.
+ * - `simplify-parts` re-runs the editor Simplify Model coplanar seam merge
+ *   over one scoped part set pinned by `previewRevision` to the matching
+ *   read-only `simplify-preview` inspection query; a skipped scoped part
+ *   strict-rejects the batch, unchanged parts are untouched, and no part
+ *   is ever deleted.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -233,6 +238,7 @@ import {
   SET_KEY_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
+  SIMPLIFY_PARTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
   TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -354,6 +360,22 @@ export const MAX_GEOMETRY_CANDIDATES = 64
  * found before the stop are still returned (partial results).
  */
 export const MAX_GEOMETRY_PAIR_CHECKS = 100_000
+
+/**
+ * Maximum scoped parts one simplify preview (or one `simplify-parts` command)
+ * may classify. Over the cap the preview fails with the distinct typed
+ * `simplify-scope-too-large` inspection error and the command rejects with
+ * the same code, so the per-part simplifyModel pass stays bounded.
+ */
+export const MAX_SIMPLIFY_PREVIEW_PARTS = 512
+
+/**
+ * UTF-8 byte budget for the `rows` array of one simplify-preview page. Pages
+ * also carry the shared 64-row cap ({@link MAX_INSPECTION_PAGE_ROWS}), so a
+ * page is bounded by whichever limit binds first and always holds at least
+ * one row. Totals are computed over the full scope on every page.
+ */
+export const MAX_SIMPLIFY_PAGE_BYTES = 4000
 
 /**
  * Maximum rows in each created/removed id list of an opt-in compact edit
@@ -1695,6 +1717,34 @@ export interface DetachMaterialCommand {
   selector: FaceSelector
 }
 
+/**
+ * Run the editor Simplify Model seam merge over one scoped part set.
+ *
+ * Scope mirrors the scoped parts/faces/geometry queries: omit both ids for
+ * the whole scene, `partId` for one part, or `groupId` for direct-child
+ * parts (`includeDescendants: true` folds in descendant subgroups). At most
+ * {@link MAX_SIMPLIFY_PREVIEW_PARTS} parts may be in scope. `previewRevision`
+ * is the revision returned by the matching `simplify-preview` query and must
+ * equal the batch `baseRevision` (which the envelope already pins to the
+ * current revision): an older value is a stale preview, a value ahead of
+ * `baseRevision` is invalid. Classification is re-derived deterministically
+ * in the working document; a skipped scoped part (hidden, locked,
+ * conflicting material assignments, unsupported mesh) rejects the whole
+ * batch untouched, while unchanged parts are left alone. The merge never
+ * deletes a part. One undo step.
+ */
+export interface SimplifyPartsCommand {
+  type: 'simplify-parts'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Revision of the simplify preview this apply is pinned to; must equal `baseRevision`. */
+  previewRevision: number
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1770,6 +1820,7 @@ export type EditCommand =
   | AnimateOrbitCommand
   | AnimateOscillateCommand
   | AnimatePulseCommand
+  | SimplifyPartsCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2512,6 +2563,120 @@ export interface GeometryInspectionResult {
 }
 
 /**
+ * Read-only simplify preview for one scope, without touching the document,
+ * revision, selection or undo history. Scope resolution is exactly the
+ * scoped parts/faces/geometry semantics ({@link PartsInspectionQuery}):
+ * omit both ids for the whole scene, `partId` for one part, or `groupId`
+ * for direct-child parts (`includeDescendants: true` folds in descendant
+ * subgroups). At most {@link MAX_SIMPLIFY_PREVIEW_PARTS} scoped parts are
+ * classified; over the cap the query fails with `simplify-scope-too-large`.
+ * The preview runs the editor `simplifyModel` seam merge on copies of the
+ * scoped parts only and reports, per part in document order, the counts
+ * before and after. `cursor` pages `rows` ({@link MAX_INSPECTION_PAGE_ROWS}
+ * rows / {@link MAX_SIMPLIFY_PAGE_BYTES} UTF-8 bytes) pinned to `revision`;
+ * `totals` always cover the full scope on every page. A matching
+ * `simplify-parts` apply re-derives this classification, so it never
+ * consumes preview pages.
+ */
+export interface SimplifyPreviewQuery {
+  kind: 'simplify-preview'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  cursor?: SceneInspectionCursor
+}
+
+/**
+ * Why a scoped part is skipped by a simplify preview (and strict-rejected by
+ * a `simplify-parts` apply). Component-level exclusions inside
+ * `simplifyModel` (a nonmanifold seam, a split shell with no clean coplanar
+ * seam, differing solid colours, detailed mapped paint, a mixed
+ * solid/mapped component) are NOT part-level skips: such a part is
+ * `simplifiable` when another seam merges safely, or `unchanged` when none
+ * does, with the blocked faces left untouched.
+ */
+export type SimplifySkipReason =
+  /** Host view-state lock (`PartViewState.lockedPartIds`). */
+  | 'locked'
+  /** Host view-state hidden flag (`PartViewState.hiddenPartIds`). */
+  | 'hidden'
+  /**
+   * A merge would collapse faces carrying conflicting named-material
+   * assignments (`materialId` differs across the faces one merged region
+   * consumes). `simplifyModel` itself ignores `materialId`, so the planner
+   * guards it: uniform assignments are restored onto the survivor, mixed
+   * assignments skip the part rather than silently dropping one side.
+   */
+  | 'nonuniform-material'
+  /** The mesh cannot be classified at all (e.g. a face references a missing vertex). */
+  | 'unsupported'
+
+/** Before/after mesh aggregates for one preview row (same counting as the geometry query). */
+export interface SimplifyPartCounts {
+  /** Face count (polygons). */
+  polygons: number
+  /** Sum of per-face `max(0, vertexCount - 2)` — the fan-equivalent rendered triangle count. */
+  triangles: number
+  /** Mesh vertex count. */
+  vertices: number
+  /** Unique undirected vertex-id edges from face loops (per-part dedupe only). */
+  uniqueEdges: number
+}
+
+/**
+ * One scoped part's simplify preview row, in document order. `after` is
+ * present unless the part is `skipped`; `savedTriangles` is
+ * `before.triangles - after.triangles` (0 for skipped and unchanged rows,
+ * and possibly 0 for a simplifiable row that only removes polygons).
+ */
+export interface SimplifyPreviewRow {
+  partId: string
+  name: string
+  status: 'simplifiable' | 'skipped' | 'unchanged'
+  /** Present only when `status` is `'skipped'`. */
+  skipReason?: SimplifySkipReason
+  before: SimplifyPartCounts
+  /** Present unless `status` is `'skipped'`. */
+  after?: SimplifyPartCounts
+  savedTriangles: number
+}
+
+/**
+ * Full-scope simplify totals, identical on every page. Triangle sums cover
+ * the non-skipped parts only (a skipped part has no `after`): `beforeTriangles`
+ * sums `before.triangles` over simplifiable + unchanged rows, `afterTriangles`
+ * sums their `after.triangles`, and `savedTriangles` is the difference. When
+ * no scoped part is skipped (the only case an apply accepts), `afterTriangles`
+ * equals the scoped geometry query's `triangleCount` after the apply.
+ */
+export interface SimplifyPreviewTotals {
+  beforeTriangles: number
+  afterTriangles: number
+  savedTriangles: number
+  simplifiableCount: number
+  skippedCount: number
+  unchangedCount: number
+}
+
+/**
+ * Result of a simplify-preview query. `rows` is one page in document order
+ * (never ranked); following `nextCursor` walks the full scope without
+ * skipping or repeating a row, while `totals` always cover the full scope.
+ * Read-only: nothing in the document, revision, selection or history moves.
+ */
+export interface SimplifyPreviewResult {
+  kind: 'simplify-preview'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  rows: SimplifyPreviewRow[]
+  totals: SimplifyPreviewTotals
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
  * Read the bounded journal delta since a revision the caller already holds.
  *
  * `sinceRevision` is the revision of the caller's cache. `generation` is
@@ -2714,6 +2879,7 @@ export type SceneInspectionQuery =
   | PartsInspectionQuery
   | FacesInspectionQuery
   | GeometryInspectionQuery
+  | SimplifyPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
   | KeysInspectionQuery
@@ -2865,6 +3031,7 @@ export type SceneInspectionQueryResult =
   | PartsInspectionResult
   | FacesInspectionResult
   | GeometryInspectionResult
+  | SimplifyPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
   | KeysInspectionResult
@@ -2883,6 +3050,7 @@ export type InspectionErrorCode =
   | 'unknown-part'
   | 'missing-texture'
   | 'stale-revision'
+  | 'simplify-scope-too-large'
 
 /** Machine-readable inspection failure payload. */
 export interface InspectionFailure {
@@ -3072,6 +3240,11 @@ export type EditDslIssueCode =
   | 'invalid-pulse-amplitude'
   | 'invalid-align-rotation'
   | 'invalid-motion-conflict'
+  | 'invalid-preview-revision'
+  | 'stale-preview'
+  | 'simplify-scope-too-large'
+  | 'simplify-part-skipped'
+  | 'invalid-simplify-scope'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -3154,6 +3327,9 @@ const ANIMATE_OSCILLATE_FIELDS = ANIMATE_OSCILLATE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const ANIMATE_PULSE_FIELDS = ANIMATE_PULSE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -5137,6 +5313,78 @@ function validateAnimatePulse(
         commandIndex,
         'amplitude',
         'expected a finite amplitude in [0, 1); values >= 1 would drive the scale factor to zero or negative',
+      ),
+    )
+  }
+}
+
+function validateSimplifyParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SIMPLIFY_PARTS_FIELDS, path, commandIndex, issues)
+
+  if ('groupId' in command) {
+    validateReferenceId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+  if ('partId' in command) {
+    validateReferenceId(command.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+  if ('groupId' in command && 'partId' in command) {
+    issues.push(
+      issue(
+        'invalid-simplify-scope',
+        `${path}.partId`,
+        commandIndex,
+        'partId',
+        'groupId and partId scopes are mutually exclusive',
+      ),
+    )
+  }
+  if ('includeDescendants' in command) {
+    if (typeof command.includeDescendants !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-simplify-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!('groupId' in command)) {
+      issues.push(
+        issue(
+          'invalid-simplify-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+
+  if (!('previewRevision' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'missing previewRevision',
+      ),
+    )
+  } else if (!isRevision(command.previewRevision)) {
+    issues.push(
+      issue(
+        'invalid-preview-revision',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'expected a nonnegative safe integer previewRevision',
       ),
     )
   }
@@ -7690,6 +7938,9 @@ function validateCommand(
     case 'animate-pulse':
       validateAnimatePulse(value, path, index, issues)
       return
+    case 'simplify-parts':
+      validateSimplifyParts(value, path, index, issues)
+      return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
       return
@@ -8180,6 +8431,10 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           )
         }
       }
+      return issues
+    }
+    case 'simplify-preview': {
+      validateScopedInspectionQuery(value, null, issues)
       return issues
     }
     case 'changes': {
