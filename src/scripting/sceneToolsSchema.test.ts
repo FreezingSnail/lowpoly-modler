@@ -390,6 +390,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/primitiveSegmentsPreviewQuery',
       '#/$defs/exportBudgetQuery',
       '#/$defs/nodeMetadataQuery',
+      '#/$defs/assetCheckQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
