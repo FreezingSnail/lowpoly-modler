@@ -474,3 +474,73 @@ export function rotateWorldRotation(
     .multiply(new THREE.Quaternion(current.x, current.y, current.z, current.w))
   return toQuaternion(result)
 }
+
+/**
+ * Canonical axis least aligned with `direction` (smallest absolute
+ * component; ties keep X, then Y, then Z order). Deterministic fallback
+ * basis for antiparallel shortest arcs (N09/design).
+ */
+export function leastAlignedCanonicalAxis(direction: Vec3): Vec3 {
+  const components = [direction.x, direction.y, direction.z]
+  let best = 0
+  for (let index = 1; index < 3; index += 1) {
+    if (Math.abs(components[index]) < Math.abs(components[best])) {
+      best = index
+    }
+  }
+  return best === 0
+    ? { x: 1, y: 0, z: 0 }
+    : best === 1
+      ? { x: 0, y: 1, z: 0 }
+      : { x: 0, y: 0, z: 1 }
+}
+
+/**
+ * Shortest-arc quaternion rotating unit `from` onto unit `to` (N09).
+ * Parallel inputs give the identity; antiparallel inputs rotate 180°
+ * about `from × leastAlignedCanonicalAxis(from)` — a deterministic axis
+ * perpendicular to `from` (ties in X,Y,Z order), never an arbitrary
+ * pick. Throws `RangeError` on zero/non-finite inputs.
+ */
+export function shortestArcQuaternion(from: Vec3, to: Vec3): Quaternion {
+  const fromLength = Math.hypot(from.x, from.y, from.z)
+  const toLength = Math.hypot(to.x, to.y, to.z)
+  if (
+    !(fromLength > 0)
+    || !(toLength > 0)
+    || !Number.isFinite(fromLength)
+    || !Number.isFinite(toLength)
+  ) {
+    throw new RangeError('Shortest-arc directions must be finite and non-zero.')
+  }
+  const fromUnit = new THREE.Vector3(from.x / fromLength, from.y / fromLength, from.z / fromLength)
+  const toUnit = new THREE.Vector3(to.x / toLength, to.y / toLength, to.z / toLength)
+  const dot = THREE.MathUtils.clamp(fromUnit.dot(toUnit), -1, 1)
+  if (dot > 1 - 1e-12) {
+    return { x: 0, y: 0, z: 0, w: 1 }
+  }
+  let axis: THREE.Vector3
+  let angle: number
+  if (dot < -1 + 1e-12) {
+    const canonical = leastAlignedCanonicalAxis({
+      x: fromUnit.x,
+      y: fromUnit.y,
+      z: fromUnit.z,
+    })
+    axis = new THREE.Vector3().crossVectors(
+      fromUnit,
+      new THREE.Vector3(canonical.x, canonical.y, canonical.z),
+    )
+    const axisLength = axis.length()
+    if (!(axisLength > 0)) {
+      throw new RangeError('Shortest-arc fallback axis is degenerate.')
+    }
+    axis.divideScalar(axisLength)
+    angle = Math.PI
+  } else {
+    axis = new THREE.Vector3().crossVectors(fromUnit, toUnit).normalize()
+    angle = Math.acos(dot)
+  }
+  const quaternion = new THREE.Quaternion().setFromAxisAngle(axis, angle)
+  return toQuaternion(quaternion)
+}

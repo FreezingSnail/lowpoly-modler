@@ -5167,6 +5167,235 @@ describe('live editor api rotate commands (N08)', () => {
   })
 })
 
+describe('live editor api align-axis (N09)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function drumFixture(): ProjectDocument {
+    return createProject({
+      id: 'project-align',
+      name: 'Align',
+      groups: [
+        createGroup({
+          id: 'g-tilt', name: 'Tilt', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 },
+            rotation: {
+              x: 0,
+              y: Math.sin(Math.PI / 8),
+              z: 0,
+              w: Math.cos(Math.PI / 8),
+            },
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        createPrimitivePart({
+          id: 'part-drum',
+          name: 'Drum',
+          kind: 'cylinder',
+          transform: {
+            position: { x: 2, y: 1, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0.5, z: 0 },
+          },
+        }),
+        createPrimitivePart({
+          id: 'part-child-drum',
+          name: 'Child drum',
+          kind: 'cylinder',
+          parentGroupId: 'g-tilt',
+          transform: {
+            position: { x: 1, y: 0, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function closeVec(
+    actual: { x: number; y: number; z: number },
+    expected: { x: number; y: number; z: number },
+  ): void {
+    expect(actual.x).toBeCloseTo(expected.x, 9)
+    expect(actual.y).toBeCloseTo(expected.y, 9)
+    expect(actual.z).toBeCloseTo(expected.z, 9)
+  }
+
+  it('aligns a cylinder +Y antiparallel to world -Y with pivot fixed and finite result', () => {
+    const session = new EditorSession(drumFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-drum')
+    expect(before.basis.y).toEqual({ x: 0, y: 1, z: 0 })
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-drum',
+        axis: { x: 0, y: 1, z: 0 },
+        target: { x: 0, y: -1, z: 0 },
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-drum'] },
+    })
+    const after = spatialOf(api, 'part-drum')
+    closeVec(after.basis.y!, { x: 0, y: -1, z: 0 })
+    expect(after.worldPivot).toEqual(before.worldPivot)
+    for (const value of after.worldMatrix) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+
+    // Deterministic: aligning again is a no-op (already antiparallel-aligned).
+    const docAfter = session.document
+    const again = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-drum',
+        axis: { x: 0, y: 1, z: 0 },
+        target: { x: 0, y: -1, z: 0 },
+      }],
+    })
+    expect(again).toMatchObject({ ok: true, revision: 1 })
+    expect(session.document).toBe(docAfter)
+  })
+
+  it('aligns to an unnormalized diagonal target under a rotated parent, pivot fixed', () => {
+    const session = new EditorSession(drumFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-child-drum')
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-child-drum',
+        axis: { x: 0, y: 1, z: 0 },
+        target: { x: 2, y: 2, z: 0 },
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-child-drum')
+    closeVec(after.basis.y!, { x: Math.SQRT1_2, y: Math.SQRT1_2, z: 0 })
+    expect(after.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(after.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(after.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+  })
+
+  it('rejects zero axis/target vectors, unknown nodes and locked targets atomically', () => {
+    const start = drumFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-drum'] }),
+    })
+
+    const zeroAxis = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-drum',
+        axis: { x: 0, y: 0, z: 0 },
+        target: { x: 0, y: 1, z: 0 },
+      }],
+    })
+    expect(zeroAxis.ok ? [] : zeroAxis.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const zeroTarget = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-drum',
+        axis: { x: 0, y: 1, z: 0 },
+        target: { x: 0, y: 0, z: 0 },
+      }],
+    })
+    expect(zeroTarget.ok ? [] : zeroTarget.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].target',
+        commandIndex: 0,
+        field: 'target',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'align-axis',
+        nodeId: 'part-missing',
+        axis: { x: 0, y: 1, z: 0 },
+        target: { x: 1, y: 0, z: 0 },
+      }],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-node',
+          nodeId: 'part-child-drum',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'align-axis',
+          nodeId: 'part-drum',
+          axis: { x: 0, y: 1, z: 0 },
+          target: { x: 1, y: 0, z: 0 },
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 

@@ -188,6 +188,7 @@ import {
   orientedBoundsFromPoints,
   rotateLocalRotation,
   rotateWorldRotation,
+  shortestArcQuaternion,
   worldMatrixToLocalTransform,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
@@ -5625,6 +5626,180 @@ function applyRotateNode(
     viewState,
     affected,
   )
+}
+
+/**
+ * Align one signed node axis to a world direction (N09): the shortest
+ * world rotation about the fixed world pivot, converted through the
+ * working hierarchy and verified by reconstruction. Antiparallel
+ * targets use sceneMath's deterministic perpendicular fallback.
+ */
+function applyAlignAxis(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'align-axis' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = part !== undefined
+  const node = part ?? group!
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const currentWorld = createNodeWorldMatrix(node, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const elements = currentWorld.elements
+  const axisWorld = new THREE.Vector3(
+    elements[0] * command.axis.x + elements[4] * command.axis.y + elements[8] * command.axis.z,
+    elements[1] * command.axis.x + elements[5] * command.axis.y + elements[9] * command.axis.z,
+    elements[2] * command.axis.x + elements[6] * command.axis.y + elements[10] * command.axis.z,
+  )
+  if (!(axisWorld.length() > 0) || !Number.isFinite(axisWorld.length())) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `axis of "${node.id}" has no world direction (degenerate world scale)`,
+      ),
+    )
+  }
+  const turn = shortestArcQuaternion(
+    { x: axisWorld.x, y: axisWorld.y, z: axisWorld.z },
+    command.target,
+  )
+  if (turn.x === 0 && turn.y === 0 && turn.z === 0) {
+    return working
+  }
+  const worldPivot = new THREE.Vector3(node.pivot.x, node.pivot.y, node.pivot.z)
+    .applyMatrix4(currentWorld)
+  const worldRotation = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
+    .multiply(new THREE.Quaternion(
+      analysis.trs!.rotation.x,
+      analysis.trs!.rotation.y,
+      analysis.trs!.rotation.z,
+      analysis.trs!.rotation.w,
+    ))
+  const handleWorld = new THREE.Matrix4().compose(
+    worldPivot,
+    worldRotation,
+    new THREE.Vector3(analysis.trs!.scale.x, analysis.trs!.scale.y, analysis.trs!.scale.z),
+  )
+  const local = worldMatrixToLocalTransform(node, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `aligned pose for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = { ...node, position: local.position, rotation: local.rotation, scale: local.scale }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `aligned pose for "${node.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, node.position)
+    && quaternionEqual(local.rotation, node.rotation)
+    && vec3Equal(local.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((entry) =>
+          entry.id === node.id ? (candidate as PartRecord) : entry,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((entry) =>
+          entry.id === node.id ? (candidate as GroupRecord) : entry,
+        ),
+      }
 }
 
 function applyResizePart(
@@ -12440,6 +12615,8 @@ function applyPlannedCommand(
       return applyRotateGroup(working, command, index, viewState, affected)
     case 'rotate-node':
       return applyRotateNode(working, command, index, viewState, affected)
+    case 'align-axis':
+      return applyAlignAxis(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':

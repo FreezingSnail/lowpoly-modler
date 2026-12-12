@@ -777,6 +777,33 @@ export const ROTATE_NODE_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
+/**
+ * `align-axis`: align one signed node axis to a world direction (N09),
+ * pivot fixed, shortest arc with a deterministic antiparallel fallback.
+ */
+export const ALIGN_AXIS_DECLARATION: EditCommandDeclaration = {
+  type: 'align-axis',
+  schemaName: 'alignAxis',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'align-axis' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Node-local signed axis to align (finite, non-zero; normalized), e.g. +Y of a cylinder as {x:0,y:1,z:0}.',
+    },
+    {
+      name: 'target',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Desired world direction for that axis (finite, non-zero; normalized).',
+    },
+  ],
+}
+
 /** `set-part`: existing part plus at least one of name or baseColor. */
 export const SET_PART_DECLARATION: EditCommandDeclaration = {
   type: 'set-part',
@@ -2602,6 +2629,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_WORLD_TRANSFORM_DECLARATION,
   ROTATE_GROUP_DECLARATION,
   ROTATE_NODE_DECLARATION,
+  ALIGN_AXIS_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -2724,6 +2752,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'rotate-node',
     rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis must be a finite non-zero vec3 (invalid-axis) and degrees a finite number (invalid-degrees), normalized modulo 360; space local postmultiplies the node rotation about the axis in its own frame, space world premultiplies about the axis through the fixed world pivot (transform-not-representable when no local TRS reconstructs it); locked targets reject with part-locked.',
+  },
+  {
+    command: 'align-axis',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis and target must be finite non-zero vectors (invalid-axis), normalized by the handler; the shortest world rotation taking the node axis direction to the target is applied about the fixed world pivot (antiparallel targets use the deterministic least-aligned-canonical perpendicular fallback), converted through the working hierarchy and verified by reconstruction (transform-not-representable when the current world pose or the target is sheared/degenerate in parent space); locked targets reject with part-locked.',
   },
   {
     command: 'resize-part',

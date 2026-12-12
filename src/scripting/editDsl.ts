@@ -308,6 +308,7 @@ import {
   SIMPLIFY_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
+  ALIGN_AXIS_DECLARATION,
   ROTATE_GROUP_DECLARATION,
   ROTATE_NODE_DECLARATION,
   SET_WORLD_TRANSFORM_DECLARATION,
@@ -746,6 +747,23 @@ export interface RotateNodeCommand extends RotateFields {
   type: 'rotate-node'
   /** Exact stored id of an existing part or group. */
   nodeId: string
+}
+
+/**
+ * Align one signed node axis to a world direction (N09): the shortest
+ * world rotation about the node's fixed world pivot taking the node's
+ * `axis` direction (its current world direction) onto `target`.
+ * Antiparallel targets use the deterministic least-aligned-canonical
+ * perpendicular fallback from sceneMath.
+ */
+export interface AlignAxisCommand {
+  type: 'align-axis'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Node-local signed axis to align (finite, non-zero; normalized). */
+  axis: Vec3
+  /** Desired world direction for that axis (finite, non-zero; normalized). */
+  target: Vec3
 }
 
 /**
@@ -2316,6 +2334,7 @@ export type EditCommand =
   | SetWorldTransformCommand
   | RotateGroupCommand
   | RotateNodeCommand
+  | AlignAxisCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
@@ -4355,6 +4374,9 @@ const ROTATE_GROUP_FIELDS = ROTATE_GROUP_DECLARATION.fields.map(
 const ROTATE_NODE_FIELDS = ROTATE_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const ALIGN_AXIS_FIELDS = ALIGN_AXIS_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5660,6 +5682,47 @@ function validateRotateNode(
   validateKnownFields(command, ROTATE_NODE_FIELDS, path, commandIndex, issues)
   validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
   validateRotateFields(command, path, commandIndex, issues)
+}
+
+function validateAlignAxis(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ALIGN_AXIS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+  for (const field of ['axis', 'target'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+      continue
+    }
+    const value = command[field]
+    const valid = isRecord(value)
+      && Number.isFinite(value.x)
+      && Number.isFinite(value.y)
+      && Number.isFinite(value.z)
+      && Math.hypot(value.x as number, value.y as number, value.z as number) > 0
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a finite non-zero ${field} vector`,
+        ),
+      )
+    }
+  }
 }
 
 function validateResizePart(
@@ -10790,6 +10853,9 @@ function validateCommand(
       return
     case 'rotate-node':
       validateRotateNode(value, path, index, issues)
+      return
+    case 'align-axis':
+      validateAlignAxis(value, path, index, issues)
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)

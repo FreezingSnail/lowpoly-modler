@@ -9,6 +9,7 @@
     "set-world-transform",
     "rotate-group",
     "rotate-node",
+    "align-axis",
     "resize-part",
     "set-part",
     "set-pivot",
@@ -130,6 +131,9 @@
             },
             {
               "$ref": "#/$defs/rotateNode"
+            },
+            {
+              "$ref": "#/$defs/alignAxis"
             },
             {
               "$ref": "#/$defs/resizePart"
@@ -821,6 +825,32 @@
               "world"
             ],
             "description": "Rotation frame: 'local' postmultiplies the node rotation about the axis in its own frame; 'world' premultiplies about the axis through the world pivot, which stays fixed. Defaults to 'local'."
+          }
+        }
+      },
+      "alignAxis": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "nodeId",
+          "axis",
+          "target"
+        ],
+        "properties": {
+          "type": {
+            "const": "align-axis"
+          },
+          "nodeId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "axis": {
+            "$ref": "#/$defs/vec3",
+            "description": "Node-local signed axis to align (finite, non-zero; normalized), e.g. +Y of a cylinder as {x:0,y:1,z:0}."
+          },
+          "target": {
+            "$ref": "#/$defs/vec3",
+            "description": "Desired world direction for that axis (finite, non-zero; normalized)."
           }
         }
       },
