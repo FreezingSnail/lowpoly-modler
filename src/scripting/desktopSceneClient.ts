@@ -35,7 +35,14 @@ export interface SceneRequestEvent {
   requestId: string
   attachmentId: string
   grantId: string
-  action: 'inspect' | 'apply' | 'render' | 'export' | 'saveProject' | 'snapshotProject'
+  action:
+    | 'inspect'
+    | 'apply'
+    | 'render'
+    | 'export'
+    | 'saveProject'
+    | 'snapshotProject'
+    | 'newProject'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -47,6 +54,8 @@ export interface SceneRequestEvent {
   save?: Record<string, unknown>
   /** Revision-pinned native snapshot request forwarded unchanged. */
   snapshot?: Record<string, unknown>
+  /** Revision-pinned guarded template replacement forwarded unchanged. */
+  newProject?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -405,6 +414,22 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(snapshot),
         }
+      } else if (request.action === 'newProject') {
+        if (request.newProject === undefined) {
+          replyAttention(request, 'The new project request has no arguments.')
+          return
+        }
+        const created = await api.newProject(request.newProject)
+        // A grant or project generation can end while the guarded
+        // replacement is decided. The Rust router already failed that
+        // dispatch, so discard a late outcome instead of sending it.
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(created),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -466,6 +491,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'snapshot-failed',
           message: 'The renderer could not create a snapshot.',
+        }
+      } else if (request.action === 'newProject') {
+        result = {
+          kind: 'error',
+          code: 'new-project-failed',
+          message: 'The renderer could not create a new project.',
         }
       } else {
         result = {

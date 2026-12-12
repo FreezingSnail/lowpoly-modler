@@ -688,9 +688,10 @@ mod tests {
 
     #[test]
     fn expected_tools_match_crate_constants() {
-        assert_eq!(EXPECTED_TOOL_NAMES.len(), 6);
+        assert_eq!(EXPECTED_TOOL_NAMES.len(), 7);
         assert!(EXPECTED_TOOL_NAMES.contains(&"save_project"));
         assert!(EXPECTED_TOOL_NAMES.contains(&"snapshot_project"));
+        assert!(EXPECTED_TOOL_NAMES.contains(&"new_project"));
         let sorted: Vec<_> = EXPECTED_TOOL_NAMES
             .iter()
             .collect::<BTreeSet<_>>()

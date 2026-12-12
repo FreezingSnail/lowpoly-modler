@@ -3203,6 +3203,37 @@
           }
         }
       }
+    },
+    {
+      "name": "new_project",
+      "title": "Create a blank or template project",
+      "description": "Replace the project currently open in Modler with a built-in template (blank or prop-starter) through the same guarded replacement path as the editor's New command. Pin baseRevision to the revision from inspect_scene. Guard order: a stale baseRevision returns stale-revision, an active edit gesture or a pending save returns busy, and unsaved work returns confirmation-required with the current revision and generation and no mutation of the document, history, selection or save destination — resolve that locally in the editor; there is no force flag and no filesystem path input. On success the template replaces the open project with fresh Undo/Redo history and selection, the prior save destination is forgotten, and the result is {ok:true,outcome:'created',revision,generation,template,dirty:false,savedRevision} with the new revision and generation token; pre-replacement cursors are stale and old changes journals resync as project-replaced. Invalid arguments return {ok:false,code:'invalid-arguments',message} and this call is a tool error in that case.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/new-project.json",
+        "title": "NewProjectInput",
+        "description": "new_project accepts exactly {baseRevision, template} with a non-negative JavaScript-safe integer revision and a built-in template name. It accepts no filename, path, destination or force flag.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision", "template"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "template": {
+            "type": "string",
+            "enum": ["blank", "prop-starter"]
+          }
+        }
+      }
     }
   ]
 }

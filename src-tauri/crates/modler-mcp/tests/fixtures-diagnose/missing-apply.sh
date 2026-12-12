@@ -6,7 +6,7 @@ while IFS= read -r line; do
       echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fake-helper","version":"9.9.9"}}}'
       ;;
     *'"method":"tools/list"'*)
-      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"inspect_scene","inputSchema":{"type":"object"}},{"name":"render_scene","inputSchema":{"type":"object"}},{"name":"export_scene","inputSchema":{"type":"object"}},{"name":"save_project","inputSchema":{"type":"object"}},{"name":"snapshot_project","inputSchema":{"type":"object"}}]}}'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"inspect_scene","inputSchema":{"type":"object"}},{"name":"render_scene","inputSchema":{"type":"object"}},{"name":"export_scene","inputSchema":{"type":"object"}},{"name":"save_project","inputSchema":{"type":"object"}},{"name":"snapshot_project","inputSchema":{"type":"object"}},{"name":"new_project","inputSchema":{"type":"object"}}]}}'
       ;;
   esac
 done

@@ -117,6 +117,7 @@ import {
   EditorSession,
   createNewSessionDocument,
 } from './editor/session'
+import { createTemplateDocument } from './editor/projectTemplates'
 import {
   ProjectLifecycle,
   type DirtyReplacementConfirmation,
@@ -821,6 +822,33 @@ export default function App() {
           savedRevision: projectLifecycle.savedRevision,
           dirty: projectLifecycle.isDirty,
         }),
+        // MCP new_project: guarded template replacement through the same
+        // lifecycle boundary as the UI New command (validate → dirty
+        // gate → commit; pending save and active gestures report busy,
+        // dirty reports confirmation-required with no mutation). The
+        // prior active destination is forgotten only after a successful
+        // commit, exactly like commitPreparedReplacement for kind 'new'.
+        replaceActiveProject: async (template) => {
+          if (paintStrokeRef.current !== null) {
+            return { outcome: 'busy' }
+          }
+          const outcome = projectLifecycle.replaceWithTemplate(() =>
+            createTemplateDocument(template),
+          )
+          switch (outcome.status) {
+            case 'replaced':
+              if (desktopRuntime) {
+                void clearActiveProjectFileDesktop().catch(() => undefined)
+              }
+              return { outcome: 'created' }
+            case 'busy':
+              return { outcome: 'busy' }
+            case 'confirmation-required':
+              return { outcome: 'confirmation-required' }
+            case 'failed':
+              return { outcome: 'failed' }
+          }
+        },
       }),
     [session],
   )

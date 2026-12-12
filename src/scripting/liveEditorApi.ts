@@ -181,6 +181,10 @@ import {
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
+  isProjectTemplateId,
+  type ProjectTemplateId,
+} from '../editor/projectTemplates'
+import {
   countArcGeometry,
   countLatheGeometry,
   countSweepGeometry,
@@ -341,6 +345,49 @@ export type SnapshotProjectResult =
       message: string
     }
 
+/** Built-in template names accepted by `newProject` (no file paths, no force). */
+export type NewProjectTemplate = ProjectTemplateId
+
+/** Outcome kinds `newProject` can report. */
+export type NewProjectOutcomeKind =
+  | 'created'
+  | 'confirmation-required'
+  | 'busy'
+  | 'unsupported-host'
+  | 'failed'
+
+const NEW_PROJECT_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'created',
+  'confirmation-required',
+  'busy',
+  'unsupported-host',
+  'failed',
+])
+
+/**
+ * Host-hook answer for one guarded template replacement. The host owns the
+ * project lifecycle (dirty/pending-save gates, generation, saved baseline
+ * and destination clearing); this layer supplies only the validated
+ * template id and never a document or path.
+ */
+export interface NewProjectHostOutcome {
+  outcome: NewProjectOutcomeKind
+}
+
+export type NewProjectResult =
+  | {
+      ok: true
+      outcome: NewProjectOutcomeKind
+      /** Session revision when the outcome was decided (new after `created`). */
+      revision: number
+      generation: string
+      template: NewProjectTemplate
+      dirty: boolean
+      savedRevision?: number
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
 /** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
 export interface LiveEditorWeldOptions {
   /** Union runner override (tests); defaults to the bundled Weld worker. */
@@ -413,6 +460,17 @@ export interface LiveEditorApiOptions {
    * hook outcome and pinned-document identity.
    */
   getSaveBaseline?: () => SaveBaselineState | null | undefined
+  /**
+   * Host replacement hook for `newProject`: performs the guarded template
+   * replacement through the host's project lifecycle (pending-save and
+   * dirty gates, shared commit path, destination cleared on success only)
+   * and reports the cleared outcome. Omitted means `newProject` reports
+   * `unsupported-host`. The hook receives only the validated template id —
+   * never a path, document bytes or a force flag.
+   */
+  replaceActiveProject?: (
+    template: NewProjectTemplate,
+  ) => Promise<NewProjectHostOutcome>
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -475,6 +533,19 @@ export interface LiveEditorApi {
    * with an in-flight save; it reads only its pinned immutable document.
    */
   snapshotProject(value: unknown): Promise<SnapshotProjectResult>
+  /**
+   * Replace the open project with a built-in template (`blank` or
+   * `prop-starter`) through the host's guarded lifecycle replacement —
+   * the same path as the UI New command. Guard order: malformed
+   * arguments (`invalid-arguments`), stale `baseRevision`
+   * (`stale-revision`), active edit gesture (`busy`), then the host's
+   * pending-save (`busy`) and dirty (`confirmation-required`, no
+   * mutation) gates. Success reports `created` with the new revision and
+   * generation token, resets Undo/Redo history and selection, and clears
+   * the prior save destination; rejection paths change nothing. There is
+   * no force flag and no path input.
+   */
+  newProject(value: unknown): Promise<NewProjectResult>
   /**
    * Validate, plan and apply one batch as a single undo step. The synchronous
    * path cannot run the cancellable Weld worker, so a batch containing
@@ -10835,6 +10906,99 @@ export function createLiveEditorApi(
         byteLength: bytes.length,
         bytes: bytesToBase64(bytes),
       }
+    },
+
+    async newProject(value: unknown): Promise<NewProjectResult> {
+      // Exactly {baseRevision, template}: safe non-negative integer pin
+      // plus a built-in template id. No path, destination or force keys.
+      const parsed = ((): { baseRevision: number; template: NewProjectTemplate } | null => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          return null
+        }
+        const keys = Object.keys(value).sort()
+        if (keys.length !== 2 || keys[0] !== 'baseRevision' || keys[1] !== 'template') {
+          return null
+        }
+        const { baseRevision, template } = value as {
+          baseRevision: unknown
+          template: unknown
+        }
+        if (
+          typeof baseRevision !== 'number' ||
+          !Number.isSafeInteger(baseRevision) ||
+          baseRevision < 0 ||
+          !isProjectTemplateId(template)
+        ) {
+          return null
+        }
+        return { baseRevision, template }
+      })()
+      if (parsed === null) {
+        return {
+          ok: false,
+          code: 'invalid-arguments',
+          message: 'new_project arguments are invalid.',
+        }
+      }
+      const { template } = parsed
+      const revision = session.revision
+      const document = session.committedDocument
+      if (parsed.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      const outcomeResult = (
+        outcome: NewProjectOutcomeKind,
+      ): NewProjectResult => {
+        const baseline = readSaveBaseline()
+        const savedRevision =
+          outcome === 'created'
+            ? session.revision
+            : baseline?.savedRevision
+        const dirty =
+          baseline?.dirty ??
+          (outcome === 'created'
+            ? false
+            : session.committedDocument !== document)
+        return {
+          ok: true,
+          outcome,
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          template,
+          dirty,
+          ...(savedRevision !== undefined ? { savedRevision } : {}),
+          // Host error text is never forwarded: it may embed file paths.
+          ...(outcome === 'failed'
+            ? { error: 'The project could not be replaced.' }
+            : {}),
+        }
+      }
+      // An active edit gesture is never discarded silently. The host
+      // lifecycle rechecks this behind its pending-save gate.
+      if (session.isEditing) {
+        return outcomeResult('busy')
+      }
+      if (options.replaceActiveProject === undefined) {
+        return outcomeResult('unsupported-host')
+      }
+      let host: NewProjectHostOutcome
+      try {
+        host = await options.replaceActiveProject(template)
+      } catch {
+        host = { outcome: 'failed' }
+      }
+      const outcome: NewProjectOutcomeKind =
+        host !== null &&
+        typeof host === 'object' &&
+        typeof host.outcome === 'string' &&
+        NEW_PROJECT_OUTCOME_KINDS.has(host.outcome)
+          ? host.outcome
+          : 'failed'
+      return outcomeResult(outcome)
     },
 
     execute(value: unknown): EditBatchResult {

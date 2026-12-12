@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes six scene tools:
+stdio MCP helper. The helper exposes seven scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -16,6 +16,9 @@ stdio MCP helper. The helper exposes six scene tools:
 - `snapshot_project` — one standalone native `.lowpoly` archive blob of the
   pinned committed document, without writing a file or moving the dirty
   baseline.
+- `new_project` — guarded replacement of the open project with a built-in
+  `blank` or `prop-starter` template (dirty work requires local
+  confirmation; no force flag, no path).
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -134,7 +137,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with six tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with seven tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -148,17 +151,18 @@ printf '%s\n' \
 ```
 
 The response names `inspect_scene`, `apply_edits`, `render_scene`,
-`export_scene`, `save_project` and `snapshot_project`; diagnostics go to
-stderr. With `codemode: false` the session
+`export_scene`, `save_project`, `snapshot_project` and `new_project`;
+diagnostics go to stderr. With `codemode: false` the session
 exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
-`lowpoly_modler_save_project` and `lowpoly_modler_snapshot_project`. With no app
+`lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project` and
+`lowpoly_modler_new_project`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the six names above, do not assume a
+If the session shows fewer tools than the seven names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -205,7 +209,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all six tools. An absent helper path stays
+reload`, then reconnects with all seven tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -1513,6 +1517,42 @@ Recovery demo: save an opened project, edit, take a snapshot, edit again —
 the snapshot reopens to the snapshot-time document, the live document keeps
 the newer edit and stays dirty at the earlier `savedRevision`, and a second
 `save_project` at the current revision returns it to clean.
+
+### Create a blank or template project
+
+`new_project` replaces the project currently open in Modler with a built-in
+template through the exact replacement path the editor's New command uses
+(`ProjectLifecycle`): the template document is built in memory, validated,
+gated, and committed with a generation advance, fresh Undo/Redo history and
+selection, and the prior save destination forgotten. `template` is `blank`
+(the empty default document) or `prop-starter` (a deterministic four-legged
+stool: seat plus four legs under one `Prop starter` group, one named
+`Starter wood` material, stable part ids). No filesystem path or `force`
+flag is accepted — there is intentionally no way for an MCP caller to
+discard unsaved work or choose an arbitrary file.
+
+```json
+{ "baseRevision": 3, "template": "prop-starter" }
+```
+
+Guard order is fixed and every rejection leaves the document, history,
+selection and save destination untouched:
+
+| Outcome | Meaning |
+| --- | --- |
+| `invalid-arguments` (`ok:false`) | Anything but exactly `{baseRevision, template}` with a safe-integer revision and a built-in template name. Rejected by the sidecar and the editor before any transport call. |
+| `stale-revision` (`ok:false`) | `baseRevision` is not the current revision. Re-inspect and retry. |
+| `busy` | An edit gesture is active, paint stroke is running, or a save is pending. Finish it and retry. |
+| `confirmation-required` | The project has unsaved changes. Nothing was replaced; resolve locally in the editor (the UI New/Open confirmation), then call again on the resulting clean project. |
+| `unsupported-host` | This editor host exposes no replacement hook (browser host). |
+| `created` | The template replaced the open project. Returns `{ok:true,outcome:'created',revision,generation,template,dirty:false,savedRevision}` with the **new** revision and generation token. |
+
+After `created`, cursors from before the replacement are stale
+(`stale-revision`) and changes queries carrying the old generation token
+return `resyncRequired` with reason `project-replaced` instead of leaking
+old part ids. Demo: create the `prop-starter` project, edit any part, then
+call `new_project` again — it returns `confirmation-required` and the
+starter work (parts, revision, Undo history) is fully intact.
 
 Pages contain at most 64 rows. A cursor is exactly
 `{ "revision": n, "offset": m }` with safe integers and a positive offset.

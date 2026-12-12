@@ -106,6 +106,15 @@ function setup(options: { generation?: () => number } = {}) {
     byteLength: 4,
     bytes: 'UEsDBA==',
   }))
+  const newProject = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'created',
+    revision: 8,
+    generation: 'project#1.2.session.1',
+    template: 'prop-starter',
+    dirty: false,
+    savedRevision: 8,
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -115,6 +124,7 @@ function setup(options: { generation?: () => number } = {}) {
     exportScene,
     saveProject,
     snapshotProject,
+    newProject,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -129,7 +139,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, emit, calls }
 }
 
 function requestEvent(
@@ -762,6 +772,51 @@ describe('desktop scene client', () => {
         bytes: 'UEsDBA==',
       },
     })
+  })
+
+  it('routes a guarded new-project request and returns its outcome verbatim', async () => {
+    const { client, newProject, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const creation = { baseRevision: 7, template: 'prop-starter' }
+    emit(requestEvent({ action: 'newProject', newProject: creation }))
+    await flush()
+
+    expect(newProject).toHaveBeenCalledTimes(1)
+    expect(newProject).toHaveBeenCalledWith(creation)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'created',
+        revision: 8,
+        generation: 'project#1.2.session.1',
+        template: 'prop-starter',
+        dirty: false,
+        savedRevision: 8,
+      },
+    })
+  })
+
+  it('maps an unexpected new-project throw without leaking internals', async () => {
+    const { client, newProject, emit, calls } = setup()
+    newProject.mockRejectedValueOnce(new Error('replace /secret/path failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'newProject',
+        newProject: { baseRevision: 7, template: 'blank' },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'new-project-failed',
+      message: 'The renderer could not create a new project.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })
 
   it('maps an unexpected save throw without leaking internals', async () => {

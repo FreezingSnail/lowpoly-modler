@@ -335,6 +335,9 @@ describe('bridge request handling', () => {
       snapshotProject: async () => {
         throw new Error('not used')
       },
+      newProject: async () => {
+        throw new Error('not used')
+      },
       executeAsync: async () => {
         throw new Error('not used')
       },
@@ -383,6 +386,9 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       snapshotProject: async () => {
+        throw new Error('not used')
+      },
+      newProject: async () => {
         throw new Error('not used')
       },
       executeAsync: async () => {

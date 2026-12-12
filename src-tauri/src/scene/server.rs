@@ -51,6 +51,24 @@ impl AttachmentControl for SocketControl {
     }
 }
 
+/// Exact `new_project` payload shape: `{baseRevision, template}` with a
+/// JavaScript-safe non-negative integer revision and a built-in template
+/// name. No path, destination or force fields are accepted.
+fn valid_new_project_payload(payload: &serde_json::Map<String, serde_json::Value>) -> bool {
+    use serde_json::Value;
+
+    payload.len() == 2
+        && matches!(
+            payload.get("baseRevision"),
+            Some(Value::Number(number))
+                if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+        )
+        && matches!(
+            payload.get("template"),
+            Some(Value::String(template)) if template == "blank" || template == "prop-starter"
+        )
+}
+
 fn write_frame(writer: &Arc<Mutex<UnixStream>>, frame: &[u8]) -> io::Result<()> {
     let mut writer = writer
         .lock()
@@ -295,6 +313,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     export,
                     save,
                     snapshot,
+                    new_project,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -305,229 +324,279 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         );
                         continue;
                     }
-                    let (batch, query, render, export, save, snapshot, full_inspect) = match action {
-                        RequestAction::Inspect => {
-                            if batch.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "inspect_scene does not accept a batch.",
-                                );
-                                continue;
-                            }
-                            if render.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "inspect_scene does not accept a render request.",
-                                );
-                                continue;
-                            }
-                            if export.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "inspect_scene does not accept an export request.",
-                                );
-                                continue;
-                            }
-                            if save.is_some() || snapshot.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "inspect_scene does not accept a save or snapshot request.",
-                                );
-                                continue;
-                            }
-                            let query = match query {
-                                None => None,
-                                Some(RequestPayload::Object(query)) => Some(query),
-                                Some(RequestPayload::Null) => {
+                    let (batch, query, render, export, save, snapshot, new_project, full_inspect) =
+                        match action {
+                            RequestAction::Inspect => {
+                                if batch.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "The inspection query must be an object.",
+                                        "inspect_scene does not accept a batch.",
                                     );
                                     continue;
                                 }
-                            };
-                            let full_inspect = query.is_none();
-                            (None, query, None, None, None, None, full_inspect)
-                        }
-                        RequestAction::Apply => {
-                            if query.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "apply_edits does not accept an inspection query.",
-                                );
-                                continue;
-                            }
-                            if render.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "apply_edits does not accept a render request.",
-                                );
-                                continue;
-                            }
-                            if export.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "apply_edits does not accept an export request.",
-                                );
-                                continue;
-                            }
-                            if save.is_some() || snapshot.is_some() {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "apply_edits does not accept a save or snapshot request.",
-                                );
-                                continue;
-                            }
-                            let batch = match batch {
-                                Some(RequestPayload::Object(batch)) => batch,
-                                _ => {
+                                if render.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "apply_edits requires an edit batch.",
+                                        "inspect_scene does not accept a render request.",
                                     );
                                     continue;
                                 }
-                            };
-                            (Some(batch), None, None, None, None, None, false)
-                        }
-                        RequestAction::Render => {
-                            if batch.is_some()
-                                || query.is_some()
-                                || export.is_some()
-                                || save.is_some()
-                                || snapshot.is_some()
-                            {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "render_scene does not accept a batch, inspection query, export, save or snapshot request.",
-                                );
-                                continue;
-                            }
-                            let render = match render {
-                                Some(RequestPayload::Object(render)) => render,
-                                _ => {
+                                if export.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "render_scene requires a render request.",
+                                        "inspect_scene does not accept an export request.",
                                     );
                                     continue;
                                 }
-                            };
-                            (None, None, Some(render), None, None, None, false)
-                        }
-                        RequestAction::Export => {
-                            if batch.is_some()
-                                || query.is_some()
-                                || render.is_some()
-                                || save.is_some()
-                                || snapshot.is_some()
-                            {
-                                send_error(
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() {
+                                    send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "export_scene does not accept a batch, inspection query, render, save or snapshot request.",
+                                    "inspect_scene does not accept a save, snapshot or new project request.",
                                 );
-                                continue;
+                                    continue;
+                                }
+                                let query = match query {
+                                    None => None,
+                                    Some(RequestPayload::Object(query)) => Some(query),
+                                    Some(RequestPayload::Null) => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "The inspection query must be an object.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                let full_inspect = query.is_none();
+                                (None, query, None, None, None, None, None, full_inspect)
                             }
-                            let export = match export {
-                                Some(RequestPayload::Object(export)) => export,
-                                _ => {
+                            RequestAction::Apply => {
+                                if query.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "export_scene requires an export request.",
+                                        "apply_edits does not accept an inspection query.",
                                     );
                                     continue;
                                 }
-                            };
-                            (None, None, None, Some(export), None, None, false)
-                        }
-                        RequestAction::SaveProject => {
-                            if batch.is_some()
-                                || query.is_some()
-                                || render.is_some()
-                                || export.is_some()
-                                || snapshot.is_some()
-                            {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "save_project does not accept a batch, inspection query, render, export or snapshot request.",
-                                );
-                                continue;
-                            }
-                            let save = match save {
-                                Some(RequestPayload::Object(save)) => save,
-                                _ => {
+                                if render.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "save_project requires a save request.",
+                                        "apply_edits does not accept a render request.",
                                     );
                                     continue;
                                 }
-                            };
-                            (None, None, None, None, Some(save), None, false)
-                        }
-                        RequestAction::SnapshotProject => {
-                            if batch.is_some()
-                                || query.is_some()
-                                || render.is_some()
-                                || export.is_some()
-                                || save.is_some()
-                            {
-                                send_error(
-                                    &writer,
-                                    Some(id),
-                                    modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "snapshot_project does not accept a batch, inspection query, render, export or save request.",
-                                );
-                                continue;
-                            }
-                            let snapshot = match snapshot {
-                                Some(RequestPayload::Object(snapshot)) => snapshot,
-                                _ => {
+                                if export.is_some() {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "snapshot_project requires a snapshot request.",
+                                        "apply_edits does not accept an export request.",
                                     );
                                     continue;
                                 }
-                            };
-                            (None, None, None, None, None, Some(snapshot), false)
-                        }
-                    };
-                    (id, action, batch, query, render, export, save, snapshot, full_inspect)
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept a save, snapshot or new project request.",
+                                );
+                                    continue;
+                                }
+                                let batch = match batch {
+                                    Some(RequestPayload::Object(batch)) => batch,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "apply_edits requires an edit batch.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (Some(batch), None, None, None, None, None, None, false)
+                            }
+                            RequestAction::Render => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "render_scene does not accept a batch, inspection query, export, save, snapshot or new project request.",
+                                );
+                                    continue;
+                                }
+                                let render = match render {
+                                    Some(RequestPayload::Object(render)) => render,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "render_scene requires a render request.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (None, None, Some(render), None, None, None, None, false)
+                            }
+                            RequestAction::Export => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "export_scene does not accept a batch, inspection query, render, save, snapshot or new project request.",
+                                );
+                                    continue;
+                                }
+                                let export = match export {
+                                    Some(RequestPayload::Object(export)) => export,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "export_scene requires an export request.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (None, None, None, Some(export), None, None, None, false)
+                            }
+                            RequestAction::SaveProject => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "save_project does not accept a batch, inspection query, render, export, snapshot or new project request.",
+                                );
+                                    continue;
+                                }
+                                let save = match save {
+                                    Some(RequestPayload::Object(save)) => save,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "save_project requires a save request.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (None, None, None, None, Some(save), None, None, false)
+                            }
+                            RequestAction::SnapshotProject => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || new_project.is_some()
+                                {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "snapshot_project does not accept a batch, inspection query, render, export, save or new project request.",
+                                );
+                                    continue;
+                                }
+                                let snapshot = match snapshot {
+                                    Some(RequestPayload::Object(snapshot)) => snapshot,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "snapshot_project requires a snapshot request.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (None, None, None, None, None, Some(snapshot), None, false)
+                            }
+                            RequestAction::NewProject => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                {
+                                    send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "new_project does not accept a batch, inspection query, render, export, save or snapshot request.",
+                                );
+                                    continue;
+                                }
+                                let new_project = match new_project {
+                                    Some(RequestPayload::Object(new_project))
+                                        if valid_new_project_payload(&new_project) =>
+                                    {
+                                        new_project
+                                    }
+                                    _ => {
+                                        send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "new_project requires exactly {baseRevision, template} with a built-in template.",
+                                    );
+                                        continue;
+                                    }
+                                };
+                                (None, None, None, None, None, None, Some(new_project), false)
+                            }
+                        };
+                    (
+                        id,
+                        action,
+                        batch,
+                        query,
+                        render,
+                        export,
+                        save,
+                        snapshot,
+                        new_project,
+                        full_inspect,
+                    )
                 }
                 Envelope::Hello(_) => {
                     send_error(
@@ -549,8 +618,18 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             };
 
-            let (request_id, action, batch, query, render, export, save, snapshot, full_inspect) =
-                request;
+            let (
+                request_id,
+                action,
+                batch,
+                query,
+                render,
+                export,
+                save,
+                snapshot,
+                new_project,
+                full_inspect,
+            ) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
             let receiver = match manager.dispatch_render(
                 &attachment_id,
@@ -562,6 +641,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 export,
                 save,
                 snapshot,
+                new_project,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -658,6 +738,28 @@ mod tests {
     use serde_json::Map;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn new_project_payload_requires_exact_fields_and_builtin_template() {
+        use serde_json::json;
+        let valid =
+            |value: serde_json::Value| valid_new_project_payload(value.as_object().unwrap());
+        assert!(valid(json!({ "baseRevision": 7, "template": "blank" })));
+        assert!(valid(
+            json!({ "baseRevision": 0, "template": "prop-starter" })
+        ));
+        assert!(!valid(json!({ "baseRevision": 7 })));
+        assert!(!valid(json!({ "template": "blank" })));
+        assert!(!valid(json!({ "baseRevision": 7, "template": "nope" })));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "template": "blank", "force": true })
+        ));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "template": "blank", "path": "/tmp/x" })
+        ));
+        assert!(!valid(json!({ "baseRevision": -1, "template": "blank" })));
+        assert!(!valid(json!({ "baseRevision": 7.5, "template": "blank" })));
+    }
 
     struct Fixture {
         dir: PathBuf,
@@ -774,6 +876,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -933,6 +1036,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1032,6 +1136,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1099,6 +1204,7 @@ mod tests {
                 export: Some(RequestPayload::Object(export.clone())),
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1175,6 +1281,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1257,6 +1364,7 @@ mod tests {
                     export: None,
                     save: None,
                     snapshot: None,
+                    new_project: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1291,6 +1399,7 @@ mod tests {
                     export: None,
                     save: None,
                     snapshot: None,
+                    new_project: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1324,6 +1433,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1365,6 +1475,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1410,6 +1521,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1433,6 +1545,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1472,6 +1585,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1511,6 +1625,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1533,6 +1648,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1572,6 +1688,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1671,6 +1788,7 @@ mod tests {
                 export: None,
                 save: None,
                 snapshot: None,
+                new_project: None,
             }),
             MAX_REQUEST_BYTES,
         )

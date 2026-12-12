@@ -1,0 +1,15 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "new_project": {
+    "data": {
+      "ok": true,
+      "outcome": "created",
+      "revision": 8,
+      "generation": "project#1.2.session.1",
+      "template": "prop-starter",
+      "dirty": false,
+      "savedRevision": 8
+    }
+  }
+}

@@ -181,6 +181,30 @@ export type DirtyReplacementGate =
       confirmation: DirtyReplacementConfirmation
     }
 
+/**
+ * Outcome of the guarded template replacement used by MCP `new_project`.
+ * Guard order is fixed: a pending save reports `busy` first, then an
+ * active edit gesture, then the dirty gate. Every non-`replaced` outcome
+ * leaves the document, history, selection and destination untouched (the
+ * dirty confirmation issued for the gate check is withdrawn immediately —
+ * unlike the UI dialog flow, an MCP caller cannot answer it).
+ */
+export type GuardedTemplateReplacementOutcome =
+  | {
+      status: 'replaced'
+      generation: number
+      revision: number
+      document: ProjectDocument
+    }
+  | {
+      status: 'busy'
+      reason: 'save-pending' | 'editing'
+      generation: number
+      revision: number
+    }
+  | { status: 'confirmation-required'; generation: number; revision: number }
+  | { status: 'failed'; error: unknown }
+
 export { ProjectDocumentValidationError }
 
 /**
@@ -477,6 +501,65 @@ export class ProjectLifecycle {
     createDocument: () => ProjectDocument = createNewSessionDocument,
   ): ProjectReplacementOutcome {
     return this.commitReplacement(this.prepareNewProject(createDocument))
+  }
+
+  /**
+   * Guarded replacement for a built-in template document (MCP
+   * `new_project`). Mirrors the UI New flow — validate the candidate
+   * first, gate on the dirty baseline, then commit through the same
+   * boundary — with the MCP guard order in front of it: pending save →
+   * `busy`, active edit gesture → `busy`, dirty → `confirmation-required`
+   * (no mutation; the caller resolves locally, there is no force path).
+   * On success the replacement becomes the new saved baseline exactly
+   * like a UI New: generation advances, history and project-scoped state
+   * reset through the adapters, and the session publishes last.
+   */
+  replaceWithTemplate(
+    createDocument: () => ProjectDocument,
+  ): GuardedTemplateReplacementOutcome {
+    if (this.pendingSaveValue !== null) {
+      return {
+        status: 'busy',
+        reason: 'save-pending',
+        generation: this.generationCounter,
+        revision: this.session.revision,
+      }
+    }
+    if (this.session.isEditing) {
+      return {
+        status: 'busy',
+        reason: 'editing',
+        generation: this.generationCounter,
+        revision: this.session.revision,
+      }
+    }
+    let prepared: PreparedProjectReplacement
+    try {
+      prepared = this.prepareReplacement({
+        filename: '',
+        document: createDocument(),
+      })
+    } catch (error) {
+      return { status: 'failed', error }
+    }
+    const gate = this.gateReplacement()
+    if (gate.status === 'confirmation-required') {
+      // An MCP caller cannot answer the UI confirmation, so withdraw it:
+      // the attempt leaves no pending confirmation behind.
+      this.cancelDirtyConfirmation(gate.confirmation)
+      return {
+        status: 'confirmation-required',
+        generation: this.generationCounter,
+        revision: this.session.revision,
+      }
+    }
+    const outcome = this.commitReplacement(prepared)
+    return {
+      status: 'replaced',
+      generation: outcome.generation,
+      revision: this.session.revision,
+      document: outcome.document,
+    }
   }
 
   /**
