@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 56 commands (migrated in
+ * command-field metadata of all 57 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -346,6 +346,20 @@ export const MAX_MOVE_VERTICES = 256
  */
 export const MAX_ALIGN_PARTS = 64
 
+/**
+ * `loft-profile` budgets (lowpoly-modler-e9n.6). Mirrors
+ * `MIN_LOFT_STATIONS` / `MAX_LOFT_STATIONS` / `MIN_LOFT_POINTS` /
+ * `MAX_LOFT_POINTS` in `src/editor/primitives.ts` (kept dependency-free
+ * here so the generator can evaluate this module); `loftProfile.test.ts`
+ * pins the two sets equal. The shared expansion budgets still cap the
+ * generated face product per batch on top (one maximal loft is 994
+ * faces, so the per-command cap is unreachable; batch caps still apply).
+ */
+export const MIN_LOFT_STATIONS = 2
+export const MAX_LOFT_STATIONS = 32
+export const MIN_LOFT_POINTS = 3
+export const MAX_LOFT_POINTS = 32
+
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
 export const MIN_STRIPE_COLORS = 2
@@ -382,6 +396,7 @@ export type EditFieldSchemaKind =
   | 'vertexIdList'
   | 'alignPartIdList'
   | 'partDimensions'
+  | 'loftStationList'
   | 'referenceIdList'
   | 'enum'
   | 'const'
@@ -2054,6 +2069,44 @@ export const ALIGN_PARTS_DECLARATION: EditCommandDeclaration = {
 }
 
 /** `set-dimensions`: exact part-local lengths per axis via local scale. */
+/** `loft-profile`: tapered body through corresponding CCW profile rings at increasing z. */
+export const LOFT_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'loft-profile',
+  schemaName: 'loftProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'loft-profile' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'stations',
+      required: true,
+      kind: 'loftStationList',
+      description:
+        'Two to 32 stations {z, points} in part-local builder space: z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime.',
+    },
+    {
+      name: 'caps',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex). False leaves open ends. A non-boolean is invalid-loft-caps.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step.',
+}
+
 export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
   type: 'set-dimensions',
   schemaName: 'setDimensions',
@@ -2073,7 +2126,7 @@ export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 56 command declarations in published `oneOf` order (the order the
+ * All 57 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2096,7 +2149,8 @@ export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
  * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command, then
  * the lowpoly-modler-e9n.3 inset-face command, then the
  * lowpoly-modler-e9n.4 align-parts command, then the
- * lowpoly-modler-e9n.5 set-dimensions command).
+ * lowpoly-modler-e9n.5 set-dimensions command, then the
+ * lowpoly-modler-e9n.6 loft-profile command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2156,6 +2210,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   INSET_FACE_DECLARATION,
   ALIGN_PARTS_DECLARATION,
   SET_DIMENSIONS_DECLARATION,
+  LOFT_PROFILE_DECLARATION,
 ]
 
 /**
@@ -2411,6 +2466,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-dimensions',
     rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. dimensions must be an exact record with at least one of x/y/z and no other keys (unknown-field); each present length must be finite and greater than zero (invalid-dimensions). Length on an axis is defined as the part local mesh extent on that axis times the absolute local scale on that axis, before ancestor transforms. A requested axis whose local extent is zero (including a vertex-less mesh) rejects with zero-extent on dimensions.<axis>. The required factor target/currentLength must be finite and within the resize-part bounds 0.001-1000, and the resulting signed scale finite and nonzero, otherwise invalid-factor on dimensions.<axis>. Only the local scale changes (sign, pivot, position, rotation and mesh preserved); unspecified axes are untouched. An already-exact set is a no-op. A changed set reports only the part.',
+  },
+  {
+    command: 'loft-profile',
+    rule: 'stations must hold 2-32 exact {z, points} records (invalid-loft-stations) with finite z strictly increasing (degenerate-loft-stations on stations[i].z); every station points list must be a simple polygon of 3-32 finite {x, y} points passing the sweep section rules (invalid-loft-section / degenerate-loft-section / self-intersecting-loft-section on the offending point or edge), every station must carry the same point count (mismatched-loft-points on stations[i].points; no resampling), and every station must be counter-clockwise with positive signed area (clockwise-loft-section). caps, when present, must be a boolean (invalid-loft-caps). Cross-station self-intersection is NOT detected: twisted correspondences can self-intersect bands undetected. Bands are quad records split along the (i,j)-(i+1,j+1) diagonal at export; caps=true adds one coplanar ngon per end (start reversed -Z, end +Z).',
   },
 ]
 
@@ -2696,6 +2755,34 @@ function colorListSchema(): Record<string, unknown> {
 }
 
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
+function loftStationListSchema(): Record<string, unknown> {
+  const point = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['x', 'y'],
+    properties: { x: { type: 'number' }, y: { type: 'number' } },
+  }
+  return {
+    type: 'array',
+    minItems: MIN_LOFT_STATIONS,
+    maxItems: MAX_LOFT_STATIONS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['z', 'points'],
+      properties: {
+        z: { type: 'number' },
+        points: {
+          type: 'array',
+          minItems: MIN_LOFT_POINTS,
+          maxItems: MAX_LOFT_POINTS,
+          items: point,
+        },
+      },
+    },
+  }
+}
+
 function partDimensionsSchema(): Record<string, unknown> {
   const length = { type: 'number', exclusiveMinimum: 0 }
   return {
@@ -2811,6 +2898,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'partDimensions':
         schema = partDimensionsSchema()
         break
+      case 'loftStationList':
+        schema = loftStationListSchema()
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -2911,7 +3001,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 56) and the shared defs
+ * envelope plus one `$defs` entry per command (all 57) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

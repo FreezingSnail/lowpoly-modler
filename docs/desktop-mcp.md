@@ -516,7 +516,10 @@ editor scale while preserving its centre paint (centre id first in
 matches 2-64 parts' world-bounds centres on one axis to an explicit
 anchor part without touching the anchor or lateral coordinates, and
 `set-dimensions` sets exact part-local lengths (local mesh extent ×
-absolute local scale, before ancestors) on requested axes. Discover the exact part, vertex and
+absolute local scale, before ancestors) on requested axes, and
+`loft-profile` lofts tapered bodies through corresponding CCW profile
+rings at increasing z (equal point counts, no resampling; cross-station
+self-intersection is not detected). Discover the exact part, vertex and
 face ids first with a `part-topology` detail query, then send one batch: the
 commands run in order on one candidate document and commit as one undo step.
 Locked parts reject with `part-locked` and hidden parts with `part-hidden`,

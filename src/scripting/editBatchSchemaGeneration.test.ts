@@ -66,6 +66,7 @@ import {
   ALIGN_PARTS_DECLARATION,
   MAX_ALIGN_PARTS,
   SET_DIMENSIONS_DECLARATION,
+  LOFT_PROFILE_DECLARATION,
   MAX_STRIPE_COLORS,
   MAX_SWEEP_BEND_DEGREES,
   MAX_SWEEP_PATH_POINTS,
@@ -256,7 +257,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 56 command defs, in declaration order after the shared set.
+    // 11 shared defs + 57 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -331,6 +332,7 @@ describe('generated MCP apply_edits schema', () => {
       'inset-face',
       'align-parts',
       'set-dimensions',
+      'loft-profile',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -468,6 +470,24 @@ describe('generated MCP apply_edits schema', () => {
     expect(object(object(dimensionsSchema.properties).x)).toMatchObject({
       type: 'number',
       exclusiveMinimum: 0,
+    })
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(LOFT_PROFILE_DECLARATION)
+    const loftSchema = object(generatedDefs().loftProfile, 'loftProfile')
+    expect(loftSchema.required).toEqual(['type', 'position', 'stations'])
+    expect(object(object(loftSchema.properties).type).const).toBe(
+      'loft-profile',
+    )
+    const stationsSchema = object(
+      object(loftSchema.properties).stations,
+      'stations',
+    )
+    expect(stationsSchema).toMatchObject({ type: 'array', minItems: 2, maxItems: 32 })
+    const stationItems = object(stationsSchema.items, 'stations.items')
+    expect(stationItems.required).toEqual(['z', 'points'])
+    expect(object(object(stationItems.properties).points)).toMatchObject({
+      type: 'array',
+      minItems: 3,
+      maxItems: 32,
     })
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
@@ -1131,11 +1151,35 @@ describe('generated MCP apply_edits schema', () => {
           partId: 'wheel-0',
           dimensions: { x: 0.5, y: 2, z: 2 },
         },
+        {
+          type: 'loft-profile',
+          position: { x: 0, y: 0, z: 0 },
+          stations: [
+            {
+              z: 0,
+              points: [
+                { x: -2, y: -1.5 },
+                { x: 2, y: -1.5 },
+                { x: 2, y: 1.5 },
+                { x: -2, y: 1.5 },
+              ],
+            },
+            {
+              z: 2,
+              points: [
+                { x: -1.5, y: -1 },
+                { x: 1.5, y: -1 },
+                { x: 1.5, y: 1 },
+                { x: -1.5, y: 1 },
+              ],
+            },
+          ],
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 56
+    // The generated catalog describes the same batch: the demo covers all 57
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

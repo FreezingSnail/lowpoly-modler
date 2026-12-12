@@ -164,6 +164,18 @@ export const MAX_SWEEP_SECTION_POINTS = 32
  */
 export const MAX_SWEEP_BEND_DEGREES = 175
 
+/**
+ * `loft-profile` budgets (lowpoly-modler-e9n.6). Mirrored in
+ * `editBatchDeclarations.ts` (kept dependency-free for the schema
+ * generator); `loftProfile.test.ts` pins the two sets equal. Station and
+ * point caps bound one command's topology; the shared expansion budgets
+ * still cap the generated face product per batch on top.
+ */
+export const MIN_LOFT_STATIONS = 2
+export const MAX_LOFT_STATIONS = 32
+export const MIN_LOFT_POINTS = 3
+export const MAX_LOFT_POINTS = 32
+
 /** One `(radius, height)` profile point, revolved about the local +Y axis. */
 export interface LatheProfilePoint {
   /** Distance from the +Y axis. Finite and >= 0; 0 only at an open end. */
@@ -1544,6 +1556,58 @@ export interface CreateSweepPartOptions extends Omit<SweepMeshOptions, 'idPrefix
 }
 
 /**
+ * One loft station: a ring of 2D points in the XY plane at local height
+ * `z`. Every station carries the SAME number of points (3..32), each
+ * station polygon is simple and counter-clockwise (positive signed
+ * area), and `z` strictly increases across stations. See
+ * {@link validateLoftStations}. There is NO resampling: correspondence
+ * is by point index, exactly as authored.
+ *
+ * LIMIT: only per-station polygons are validated. Cross-station
+ * self-intersection (twisted correspondences, rings crossing between
+ * stations, bands folding through each other) is NOT detected — a
+ * twisted correspondence can produce a self-intersecting shell that
+ * this builder happily emits. Author stations that correspond sanely.
+ */
+export interface LoftStation {
+  /** Ring height along local +Z. Finite; strictly increasing across stations. */
+  z: number
+  /**
+   * Simple CCW polygon points (3..32) in the XY plane at height `z`;
+   * see {@link validateSweepSectionPoints} for the per-polygon rules.
+   */
+  points: readonly SweepSectionPoint[]
+}
+
+export interface LoftMeshOptions {
+  /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /** 2..32 stations with strictly increasing z; see {@link LoftStation}. */
+  stations: readonly LoftStation[]
+  /**
+   * When true (the default), each end station gets ONE planar ngon cap
+   * face using the ring loop — no centre vertex (start cap reversed,
+   * normal -Z; end cap in ring order, normal +Z, for CCW stations).
+   */
+  caps?: boolean
+  /**
+   * When true, band faces are tagged smooth and cap faces stay flat.
+   * Defaults to flat.
+   */
+  smoothShading?: boolean
+}
+
+export interface CreateLoftPartOptions extends Omit<LoftMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/**
  * Exact topology counts for a sweep. Vertices: one ring of
  * `section.length` vertices per path point (shared between adjacent
  * bands, seam welded when closed). Faces: one band quad per
@@ -2103,6 +2167,270 @@ export function createSweepPart(options: CreateSweepPartOptions): PartRecord {
     path: options.path,
     section: options.section,
     closed: options.closed,
+    caps: options.caps,
+    smoothShading: options.smoothShading,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
+}
+
+/**
+ * Exact topology counts for a loft. Vertices: one ring per station
+ * (`stations × pointsPerStation`, all stations share the point count).
+ * Faces: one band quad per (station segment, point edge) plus one cap
+ * ngon per end when `caps` is on (the default).
+ */
+export function countLoftGeometry(options: {
+  stations: readonly LoftStation[]
+  caps?: boolean
+}): { vertices: number; faces: number } {
+  const stations = options.stations.length
+  const points = stations > 0 ? options.stations[0].points.length : 0
+  const capped = options.caps ?? true
+  return {
+    vertices: stations * points,
+    faces: Math.max(0, stations - 1) * points + (capped && stations > 0 ? 2 : 0),
+  }
+}
+
+export type LoftStationsIssueReason =
+  | 'invalid-stations'
+  | 'degenerate-stations'
+  | 'mismatched-points'
+  | 'clockwise-section'
+  | 'invalid-section'
+  | 'degenerate-section'
+  | 'self-intersecting-section'
+
+export interface LoftStationsIssue {
+  reason: LoftStationsIssueReason
+  message: string
+  stationIndex?: number
+  pointIndex?: number
+  segmentIndex?: number
+  otherSegmentIndex?: number
+  coordinate?: 'x' | 'y' | 'z'
+}
+
+/**
+ * Validate loft stations (shared by the builder here and the DSL
+ * validator in `editDsl.ts`). Rules, in check order:
+ *
+ * - an array of 2..32 exact `{z, points}` records; `z` finite
+ *   (`invalid-stations`);
+ * - `z` strictly increasing across stations (`degenerate-stations`);
+ * - every station's points pass {@link validateSweepSectionPoints}
+ *   (3..32 points, finite exact `{x, y}`, no duplicate consecutive or
+ *   wrap point, nonzero signed area, no adjacent spike, no
+ *   self-intersection) — reasons forwarded (`invalid-section`,
+ *   `degenerate-section`, `self-intersecting-section`);
+ * - every station carries the SAME point count (`mismatched-points`);
+ *   no resampling is ever performed;
+ * - every station is counter-clockwise: signed area > 0
+ *   (`clockwise-section`).
+ *
+ * Cross-station self-intersection is deliberately NOT checked: bands
+ * between twisted correspondences can self-intersect undetected (see
+ * {@link LoftStation}). Returns the first issue found, or null.
+ */
+export function validateLoftStations(stations: unknown): LoftStationsIssue | null {
+  if (!Array.isArray(stations)) {
+    return { reason: 'invalid-stations', message: 'expected stations to be an array of {z, points} records' }
+  }
+  if (stations.length < MIN_LOFT_STATIONS) {
+    return {
+      reason: 'invalid-stations',
+      message: `expected stations to have at least ${MIN_LOFT_STATIONS} stations; got ${stations.length}`,
+    }
+  }
+  if (stations.length > MAX_LOFT_STATIONS) {
+    return {
+      reason: 'invalid-stations',
+      message: `expected stations to have at most ${MAX_LOFT_STATIONS} stations; got ${stations.length}`,
+    }
+  }
+
+  const zs: number[] = []
+  const pointCounts: number[] = []
+  for (let i = 0; i < stations.length; i += 1) {
+    const station: unknown = stations[i]
+    if (typeof station !== 'object' || station === null || Array.isArray(station)) {
+      return { reason: 'invalid-stations', message: `expected stations[${i}] to be a {z, points} object`, stationIndex: i }
+    }
+    const record = station as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+      if (key !== 'z' && key !== 'points') {
+        return { reason: 'invalid-stations', message: `unknown field "${key}" on stations[${i}]`, stationIndex: i }
+      }
+    }
+    if (!('z' in record)) {
+      return { reason: 'invalid-stations', message: `expected stations[${i}] to have a finite z; missing z`, stationIndex: i, coordinate: 'z' }
+    }
+    if (typeof record.z !== 'number' || !Number.isFinite(record.z)) {
+      return {
+        reason: 'invalid-stations',
+        message: `expected stations[${i}].z to be a finite number; got ${JSON.stringify(record.z)}`,
+        stationIndex: i,
+        coordinate: 'z',
+      }
+    }
+    if (!('points' in record)) {
+      return { reason: 'invalid-stations', message: `expected stations[${i}] to have points; missing points`, stationIndex: i }
+    }
+    zs.push(record.z)
+    pointCounts.push(Array.isArray(record.points) ? record.points.length : -1)
+  }
+
+  for (let i = 1; i < zs.length; i += 1) {
+    if (!(zs[i] > zs[i - 1])) {
+      return {
+        reason: 'degenerate-stations',
+        message: `station z values must strictly increase; stations[${i}].z (${zs[i]}) does not exceed stations[${i - 1}].z (${zs[i - 1]})`,
+        stationIndex: i,
+        coordinate: 'z',
+      }
+    }
+  }
+
+  for (let i = 0; i < stations.length; i += 1) {
+    const record = stations[i] as Record<string, unknown>
+    const issue = validateSweepSectionPoints(record.points)
+    if (issue !== null) {
+      return {
+        reason: issue.reason,
+        message: `station ${i}: ${issue.message}`,
+        stationIndex: i,
+        pointIndex: issue.pointIndex,
+        segmentIndex: issue.segmentIndex,
+        otherSegmentIndex: issue.otherSegmentIndex,
+        coordinate: issue.coordinate,
+      }
+    }
+  }
+
+  for (let i = 1; i < pointCounts.length; i += 1) {
+    if (pointCounts[i] !== pointCounts[0]) {
+      return {
+        reason: 'mismatched-points',
+        message: `every station must carry the same number of points; stations[0] has ${pointCounts[0]} but stations[${i}] has ${pointCounts[i]} (no resampling is performed)`,
+        stationIndex: i,
+      }
+    }
+  }
+
+  for (let i = 0; i < stations.length; i += 1) {
+    const record = stations[i] as Record<string, unknown>
+    const area = sweepSectionSignedArea(record.points as readonly SweepSectionPoint[])
+    if (!(area > 0)) {
+      return {
+        reason: 'clockwise-section',
+        message: `station ${i} points must be counter-clockwise (positive signed area); got signed area ${area}`,
+        stationIndex: i,
+      }
+    }
+  }
+
+  return null
+}
+
+function resolveLoftOptions(options: LoftMeshOptions): {
+  caps: boolean
+  smooth: boolean
+} {
+  if (options.caps !== undefined && typeof options.caps !== 'boolean') {
+    throw new Error(`loft caps must be a boolean; got ${JSON.stringify(options.caps)}`)
+  }
+  const issue = validateLoftStations(options.stations)
+  if (issue !== null) {
+    throw new Error(`loft stations are invalid: ${issue.message}`)
+  }
+  const smooth =
+    options.smoothShading !== undefined &&
+    resolveSmoothShading({ idPrefix: options.idPrefix, smoothShading: options.smoothShading })
+  return { caps: options.caps ?? true, smooth }
+}
+
+/**
+ * One editable tapered body lofted through corresponding profile rings:
+ * 2..32 stations, each a simple CCW polygon of 3..32 points, all with
+ * the same point count, at strictly increasing local z. See
+ * {@link validateLoftStations} for validity, including the documented
+ * absence of cross-station self-intersection detection.
+ *
+ * Geometry: ring i vertex j is `(points[j].x, points[j].y, stations[i].z)`
+ * in part-local space. Band quads use the loop
+ * `[ring_i[j], ring_i[nextJ], ring_{i+1}[nextJ], ring_{i+1}[j]]`, which
+ * faces outward for CCW stations under increasing z. Bands are stored
+ * as quad records (the codebase convention); a nonplanar quad splits
+ * along the fan diagonal corner0-corner2 — `(i,j)` to `(i+1,j+1)` —
+ * exactly the diagonal the GLB exporter fan-triangulates convex faces
+ * along. Open capped ends are ONE ngon face each (`-face-cap-start`
+ * reversed, normal -Z; `-face-cap-end` in ring order, normal +Z);
+ * cap vertices are coplanar by construction (constant z), so a single
+ * ngon is exact even for concave stations.
+ *
+ * Counts: see {@link countLoftGeometry}. Vertex ids are
+ * `${idPrefix}-vertex-ring-{station}-{j}`; face ids are
+ * `${idPrefix}-face-band-{segment}-{j}`, plus `-face-cap-start|end`.
+ */
+export function createLoftMesh(options: LoftMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  const { stations } = options
+  const { caps, smooth } = resolveLoftOptions(options)
+
+  const vertices: MeshVertex[] = []
+  const ringIds: string[][] = stations.map((station, i) => {
+    const ids: string[] = []
+    station.points.forEach((point, j) => {
+      const id = `${idPrefix}-vertex-ring-${i}-${j}`
+      ids.push(id)
+      vertices.push(makeVertex(id, point.x, point.y, station.z))
+    })
+    return ids
+  })
+
+  const faces: SolidFace[] = []
+  const m = stations[0].points.length
+  for (let seg = 0; seg < stations.length - 1; seg += 1) {
+    for (let j = 0; j < m; j += 1) {
+      const nextJ = (j + 1) % m
+      faces.push(
+        makeFace(
+          `${idPrefix}-face-band-${seg}-${j}`,
+          [
+            ringIds[seg][j],
+            ringIds[seg][nextJ],
+            ringIds[seg + 1][nextJ],
+            ringIds[seg + 1][j],
+          ],
+          baseColor,
+          smooth,
+        ),
+      )
+    }
+  }
+
+  if (caps) {
+    faces.push(
+      makeFace(`${idPrefix}-face-cap-start`, [...ringIds[0]].reverse(), baseColor),
+      makeFace(`${idPrefix}-face-cap-end`, [...ringIds[stations.length - 1]], baseColor),
+    )
+  }
+
+  return { vertices, faces }
+}
+
+/** Build a document part whose mesh is one lofted body. See {@link createLoftMesh}. */
+export function createLoftPart(options: CreateLoftPartOptions): PartRecord {
+  const mesh = createLoftMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    stations: options.stations,
     caps: options.caps,
     smoothShading: options.smoothShading,
   })
