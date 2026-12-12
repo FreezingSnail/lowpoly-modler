@@ -1688,6 +1688,25 @@ so `fill-face` paints the whole-sheet polygon. GLB export names
 imported images after their source name with nearest sampler filtering
 (the exporter propagates texture names onto image definitions).
 
+`set-sheet-layout` replaces one texture's named regions + lock flag
+through the shared op in `sheetOps.ts` (pure unlocks only while
+locked). Protection is architectural and shared between GUI and MCP:
+`findLayoutViolations(before, after, authorizedUnlocks?)` in
+`document.ts` compares every texture locked in `before` — presence,
+dimensions, layout regions/lock, and `sheetLayoutDigest` (canonical
+JSON of dimensions, document-ordered face references with UVs, and
+regions, FNV-1a-64 hashed; pixels and the lock flag excluded, so
+repaints never drift it and brush strokes never hash pixels — the
+guard only digests locked textures at commit boundaries). The planner
+runs it in `finishPlannedBatch` for every batch (textures targeted by
+`set-sheet-layout` are exempt only for the op-authorized pure-unlock
+shape, digest still checked); violations reject the whole batch with
+`layout-locked`. The GUI installs the same check as the session edit
+guard (`session.setEditGuard`) in `apply`/`commit`, so direct GUI
+geometry edits reject identically while undo/redo stay exempt as
+trusted history. The `sheet-layout` inspection query returns layout +
+digest for drift detection across sessions.
+
 `project-uv` reprojects 1–256 solid or same-sheet faces of one part
 into one continuous rectangle on a non-atlas sheet texture through a
 single shared projected AABB on an explicit part-local plane

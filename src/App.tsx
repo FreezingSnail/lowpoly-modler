@@ -18,7 +18,7 @@ import type {
   Rgba,
   Vec3,
 } from './editor/document'
-import { createGroup } from './editor/document'
+import { createGroup, findLayoutViolations } from './editor/document'
 import {
   canTransformNode,
   editableBlockReason,
@@ -500,6 +500,18 @@ export default function App() {
   const [session] = useState(
     () => new EditorSession(createNewSessionDocument()),
   )
+  // Locked paint-layout guard on the session commit boundary (GUI
+  // commits): geometry/UV changes to a locked sheet reject here;
+  // pixel-only edits pass (digest excludes pixels), undo/redo exempt.
+  useEffect(() => {
+    session.setEditGuard((before, after) => {
+      const violations = findLayoutViolations(before, after)
+      return violations.length > 0
+        ? `Locked paint layout changed · ${violations[0].textureId}: ${violations[0].reason}`
+        : null
+    })
+    return () => session.setEditGuard(null)
+  }, [session])
   // Single Open/New replacement boundary: owns the project generation and
   // file-request identity. Adapters are refreshed below once the host-app
   // callbacks they invoke are defined.

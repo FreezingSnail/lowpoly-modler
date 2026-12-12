@@ -377,6 +377,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
+      '#/$defs/sheetLayoutQuery',
       '#/$defs/intersectionsQuery',
       '#/$defs/sharedRigQuery',
       '#/$defs/partTopologyQuery',
@@ -785,6 +786,7 @@ describe('MCP scene tool schema', () => {
       'projectUv',
       'transformUv',
       'setAssetProfile',
+      'setSheetLayout',
     ])
 
     const definitions = schemaDefinitions()
@@ -1622,6 +1624,7 @@ describe('MCP scene tool schema', () => {
       'set-part',
       'set-pivot',
       'set-primitive-segments',
+      'set-sheet-layout',
       'simplify-parts',
       'sweep-profile',
       'transform-group',

@@ -38,7 +38,7 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
-/// Generated full `apply_edits` schema (batch envelope plus all 61 commands,
+/// Generated full `apply_edits` schema (batch envelope plus all 63 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
 /// lowpoly-modler-1p3.6, lowpoly-modler-1p3.7, lowpoly-modler-1p3.8,
@@ -1573,6 +1573,7 @@ mod tests {
                 "#/$defs/clipsQuery",
                 "#/$defs/keysQuery",
                 "#/$defs/facePaintQuery",
+                "#/$defs/sheetLayoutQuery",
                 "#/$defs/intersectionsQuery",
                 "#/$defs/sharedRigQuery",
                 "#/$defs/partTopologyQuery",
@@ -1921,7 +1922,8 @@ mod tests {
                 "set-metadata",
                 "project-uv",
                 "transform-uv",
-                "set-asset-profile"
+                "set-asset-profile",
+                "set-sheet-layout"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -1937,13 +1939,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 61 command defs.
+        // envelope and all 63 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 74);
+        assert_eq!(generated_defs.len(), 75);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -2357,6 +2359,28 @@ mod tests {
             set_asset_profile["properties"]["forward"]["enum"],
             json!(["+X", "-X", "+Z", "-Z"])
         );
+        let set_sheet_layout = &generated_defs["setSheetLayout"];
+        assert_eq!(
+            set_sheet_layout["properties"]["type"]["const"],
+            json!("set-sheet-layout")
+        );
+        assert_eq!(
+            set_sheet_layout["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("textureId"),
+                json!("regions"),
+                json!("locked")
+            ]
+        );
+        assert_eq!(
+            set_sheet_layout["properties"]["regions"]["maxItems"],
+            json!(64)
+        );
+        assert!(set_sheet_layout["description"]
+            .as_str()
+            .unwrap()
+            .contains("layout-locked"));
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
         assert_eq!(

@@ -24,6 +24,7 @@
               { "$ref": "#/$defs/clipsQuery" },
               { "$ref": "#/$defs/keysQuery" },
               { "$ref": "#/$defs/facePaintQuery" },
+              { "$ref": "#/$defs/sheetLayoutQuery" },
               { "$ref": "#/$defs/intersectionsQuery" },
               { "$ref": "#/$defs/sharedRigQuery" },
               { "$ref": "#/$defs/partTopologyQuery" },
@@ -111,6 +112,15 @@
             "properties": {
               "kind": { "const": "face-paint" },
               "faceId": { "$ref": "#/$defs/referenceId" }
+            }
+          },
+          "sheetLayoutQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "textureId"],
+            "properties": {
+              "kind": { "const": "sheet-layout" },
+              "textureId": { "$ref": "#/$defs/referenceId" }
             }
           },
           "intersectionsQuery": {
@@ -517,6 +527,9 @@
                 },
                 {
                   "$ref": "#/$defs/setAssetProfile"
+                },
+                {
+                  "$ref": "#/$defs/setSheetLayout"
                 }
               ]
             }
@@ -3646,6 +3659,66 @@
               }
             },
             "description": "Stores an explicit spatial contract as extras.assetProfile (version 1) on one existing TOP-LEVEL group (parentGroupId null); other extras keys on the group are preserved and group transforms/children are never touched (no auto-rotation). assetId uses the stable-id grammar and must be unique document-wide across profiles. family is a nonblank name of at most 120 code points. units must be exactly \"meters\" and up exactly \"+Y\"; forward/right are signed horizontal axes (+X/-X/+Z/-Z) that must be distinct and not opposite. origin.position is a finite [x,y,z] point in root-group local space with a nonblank label. A part id or nested group rejects with invalid-root-group, an unknown id with unknown-group, a duplicate assetId with duplicate-id, locked self/descendants with part-locked, and collinear axes with invalid-asset-profile. An identical profile is a no-op. Read it back with the node-metadata query; it publishes unchanged as the GLB root node extras."
+          },
+          "setSheetLayout": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "textureId",
+              "regions",
+              "locked"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-sheet-layout"
+              },
+              "textureId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "regions": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "properties": {
+                    "name": {
+                      "$ref": "#/$defs/clipName"
+                    },
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "description": "At most 64 unique named integer rectangles {name, x, y, width, height} inside the texture; overlaps allowed. An empty list with locked:false clears the layout."
+              },
+              "locked": {
+                "type": "boolean",
+                "description": "Lock flag for the new layout. Locked requires at least one region. On an already-locked layout only a pure unlock (identical regions, locked:false) is accepted."
+              }
+            },
+            "description": "Replaces one texture's named paint layout (at most 64 unique named in-bounds integer rectangles, overlaps allowed) and its lock flag. `regions: []` with `locked: false` clears the layout entirely. When the current layout is locked, only a pure unlock — identical regions with `locked: false` — is accepted; any region change (including bundled with an unlock) rejects with `layout-locked`. Re-applying the identical layout is a no-op. Unknown textures reject with `missing-texture`; out-of-texture rectangles reject with `invalid-paint-region`. A locked layout is protected afterwards by the shared before/after guard: geometry, UV, dimension or topology changes to that texture reject the whole batch with `layout-locked`, while pixel-only edits (fill, strokes) stay allowed. Reports the texture id. One undo step."
           }
         }
       }

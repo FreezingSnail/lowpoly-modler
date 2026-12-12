@@ -1527,6 +1527,25 @@
           }
         ]
       }
+    },
+    {
+      "name": "set-sheet-layout-lock",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Lock six named body regions on the cabinet sheet",
+        "commands": [
+          {
+            "type": "set-sheet-layout",
+            "textureId": "sheet-cabinet",
+            "regions": [
+              { "name": "front", "x": 0, "y": 0, "width": 100, "height": 80 },
+              { "name": "back", "x": 120, "y": 0, "width": 100, "height": 80 }
+            ],
+            "locked": true
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -3928,6 +3947,25 @@
               ],
               "label": "ground-center"
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-sheet-layout-duplicate-name",
+      "expectedCodes": ["invalid-sheet-layout"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "set-sheet-layout",
+            "textureId": "sheet-cabinet",
+            "regions": [
+              { "name": "front", "x": 0, "y": 0, "width": 100, "height": 80 },
+              { "name": "front", "x": 120, "y": 0, "width": 100, "height": 80 }
+            ],
+            "locked": true
           }
         ]
       }

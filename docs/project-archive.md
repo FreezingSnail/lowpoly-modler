@@ -54,6 +54,15 @@ textures/<texture-id>.png
     byte-compatible. Older readers reject version 5 explicitly rather than
     silently dropping the declaration, and versions 1–4 are read with no
     declaration (a declaration in an older version is rejected).
+  - Version 10 adds the optional per-texture paint `layout`
+    (`{regions: [{name, x, y, width, height}], locked}`; at most 64
+    uniquely named in-bounds integer rectangles, overlaps allowed).
+    A project is written as version 10 only when at least one texture
+    carries a layout; otherwise the writer keeps the older applicable
+    version so existing projects stay byte-compatible. Older readers
+    reject version 10 explicitly rather than silently dropping
+    layouts, and versions 1–9 are read with no layout (a layout field
+    in an older version is rejected).
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -174,6 +183,11 @@ A part adds `mesh`:
   original dimensions, and `wrap: "clamp"` sampling policy.
 - An imported image keeps its original pixels and dimensions; it is never
   downscaled, reoriented, or folded into the fixed paint atlas.
+- `layout` (formatVersion 10 only) is the named paint-layout record:
+  `regions` holds at most 64 `{name, x, y, width, height}` integer
+  rectangles with unique nonblank names, fully inside the texture
+  (overlaps allowed), and `locked` is the boolean lock flag protecting
+  the layout geometry. Pixels are never part of the layout record.
 
 The PNG payload is 8-bit RGBA (RGB is also accepted and treated as opaque). It
 uses the normal PNG top-left row order, which matches the document's row-major

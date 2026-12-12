@@ -58,6 +58,10 @@
       "query": { "kind": "face-paint", "faceId": "part-sign-face-front" }
     },
     {
+      "name": "sheet-layout-by-texture",
+      "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet" }
+    },
+    {
       "name": "intersections-all-parts",
       "query": { "kind": "intersections" }
     },
@@ -571,6 +575,11 @@
         "kind": "simplify-preview",
         "cursor": { "revision": 7, "offset": 0 }
       }
+    },
+    {
+      "name": "sheet-layout-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet", "extra": true }
     }
   ]
 }

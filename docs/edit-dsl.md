@@ -2296,6 +2296,45 @@ record and pixels are unchanged. A linked sheet's live link ends via
 the coordinator's observe/invalidate protocol after a successful
 commit; rejected batches leave it intact.
 
+### `set-sheet-layout`
+
+Replace one texture's named paint layout — up to 64 uniquely named
+integer pixel rectangles plus a lock flag — protecting it afterwards
+from geometry/UV/topology changes until explicitly unlocked. Pixel
+edits (`fill-face`, strokes, drawing) always stay allowed; only layout
+geometry is protected.
+
+```json
+{
+  "type": "set-sheet-layout",
+  "textureId": "sheet-cabinet",
+  "regions": [
+    { "name": "front", "x": 0, "y": 0, "width": 100, "height": 80 },
+    { "name": "back", "x": 120, "y": 0, "width": 100, "height": 80 }
+  ],
+  "locked": true
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `textureId` | Existing texture (`missing-texture`). |
+| `regions` | At most 64 exact `{name, x, y, width, height}` records: unique nonblank names (≤120 chars), integer x, y ≥ 0 and width, height ≥ 1, fully inside the texture. Overlaps are allowed. Violations are `invalid-sheet-layout` (names/count) or `invalid-paint-region` (rect geometry). Empty with `locked: false` clears the layout. |
+| `locked` | Boolean lock flag. `locked: true` requires at least one region. |
+
+While a layout is locked, only a **pure unlock** is accepted —
+identical regions with `locked: false`; bundling region changes with
+an unlock (or re-locking with different regions) rejects with
+`layout-locked`. Re-applying the identical layout is a no-op. After
+locking, the shared before/after guard rejects any batch (or GUI
+commit) that changes the texture's dimensions, layout, referencing
+faces, or UVs — including `project-uv`/`transform-uv` (also rejected
+upfront by the sheet ops), part deletion, simplify, weld and repack
+paths — with `layout-locked`, while pixel-only edits pass freely.
+Undo/redo are exempt (trusted history states). Reports only the
+texture id. Read the current layout and its geometry digest back with
+the `sheet-layout` inspection query.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

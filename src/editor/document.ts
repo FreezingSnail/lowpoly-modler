@@ -556,13 +556,191 @@ export interface TextureRecord {
   kind?: TextureKind
   /** Explicit source metadata required when `kind` is `imported`. */
   source?: ImportedImageMetadata
+  /**
+   * Named paint-layout regions + lock (lowpoly-modler-1fa.5, archive
+   * format version 10). Omitted means no named layout. Regions may
+   * overlap; a locked layout forbids geometry/UV/dimension changes to
+   * this texture through the shared layout guard (pixel edits stay
+   * allowed). See {@link sheetLayoutDigest} and
+   * {@link findLayoutViolations}.
+   */
+  layout?: TextureLayout
 }
+
+/** One named integer pixel rectangle inside a texture's paint layout. */
+export interface SheetRegionRect {
+  /** Unique nonblank region name within the layout (at most 120 chars). */
+  name: string
+  /** Left pixel column, >= 0. */
+  x: number
+  /** Top pixel row, >= 0. */
+  y: number
+  /** Width in pixels, >= 1; x + width stays inside the texture. */
+  width: number
+  /** Height in pixels, >= 1; y + height stays inside the texture. */
+  height: number
+}
+
+/** Named regions plus lock flag protecting one texture's paint layout. */
+export interface TextureLayout {
+  /** At most 64 regions; names unique. Overlaps are allowed. */
+  regions: SheetRegionRect[]
+  /** When true, geometry/UV/dimension changes reject via the layout guard. */
+  locked: boolean
+}
+
+/** Maximum regions in one texture layout. */
+export const MAX_SHEET_LAYOUT_REGIONS = 64
 
 /** Whether a texture uses imported-image semantics instead of a paint slot. */
 export function isImportedTexture(texture: {
   kind?: TextureKind
 }): boolean {
   return texture.kind === 'imported'
+}
+
+/**
+ * Stable digest of one texture's paint-layout geometry: dimensions,
+ * every referencing face in document order ({partId, faceId, uvs}),
+ * and the layout regions in order. The `locked` flag and the pixel
+ * bytes are deliberately excluded — repainting texels (or flipping
+ * the lock alone) never drifts the digest, while adding/removing a
+ * referencing face, moving any UV, resizing the texture, or editing
+ * regions does. Returns null when the texture does not exist.
+ * FNV-1a 64-bit over canonical JSON; an integrity/drift fingerprint,
+ * not a security hash. Pixels are never read.
+ */
+export function sheetLayoutDigest(
+  document: ProjectDocument,
+  textureId: string,
+): string | null {
+  const texture = document.textures.find(
+    (candidate) => candidate.id === textureId,
+  )
+  if (texture === undefined) {
+    return null
+  }
+  const faces: Array<{
+    partId: string
+    faceId: string
+    uvs: Array<{ u: number; v: number }>
+  }> = []
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== textureId) {
+        continue
+      }
+      faces.push({
+        partId: part.id,
+        faceId: face.id,
+        uvs: face.uvs.map((uv) => ({ u: uv.u, v: uv.v })),
+      })
+    }
+  }
+  const canonical = JSON.stringify({
+    width: texture.width,
+    height: texture.height,
+    faces,
+    regions: texture.layout?.regions ?? [],
+  })
+  let hash = 0xcbf29ce484222325n
+  for (let index = 0; index < canonical.length; index += 1) {
+    hash ^= BigInt(canonical.charCodeAt(index))
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+/** One locked-layout violation found by {@link findLayoutViolations}. */
+export interface LayoutViolation {
+  textureId: string
+  reason: string
+}
+
+function layoutRegionsEqual(
+  left: readonly SheetRegionRect[] | undefined,
+  right: readonly SheetRegionRect[] | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right
+  }
+  return (
+    left.length === right.length &&
+    left.every(
+      (region, index) =>
+        region.name === right[index].name &&
+        region.x === right[index].x &&
+        region.y === right[index].y &&
+        region.width === right[index].width &&
+        region.height === right[index].height,
+    )
+  )
+}
+
+/**
+ * Shared before/after guard for locked paint layouts (GUI session
+ * commits and the MCP planner both use it). For every texture whose
+ * layout was locked in `before`, `after` must keep the texture with
+ * the same dimensions, the same layout (regions + lock flag), and the
+ * same {@link sheetLayoutDigest}; pixel-only changes always pass.
+ * Textures in `authorizedUnlockTextureIds` (a planner-authorized pure
+ * unlock: same regions, lock cleared) skip the lock equality but must
+ * still keep dimensions, regions, and digest. Undo/redo are exempt by
+ * design — trusted history states never pass through here.
+ */
+export function findLayoutViolations(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  authorizedUnlockTextureIds?: ReadonlySet<string>,
+): LayoutViolation[] {
+  const violations: LayoutViolation[] = []
+  for (const texture of before.textures) {
+    if (texture.layout?.locked !== true) {
+      continue
+    }
+    const current = after.textures.find(
+      (candidate) => candidate.id === texture.id,
+    )
+    if (current === undefined) {
+      violations.push({
+        textureId: texture.id,
+        reason: `locked texture "${texture.id}" was deleted`,
+      })
+      continue
+    }
+    if (current.width !== texture.width || current.height !== texture.height) {
+      violations.push({
+        textureId: texture.id,
+        reason: `locked texture "${texture.id}" changed dimensions`,
+      })
+      continue
+    }
+    if (!layoutRegionsEqual(texture.layout.regions, current.layout?.regions)) {
+      violations.push({
+        textureId: texture.id,
+        reason: `locked texture "${texture.id}" changed layout regions`,
+      })
+      continue
+    }
+    if (authorizedUnlockTextureIds?.has(texture.id)) {
+      // Authorized: identical re-lock (still locked, regions already
+      // proven equal) or a pure unlock (lock cleared) both pass here;
+      // the digest check below still applies to both.
+    } else if (current.layout?.locked !== true) {
+      violations.push({
+        textureId: texture.id,
+        reason: `locked texture "${texture.id}" was unlocked or cleared`,
+      })
+      continue
+    }
+    if (sheetLayoutDigest(before, texture.id) !== sheetLayoutDigest(after, texture.id)) {
+      violations.push({
+        textureId: texture.id,
+        reason: `locked texture "${texture.id}" changed face or UV layout`,
+      })
+    }
+  }
+  return violations
 }
 
 /** Dimensions of one project-wide shared paint page. */
@@ -1785,6 +1963,97 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         `${path}.source`,
         'expected no source metadata for a slot texture',
       )
+    }
+
+    if (texture.layout !== undefined) {
+      const layoutPath = `${path}.layout`
+      if (!isRecord(texture.layout)) {
+        pushIssue(issues, layoutPath, 'expected a layout object')
+      } else {
+        const regions = texture.layout.regions
+        if (!Array.isArray(regions)) {
+          pushIssue(issues, `${layoutPath}.regions`, 'expected an array of layout regions')
+        } else {
+          if (regions.length > MAX_SHEET_LAYOUT_REGIONS) {
+            pushIssue(
+              issues,
+              `${layoutPath}.regions`,
+              `expected at most ${MAX_SHEET_LAYOUT_REGIONS} layout regions, received ${regions.length}`,
+            )
+          }
+          const regionNames = new Set<string>()
+          regions.forEach((region, regionIndex) => {
+            const regionPath = `${layoutPath}.regions[${regionIndex}]`
+            if (!isRecord(region)) {
+              pushIssue(issues, regionPath, 'expected a layout region object')
+              return
+            }
+            if (
+              !isNonEmptyString(region.name) ||
+              [...region.name].length > 120
+            ) {
+              pushIssue(
+                issues,
+                `${regionPath}.name`,
+                'expected a nonblank region name of at most 120 characters',
+              )
+            } else if (regionNames.has(region.name)) {
+              pushIssue(
+                issues,
+                `${regionPath}.name`,
+                `duplicate region name "${region.name}"`,
+              )
+            } else {
+              regionNames.add(region.name)
+            }
+            const bounds: Record<string, number> = {
+              x: 0,
+              y: 0,
+              width: 1,
+              height: 1,
+            }
+            for (const field of ['x', 'y', 'width', 'height'] as const) {
+              if (
+                !Number.isSafeInteger(region[field]) ||
+                (region[field] as number) < bounds[field]
+              ) {
+                pushIssue(
+                  issues,
+                  `${regionPath}.${field}`,
+                  `expected region ${field} to be an integer >= ${bounds[field]}`,
+                )
+              }
+            }
+            if (
+              Number.isSafeInteger(region.x) &&
+              Number.isSafeInteger(region.width) &&
+              isPositiveInteger(texture.width) &&
+              (region.x as number) + (region.width as number) > texture.width
+            ) {
+              pushIssue(
+                issues,
+                `${regionPath}.x`,
+                'expected region to lie inside the texture width',
+              )
+            }
+            if (
+              Number.isSafeInteger(region.y) &&
+              Number.isSafeInteger(region.height) &&
+              isPositiveInteger(texture.height) &&
+              (region.y as number) + (region.height as number) > texture.height
+            ) {
+              pushIssue(
+                issues,
+                `${regionPath}.y`,
+                'expected region to lie inside the texture height',
+              )
+            }
+          })
+        }
+        if (typeof texture.layout.locked !== 'boolean') {
+          pushIssue(issues, `${layoutPath}.locked`, 'expected a boolean locked flag')
+        }
+      }
     }
 
     if (!(texture.pixels instanceof Uint8Array)) {

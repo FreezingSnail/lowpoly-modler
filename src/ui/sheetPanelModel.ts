@@ -251,10 +251,17 @@ export function sheetPanelAvailability(
         ? 'Select exactly one face'
         : 'Face is already mapped'
 
+  const sheetLocked =
+    sheetTextureId !== null &&
+    document.textures.find((t) => t.id === sheetTextureId)?.layout?.locked ===
+      true
+
   // Project: solid or same-sheet arbitrary faces, with a target sheet.
   let projectReason: string | null = null
   if (faces.length === 0) {
     projectReason = 'Select at least one face'
+  } else if (sheetLocked) {
+    projectReason = 'Sheet layout is locked'
   } else if (hasAtlasMapped) {
     projectReason = 'Selection mixes atlas faces'
   } else if (mappedSheets.size > 1) {
@@ -268,6 +275,8 @@ export function sheetPanelAvailability(
   let transformReason: string | null = null
   if (faces.length === 0) {
     transformReason = 'Select at least one face'
+  } else if (sheetLocked) {
+    transformReason = 'Sheet layout is locked'
   } else if (hasAtlasMapped) {
     transformReason = 'Atlas faces cannot be transformed'
   } else if (mappedSheets.size > 1) {

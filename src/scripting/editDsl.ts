@@ -71,6 +71,9 @@
  * - `transform-uv` numerically scales, quarter-turn rotates and offsets
  *   the UV loops of faces already on one sheet (pixel-centre coords,
  *   resultant out-of-bounds rejects naming faces; overlaps allowed).
+ * - `set-sheet-layout` replaces one texture's named regions + lock flag;
+ *   locked layouts accept only a pure unlock, and a shared before/after
+ *   guard protects them across GUI and MCP geometry edits.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -145,11 +148,14 @@
  */
 
 import {
+  MAX_SHEET_LAYOUT_REGIONS,
   validateAssetProfile,
   validateExtrasRecord,
   type JsonRecord,
   type Quaternion,
   type Rgba,
+  type SheetRegionRect,
+  type TextureLayout,
   type Vec3,
 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
@@ -181,6 +187,7 @@ import {
   PROJECT_UV_DECLARATION,
   PROJECT_UV_PLANE_VALUES,
   TRANSFORM_UV_DECLARATION,
+  SET_SHEET_LAYOUT_DECLARATION,
   MAX_PROJECT_FACES,
   MAX_TRANSFORM_UV_SCALE,
   MAX_SHEET_DIMENSION,
@@ -1236,6 +1243,24 @@ export interface UvPixelPoint {
  * rejects naming the offending faces; overlapping results are allowed.
  * Pixels, geometry and corner order are untouched.
  */
+/**
+ * Replace one texture's named paint layout (regions + lock flag).
+ *
+ * `regions: []` with `locked: false` clears the layout. When the
+ * current layout is locked, only a pure unlock is allowed (identical
+ * regions with `locked: false`); any other change rejects with
+ * `layout-locked`. Re-applying the identical layout is a no-op.
+ */
+export interface SetSheetLayoutCommand {
+  type: 'set-sheet-layout'
+  /** Exact stored id of an existing texture. */
+  textureId: string
+  /** At most 64 unique named in-bounds integer rectangles (may overlap). */
+  regions: SheetRegionRect[]
+  /** Lock flag for the new layout; locked requires nonempty regions. */
+  locked: boolean
+}
+
 export interface TransformUvCommand {
   type: 'transform-uv'
   /** Exact stored id of an existing part. */
@@ -2220,6 +2245,7 @@ export type EditCommand =
   | CreatePaintSheetCommand
   | ProjectUvCommand
   | TransformUvCommand
+  | SetSheetLayoutCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3362,6 +3388,12 @@ export interface KeysInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/** Read one texture's named paint layout, lock flag and digest. */
+export interface SheetLayoutInspectionQuery {
+  kind: 'sheet-layout'
+  textureId: string
+}
+
 /** Resolve the texture and paint bounds for one face. */
 export interface FacePaintInspectionQuery {
   kind: 'face-paint'
@@ -3419,6 +3451,7 @@ export type SceneInspectionQuery =
   | ClipsInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
+  | SheetLayoutInspectionQuery
   | IntersectionsInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
@@ -3439,6 +3472,21 @@ export interface KeysInspectionResult {
   clipId: string
   items: SceneInspectionKey[]
   nextCursor: SceneInspectionCursor | null
+}
+
+/** Result of a sheet-layout inspection query. */
+export interface SheetLayoutInspectionResult {
+  kind: 'sheet-layout'
+  revision: ProjectRevision
+  textureId: string
+  /** Named regions + lock flag, or null when the texture has no layout. */
+  layout: TextureLayout | null
+  /**
+   * Layout-geometry digest (dimensions, ordered face references/UVs,
+   * regions; pixels and the lock flag excluded). Computed whenever the
+   * texture exists, with or without a layout.
+   */
+  digest: string | null
 }
 
 /** Result of a face-paint inspection query. */
@@ -3601,6 +3649,7 @@ export type SceneInspectionQueryResult =
   | ClipsInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
+  | SheetLayoutInspectionResult
   | IntersectionsInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
@@ -3752,6 +3801,8 @@ export type EditDslIssueCode =
   | 'mismatched-sheet'
   | 'atlas-texture-target'
   | 'uv-out-of-bounds'
+  | 'invalid-sheet-layout'
+  | 'layout-locked'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3957,6 +4008,9 @@ const PROJECT_UV_FIELDS = PROJECT_UV_DECLARATION.fields.map(
   (field) => field.name,
 )
 const TRANSFORM_UV_FIELDS = TRANSFORM_UV_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_SHEET_LAYOUT_FIELDS = SET_SHEET_LAYOUT_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -8834,6 +8888,164 @@ function validateTransformUv(
   }
 }
 
+function validateSetSheetLayout(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_SHEET_LAYOUT_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
+
+  let regionsValid = false
+  if (!('regions' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.regions`, commandIndex, 'regions', 'missing regions'),
+    )
+  } else if (!Array.isArray(command.regions)) {
+    issues.push(
+      issue(
+        'invalid-sheet-layout',
+        `${path}.regions`,
+        commandIndex,
+        'regions',
+        'expected an array of layout region rectangles',
+      ),
+    )
+  } else {
+    regionsValid = true
+    const regions = command.regions
+    if (regions.length > MAX_SHEET_LAYOUT_REGIONS) {
+      issues.push(
+        issue(
+          'invalid-sheet-layout',
+          `${path}.regions`,
+          commandIndex,
+          'regions',
+          `expected at most ${MAX_SHEET_LAYOUT_REGIONS} regions, received ${regions.length}`,
+        ),
+      )
+      regionsValid = false
+    }
+    const seen = new Set<string>()
+    regions.forEach((region, regionIndex) => {
+      const regionPath = `${path}.regions[${regionIndex}]`
+      if (!isRecord(region)) {
+        issues.push(
+          issue(
+            'invalid-sheet-layout',
+            regionPath,
+            commandIndex,
+            'regions',
+            `expected regions[${regionIndex}] to be a {name, x, y, width, height} object`,
+          ),
+        )
+        regionsValid = false
+        return
+      }
+      for (const key of Object.keys(region)) {
+        if (!['name', 'x', 'y', 'width', 'height'].includes(key)) {
+          issues.push(
+            issue(
+              'unknown-field',
+              `${regionPath}.${key}`,
+              commandIndex,
+              'regions',
+              `unknown field "${key}"`,
+            ),
+          )
+          regionsValid = false
+        }
+      }
+      if (
+        typeof region.name !== 'string' ||
+        region.name.trim().length === 0 ||
+        [...region.name].length > 120
+      ) {
+        issues.push(
+          issue(
+            'invalid-sheet-layout',
+            `${regionPath}.name`,
+            commandIndex,
+            'regions',
+            'expected a nonblank region name of at most 120 characters',
+          ),
+        )
+        regionsValid = false
+      } else if (seen.has(region.name)) {
+        issues.push(
+          issue(
+            'invalid-sheet-layout',
+            `${regionPath}.name`,
+            commandIndex,
+            'regions',
+            `duplicate region name "${region.name}"`,
+          ),
+        )
+        regionsValid = false
+      } else {
+        seen.add(region.name)
+      }
+      const bounds: Record<string, number> = { x: 0, y: 0, width: 1, height: 1 }
+      for (const field of ['x', 'y', 'width', 'height'] as const) {
+        if (!(field in region)) {
+          issues.push(
+            issue(
+              'missing-field',
+              `${regionPath}.${field}`,
+              commandIndex,
+              'regions',
+              `missing regions[${regionIndex}].${field}`,
+            ),
+          )
+          regionsValid = false
+        } else if (
+          !Number.isSafeInteger(region[field]) ||
+          (region[field] as number) < bounds[field]
+        ) {
+          issues.push(
+            issue(
+              'invalid-paint-region',
+              `${regionPath}.${field}`,
+              commandIndex,
+              'regions',
+              `expected regions[${regionIndex}].${field} to be an integer >= ${bounds[field]}`,
+            ),
+          )
+          regionsValid = false
+        }
+      }
+    })
+  }
+
+  if (!('locked' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.locked`, commandIndex, 'locked', 'missing locked'),
+    )
+  } else if (typeof command.locked !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-sheet-layout',
+        `${path}.locked`,
+        commandIndex,
+        'locked',
+        'expected a boolean locked value',
+      ),
+    )
+  } else if (command.locked === true && regionsValid && Array.isArray(command.regions) && command.regions.length === 0) {
+    issues.push(
+      issue(
+        'invalid-sheet-layout',
+        `${path}.locked`,
+        commandIndex,
+        'locked',
+        'a locked layout requires at least one region',
+      ),
+    )
+  }
+}
+
 function validateLoftProfile(
   command: Record<string, unknown>,
   path: string,
@@ -9658,6 +9870,9 @@ function validateCommand(
     case 'transform-uv':
       validateTransformUv(value, path, index, issues)
       return
+    case 'set-sheet-layout':
+      validateSetSheetLayout(value, path, index, issues)
+      return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
       return
@@ -10343,6 +10558,27 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      }
+      return issues
+    }
+    case 'sheet-layout': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'textureId'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('textureId' in value)) {
+        issues.push(
+          inspectionQueryIssue('textureId', 'textureId', 'missing textureId'),
+        )
+      } else {
+        validateInspectionReference(value.textureId, 'textureId', 'textureId', issues)
       }
       return issues
     }

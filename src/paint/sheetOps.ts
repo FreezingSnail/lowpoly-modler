@@ -35,6 +35,7 @@ import {
 } from '../scripting/editBatchDeclarations'
 
 export type SheetOpErrorCode =
+  | 'layout-locked'
   | 'unknown-part'
   | 'unknown-face'
   | 'already-mapped'
@@ -64,18 +65,22 @@ export class SheetOpError extends Error {
   readonly subject: SheetOpSubject
   /** Index into the caller's faceIds list for per-face subjects. */
   readonly faceIndex?: number
+  /** Index into a regions list for per-region subjects. */
+  readonly subjectIndex?: number
 
   constructor(
     code: SheetOpErrorCode,
     subject: SheetOpSubject,
     message: string,
     faceIndex?: number,
+    subjectIndex?: number,
   ) {
     super(message)
     this.name = 'SheetOpError'
     this.code = code
     this.subject = subject
     this.faceIndex = faceIndex
+    this.subjectIndex = subjectIndex
   }
 }
 
@@ -97,6 +102,12 @@ export interface ProjectUvParams {
   rect: { x: number; y: number; width: number; height: number }
   flipU?: boolean
   flipV?: boolean
+}
+
+export interface SetSheetLayoutParams {
+  textureId: string
+  regions: Array<{ name: string; x: number; y: number; width: number; height: number }>
+  locked: boolean
 }
 
 export interface TransformUvParams {
@@ -307,6 +318,13 @@ export function projectUvDocument(
       `texture "${params.textureId}" is a shared atlas page, not a paint sheet`,
     )
   }
+  if (texture.layout?.locked === true) {
+    throw new SheetOpError(
+      'layout-locked',
+      'textureId',
+      `texture "${params.textureId}" has a locked paint layout; unlock it before projecting UVs`,
+    )
+  }
 
   const { rect } = params
   if (rect.x + rect.width > texture.width || rect.y + rect.height > texture.height) {
@@ -500,6 +518,15 @@ export function transformUvDocument(
   }
   const targetSheet = sheet!
 
+  if (targetSheet.layout?.locked === true) {
+    throw new SheetOpError(
+      'layout-locked',
+      'faceIds',
+      `texture "${targetSheet.id}" has a locked paint layout; unlock it before transforming UVs`,
+      0,
+    )
+  }
+
   const turns = ((params.quarterTurns % 4) + 4) % 4
   const uvByFaceId = new Map<string, Uv[]>()
   const offenders: string[] = []
@@ -561,5 +588,107 @@ export function transformUvDocument(
   return {
     document: replacePart(working, nextPart),
     partId: part.id,
+  }
+}
+
+function regionsDeepEqual(
+  left: ReadonlyArray<SetSheetLayoutParams['regions'][number]>,
+  right: ReadonlyArray<SetSheetLayoutParams['regions'][number]>,
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(
+      (region, index) =>
+        region.name === right[index].name &&
+        region.x === right[index].x &&
+        region.y === right[index].y &&
+        region.width === right[index].width &&
+        region.height === right[index].height,
+    )
+  )
+}
+
+/**
+ * Replace one texture's named paint layout (regions + lock flag).
+ * `regions: []` with `locked: false` clears the layout field. When the
+ * current layout is locked, the only allowed change is a pure unlock:
+ * the same regions with `locked: false` — any region change bundled
+ * with an unlock, or re-locking with different regions, rejects with
+ * `layout-locked`. Re-applying the identical layout is a no-op at the
+ * planner/session level (deep-equal document). Region rects must lie
+ * inside the texture (`invalid-paint-region`).
+ */
+export function setSheetLayoutDocument(
+  working: ProjectDocument,
+  params: SetSheetLayoutParams,
+): { document: ProjectDocument; textureId: string } {
+  const texture = working.textures.find(
+    (candidate) => candidate.id === params.textureId,
+  )
+  if (texture === undefined) {
+    throw new SheetOpError(
+      'missing-texture',
+      'textureId',
+      `unknown texture "${params.textureId}"`,
+    )
+  }
+
+  params.regions.forEach((region, regionIndex) => {
+    if (
+      region.x + region.width > texture.width ||
+      region.y + region.height > texture.height
+    ) {
+      throw new SheetOpError(
+        'invalid-paint-region',
+        'rect',
+        `region "${region.name}" lies outside texture "${params.textureId}" (${texture.width}x${texture.height})`,
+        undefined,
+        regionIndex,
+      )
+    }
+  })
+
+  const current = texture.layout
+  if (
+    current !== undefined &&
+    current.locked === params.locked &&
+    regionsDeepEqual(params.regions, current.regions)
+  ) {
+    return { document: working, textureId: texture.id }
+  }
+  if (current === undefined && params.regions.length === 0 && params.locked === false) {
+    return { document: working, textureId: texture.id }
+  }
+  if (current?.locked === true) {
+    const pureUnlock =
+      params.locked === false &&
+      regionsDeepEqual(params.regions, current.regions)
+    if (!pureUnlock) {
+      throw new SheetOpError(
+        'layout-locked',
+        'textureId',
+        `texture "${params.textureId}" has a locked paint layout; unlock it with unchanged regions before editing`,
+      )
+    }
+  }
+
+  const nextLayout: TextureRecord['layout'] =
+    params.regions.length === 0 && params.locked === false
+      ? undefined
+      : {
+          regions: params.regions.map((region) => ({ ...region })),
+          locked: params.locked,
+        }
+
+  return {
+    document: {
+      ...working,
+      textures: working.textures.map((candidate) =>
+        candidate.id === texture.id
+          ? { ...candidate, layout: nextLayout }
+          : candidate,
+      ),
+    },
+    textureId: texture.id,
   }
 }

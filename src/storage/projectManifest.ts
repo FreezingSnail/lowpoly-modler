@@ -27,6 +27,7 @@ import {
   type ProjectDocument,
   type Rgba,
   type TextureKind,
+  type TextureLayout,
   type TexturePageSize,
   type TextureRecord,
   type ValidationIssue,
@@ -65,8 +66,9 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * (record/face `emissive`, non-black only); older versions omit and reject.
  * Version 10 adds linear map tints (record/face `mapTint`, non-identity
  * only); older versions omit and reject. Version 11 adds explicit alpha
- * mode/cutoff (record/face `alphaMode`/`alphaCutoff`); older versions
- * omit and reject.
+ * mode/cutoff (record/face `alphaMode`/`alphaCutoff`) and optional
+ * per-texture paint layouts (record `layout`); older versions omit and
+ * reject those fields explicitly.
  */
 export const PROJECT_FORMAT_VERSION = 11
 
@@ -87,6 +89,8 @@ export interface ManifestTextureRecord {
   kind?: TextureKind
   /** Present when `kind` is `imported`. */
   source?: ImportedImageMetadata
+  /** Present only in formatVersion 11 manifests (named paint layout). */
+  layout?: TextureLayout
 }
 
 export interface ProjectManifest {
@@ -681,6 +685,92 @@ function validateTextureShape(
     )
   }
 
+  if (value.layout !== undefined) {
+    const layoutPath = `${path}.layout`
+    if (!isRecord(value.layout)) {
+      pushIssue(issues, layoutPath, 'expected a layout object')
+    } else {
+      const regions = (value.layout as { regions?: unknown }).regions
+      if (!Array.isArray(regions)) {
+        pushIssue(issues, `${layoutPath}.regions`, 'expected an array of layout regions')
+      } else {
+        if (regions.length > 64) {
+          pushIssue(
+            issues,
+            `${layoutPath}.regions`,
+            `expected at most 64 layout regions, received ${regions.length}`,
+          )
+        }
+        const regionNames = new Set<string>()
+        regions.forEach((region, regionIndex) => {
+          const regionPath = `${layoutPath}.regions[${regionIndex}]`
+          if (!isRecord(region)) {
+            pushIssue(issues, regionPath, 'expected a layout region object')
+            return
+          }
+          if (
+            !isNonEmptyString(region.name) ||
+            [...(region.name as string)].length > 120
+          ) {
+            pushIssue(
+              issues,
+              `${regionPath}.name`,
+              'expected a nonblank region name of at most 120 characters',
+            )
+          } else if (regionNames.has(region.name as string)) {
+            pushIssue(
+              issues,
+              `${regionPath}.name`,
+              `duplicate region name "${region.name as string}"`,
+            )
+          } else {
+            regionNames.add(region.name as string)
+          }
+          const bounds: Record<string, number> = { x: 0, y: 0, width: 1, height: 1 }
+          for (const field of ['x', 'y', 'width', 'height'] as const) {
+            if (
+              !Number.isSafeInteger(region[field]) ||
+              (region[field] as number) < bounds[field]
+            ) {
+              pushIssue(
+                issues,
+                `${regionPath}.${field}`,
+                `expected region ${field} to be an integer >= ${bounds[field]}`,
+              )
+            }
+          }
+          if (
+            Number.isSafeInteger(region.x) &&
+            Number.isSafeInteger(region.width) &&
+            isPositiveInteger(value.width) &&
+            (region.x as number) + (region.width as number) > value.width
+          ) {
+            pushIssue(
+              issues,
+              `${regionPath}.x`,
+              'expected region to lie inside the texture width',
+            )
+          }
+          if (
+            Number.isSafeInteger(region.y) &&
+            Number.isSafeInteger(region.height) &&
+            isPositiveInteger(value.height) &&
+            (region.y as number) + (region.height as number) > value.height
+          ) {
+            pushIssue(
+              issues,
+              `${regionPath}.y`,
+              'expected region to lie inside the texture height',
+            )
+          }
+        })
+      }
+      if (typeof (value.layout as { locked?: unknown }).locked !== 'boolean') {
+        pushIssue(issues, `${layoutPath}.locked`, 'expected a boolean locked flag')
+      }
+    }
+  }
+
   if (!isNonEmptyString(value.image)) {
     pushIssue(issues, `${path}.image`, 'expected a texture image path')
     return
@@ -828,6 +918,18 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
 
   textures.forEach((texture, index) => {
     validateTextureShape(texture, `textures[${index}]`, issues)
+    if (
+      knownFormatVersion &&
+      formatVersion < 11 &&
+      isRecord(texture) &&
+      texture.layout !== undefined
+    ) {
+      pushIssue(
+        issues,
+        `textures[${index}].layout`,
+        `paint layout requires formatVersion 11, received ${formatVersion}`,
+      )
+    }
   })
 
   if (formatVersion === PROJECT_FORMAT_VERSION_MIN) {
@@ -1112,7 +1214,11 @@ export function serializeProjectManifest(
       ),
     )
 
-  const formatVersion: ProjectFormatVersion = hasAlpha
+  const hasLayout = document.textures.some(
+    (texture) => texture.layout !== undefined,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasAlpha || hasLayout
     ? 11
     : hasMapTint
       ? 10
@@ -1165,6 +1271,14 @@ export function serializeProjectManifest(
         width: texture.width,
         height: texture.height,
         image: textureImagePath(texture.id),
+        ...(formatVersion === 11 && texture.layout !== undefined
+          ? {
+              layout: {
+                regions: texture.layout.regions.map((region) => ({ ...region })),
+                locked: texture.layout.locked,
+              },
+            }
+          : {}),
       }
 
       if (formatVersion === 1) {
@@ -1274,6 +1388,14 @@ export function parseProjectManifest(
       height: texture.height,
       pixels,
       ...(texture.kind === undefined ? {} : { kind: texture.kind }),
+      ...(texture.layout !== undefined
+        ? {
+            layout: {
+              regions: texture.layout.regions.map((region) => ({ ...region })),
+              locked: texture.layout.locked,
+            },
+          }
+        : {}),
       ...(texture.kind === 'imported' && texture.source !== undefined
         ? {
             source: {
