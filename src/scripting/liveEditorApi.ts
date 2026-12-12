@@ -857,6 +857,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-dimensions',
   'create-paint-sheet',
   'set-metadata',
+  'project-uv',
 ])
 
 function issue(
@@ -9964,6 +9965,233 @@ function applyCreatePaintSheet(
 }
 
 /**
+ * Project a face selection into one continuous UV rectangle on a sheet.
+ * One shared projected AABB (part-local plane axes) maps every selected
+ * corner to pixel centres inside `rect`; the positive second axis
+ * points up unless `flipV`. Only solid or same-sheet arbitrary faces
+ * are eligible; texture pixels are never touched. Changing a linked
+ * texture's UV signature ends its live link through the coordinator's
+ * existing observe/invalidate protocol after commit — a rejected batch
+ * leaves the signature, and therefore the link, untouched.
+ */
+function applyProjectUv(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'project-uv' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const texture = working.textures.find(
+    (candidate) => candidate.id === command.textureId,
+  )
+  if (texture === undefined) {
+    fail(
+      issue(
+        'missing-texture',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `unknown texture "${command.textureId}"`,
+      ),
+    )
+  }
+  if (isProjectAtlasTexture(texture)) {
+    fail(
+      issue(
+        'atlas-texture-target',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `texture "${command.textureId}" is a shared atlas page, not a paint sheet`,
+      ),
+    )
+  }
+
+  const { rect } = command
+  if (
+    rect.x + rect.width > texture.width ||
+    rect.y + rect.height > texture.height
+  ) {
+    fail(
+      issue(
+        'invalid-paint-region',
+        `${commandPath}.rect`,
+        index,
+        'rect',
+        `rect {x:${rect.x}, y:${rect.y}, width:${rect.width}, height:${rect.height}} lies outside texture "${command.textureId}" (${texture.width}x${texture.height})`,
+      ),
+    )
+  }
+
+  const positions = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position]),
+  )
+  const axisPair =
+    command.plane === 'XY'
+      ? (['x', 'y'] as const)
+      : command.plane === 'XZ'
+        ? (['x', 'z'] as const)
+        : (['z', 'y'] as const)
+  const [uAxis, vAxis] = axisPair
+
+  const faces = command.faceIds.map((faceId, faceIndex) => {
+    const face = part.mesh.faces.find((candidate) => candidate.id === faceId)
+    if (face === undefined) {
+      fail(
+        issue(
+          'unknown-face',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          locateFace(working, faceId) !== null
+            ? `face "${faceId}" is not on part "${part.id}"`
+            : `unknown face "${faceId}" on part "${part.id}"`,
+        ),
+      )
+    }
+    return face
+  })
+
+  let newlyMapped = false
+  for (const [faceIndex, face] of faces.entries()) {
+    if (face.textureId === null) {
+      newlyMapped = true
+      continue
+    }
+    if (face.textureId !== texture.id || texture.kind !== 'imported') {
+      fail(
+        issue(
+          'mismatched-sheet',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" is mapped to a different texture than "${texture.id}"`,
+        ),
+      )
+    }
+  }
+
+  let minU = Infinity
+  let minV = Infinity
+  let maxU = -Infinity
+  let maxV = -Infinity
+  const cornersByFace = faces.map((face, faceIndex) => {
+    const corners = face.vertexIds.map((vertexId) => {
+      const position = positions.get(vertexId)
+      if (position === undefined) {
+        fail(
+          issue(
+            'unknown-face',
+            `${commandPath}.faceIds[${faceIndex}]`,
+            index,
+            'faceIds',
+            `face "${face.id}" references unknown vertex "${vertexId}"`,
+          ),
+        )
+      }
+      return position
+    })
+    let faceMinU = Infinity
+    let faceMinV = Infinity
+    let faceMaxU = -Infinity
+    let faceMaxV = -Infinity
+    for (const corner of corners) {
+      const u = corner[uAxis]
+      const v = corner[vAxis]
+      if (u < faceMinU) faceMinU = u
+      if (u > faceMaxU) faceMaxU = u
+      if (v < faceMinV) faceMinV = v
+      if (v > faceMaxV) faceMaxV = v
+      if (u < minU) minU = u
+      if (u > maxU) maxU = u
+      if (v < minV) minV = v
+      if (v > maxV) maxV = v
+    }
+    if (!(faceMaxU - faceMinU > 0) || !(faceMaxV - faceMinV > 0)) {
+      fail(
+        issue(
+          'collapsed-face',
+          `${commandPath}.faceIds[${faceIndex}]`,
+          index,
+          'faceIds',
+          `face "${face.id}" has zero projected area on plane ${command.plane}`,
+        ),
+      )
+    }
+    return corners
+  })
+
+  const extentU = maxU - minU
+  const extentV = maxV - minV
+  if (!(extentU > 0) || !(extentV > 0)) {
+    fail(
+      issue(
+        'zero-extent',
+        `${commandPath}.rect`,
+        index,
+        'rect',
+        `selected faces have zero projected extent on plane ${command.plane}`,
+      ),
+    )
+  }
+
+  const flipU = command.flipU === true
+  const flipV = command.flipV === true
+  const uvByFaceId = new Map<string, Array<{ u: number; v: number }>>()
+  faces.forEach((face, faceIndex) => {
+    uvByFaceId.set(
+      face.id,
+      cornersByFace[faceIndex].map((corner) => {
+        let normU = (corner[uAxis] - minU) / extentU
+        if (flipU) normU = 1 - normU
+        const normV = (corner[vAxis] - minV) / extentV
+        const px = rect.x + normU * (rect.width - 1) + 0.5
+        const py =
+          rect.y + (flipV ? normV : 1 - normV) * (rect.height - 1) + 0.5
+        return { u: px / texture.width, v: py / texture.height }
+      }),
+    )
+  })
+
+  const nextPart: PartRecord = {
+    ...part,
+    mesh: {
+      ...part.mesh,
+      faces: part.mesh.faces.map((candidate) => {
+        const uvs = uvByFaceId.get(candidate.id)
+        return uvs === undefined
+          ? candidate
+          : { ...candidate, textureId: texture.id, slot: 0, uvs }
+      }),
+    },
+  }
+
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of command.faceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  if (newlyMapped) {
+    recordAffected(affected, 'texture', texture.id)
+  }
+
+  return {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id ? nextPart : candidate,
+    ),
+  }
+}
+
+/**
  * Set exact part-local lengths on the requested axes by adjusting only
  * the local scale. A length on an axis is defined as the local mesh
  * extent on that axis times the absolute local scale on that axis,
@@ -11113,6 +11341,8 @@ function applyPlannedCommand(
       return applySetDimensions(working, command, index, viewState, affected)
     case 'create-paint-sheet':
       return applyCreatePaintSheet(working, command, index, viewState, affected)
+    case 'project-uv':
+      return applyProjectUv(working, command, index, viewState, affected)
   }
 }
 

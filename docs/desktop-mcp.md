@@ -869,6 +869,11 @@ the continuous-layout alternative to `make-face-paintable`'s shared
 atlas slot. Existing slot pages are untouched; the named sheet exports
 to GLB under its name with nearest sampling, and later `fill-face`
 painting writes the fitted polygon across the whole sheet.
+`project-uv` then reprojects up to 256 solid or same-sheet faces into
+one continuous rectangle on a sheet (shared projected AABB on an
+XY/XZ/ZY plane, positive second axis up, optional flips), so paint
+flows across shared edges without seams; texture pixels themselves
+are never modified by projection.
 
 ```json
 {

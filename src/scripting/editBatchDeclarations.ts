@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 59 commands (migrated in
+ * command-field metadata of all 60 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -368,6 +368,13 @@ export const MAX_LOFT_POINTS = 32
 export const MAX_SHEET_DIMENSION = 4096
 export const MAX_SHEET_PIXELS = 8388608
 
+/**
+ * `project-uv` selection cap (lowpoly-modler-1fa.2). One command
+ * reprojects at most 256 distinct faces of one part into a shared UV
+ * rectangle, bounding the wire size and affected-id list.
+ */
+export const MAX_PROJECT_FACES = 256
+
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
 export const MIN_STRIPE_COLORS = 2
@@ -404,6 +411,8 @@ export type EditFieldSchemaKind =
   | 'vertexIdList'
   | 'alignPartIdList'
   | 'partDimensions'
+  | 'projectFaceIdList'
+  | 'uvRect'
   | 'loftStationList'
   | 'referenceIdList'
   | 'enum'
@@ -2156,6 +2165,58 @@ export const CREATE_PAINT_SHEET_DECLARATION: EditCommandDeclaration = {
     'Creates a fresh arbitrary-UV paint sheet (imported-image semantics: kind imported, null URI, clamp sampling, one owner part) filled with the background colour, and maps one solid face onto it as its first face. The face loop is projected with the atlas planar basis and fitted inside the sheet preserving aspect, centred in the leftover space, with UVs at pixel centres in upper-left-origin coordinates; the face keeps its baseColor and takes slot 0 on the new texture (imported-face convention), leaving every existing slot page untouched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); faceId must name a solid face on that part (unknown-face for unknown/foreign faces, already-mapped for a mapped face); textureId must be unoccupied (duplicate-id). A face with zero projected area rejects with zero-projection-area. Sizes are capped in validation before allocation: each dimension 1-4096 and at most 8,388,608 pixels (invalid-sheet-size). Reports the part, face and new texture. One undo step.',
 }
 
+/** Plane choices accepted by `project-uv`, as axis pairs in (u, v) order. */
+export const PROJECT_UV_PLANE_VALUES = ['XY', 'XZ', 'ZY'] as const
+
+/** `project-uv`: project a face selection into one continuous UV rectangle. */
+export const PROJECT_UV_DECLARATION: EditCommandDeclaration = {
+  type: 'project-uv',
+  schemaName: 'projectUv',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'project-uv' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'faceIds',
+      required: true,
+      kind: 'projectFaceIdList',
+      description:
+        'One to 256 distinct stored face ids, every one on the named part. Each face must be solid or already mapped arbitrarily onto the target sheet.',
+    },
+    { name: 'textureId', required: true, kind: 'referenceId' },
+    {
+      name: 'plane',
+      required: true,
+      kind: 'enum',
+      values: PROJECT_UV_PLANE_VALUES,
+      description:
+        'Part-local projection plane as an axis pair in (u, v) order: XY is u=x, v=y; XZ is u=x, v=z; ZY is u=z, v=y. The positive second axis points up (toward smaller pixel rows).',
+    },
+    {
+      name: 'rect',
+      required: true,
+      kind: 'uvRect',
+      description:
+        'Integer top-left rectangle {x, y, width, height} in sheet pixels: x, y >= 0 and width, height >= 1, fully inside the target texture. UVs land at pixel centres within it.',
+    },
+    {
+      name: 'flipU',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Mirror the u axis within the rectangle. Defaults to false; a non-boolean is invalid-flip.',
+    },
+    {
+      name: 'flipV',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Invert the default vertical mapping (positive second axis up). Defaults to false; a non-boolean is invalid-flip.',
+    },
+  ],
+  description:
+    'Projects the selected faces into one continuous UV rectangle on an existing non-atlas sheet texture, using one shared projected AABB over all selected faces\' corner positions on the chosen part-local plane. Mapping per corner: norm = (p - min) / extent per axis (flipU mirrors normU); px = rect.x + normU × (rect.width − 1) + 0.5; py = rect.y + (flipV ? normV : 1 − normV) × (rect.height − 1) + 0.5 (the positive second axis points up by default); uv = (px / textureWidth, py / textureHeight). Selected faces take the sheet with slot 0 and replaced UV loops (corner order and baseColor preserved); texture pixels are never touched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); textureId must name an existing non-atlas texture (missing-texture / atlas-texture-target) and the rect must lie fully inside it (invalid-paint-region). Each face must exist on the part (unknown-face, distinct foreign message) and be solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise). A face with zero projected area on the plane rejects with collapsed-face. Reports the part, the projected face ids in selection order, and the texture id only when a solid face newly referenced it. One undo step.',
+}
+
 export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
   type: 'set-dimensions',
   schemaName: 'setDimensions',
@@ -2188,7 +2249,7 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 59 command declarations in published `oneOf` order (the order the
+ * All 60 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2213,7 +2274,8 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-e9n.4 align-parts command, then the
  * lowpoly-modler-e9n.5 set-dimensions command, then the
  * lowpoly-modler-e9n.6 loft-profile command, then the
- * lowpoly-modler-1fa.1 create-paint-sheet command).
+ * lowpoly-modler-1fa.1 create-paint-sheet command, then the
+ * lowpoly-modler-1fa.2 project-uv command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2276,6 +2338,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
   SET_METADATA_DECLARATION,
+  PROJECT_UV_DECLARATION,
 ]
 
 /**
@@ -2543,6 +2606,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-metadata',
     rule: 'nodeId must name an existing part or group (unknown-node); extras must be null (clear) or a bounded record (depth at most 8, at most 16 KiB serialized, unsafe keys rejected at any depth, finite JSON values only, top-level "_" keys reserved) otherwise invalid-metadata. Locked parts, locked groups and groups with locked descendants reject with part-locked. An identical record is a no-op.',
+  },
+  {
+    command: 'project-uv',
+    rule: 'partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. textureId must name an existing texture (missing-texture) that is not a shared atlas page (atlas-texture-target); rect is an exact integer {x,y,width,height} record with x,y >= 0 and width,height >= 1 (invalid-paint-region) lying fully inside the texture (invalid-paint-region on rect at planning). faceIds must hold 1-256 distinct ids (invalid-face-ids at shape validation), each naming a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message) that is solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise, including atlas-slot faces). plane must be XY, XZ or ZY (invalid-plane); flips must be booleans (invalid-flip). A face whose projected extent on a plane axis is zero rejects with collapsed-face on faceIds[i]; a zero shared extent rejects with zero-extent. Mapping: one shared projected AABB; norm per axis (flipU mirrors normU); px = rect.x + normU*(rect.width-1) + 0.5; py = rect.y + (flipV ? normV : 1-normV)*(rect.height-1) + 0.5 (positive second axis up by default); uv = (px/texW, py/texH). Pixels are never touched; the texture id is reported only when a solid face newly references it. A linked texture\'s UV signature changes on commit, ending its live link through the coordinator\'s existing observe/invalidate protocol; a rejected batch leaves the signature (and link) untouched.',
   },
 ]
 
@@ -2836,6 +2903,20 @@ function colorListSchema(): Record<string, unknown> {
 }
 
 /** Inclusive {min,max} numeric range schema used by `scatter-parts` fields. */
+function uvRectSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['x', 'y', 'width', 'height'],
+    properties: {
+      x: { type: 'integer', minimum: 0 },
+      y: { type: 'integer', minimum: 0 },
+      width: { type: 'integer', minimum: 1 },
+      height: { type: 'integer', minimum: 1 },
+    },
+  }
+}
+
 function loftStationListSchema(): Record<string, unknown> {
   const point = {
     type: 'object',
@@ -2986,6 +3067,17 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'loftStationList':
         schema = loftStationListSchema()
+        break
+      case 'projectFaceIdList':
+        schema = {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_PROJECT_FACES,
+          items: refSchema('referenceId'),
+        }
+        break
+      case 'uvRect':
+        schema = uvRectSchema()
         break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)

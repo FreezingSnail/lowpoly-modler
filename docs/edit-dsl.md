@@ -2169,6 +2169,55 @@ result reports the part, the face and the new texture. Subsequent
 `fill-face`/`draw-face-shape` painting on the face writes the fitted
 polygon over the whole sheet (imported faces are not slot-clipped).
 
+### `project-uv`
+
+Project 1–256 distinct faces of one part into one continuous UV
+rectangle on an existing non-atlas sheet texture, using one shared
+projected AABB over all selected faces' corner positions on a chosen
+part-local plane. Faces must be solid or already arbitrarily mapped
+onto that same sheet; pixels are never touched and corner ordering is
+preserved. This is the layout primitive behind multi-panel stripes:
+shared-edge corners land on identical UVs, so paint flows across seams.
+
+```json
+{
+  "type": "project-uv",
+  "partId": "part-wall",
+  "faceIds": ["face-wall-front", "face-wall-back"],
+  "textureId": "sheet-cabinet",
+  "plane": "XY",
+  "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Existing part (group ids are `unknown-part`); locked is `part-locked`. |
+| `faceIds` | 1–256 distinct stored ids on the part, each solid or same-sheet arbitrary (`unknown-face` unknown/foreign; `mismatched-sheet` for other-texture or atlas-slot faces). |
+| `textureId` | Existing texture (`unknown-texture`); a shared atlas page rejects with `atlas-texture-target`. |
+| `plane` | `XY` (u=x, v=y), `XZ` (u=x, v=z) or `ZY` (u=z, v=y); anything else is `invalid-plane`. |
+| `rect` | Exact integer `{x, y, width, height}` with x, y ≥ 0 and width, height ≥ 1, fully inside the texture (`invalid-paint-region`). |
+| `flipU` / `flipV` | Optional booleans (default false; non-boolean is `invalid-flip`). |
+
+**Mapping (pinned).** Per corner, `norm = (p − min) / extent` on each
+plane axis over the shared AABB; `flipU` mirrors `normU`. Then
+`px = rect.x + normU × (rect.width − 1) + 0.5` and
+`py = rect.y + (flipV ? normV : 1 − normV) × (rect.height − 1) + 0.5`
+— the positive second axis points up (toward smaller pixel rows)
+unless `flipV` inverts it — and `uv = (px / textureWidth, py /
+textureHeight)` at pixel centres in upper-left-origin coordinates. A
+face with zero projected extent on either axis rejects with
+`collapsed-face` naming the face. Selected faces take the sheet with
+`slot: 0` and replaced UV loops; `baseColor` is unchanged. Locking
+applies to the selected faces' part only — locked sharer faces on
+other parts referencing the sheet are untouched. A changed projection
+reports the part, the face ids in selection order, and the texture id
+only when a solid face newly referenced it. Because a projection
+changes the sheet's UV signature, a live external link to that sheet
+ends through the coordinator's existing observe/invalidate protocol
+after commit; a rejected batch leaves the signature (and link)
+untouched.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning

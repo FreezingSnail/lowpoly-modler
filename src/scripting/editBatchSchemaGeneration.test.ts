@@ -68,6 +68,8 @@ import {
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
+  PROJECT_UV_DECLARATION,
+  MAX_PROJECT_FACES,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_STRIPE_COLORS,
@@ -260,7 +262,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 59 command defs, in declaration order after the shared set.
+    // 12 shared defs + 60 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -339,6 +341,7 @@ describe('generated MCP apply_edits schema', () => {
       'loft-profile',
       'create-paint-sheet',
       'set-metadata',
+      'project-uv',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -516,6 +519,35 @@ describe('generated MCP apply_edits schema', () => {
       maximum: MAX_SHEET_DIMENSION,
     })
     expect(MAX_SHEET_PIXELS).toBe(8388608)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(PROJECT_UV_DECLARATION)
+    const projectUvSchema = object(generatedDefs().projectUv, 'projectUv')
+    expect(projectUvSchema.required).toEqual([
+      'type',
+      'partId',
+      'faceIds',
+      'textureId',
+      'plane',
+      'rect',
+    ])
+    expect(object(object(projectUvSchema.properties).type).const).toBe(
+      'project-uv',
+    )
+    expect(object(object(projectUvSchema.properties).faceIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_PROJECT_FACES,
+    })
+    expect(object(object(projectUvSchema.properties).plane).enum).toEqual([
+      'XY',
+      'XZ',
+      'ZY',
+    ])
+    const rectSchema = object(object(projectUvSchema.properties).rect, 'rect')
+    expect(rectSchema.required).toEqual(['x', 'y', 'width', 'height'])
+    expect(object(object(rectSchema.properties).width)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+    })
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1217,11 +1249,20 @@ describe('generated MCP apply_edits schema', () => {
           nodeId: 'wheel-0',
           extras: { steering: true, position: [1, 2, 3] },
         },
+        {
+          type: 'project-uv',
+          partId: 'part-wall',
+          faceIds: ['face-wall-front', 'face-wall-back'],
+          textureId: 'sheet-cabinet',
+          plane: 'XY',
+          rect: { x: 0, y: 0, width: 512, height: 256 },
+          flipV: true,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 58
+    // The generated catalog describes the same batch: the demo covers all 59
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
