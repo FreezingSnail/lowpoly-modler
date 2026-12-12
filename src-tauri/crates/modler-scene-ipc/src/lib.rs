@@ -588,7 +588,11 @@ mod tests {
     }
 
     fn request_with_export() -> Envelope {
-        let export = Map::from_iter([("baseRevision".to_owned(), Value::from(7))]);
+        let export = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+            ("mode".to_owned(), Value::from("model-only")),
+            ("rootGroupId".to_owned(), Value::from("g-splitter")),
+        ]);
         Envelope::Request(RequestFrame {
             id: "request-export".to_owned(),
             action: RequestAction::Export,

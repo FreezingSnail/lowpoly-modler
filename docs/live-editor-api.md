@@ -281,6 +281,23 @@ count. Semantics are pinned by `exportBudget.test.ts` against decoded
 model-only GLBs. Read-only: revision, document, selection and undo
 history are unchanged, and no face rows are returned.
 
+### Scoped static-group export
+
+`exportScene({baseRevision, mode: 'model-only', rootGroupId})` exports
+one group's subtree as a standalone GLB: descendant meshes plus its
+ancestor groups as transform-only nodes (world placement preserved),
+only referenced materials/textures (shared pages kept by referencing
+faces, regardless of the owning part), extras preserved, clips and any
+Shared Rig declaration dropped. `rootGroupId` requires explicit
+`mode: 'model-only'` (omitted mode is the legacy bundled export).
+Rejections: `unknown-group`, `invalid-root-group` (a part id),
+`empty-scene` (no descendant geometry), and
+`incompatible-shared-rig` when the declared rig's root or any recorded
+control group intersects the scope or its ancestor chain (a disjoint
+rig does not block the export). The scoped document is a derived copy;
+the committed document, revision, selection and history are unchanged,
+and omitting `rootGroupId` keeps whole-scene bytes identical.
+
 ### extras
 
 Documents may carry bounded JSON source-contract extras (B3), preserved

@@ -639,6 +639,9 @@ impl SceneServer {
     }
 
     async fn export_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = export_root_group_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
         let request = Value::Object(arguments);
         match self.transport.export(request).await {
             Ok(value) => export_result(value),
@@ -815,6 +818,30 @@ fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), Strin
     } else {
         Err(
             "render_scene projection must be perspective or orthographic and fovDegrees must be a finite number > 0 and < 180"
+                .to_owned(),
+        )
+    }
+}
+
+/// Validate only the additive scoped-export field before any transport
+/// call: `rootGroupId` (when present) must be a nonblank string and the
+/// effective mode must be exactly `model-only` — omitted mode means the
+/// legacy bundled export, which is incompatible. All other export
+/// fields keep their existing schema/editor validation layers.
+fn export_root_group_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    let Some(root_group_id) = arguments.get("rootGroupId") else {
+        return Ok(());
+    };
+    let id_valid = matches!(root_group_id, Value::String(id) if id.trim().len() > 0);
+    let mode_valid = matches!(
+        arguments.get("mode"),
+        Some(Value::String(mode)) if mode == "model-only"
+    );
+    if id_valid && mode_valid {
+        Ok(())
+    } else {
+        Err(
+            "export_scene rootGroupId must be a nonblank group id string supplied with mode model-only"
                 .to_owned(),
         )
     }
@@ -2885,6 +2912,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn export_root_group_forwards_verbatim_in_model_only() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([
+            ("baseRevision".to_owned(), json!(9)),
+            ("mode".to_owned(), json!("model-only")),
+            ("rootGroupId".to_owned(), json!("g-splitter")),
+        ]);
+
+        let result = server.export_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.export.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+    }
+
+    #[tokio::test]
+    async fn export_root_group_rejects_incompatible_shapes_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            // Omitted mode defaults to the legacy bundled export.
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("rootGroupId".to_owned(), json!("g-splitter")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("mode".to_owned(), json!("model-with-animations")),
+                ("rootGroupId".to_owned(), json!("g-splitter")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("mode".to_owned(), json!("animation-library")),
+                ("rootGroupId".to_owned(), json!("g-splitter")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("mode".to_owned(), json!("model-only")),
+                ("rootGroupId".to_owned(), json!(42)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(9)),
+                ("mode".to_owned(), json!("model-only")),
+                ("rootGroupId".to_owned(), json!("  ")),
+            ]),
+        ] {
+            let result = server.export_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.export.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn save_forwards_validated_arguments_and_passes_the_outcome_verbatim() {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::new(transport.clone());
@@ -3310,7 +3395,7 @@ mod tests {
         keys.sort_unstable();
         // Key order depends on serde_json preserve_order feature
         // unification (workspace builds enable it), so compare sorted.
-        assert_eq!(keys, vec!["baseRevision", "clipIds", "mode"]);
+        assert_eq!(keys, vec!["baseRevision", "clipIds", "mode", "rootGroupId"]);
         assert_eq!(
             schema["required"].as_array().unwrap(),
             &vec![json!("baseRevision")]
