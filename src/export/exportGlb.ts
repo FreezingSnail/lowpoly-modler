@@ -159,6 +159,9 @@ function createExportMaterial(
   // GLTFExporter writes THREE.Color components (working/linear space)
   // verbatim. Convert sRGB -> linear exactly once, mirroring the viewport
   // convention in sceneObjects.ts createMaterial. Alpha stays linear.
+  // M3: textured surfaces carry the linear mapTint as the factor RGB
+  // (working-space components verbatim on both lit and unlit paths);
+  // identity tint keeps the plain white factor as before.
   const color =
     texture === null
       ? new THREE.Color().setRGB(
@@ -167,7 +170,9 @@ function createExportMaterial(
           info.baseColor[2] / 255,
           THREE.SRGBColorSpace,
         )
-      : new THREE.Color(1, 1, 1)
+      : info.mapTint !== null
+        ? new THREE.Color(info.mapTint[0], info.mapTint[1], info.mapTint[2])
+        : new THREE.Color(1, 1, 1)
 
   // M1: unlit surfaces export as MeshBasicMaterial — GLTFExporter emits
   // KHR_materials_unlit automatically for basic materials (verified in

@@ -257,6 +257,7 @@ const FRAGMENT_SHADER = /* glsl */ `
 
 uniform vec3 uColor;
 uniform vec3 uEmissive;
+uniform vec3 uMapTint;
 uniform float uOpacity;
 uniform float uDitherEnabled;
 uniform vec2 uTextureSize;
@@ -336,6 +337,7 @@ void main() {
   vec4 texel = vec4(1.0);
   #ifdef USE_MAP
     texel = texture2D(uMap, vUv);
+    texel.rgb *= uMapTint;
   #endif
 
   vec4 diffuseColor = vec4(uColor * texel.rgb, uOpacity * texel.a);
@@ -354,6 +356,8 @@ export interface DitheredLightingMaterialOptions {
   color: THREE.Color
   /** Linear-space emissive added after shading (M2); defaults to black. */
   emissive?: THREE.Color
+  /** Linear map tint multiplied into the sampled map once (M3); defaults to identity. */
+  mapTint?: THREE.Color
   opacity: number
   transparent: boolean
   texture: THREE.Texture | null
@@ -380,6 +384,7 @@ export function createDitheredLightingMaterial(
   const uniforms: Record<string, THREE.IUniform> = {
     uColor: { value: options.color },
     uEmissive: { value: options.emissive ?? new THREE.Color(0, 0, 0) },
+    uMapTint: { value: options.mapTint ?? new THREE.Color(1, 1, 1) },
     uOpacity: { value: options.opacity },
     uLightDirection: {
       value: new THREE.Vector3(...DITHER_LIGHT_DIRECTION).normalize(),

@@ -62,11 +62,12 @@ loaded.dispose()
 - `importGltfMaterials` converts source base-colour factors to sRGB solid
   faces and maps base-colour images into imported texture records. Images keep
   their original dimensions, upper-left per-corner UVs, and clamp sampling.
-  Non-white source tints are baked into the pixels in linear space.
-- Images are reused within one import when the source image and tint match.
-  Generated texture ids use the same fresh `idPrefix`, so separate imports are
-  independent.
-- The result reports material simplifications, including baked tints and image
+  Non-identity source tints are retained as separate linear `mapTint`
+  factors (M3) — image bytes stay pristine and shared across tints.
+- Images are reused within one import by source image; tints ride the
+  named-material record or the face, never the pixels. Generated texture
+  ids use the same fresh `idPrefix`, so separate imports are independent.
+- The result reports material simplifications, including image
   primitives that have no UV attribute.
 
 - `idPrefix` must be fresh for each import. Every group, part, vertex, face,

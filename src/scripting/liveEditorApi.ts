@@ -7242,7 +7242,7 @@ function applyUpdateMaterial(
   return {
     ...working,
     materials: workingMaterials(working).map((candidate) =>
-      candidate.id === material.id ? { id: material.id, name, color } : candidate,
+      candidate.id === material.id ? { ...material, name, color } : candidate,
     ),
   }
 }

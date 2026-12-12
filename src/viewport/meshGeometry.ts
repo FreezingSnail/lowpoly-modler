@@ -31,6 +31,7 @@ import {
   isEffectivelyTwoSided,
   resolveEmissive,
   resolveFaceAppearanceColor,
+  resolveMapTint,
   resolveUnlit,
 } from '../editor/document'
 import { triangulateFace } from '../editor/faceGeometry'
@@ -104,6 +105,8 @@ export interface DerivedMaterialInfo {
   unlit: boolean
   /** Resolved linear emissive triple (M2), or null when absent/black. */
   emissive: [number, number, number] | null
+  /** Resolved linear map tint (M3, textured faces only), or null at identity. */
+  mapTint: [number, number, number] | null
   /**
    * Resolved authored-material binding of the face that first defined
    * this info (B1): the face's `materialId` when it resolves against
@@ -175,16 +178,24 @@ function materialKeyForFace(
   appearanceColor: Rgba,
   unlit: boolean,
   emissive: [number, number, number] | null,
+  mapTint: [number, number, number] | null,
 ): string {
   const base =
     face.textureId === null
       ? `solid:${appearanceColor.join(',')}`
       : `texture:${face.textureId}`
   const sided = isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
-  // M1/M2: only unlit/emissive infos gain discriminators — plain lit
-  // grouping and keys are unchanged.
-  const unlitKey = unlit ? `${sided}:unlit` : sided
-  return emissive !== null ? `${unlitKey}:emissive` : unlitKey
+  // M1/M2/M3: only flagged infos gain discriminators — plain keys unchanged.
+  let key = unlit ? `${sided}:unlit` : sided
+  if (emissive !== null) {
+    key = `${key}:emissive`
+  }
+  if (mapTint !== null) {
+    // Values in the key: distinct tints on one image stay distinct
+    // surfaces even when anonymous (binding does not split textured).
+    key = `${key}:tint${mapTint.join(',')}`
+  }
+  return key
 }
 
 /** Effective two-sidedness of one face (explicit flag or one-face rule). */
@@ -246,7 +257,17 @@ export function derivePartGeometry(
     const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
     const unlit = resolveUnlit(materialDocument, face)
     const emissive = resolveEmissive(materialDocument, face)
-    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor, unlit, emissive)
+    // M3: tint applies on the textured path only (solid precedence unchanged).
+    const mapTint =
+      face.textureId === null ? null : resolveMapTint(materialDocument, face)
+    const materialKey = materialKeyForFace(
+      face,
+      part.mesh,
+      appearanceColor,
+      unlit,
+      emissive,
+      mapTint,
+    )
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
         key: materialKey,
@@ -256,6 +277,7 @@ export function derivePartGeometry(
         twoSided,
         unlit,
         emissive,
+        mapTint,
         materialId: resolveBoundMaterialId(face, materialDocument.materials),
       })
     }

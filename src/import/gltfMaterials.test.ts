@@ -269,7 +269,7 @@ describe('importGltfMaterials', () => {
     ])
   })
 
-  it('bakes a linear tint, reuses compatible requests, and keeps fresh ids per import', async () => {
+  it('keeps tinted image pixels pristine and shared, tints ride records/faces (M3)', async () => {
     const image: FixtureImage = {
       name: 'white.png',
       uri: null,
@@ -297,29 +297,26 @@ describe('importGltfMaterials', () => {
     expect(first.ok).toBe(true)
     if (!first.ok) return
 
-    expect(first.textures).toHaveLength(2)
-    const tinted = first.textures.find(
-      (texture) => texture.pixels[0] === 188 && texture.pixels[1] === 255,
-    )
-    const plain = first.textures.find(
-      (texture) => texture.pixels[0] === 255 && texture.pixels[1] === 255,
-    )
-    expect(tinted).toBeDefined()
-    expect(plain).toBeDefined()
-    expect(tinted?.pixels[0]).toBe(188)
-    expect(first.stats.reusedImageFaceCount).toBe(1)
+    // M3: one pristine shared texture; tints are factors, not baked pixels.
+    expect(first.textures).toHaveLength(1)
+    const shared = first.textures[0]
+    expect([...shared.pixels]).toEqual([255, 255, 255, 255, 255, 255, 255, 255])
+    expect(first.stats.reusedImageFaceCount).toBe(2)
+    expect(first.stats.tintBakedTextureCount).toBe(0)
     expect(
-      first.warnings.some(
-        (warning) =>
-          warning.code === 'simplified-material' &&
-          warning.message.includes('Baked the base-colour tint'),
+      first.warnings.some((warning) =>
+        warning.message.includes('Baked the base-colour tint'),
       ),
-    ).toBe(true)
+    ).toBe(false)
 
     const tintedFaces = first.parts
       .flatMap((part) => part.mesh.faces)
-      .filter((face) => face.textureId === tinted?.id)
-    expect(tintedFaces).toHaveLength(2)
+      .filter((face) => face.textureId === shared.id)
+    expect(tintedFaces).toHaveLength(3)
+    const tintedRecord = first.materials.find((m) => m.name === 'Tinted')!
+    expect(tintedRecord.mapTint).toEqual([0.5, 1, 1])
+    const plainRecord = first.materials.find((m) => m.name === 'Plain')!
+    expect(plainRecord).not.toHaveProperty('mapTint')
 
     const second = await importScene(scene, metadata, 'import-tint-2')
     expect(second.ok).toBe(true)

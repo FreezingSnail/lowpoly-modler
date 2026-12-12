@@ -19,6 +19,7 @@ import type {
 import {
   resolveEmissive,
   resolveFaceAppearanceColor,
+  resolveMapTint,
   resolveUnlit,
 } from '../editor/document'
 import {
@@ -120,6 +121,7 @@ function computePartRenderKey(
         `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
         `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
         `em:${resolveEmissive(materialDocument, face)?.join(',') ?? '-'}` +
+        `mt:${face.textureId === null ? '-' : resolveMapTint(materialDocument, face)?.join(',') ?? '-'}` +
         `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
     )
   }
@@ -300,10 +302,15 @@ function createMaterial(
       : new THREE.Color(1, 1, 1)
 
   // M1: unlit surfaces render flat (no dither bands/light direction).
+  // M3: textured unlit surfaces tint via basic material colour (three
+  // multiplies map × colour); components are linear verbatim.
   if (info.unlit) {
     return new THREE.MeshBasicMaterial({
       name: info.key,
-      color,
+      color:
+        texture !== null && info.mapTint !== null
+          ? new THREE.Color(info.mapTint[0], info.mapTint[1], info.mapTint[2])
+          : color,
       map: texture,
       transparent: alpha < 1,
       opacity: alpha,
@@ -318,6 +325,10 @@ function createMaterial(
       info.emissive === null
         ? undefined
         : new THREE.Color(info.emissive[0], info.emissive[1], info.emissive[2]),
+    mapTint:
+      info.mapTint === null
+        ? undefined
+        : new THREE.Color(info.mapTint[0], info.mapTint[1], info.mapTint[2]),
     opacity: alpha,
     transparent: alpha < 1,
     texture,

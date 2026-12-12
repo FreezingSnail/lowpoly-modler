@@ -12,8 +12,10 @@
  *   original upper-left per-corner UVs. The source image is stored at its
  *   original dimensions as an `imported` texture with clamp sampling.
  * - When the source material also carries a non-white base-colour factor, the
- *   tint is baked into the image in linear space so the 2D canvas and the
- *   viewport show the same pixels.
+ *   linear RGB tint is retained separately as `mapTint` (record for named
+ *   materials, per-face for anonymous ones, M3) and the image bytes stay
+ *   pristine and shared across tints. Factor alpha rides the mapped face's
+ *   base-colour alpha, as before.
  *
  * Images are reused within one import when the same source image is referenced
  * with a compatible tint. Generated texture ids derive from the caller's fresh
@@ -40,9 +42,7 @@ import type {
   GltfFaceAppearance,
 } from './gltfScene'
 
-const WHITE: Rgba = [255, 255, 255, 255]
 const WHITE_FACTOR: readonly [number, number, number, number] = [1, 1, 1, 1]
-const TINT_EPSILON = 1e-6
 /** Float32 drift accepted at the image edge before clamping to 0 or 1. */
 const UV_EDGE_TOLERANCE = 1e-4
 
@@ -150,13 +150,6 @@ function clampByte(value: number): number {
   return Math.min(255, Math.max(0, Math.round(value)))
 }
 
-function srgbToLinear(channel: number): number {
-  const value = channel / 255
-  return value <= 0.04045
-    ? value / 12.92
-    : Math.pow((value + 0.055) / 1.055, 2.4)
-}
-
 function linearToSrgb(channel: number): number {
   const value = Math.min(1, Math.max(0, channel))
   return value <= 0.0031308
@@ -175,22 +168,6 @@ function linearFactorToRgba(
   ]
 }
 
-function isWhiteTint(
-  factor: readonly [number, number, number, number],
-): boolean {
-  return factor.every(
-    (channel) => Math.abs(channel - 1) <= TINT_EPSILON,
-  )
-}
-
-function tintKey(
-  factor: readonly [number, number, number, number],
-): string {
-  return factor
-    .map((channel) => Number(channel.toFixed(6)).toString())
-    .join(',')
-}
-
 function normalizeEdge(value: number): number {
   if (value < 0 && value >= -UV_EDGE_TOLERANCE) {
     return 0
@@ -207,26 +184,6 @@ function copyUvs(uvs: readonly [Uv, Uv, Uv]): [Uv, Uv, Uv] {
     { u: normalizeEdge(uvs[1].u), v: normalizeEdge(uvs[1].v) },
     { u: normalizeEdge(uvs[2].u), v: normalizeEdge(uvs[2].v) },
   ]
-}
-
-function applyTint(
-  pixels: Uint8Array,
-  factor: readonly [number, number, number, number],
-): Uint8Array {
-  const tinted = new Uint8Array(pixels.length)
-  for (let offset = 0; offset < pixels.length; offset += 4) {
-    tinted[offset] = clampByte(
-      linearToSrgb(srgbToLinear(pixels[offset]) * factor[0]) * 255,
-    )
-    tinted[offset + 1] = clampByte(
-      linearToSrgb(srgbToLinear(pixels[offset + 1]) * factor[1]) * 255,
-    )
-    tinted[offset + 2] = clampByte(
-      linearToSrgb(srgbToLinear(pixels[offset + 2]) * factor[2]) * 255,
-    )
-    tinted[offset + 3] = clampByte(pixels[offset + 3] * factor[3])
-  }
-  return tinted
 }
 
 function typedBytes(value: unknown): Uint8Array | null {
@@ -525,19 +482,20 @@ export async function importGltfMaterials(
       continue
     }
 
-    const factor = materialFactor(appearance)
-    const key = `${appearance.sourceImage.index}:${tintKey(factor)}`
+    // M3: one pristine texture record per source image, shared across
+    // tints; per-material tints ride records/faces as mapTint instead.
+    const key = `${appearance.sourceImage.index}`
     if (!requests.has(key)) {
       requests.set(key, {
         key,
         image: appearance.sourceImage,
         texture: appearance.texture,
-        tint: factor,
+        tint: materialFactor(appearance),
         materialName:
           appearance.sourceMaterial?.name ??
           `Material ${appearance.sourceMaterialIndex ?? ''}`.trim(),
         ownerPartId: appearance.partId,
-        tintBaked: !isWhiteTint(factor),
+        tintBaked: false,
       })
       requestOrder.push(key)
     }
@@ -598,9 +556,7 @@ export async function importGltfMaterials(
       continue
     }
 
-    const pixels = request.tintBaked
-      ? applyTint(decoded.pixels, request.tint)
-      : decoded.pixels.slice()
+    const pixels = decoded.pixels.slice()
 
     const id = `${prefix}-${textureIdFor(textures.length + 1)}`
     const record: TextureRecord = {
@@ -614,14 +570,6 @@ export async function importGltfMaterials(
     }
     textures.push(record)
     textureByRequest.set(key, record)
-
-    if (request.tintBaked) {
-      tintBakedTextureCount += 1
-      addWarning(warnings, {
-        code: 'simplified-material',
-        message: `Baked the base-colour tint for material "${request.materialName}" into imported image "${id}".`,
-      })
-    }
   }
 
   if (errors.length > 0) {
@@ -663,6 +611,13 @@ export async function importGltfMaterials(
       !(sourceMaterial.emissiveFactor[0] === 0 && sourceMaterial.emissiveFactor[1] === 0 && sourceMaterial.emissiveFactor[2] === 0)
         ? { emissive: [...sourceMaterial.emissiveFactor] as [number, number, number] }
         : {}),
+      // M3: linear factor verbatim (no sRGB conversion), omitted at identity.
+      ...(() => {
+        const f = materialFactor(appearance)
+        return f[0] !== 1 || f[1] !== 1 || f[2] !== 1
+          ? { mapTint: [f[0], f[1], f[2]] as [number, number, number] }
+          : {}
+      })(),
     })
   }
   const materialIdFor = (appearance: GltfFaceAppearance): string | undefined =>
@@ -681,7 +636,7 @@ export async function importGltfMaterials(
       const key =
         appearance.sourceImage === null
           ? null
-          : `${appearance.sourceImage.index}:${tintKey(factor)}`
+          : `${appearance.sourceImage.index}`
       const texture =
         key === null ? undefined : textureByRequest.get(key)
 
@@ -735,11 +690,17 @@ export async function importGltfMaterials(
       return {
         id: face.id,
         vertexIds: [...face.vertexIds],
-        baseColor: WHITE,
+        // RGB stays white (tint rides mapTint); alpha carries the factor alpha.
+        baseColor: [255, 255, 255, clampByte(factor[3] * 255)] as Rgba,
         textureId: texture.id,
         slot: 0,
         uvs: copyUvs(appearance.uvs),
         ...bindingFields,
+        // M3 dual carrier: anonymous tint rides the mapped face.
+        ...(boundMaterialId === undefined &&
+        (factor[0] !== 1 || factor[1] !== 1 || factor[2] !== 1)
+          ? { mapTint: [factor[0], factor[1], factor[2]] as [number, number, number] }
+          : {}),
       }
     })
 
