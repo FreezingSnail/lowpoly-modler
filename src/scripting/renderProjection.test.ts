@@ -4,6 +4,7 @@
  * fields) must keep the exact pre-change framing numbers.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { decode as decodePng } from 'fast-png'
 import * as THREE from 'three'
 import { createBoxMesh } from '../editor/primitives'
 import { createPart, createProject, type ProjectDocument } from '../editor/document'
@@ -37,7 +38,7 @@ class FrameRenderer {
   camera: THREE.Camera | null = null
   setPixelRatio(): void {}
   setSize(): void {}
-  setClearColor(): void {}
+  setClearColor(_color?: unknown, _alpha?: number): void {}
   setRenderTarget(): void {}
   clear(): void {}
   render(scene: THREE.Scene, camera?: THREE.Camera): void {
@@ -1098,5 +1099,106 @@ describe('live api render projections', () => {
     if (result.ok && result.framing.projection === 'perspective') {
       expect(result.framing.fovDegrees).toBe(30)
     }
+  })
+})
+
+describe('solid background (R09)', () => {
+  /** Renderer stub that fills pixels from its recorded clear color. */
+  class ClearAwareRenderer extends FrameRenderer {
+    clearHex = 0x000000
+    clearAlpha = 0
+    override setClearColor(color: number | THREE.Color, alpha?: number): void {
+      this.clearHex = typeof color === 'number' ? color : color.getHex()
+      this.clearAlpha = alpha ?? 1
+    }
+    getClearColor(target?: THREE.Color): THREE.Color {
+      const color = target ?? new THREE.Color()
+      return color.setHex(this.clearHex)
+    }
+    getClearAlpha(): number {
+      return this.clearAlpha
+    }
+    override readRenderTargetPixels(
+      _t: unknown, _x: number, _y: number, width: number, height: number, out: Uint8Array,
+    ): void {
+      const r = (this.clearHex >> 16) & 255
+      const g = (this.clearHex >> 8) & 255
+      const b = this.clearHex & 255
+      const a = Math.round(this.clearAlpha * 255)
+      for (let i = 0; i < width * height; i += 1) {
+        const o = i * 4
+        out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = a
+      }
+    }
+  }
+
+  function cornerRgba(pngBase64: string): [number, number, number, number] {
+    const binary = atob(pngBase64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const image = decodePng(bytes)
+    return [image.data[0], image.data[1], image.data[2], image.data[3]]
+  }
+
+  it('parses background transparent/rgb and rejects malformed values', () => {
+    expect(parseSceneRenderRequest({ baseRevision: 1 })).not.toHaveProperty('background')
+    expect(
+      parseSceneRenderRequest({ baseRevision: 1, background: 'transparent' }),
+    ).toMatchObject({ background: 'transparent' })
+    expect(
+      parseSceneRenderRequest({ baseRevision: 1, background: [0, 0, 0] }),
+    ).toMatchObject({ background: [0, 0, 0] })
+    expect(
+      parseSceneRenderRequest({ baseRevision: 1, background: [12, 34, 255] }),
+    ).toMatchObject({ background: [12, 34, 255] })
+    for (const bad of [[256, 0, 0], [0, 0], [0.5, 0, 0], 'red', null, 7]) {
+      expect(
+        () => parseSceneRenderRequest({ baseRevision: 1, background: bad }),
+        String(bad),
+      ).toThrowError(SceneRenderError)
+    }
+  })
+
+  it('black background renders opaque corners, then legacy transparent renders restore cleanly on a reused renderer', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const stub = new ClearAwareRenderer()
+    stub.setClearColor(0x112233, 0.5)
+    const factory = () => stub as unknown as THREE.WebGLRenderer
+
+    const black = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32, background: [0, 0, 0] }),
+      { rendererFactory: factory },
+    )
+    expect(cornerRgba(black.png)).toEqual([0, 0, 0, 255])
+    // Reused renderer state restored after the opaque capture.
+    expect(stub.clearHex).toBe(0x112233)
+    expect(stub.clearAlpha).toBe(0.5)
+
+    const legacy = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: factory },
+    )
+    expect(cornerRgba(legacy.png)).toEqual([0, 0, 0, 0])
+    expect(stub.clearHex).toBe(0x112233)
+
+    const transparent = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32, background: 'transparent' }),
+      { rendererFactory: factory },
+    )
+    expect(cornerRgba(transparent.png)).toEqual([0, 0, 0, 0])
+    expect(transparent.png).toBe(legacy.png)
+
+    const colored = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32, background: [12, 34, 255] }),
+      { rendererFactory: factory },
+    )
+    expect(cornerRgba(colored.png)).toEqual([12, 34, 255, 255])
+    expect(stub.clearHex).toBe(0x112233)
+    expect(stub.clearAlpha).toBe(0.5)
   })
 })

@@ -67,6 +67,13 @@ export interface TurntableCaptureSnapshot {
   readonly framingBounds?: THREE.Box3 | null
   /** Pixels-per-unit multiplier for the fit (zoom/(1+padding)); default 1. */
   readonly framingScale?: number
+  /**
+   * Opaque RGB clear color (R09, single-frame renders only in
+   * practice): when present the capture clears fully opaque with it;
+   * omitted/null keeps the legacy transparent clear (0,0,0,0). The
+   * reused renderer's previous clear color/alpha is restored after.
+   */
+  readonly clearColor?: { readonly r: number; readonly g: number; readonly b: number } | null
   /** Grid/shot settings; omitted fields use the shared planner defaults. */
   readonly settings?: TurntableSettingsInput
 }
@@ -469,6 +476,17 @@ export async function renderTurntableFrames(
       `Turntable tilt must be a finite number; received ${snapshot.tiltDegrees}.`,
     )
   }
+  const clearColor = snapshot.clearColor ?? null
+  if (
+    clearColor !== null &&
+    ![clearColor.r, clearColor.g, clearColor.b].every(
+      (channel) => Number.isSafeInteger(channel) && channel >= 0 && channel <= 255,
+    )
+  ) {
+    throw new RangeError(
+      'Turntable clear color channels must be integers 0-255.',
+    )
+  }
 
   const poseOverrides = new Map(snapshot.poseOverrides ?? [])
   const hiddenPartIds = new Set(snapshot.hiddenPartIds)
@@ -546,6 +564,7 @@ export async function renderTurntableFrames(
   let renderTarget: THREE.WebGLRenderTarget | null = null
   let documentScene: DocumentScene | null = null
   let scene: THREE.Scene | null = null
+  let previousClear: { color: THREE.Color; alpha: number } | null = null
 
   try {
     // Pixel ratio is forced to one so the output size is the cell size even
@@ -553,7 +572,24 @@ export async function renderTurntableFrames(
     renderer.setPixelRatio(1)
     renderer.setSize(settings.cellWidth, settings.cellHeight, false)
     renderer.outputColorSpace = THREE.SRGBColorSpace
-    renderer.setClearColor(0x000000, 0)
+    // Save the reused renderer's clear state so an opaque capture can
+    // never leak into a later legacy transparent one (restored in
+    // finally below). Legacy captures set the transparent clear
+    // explicitly, exactly as before R09.
+    try {
+      previousClear = {
+        color: renderer.getClearColor(new THREE.Color()).clone(),
+        alpha: renderer.getClearAlpha(),
+      }
+    } catch {
+      previousClear = null
+    }
+    renderer.setClearColor(
+      clearColor === null
+        ? 0x000000
+        : (clearColor.r << 16) | (clearColor.g << 8) | clearColor.b,
+      clearColor === null ? 0 : 1,
+    )
 
     renderTarget = new THREE.WebGLRenderTarget(
       settings.cellWidth,
@@ -691,6 +727,9 @@ export async function renderTurntableFrames(
       anglesDegrees,
     }
   } finally {
+    if (previousClear !== null) {
+      renderer.setClearColor(previousClear.color, previousClear.alpha)
+    }
     renderer.setRenderTarget(null)
     documentScene?.dispose()
     renderTarget?.dispose()

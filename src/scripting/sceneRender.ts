@@ -423,6 +423,12 @@ export interface SceneRenderRequest {
    */
   cameraMode?: SceneRenderCameraMode
   /**
+   * Solid background or transparency (R09): an opaque RGB clear color
+   * `[r, g, b]` (integers 0-255, alpha 255) or `'transparent'` (the
+   * legacy clear). Absent = legacy transparent, byte-identical.
+   */
+  background?: SceneRenderBackground
+  /**
    * Explicit fixed camera (R04): absolute pose + lens, fixed across
    * frames (clip samples never recenter it). Mutually exclusive with
    * `cameraMode`, `view`, explicit angles, fit targets, `padding`,
@@ -430,6 +436,11 @@ export interface SceneRenderRequest {
    */
   camera?: SceneRenderFixedCameraRequest
 }
+
+/** Solid background: opaque RGB clear color or explicit transparency (R09). */
+export type SceneRenderBackground =
+  | readonly [number, number, number]
+  | 'transparent'
 
 /** Explicit fixed-camera request fields (R04); lens rules in the parser. */
 export interface SceneRenderFixedCameraRequest {
@@ -578,6 +589,7 @@ const REQUEST_FIELDS = new Set([
   'fovDegrees',
   'cameraMode',
   'camera',
+  'background',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -702,6 +714,32 @@ function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
     )
   }
   return value
+}
+
+function requireBackground(value: unknown): SceneRenderBackground | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value === 'transparent') {
+    return 'transparent'
+  }
+  if (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every(
+      (channel) =>
+        typeof channel === 'number' &&
+        Number.isSafeInteger(channel) &&
+        channel >= 0 &&
+        channel <= 255,
+    )
+  ) {
+    return [value[0], value[1], value[2]] as const
+  }
+  throw new SceneRenderError(
+    'invalid-arguments',
+    "render_scene.background must be 'transparent' or an [r, g, b] array of integers 0-255.",
+  )
 }
 
 function requireProjection(value: unknown): SceneRenderProjection | undefined {
@@ -1058,6 +1096,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
   }
 
   const cameraMode = requireCameraMode(value.cameraMode)
+  const background = requireBackground(value.background)
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
@@ -1152,6 +1191,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(fovDegrees === undefined ? {} : { fovDegrees }),
     ...(cameraMode === undefined ? {} : { cameraMode }),
     ...(camera === undefined ? {} : { camera }),
+    ...(background === undefined ? {} : { background }),
   }
 }
 
@@ -1383,6 +1423,15 @@ export async function renderScenePng(
         framingBounds,
         framingScale: zoom / (1 + padding),
         ditheredLighting: true,
+        ...(request.background === undefined || request.background === 'transparent'
+          ? {}
+          : {
+              clearColor: {
+                r: request.background[0],
+                g: request.background[1],
+                b: request.background[2],
+              },
+            }),
         settings: {
           // The grid contract still validates the cell size; the explicit
           // angle override below renders exactly one pinned view.
