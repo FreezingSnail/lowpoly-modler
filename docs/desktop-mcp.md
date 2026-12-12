@@ -2258,6 +2258,29 @@ inferred from revision differences. The recorder tests live in
 npx vitest run scripts/benchmark/event-recorder.test.mjs
 ```
 
+### B02 end-to-end modeling recipe
+
+One repeatable run drives a disposable blank project through the
+published examples (`rotate-child-group`, `paint-cylinder-side`)
+with stable ids: a rotating child group on the named clip
+`example-spin`, a painted octagonal cylinder side (`faceRef`
+`side-0` stripe), and a static marker part. It verifies the marker,
+animation keys, paint mapping and depth ordering, captures two
+physical-camera views (`cameraMode: "physical"` at yaw 0 and 45), a
+native snapshot and an animated GLB, and records B01 cost metrics
+(calls, failures, first-render and delivery times, byte counts — no
+payloads) to `scripts/benchmark/meridian-recipe-report.json`:
+
+```sh
+node scripts/benchmark/meridian-recipe.mjs
+```
+
+The recipe refuses to run on a dirty or non-blank project (guard
+tested in `src/scripting/meridianRecipe.test.ts`); it never replaces
+a personal project. Committed physical-camera surfaces are used for
+the two views (yaw 0 / yaw 45); no uncommitted fixed-camera API is
+required.
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

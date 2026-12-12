@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "seq": 0,
+      "tool": "apply_edits",
+      "baseRevision": 0,
+      "revision": 1,
+      "requestBytes": 593,
+      "responseBytes": 161,
+      "elapsedMs": 2.419,
+      "offsetMs": 0.055,
+      "errorCode": null
+    },
+    {
+      "seq": 1,
+      "tool": "apply_edits",
+      "baseRevision": 1,
+      "revision": 2,
+      "requestBytes": 441,
+      "responseBytes": 147,
+      "elapsedMs": 2.166,
+      "offsetMs": 2.491,
+      "errorCode": null
+    },
+    {
+      "seq": 2,
+      "tool": "apply_edits",
+      "baseRevision": 2,
+      "revision": 3,
+      "requestBytes": 173,
+      "responseBytes": 92,
+      "elapsedMs": 1.091,
+      "offsetMs": 4.662,
+      "errorCode": null
+    },
+    {
+      "seq": 3,
+      "tool": "inspect_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 89,
+      "responseBytes": 677,
+      "elapsedMs": 1.175,
+      "offsetMs": 5.769,
+      "errorCode": null
+    },
+    {
+      "seq": 4,
+      "tool": "inspect_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 90,
+      "responseBytes": 828,
+      "elapsedMs": 0.157,
+      "offsetMs": 6.947,
+      "errorCode": null
+    },
+    {
+      "seq": 5,
+      "tool": "inspect_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 88,
+      "responseBytes": 1084,
+      "elapsedMs": 0.183,
+      "offsetMs": 7.107,
+      "errorCode": null
+    },
+    {
+      "seq": 6,
+      "tool": "inspect_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 89,
+      "responseBytes": 1085,
+      "elapsedMs": 0.121,
+      "offsetMs": 7.293,
+      "errorCode": null
+    },
+    {
+      "seq": 7,
+      "tool": "inspect_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 83,
+      "responseBytes": 235,
+      "elapsedMs": 0.1,
+      "offsetMs": 7.418,
+      "errorCode": null
+    },
+    {
+      "seq": 8,
+      "tool": "render_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 100,
+      "responseBytes": 1804,
+      "elapsedMs": 13.548,
+      "offsetMs": 7.532,
+      "errorCode": null
+    },
+    {
+      "seq": 9,
+      "tool": "render_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 101,
+      "responseBytes": 1943,
+      "elapsedMs": 5.32,
+      "offsetMs": 21.086,
+      "errorCode": null
+    },
+    {
+      "seq": 10,
+      "tool": "export_scene",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 18,
+      "responseBytes": 13127,
+      "elapsedMs": 6.161,
+      "offsetMs": 26.431,
+      "errorCode": null
+    },
+    {
+      "seq": 11,
+      "tool": "snapshot_project",
+      "baseRevision": 3,
+      "revision": 3,
+      "requestBytes": 18,
+      "responseBytes": 2983,
+      "elapsedMs": 9.772,
+      "offsetMs": 32.596,
+      "errorCode": null
+    }
+  ],
+  "summary": {
+    "calls": 12,
+    "failures": 0,
+    "successes": 12,
+    "callsByTool": {
+      "apply_edits": 3,
+      "export_scene": 1,
+      "inspect_scene": 5,
+      "render_scene": 2,
+      "snapshot_project": 1
+    },
+    "failuresByErrorCode": {},
+    "requestBytes": 1883,
+    "responseBytes": 24166,
+    "firstRenderMs": 7.532,
+    "deliveryMs": 26.431,
+    "durationMs": 32.596
+  },
+  "historical": {
+    "parts": 435,
+    "groups": 29,
+    "faces": 4992,
+    "clipFrames": 2880,
+    "clipFps": 24,
+    "latencyMs": null,
+    "totalCalls": null
+  }
+}
