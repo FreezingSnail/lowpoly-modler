@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "meridian-scoring-sheet",
+  "runSpec": "meridian-run-spec.json",
+  "note": "Scoring is separate from the run spec. Never send this sheet to the creating client; score the delivered scene afterwards and keep the human review visible alongside numeric estimates.",
+  "verdicts": ["pass", "partial", "fail"],
+  "criteria": [
+    {
+      "id": "station-dominance",
+      "label": "Station dominance",
+      "evidenceRequired": ["front render", "three-quarter render"]
+    },
+    {
+      "id": "open-reflectors",
+      "label": "Open reflectors",
+      "evidenceRequired": ["end render", "three-quarter render"]
+    },
+    {
+      "id": "legible-factions",
+      "label": "Legible factions",
+      "evidenceRequired": ["front render", "isolated-craft renders"]
+    },
+    {
+      "id": "legible-singles",
+      "label": "Legible singles",
+      "evidenceRequired": ["isolated-craft renders"]
+    },
+    {
+      "id": "paint-quality",
+      "label": "Paint quality",
+      "evidenceRequired": ["front render", "three-quarter render", "reopenable-paint check"]
+    },
+    {
+      "id": "background",
+      "label": "Background",
+      "evidenceRequired": ["front render", "end render"]
+    },
+    {
+      "id": "effects",
+      "label": "Effects",
+      "evidenceRequired": ["front render", "three-quarter render"]
+    }
+  ],
+  "requiredReviews": [
+    "front",
+    "three-quarter",
+    "end",
+    "isolated-craft",
+    "registered-quarter-cycle"
+  ],
+  "checks": [
+    { "id": "three-frigates", "label": "Three frigates", "expected": "exactly 3" },
+    { "id": "eight-fighters", "label": "Eight fighters", "expected": "exactly 8" },
+    { "id": "rock-count", "label": "Asteroid rocks", "expected": "about 16" },
+    { "id": "explosion-count", "label": "Explosions", "expected": "exactly 1" },
+    { "id": "hull-ratio", "label": "Station hull length:diameter", "expected": "roughly 4:1" },
+    { "id": "station-only-motion", "label": "Station-only motion", "expected": "only the station rotates; the battle is frozen" },
+    { "id": "closure", "label": "Closed solid geometry", "expected": "no open hulls" },
+    { "id": "reopenable-paint", "label": "Reopenable paint", "expected": "painted faces still reopen after reload" }
+  ],
+  "historicalBaseline": {
+    "parts": 435,
+    "groups": 29,
+    "faces": 4992,
+    "clipFrames": 2880,
+    "clipFps": 24,
+    "latencyMs": null,
+    "totalCalls": null,
+    "note": "Comparison points, not geometry quotas. Historical latency and total calls are unknown: print unavailable, never infer them from revision differences."
+  }
+}

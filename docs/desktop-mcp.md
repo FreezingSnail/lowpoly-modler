@@ -2177,6 +2177,52 @@ substitutes deterministic file paths for the macOS open/save panels. The native
 panel selection itself remains a manual check; production dialog commands are
 the default in `npm run desktop:build`.
 
+### Meridian benchmark (public-client run spec and event recorder)
+
+The Meridian battle benchmark is packaged under `scripts/benchmark/`:
+
+- `meridian-run-spec.json` — the portable run specification. It carries
+  the full original creation prompt verbatim plus the run boundary: the
+  creating client receives released instructions, public tools and that
+  prompt only, working in a disposable clean scene. Personal projects
+  are never opened, mutated or saved over.
+- `meridian-scoring-sheet.json` — the scoring sheet, kept separate from
+  the run spec and never sent to the creating client. It scores station
+  dominance, open reflectors, legible factions and singles, paint
+  quality, background and effects as pass, partial or fail with
+  evidence; requires front, three-quarter, end, isolated-craft and
+  registered quarter-cycle reviews; and checks the three frigates,
+  eight fighters, about sixteen rocks, one explosion, roughly 4:1 hull,
+  station-only motion, closure and reopenable paint. Its historical
+  baseline is 435 parts, 29 groups, 4,992 faces and one rotating track
+  over 2,880 frames at 24 fps (comparison points, not quotas); historical
+  latency and total calls are unknown and print as `unavailable`.
+- `event-recorder.mjs` — the event recorder for the supported
+  public-client boundary. It captures tool names, base/result revisions,
+  request/response byte counts, sanitized error codes and elapsed/offset
+  times. Payloads, prompts, raw error text, pairing codes and filesystem
+  paths are rejected rather than recorded.
+
+Record an example run and print comparable call, failure, first-render
+and delivery metrics:
+
+```sh
+node scripts/benchmark/event-recorder.mjs --example --out scripts/benchmark/example-report.json
+```
+
+The example prints `calls: 8`, `failures: 1`, `first-render-ms: 1050`
+and `delivery-ms: 2600`, writes the sanitized report to the `--out`
+path, and exits 0. A recorded session can be replayed the same way with
+`--events <events.json>` (an array of sanitized events in the recorder's
+field allowlist). Any metric whose inputs were not recorded — including
+historical latency and total calls — prints `unavailable` and is never
+inferred from revision differences. The recorder tests live in
+`scripts/benchmark/event-recorder.test.mjs`:
+
+```sh
+npx vitest run scripts/benchmark/event-recorder.test.mjs
+```
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

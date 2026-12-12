@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "seq": 0,
+      "tool": "inspect_scene",
+      "baseRevision": null,
+      "revision": 0,
+      "requestBytes": 42,
+      "responseBytes": 812,
+      "elapsedMs": 18,
+      "offsetMs": 120,
+      "errorCode": null
+    },
+    {
+      "seq": 1,
+      "tool": "apply_edits",
+      "baseRevision": 0,
+      "revision": 1,
+      "requestBytes": 2048,
+      "responseBytes": 311,
+      "elapsedMs": 96,
+      "offsetMs": 240,
+      "errorCode": null
+    },
+    {
+      "seq": 2,
+      "tool": "apply_edits",
+      "baseRevision": 0,
+      "revision": null,
+      "requestBytes": 1024,
+      "responseBytes": 180,
+      "elapsedMs": 22,
+      "offsetMs": 360,
+      "errorCode": "stale-revision"
+    },
+    {
+      "seq": 3,
+      "tool": "render_scene",
+      "baseRevision": 1,
+      "revision": 1,
+      "requestBytes": 128,
+      "responseBytes": 184320,
+      "elapsedMs": 640,
+      "offsetMs": 1050,
+      "errorCode": null
+    },
+    {
+      "seq": 4,
+      "tool": "apply_edits",
+      "baseRevision": 1,
+      "revision": 2,
+      "requestBytes": 4096,
+      "responseBytes": 640,
+      "elapsedMs": 140,
+      "offsetMs": 1400,
+      "errorCode": null
+    },
+    {
+      "seq": 5,
+      "tool": "render_scene",
+      "baseRevision": 2,
+      "revision": 2,
+      "requestBytes": 128,
+      "responseBytes": 191004,
+      "elapsedMs": 655,
+      "offsetMs": 2150,
+      "errorCode": null
+    },
+    {
+      "seq": 6,
+      "tool": "export_scene",
+      "baseRevision": 2,
+      "revision": 2,
+      "requestBytes": 96,
+      "responseBytes": 524288,
+      "elapsedMs": 480,
+      "offsetMs": 2600,
+      "errorCode": null
+    },
+    {
+      "seq": 7,
+      "tool": "inspect_scene",
+      "baseRevision": 2,
+      "revision": 2,
+      "requestBytes": 42,
+      "responseBytes": 903,
+      "elapsedMs": 25,
+      "offsetMs": 2750,
+      "errorCode": null
+    }
+  ],
+  "summary": {
+    "calls": 8,
+    "failures": 1,
+    "successes": 7,
+    "callsByTool": {
+      "apply_edits": 3,
+      "export_scene": 1,
+      "inspect_scene": 2,
+      "render_scene": 2
+    },
+    "failuresByErrorCode": {
+      "stale-revision": 1
+    },
+    "requestBytes": 7604,
+    "responseBytes": 902458,
+    "firstRenderMs": 1050,
+    "deliveryMs": 2600,
+    "durationMs": 2750
+  },
+  "historical": {
+    "parts": 435,
+    "groups": 29,
+    "faces": 4992,
+    "clipFrames": 2880,
+    "clipFps": 24,
+    "latencyMs": null,
+    "totalCalls": null
+  }
+}

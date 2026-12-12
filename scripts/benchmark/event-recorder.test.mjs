@@ -1,0 +1,407 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vitest'
+
+import {
+  KNOWN_TOOLS,
+  buildReport,
+  createEventRecorder,
+  formatReport,
+  sanitizeEvent,
+  summarizeEvents,
+} from './event-recorder.mjs'
+
+const RECORDER = fileURLToPath(new URL('./event-recorder.mjs', import.meta.url))
+const readJson = (name) =>
+  JSON.parse(readFileSync(new URL(name, import.meta.url), 'utf8'))
+
+const EXAMPLE_EVENTS = readJson('./example-events.json')
+const HISTORICAL = {
+  parts: 435,
+  groups: 29,
+  faces: 4992,
+  clipFrames: 2880,
+  clipFps: 24,
+  latencyMs: null,
+  totalCalls: null,
+}
+
+function fakeClock(start = 1_000) {
+  let current = start
+  return {
+    now: () => current,
+    advance: (ms) => {
+      current += ms
+    },
+  }
+}
+
+describe('Meridian benchmark assets', () => {
+  it('run spec carries the full original prompt and no scoring or private paths', () => {
+    const spec = readJson('./meridian-run-spec.json')
+    expect(spec.schemaVersion).toBe(1)
+    expect(spec.id).toBe('meridian-benchmark-run')
+    expect(spec.prompt).toContain(
+      "using the lowpoly modler mcp create scene: Build a low-poly space battle scene",
+    )
+    expect(spec.prompt).toContain("THE STATION — O'Neill cylinder, hero of the scene:")
+    expect(spec.prompt).toContain('roughly four times longer than its diameter')
+    expect(spec.prompt).toContain('three large mirror panels hinged along a ring at ONE end')
+    expect(spec.prompt).toContain('Three frigates, each roughly one-sixth')
+    expect(spec.prompt).toContain('Eight small fighters, each roughly a fifteenth')
+    expect(spec.prompt).toContain('about sixteen irregular rocks')
+    expect(spec.prompt).toContain('One explosion left-of-center')
+    expect(spec.prompt).toContain(
+      'any background scenery.',
+    )
+    expect(spec.prompt.trimEnd().endsWith('any background scenery.')).toBe(true)
+    expect(spec.boundary.scene).toContain('disposable clean scene')
+    expect(spec.boundary.client).toContain('Public')
+
+    const specText = JSON.stringify(spec)
+    expect(specText).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+    expect(specText).not.toContain('Meridian/Meridian.lowpoly')
+    // Scoring lives in its own sheet, never inside the run spec.
+    expect(specText.toLowerCase()).not.toContain('pass, partial')
+    expect(spec.scoring).toBeUndefined()
+    expect(spec.criteria).toBeUndefined()
+  })
+
+  it('scoring sheet is separate and records unknown historical latency/calls as null', () => {
+    const sheet = readJson('./meridian-scoring-sheet.json')
+    expect(sheet.schemaVersion).toBe(1)
+    expect(sheet.runSpec).toBe('meridian-run-spec.json')
+    expect(sheet.verdicts).toEqual(['pass', 'partial', 'fail'])
+    expect(sheet.criteria.map((c) => c.id)).toEqual([
+      'station-dominance',
+      'open-reflectors',
+      'legible-factions',
+      'legible-singles',
+      'paint-quality',
+      'background',
+      'effects',
+    ])
+    for (const criterion of sheet.criteria) {
+      expect(criterion.evidenceRequired.length).toBeGreaterThan(0)
+    }
+    expect(sheet.requiredReviews).toEqual([
+      'front',
+      'three-quarter',
+      'end',
+      'isolated-craft',
+      'registered-quarter-cycle',
+    ])
+    expect(sheet.checks.map((c) => c.id)).toContain('three-frigates')
+    expect(sheet.checks.map((c) => c.id)).toContain('eight-fighters')
+    expect(sheet.checks.map((c) => c.id)).toContain('station-only-motion')
+    expect(sheet.historicalBaseline).toMatchObject({
+      parts: 435,
+      groups: 29,
+      faces: 4992,
+      clipFrames: 2880,
+      clipFps: 24,
+      latencyMs: null,
+      totalCalls: null,
+    })
+    expect(JSON.stringify(sheet)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+  })
+})
+
+describe('event recorder validation', () => {
+  it('records only tool, revisions, byte counts, error code and times', () => {
+    const clock = fakeClock()
+    const recorder = createEventRecorder({ now: clock.now })
+    recorder.record({
+      tool: 'apply_edits',
+      baseRevision: 0,
+      revision: 1,
+      requestBytes: 2048,
+      responseBytes: 311,
+      elapsedMs: 96,
+    })
+    clock.advance(50)
+    recorder.record({ tool: 'render_scene', baseRevision: 1, revision: 1 })
+
+    expect(recorder.events()).toEqual([
+      {
+        seq: 0,
+        tool: 'apply_edits',
+        baseRevision: 0,
+        revision: 1,
+        requestBytes: 2048,
+        responseBytes: 311,
+        elapsedMs: 96,
+        offsetMs: 0,
+        errorCode: null,
+      },
+      {
+        seq: 1,
+        tool: 'render_scene',
+        baseRevision: 1,
+        revision: 1,
+        requestBytes: null,
+        responseBytes: null,
+        elapsedMs: null,
+        offsetMs: 50,
+        errorCode: null,
+      },
+    ])
+    expect(KNOWN_TOOLS).toContain('inspect_scene')
+  })
+
+  it('returns defensive copies that cannot rewrite recorded history', () => {
+    const recorder = createEventRecorder({ now: () => 0 })
+    recorder.record({ tool: 'inspect_scene', revision: 0 })
+    const copy = recorder.events()
+    copy[0].tool = 'export_scene'
+    copy.push({ seq: 99 })
+    expect(recorder.events()).toHaveLength(1)
+    expect(recorder.events()[0].tool).toBe('inspect_scene')
+  })
+
+  it.each([
+    ['payload', { payload: 'SECRET-PAYLOAD' }],
+    ['path', { path: '/Users/someone/secret/Meridian.lowpoly' }],
+    ['prompt', { prompt: 'SECRET-PROMPT' }],
+    ['message', { message: 'raw exception text' }],
+    ['token', { token: 'pairing-secret' }],
+    ['url', { url: 'ws://127.0.0.1:8787/cli' }],
+  ])('rejects forbidden field %s without echoing its value', (_label, extra) => {
+    const secret = Object.values(extra)[0]
+    const recorder = createEventRecorder({ now: () => 0 })
+    let caught
+    try {
+      recorder.record({ tool: 'inspect_scene', ...extra })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(TypeError)
+    expect(caught.message).toBe('unknown event field')
+    expect(caught.message).not.toContain(secret)
+    expect(recorder.events()).toHaveLength(0)
+  })
+
+  it.each([
+    ['path-like key', '/Users/example-user/secret-token-xyz'],
+    ['token-like key', 'secret-token-xyz'],
+  ])('rejects secret-as-key (%s) without echoing the key', (_label, secretKey) => {
+    let caught
+    try {
+      sanitizeEvent({ tool: 'inspect_scene', [secretKey]: 'value' })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(TypeError)
+    expect(caught.message).toBe('unknown event field')
+    expect(caught.message).not.toContain(secretKey)
+    expect(caught.message).not.toContain('secret-token-xyz')
+  })
+
+  it('rejects secret-as-key in recordTimed meta without echoing the key', async () => {
+    const recorder = createEventRecorder({ now: () => 0 })
+    const secretKey = '/Users/example-user/secret-token-xyz'
+    await expect(
+      recorder.recordTimed('inspect_scene', async () => 'ok', {
+        [secretKey]: 'value',
+      }),
+    ).rejects.toThrowError('unknown event field')
+    await expect(
+      recorder.recordTimed(
+        'inspect_scene',
+        async () => {
+          throw new Error(secretKey)
+        },
+        { [secretKey]: 'value' },
+      ),
+    ).rejects.toThrowError('unknown event field')
+    expect(recorder.events()).toHaveLength(0)
+    expect(JSON.stringify(recorder.events())).not.toContain('secret-token-xyz')
+  })
+
+  it.each([
+    ['unknown tool', { tool: 'delete_everything' }],
+    ['path as tool', { tool: '/Users/someone/project.lowpoly' }],
+    ['negative bytes', { tool: 'inspect_scene', requestBytes: -1 }],
+    ['fractional bytes', { tool: 'inspect_scene', responseBytes: 1.5 }],
+    ['negative revision', { tool: 'inspect_scene', revision: -2 }],
+    ['negative elapsed', { tool: 'inspect_scene', elapsedMs: -1 }],
+    ['non-finite elapsed', { tool: 'inspect_scene', elapsedMs: Infinity }],
+    ['raw error text', { tool: 'inspect_scene', errorCode: 'boom at /Users/x/y' }],
+    ['missing tool', { revision: 3 }],
+  ])('rejects %s', (_label, input) => {
+    expect(() => sanitizeEvent(input)).toThrowError(TypeError)
+  })
+
+  it('times a call and records only a sanitized error code on failure', async () => {
+    const clock = fakeClock()
+    const recorder = createEventRecorder({ now: clock.now })
+    await recorder.recordTimed('inspect_scene', async () => {
+      clock.advance(7)
+      return 'ok'
+    })
+    const coded = new Error('raw failure at /Users/someone/secret')
+    coded.code = 'stale-revision'
+    await expect(
+      recorder.recordTimed('apply_edits', async () => {
+        clock.advance(3)
+        throw coded
+      }),
+    ).rejects.toThrowError('raw failure')
+    await expect(
+      recorder.recordTimed('render_scene', async () => {
+        throw new Error('/Users/someone/secret.png exploded')
+      }),
+    ).rejects.toThrowError()
+
+    const events = recorder.events()
+    expect(events[0]).toMatchObject({ tool: 'inspect_scene', elapsedMs: 7, errorCode: null })
+    expect(events[1]).toMatchObject({
+      tool: 'apply_edits',
+      elapsedMs: 3,
+      errorCode: 'stale-revision',
+    })
+    expect(events[2].errorCode).toBe('error')
+    expect(JSON.stringify(events)).not.toContain('/Users/someone')
+    expect(JSON.stringify(events)).not.toContain('exploded')
+  })
+})
+
+describe('benchmark metrics', () => {
+  it('summarizes calls, failures, first render and delivery from a recorded run', () => {
+    const summary = summarizeEvents(EXAMPLE_EVENTS)
+    expect(summary.calls).toBe(8)
+    expect(summary.failures).toBe(1)
+    expect(summary.successes).toBe(7)
+    expect(summary.callsByTool).toEqual({
+      apply_edits: 3,
+      export_scene: 1,
+      inspect_scene: 2,
+      render_scene: 2,
+    })
+    expect(summary.failuresByErrorCode).toEqual({ 'stale-revision': 1 })
+    expect(summary.firstRenderMs).toBe(1050)
+    expect(summary.deliveryMs).toBe(2600)
+    expect(summary.durationMs).toBe(2750)
+    expect(summary.requestBytes).toBe(EXAMPLE_EVENTS.reduce((n, e) => n + e.requestBytes, 0))
+    expect(summary.responseBytes).toBe(
+      EXAMPLE_EVENTS.reduce((n, e) => n + e.responseBytes, 0),
+    )
+  })
+
+  it('prints unavailable instead of inferring missing values', () => {
+    const summary = summarizeEvents([
+      { tool: 'inspect_scene', revision: 0, offsetMs: 10 },
+      { tool: 'apply_edits', baseRevision: 0, offsetMs: 20 },
+    ])
+    expect(summary.firstRenderMs).toBeNull()
+    expect(summary.deliveryMs).toBeNull()
+    expect(summary.requestBytes).toBeNull()
+    expect(summary.responseBytes).toBeNull()
+
+    const report = buildReport(
+      [
+        { tool: 'inspect_scene', revision: 0, offsetMs: 10 },
+        { tool: 'apply_edits', baseRevision: 0, offsetMs: 20 },
+      ],
+      HISTORICAL,
+    )
+    const text = formatReport(report)
+    expect(text).toContain('calls: 2')
+    expect(text).toContain('failures: 0')
+    expect(text).toContain('first-render-ms: unavailable')
+    expect(text).toContain('delivery-ms: unavailable')
+    expect(text).toContain('historical-parts: 435')
+    expect(text).toContain('historical-latency-ms: unavailable')
+    expect(text).toContain('historical-total-calls: unavailable')
+  })
+
+  it('empty run yields zero calls and unavailable timings, never invented numbers', () => {
+    const summary = summarizeEvents([])
+    expect(summary).toMatchObject({
+      calls: 0,
+      failures: 0,
+      successes: 0,
+      firstRenderMs: null,
+      deliveryMs: null,
+      durationMs: null,
+      requestBytes: null,
+      responseBytes: null,
+    })
+    expect(formatReport(buildReport([], HISTORICAL))).toContain('calls: 0')
+  })
+})
+
+describe('event recorder CLI', () => {
+  it('prints comparable metrics for the recorded example run', () => {
+    const result = spawnSync(process.execPath, [RECORDER, '--example'], {
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('calls: 8')
+    expect(result.stdout).toContain('failures: 1')
+    expect(result.stdout).toContain('first-render-ms: 1050')
+    expect(result.stdout).toContain('delivery-ms: 2600')
+    expect(result.stdout).toContain('historical-latency-ms: unavailable')
+    expect(result.stdout).toContain('historical-total-calls: unavailable')
+    expect(result.stdout).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+    expect(result.stderr).toBe('')
+  })
+
+  it('rejects a missing scoring sheet without echoing its path', () => {
+    const missing = fileURLToPath(new URL('./does-not-exist.json', import.meta.url))
+    const result = spawnSync(
+      process.execPath,
+      [
+        RECORDER,
+        '--events',
+        fileURLToPath(new URL('./example-events.json', import.meta.url)),
+        '--scoring',
+        missing,
+      ],
+      { encoding: 'utf8' },
+    )
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('error: could not read scoring sheet')
+    expect(result.stderr).not.toContain(missing)
+    expect(result.stderr).not.toContain('/Users/')
+  })
+
+  it('rejects an events file carrying a payload field and secret-as-key without echoing either', () => {
+    const reportPath = fileURLToPath(
+      new URL('./example-secret-key-report.json', import.meta.url),
+    )
+    const result = spawnSync(
+      process.execPath,
+      [
+        RECORDER,
+        '--events',
+        fileURLToPath(new URL('./example-secret-key-events.json', import.meta.url)),
+        '--out',
+        reportPath,
+      ],
+      { encoding: 'utf8' },
+    )
+    expect(result.status).toBe(1)
+    expect(result.stderr).toBe('error: unknown event field\n')
+    expect(result.stderr).not.toContain('secret-token-xyz')
+    expect(result.stderr).not.toContain('SECRET-VALUE-xyz')
+    expect(result.stderr).not.toContain('SECRET-PAYLOAD-xyz')
+    expect(result.stdout).not.toContain('secret-token-xyz')
+    expect(result.stdout).not.toContain('SECRET-PAYLOAD-xyz')
+    expect(existsSync(reportPath)).toBe(false)
+  })
+
+  it('rejects an unknown CLI argument without echoing it', () => {
+    const secretArg = '--secret-token-xyz'
+    const result = spawnSync(process.execPath, [RECORDER, '--example', secretArg], {
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toBe('error: unknown argument\n')
+    expect(result.stderr).not.toContain('secret-token-xyz')
+    expect(result.stdout).not.toContain('secret-token-xyz')
+    expect(result.stdout).toBe('')
+  })
+})
