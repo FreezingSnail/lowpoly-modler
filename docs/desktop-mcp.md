@@ -500,9 +500,11 @@ and journal one `keyChanges` entry per changed target.
 ### Discrete modeling edits
 
 `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose the
-editor's Shape-mode operations over MCP, and `move-vertices` translates 1-256
+editor's Shape-mode operations over MCP, `move-vertices` translates 1-256
 distinct vertices of one part by one shared part-local delta through the
-editor's corner-drag kernel. Discover the exact part, vertex and
+editor's corner-drag kernel, and `pull-face` extrudes one face along its
+outward normal while preserving the cap's paint (new sides arrive with
+allocated paint regions). Discover the exact part, vertex and
 face ids first with a `part-topology` detail query, then send one batch: the
 commands run in order on one candidate document and commit as one undo step.
 Locked parts reject with `part-locked` and hidden parts with `part-hidden`,

@@ -52,7 +52,8 @@
     "animate-pulse",
     "simplify-parts",
     "set-primitive-segments",
-    "move-vertices"
+    "move-vertices",
+    "pull-face"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -247,6 +248,9 @@
             },
             {
               "$ref": "#/$defs/moveVertices"
+            },
+            {
+              "$ref": "#/$defs/pullFace"
             }
           ]
         }
@@ -2819,6 +2823,32 @@
           }
         },
         "description": "Moves the listed vertices of one part by one shared part-local delta through the editor translateVertices operation: a vertex shared by many faces moves once, and face loops, UVs, shading flags, paint and the part transform are preserved. The delta is in part-local mesh space, so a rotated parent or part transform does not change the local result. partId must name an existing part (a group id rejects with unknown-part); a locked part rejects with part-locked on partId. Every vertexId must exist on that part: unknown ids and ids belonging to another part reject with unknown-vertex on the offending vertexIds[i]. A changed move reports the part, the moved vertexIds in command order, and every incident face in mesh order (each once). A zero delta is a no-op. One undo step."
+      },
+      "pullFace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "faceId",
+          "distance"
+        ],
+        "properties": {
+          "type": {
+            "const": "pull-face"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "distance": {
+            "type": "number",
+            "description": "Finite nonzero part-local pull distance along the face outward normal; the kernel requires a positive value. Zero or non-finite is invalid-distance at shape validation; a negative value rejects with invalid-distance at planning."
+          }
+        },
+        "description": "Pulls one face along its outward normal through the editor pullFaceWithUvs operation (explicit pull only, no neighbouring auto-join): the cap keeps its id, colour, texture, UVs and slot, each perimeter edge gains a new outward-wound side quad with its own allocated paint region, and the original corners stay for neighbouring faces. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Degenerate or otherwise ineligible geometry rejects with unsupported-geometry, and a side-paint allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed pull reports the part, the cap and new side face ids, the new cap vertex ids and any touched texture ids. One undo step."
       }
     }
   }

@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 52 commands (migrated in
+ * command-field metadata of all 53 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1977,8 +1977,28 @@ export const MOVE_VERTICES_DECLARATION: EditCommandDeclaration = {
     'Moves the listed vertices of one part by one shared part-local delta through the editor translateVertices operation: a vertex shared by many faces moves once, and face loops, UVs, shading flags, paint and the part transform are preserved. The delta is in part-local mesh space, so a rotated parent or part transform does not change the local result. partId must name an existing part (a group id rejects with unknown-part); a locked part rejects with part-locked on partId. Every vertexId must exist on that part: unknown ids and ids belonging to another part reject with unknown-vertex on the offending vertexIds[i]. A changed move reports the part, the moved vertexIds in command order, and every incident face in mesh order (each once). A zero delta is a no-op. One undo step.',
 }
 
+/** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
+export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
+  type: 'pull-face',
+  schemaName: 'pullFace',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'pull-face' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    {
+      name: 'distance',
+      required: true,
+      kind: 'number',
+      description:
+        'Finite nonzero part-local pull distance along the face outward normal; the kernel requires a positive value. Zero or non-finite is invalid-distance at shape validation; a negative value rejects with invalid-distance at planning.',
+    },
+  ],
+  description:
+    'Pulls one face along its outward normal through the editor pullFaceWithUvs operation (explicit pull only, no neighbouring auto-join): the cap keeps its id, colour, texture, UVs and slot, each perimeter edge gains a new outward-wound side quad with its own allocated paint region, and the original corners stay for neighbouring faces. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Degenerate or otherwise ineligible geometry rejects with unsupported-geometry, and a side-paint allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed pull reports the part, the cap and new side face ids, the new cap vertex ids and any touched texture ids. One undo step.',
+}
+
 /**
- * All 52 command declarations in published `oneOf` order (the order the
+ * All 53 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1998,7 +2018,7 @@ export const MOVE_VERTICES_DECLARATION: EditCommandDeclaration = {
  * multi-target motion commands, then the lowpoly-modler-1p3.18 revision-pinned
  * simplify-parts command, then the lowpoly-modler-1p3.19
  * set-primitive-segments command, then the lowpoly-modler-e9n.1
- * move-vertices command).
+ * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2054,6 +2074,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SIMPLIFY_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   MOVE_VERTICES_DECLARATION,
+  PULL_FACE_DECLARATION,
 ]
 
 /**
@@ -2293,6 +2314,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'move-vertices',
     rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. vertexIds must hold 1-256 distinct stored ids (invalid-vertex-ids at shape validation), every one on that part: an id found nowhere rejects with unknown-vertex, and an id belonging to another part rejects with the distinct unknown-vertex message naming the owning mismatch, both on the offending vertexIds[i]. delta must be an exact {x,y,z} record of finite components (invalid-delta). The move runs through the editor translateVertices kernel on the candidate, so shared vertices move once and loops, UVs, shading and paint are preserved; the delta is part-local, so parent transforms never affect the local result. A zero delta is a no-op after all target checks. A changed move reports the part, the moved vertex ids in command order and the incident faces in mesh order.',
+  },
+  {
+    command: 'pull-face',
+    rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message, and a face removed by an earlier command rejects as unknown). distance must be finite and nonzero (invalid-distance at shape validation) and positive at planning (invalid-distance); the kernel also requires at least three corners and a nondegenerate normal, rejecting otherwise with unsupported-geometry on faceId. The pull runs through the editor pullFaceWithUvs kernel on the candidate (explicit pull only, no auto-join): the cap keeps its id, colour, texture, slot and UVs while each new side quad receives an allocated paint region; if side allocation fails the whole batch rejects with paint-allocation-failed on faceId and publishes nothing. A changed pull reports the part, cap and side face ids, new cap vertex ids and touched texture ids.',
   },
 ]
 
@@ -2772,7 +2797,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 52) and the shared defs
+ * envelope plus one `$defs` entry per command (all 53) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

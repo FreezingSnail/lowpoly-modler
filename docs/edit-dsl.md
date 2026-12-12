@@ -789,6 +789,38 @@ lock and vertex checks above still run first. A changed move reports the
 part, the moved vertex ids in command order, and every incident face in
 mesh order, each once.
 
+### `pull-face`
+
+Pull one face along its outward normal, through the same
+`pullFaceWithUvs` kernel as the editor's face pull (explicit pull only, no
+neighbouring auto-join). The cap keeps its id, base colour, texture, slot
+and UVs, so its paint stays fixed while the face moves; each perimeter edge
+gains a new outward-wound side quad with its own allocated paint region,
+and the original corners stay in place for neighbouring faces. Discover
+face ids through a `part-topology` faces query before sending this command.
+
+```json
+{
+  "type": "pull-face",
+  "partId": "part-wall",
+  "faceId": "face-wall-front",
+  "distance": 0.5
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `faceId` | Exact stored id of a face on that part in the working document. Unknown is `unknown-face`; a face owned by another part rejects with a distinct `unknown-vertex`-style message on `faceId`, and a face removed by an earlier command in the batch rejects as unknown. |
+| `distance` | Finite nonzero part-local distance along the outward normal. Zero or non-finite is `invalid-distance` at validation; a negative value is `invalid-distance` at planning (the kernel requires a positive distance). |
+
+A face with fewer than three corners or a degenerate normal rejects with
+`unsupported-geometry` on `faceId`. If allocating paint for the new sides
+fails, the whole batch rejects with `paint-allocation-failed` on `faceId`
+and publishes nothing (no partially pulled geometry). A changed pull
+reports the part, the cap face id, the new side face ids, the new cap
+vertex ids, and any touched texture ids.
+
 ### `set-face-shading`
 
 Set or clear the authored smooth-shading flag on faces of one part, through
@@ -2443,7 +2475,7 @@ texture records changed through paint, `delete-part`, `duplicate-part`,
 `bevel-edge` strip allocation or a `weld-parts` bake/ownership change.
 `vertexIds` is present only when a discrete
 modeling command edited or allocated vertices (`set-edge-length` endpoints,
-`move-vertices` moved vertices,
+`move-vertices` moved vertices, `pull-face` cap vertices,
 `cut-face` cut vertices, `bevel-edge` profile vertices, the rebuilt
 `weld-parts` exterior vertices), listed in
 first-effective-command order; retired bevel endpoints are omitted because

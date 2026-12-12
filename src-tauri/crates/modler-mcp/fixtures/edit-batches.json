@@ -856,6 +856,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "pull-face-painted-panel",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Pull the painted camper panel face outward, preserving its cap paint",
+        "commands": [
+          {
+            "type": "pull-face",
+            "partId": "part-wall",
+            "faceId": "face-wall-front",
+            "distance": 0.5
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2364,6 +2380,37 @@
             "partId": "part-wall",
             "vertexIds": ["vertex-wall-2"],
             "delta": { "x": 0, "y": 0.5 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "pull-face-zero-distance",
+      "expectedCodes": ["invalid-distance"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "pull-face",
+            "partId": "part-wall",
+            "faceId": "face-wall-front",
+            "distance": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "pull-face-missing-distance",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "pull-face",
+            "partId": "part-wall",
+            "faceId": "face-wall-front"
           }
         ]
       }
