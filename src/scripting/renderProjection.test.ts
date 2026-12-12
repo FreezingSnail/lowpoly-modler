@@ -357,7 +357,96 @@ describe('live api render projections', () => {
     expect(session.revision).toBe(0)
     expect(session.canUndo).toBe(false)
   })
+})
 
+describe('legacy raster metadata (R01)', () => {
+  it('legacy omitted settings pinned; PNG byte-identical across fit modes', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const size = { width: 64, height: 64 }
+    const legacy = await renderScenePng(
+      doc, 0, parseSceneRenderRequest({ baseRevision: 0, ...size }), renderOptions,
+    )
+    const perspective = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, ...size, projection: 'perspective', fovDegrees: 45 }),
+      renderOptions,
+    )
+    const orthographic = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, ...size, projection: 'orthographic' }),
+      renderOptions,
+    )
+    expect(legacy.ok && perspective.ok && orthographic.ok).toBe(true)
+    if (!legacy.ok || !perspective.ok || !orthographic.ok) return
+
+    // Actual raster tag is explicit and always orthographic, even when the
+    // requested fit is the legacy perspective one.
+    expect(legacy.rasterProjection).toBe('orthographic')
+    expect(perspective.rasterProjection).toBe('orthographic')
+    expect(orthographic.rasterProjection).toBe('orthographic')
+    expect(legacy.framing.projection).toBe('perspective')
+    expect(orthographic.framing.projection).toBe('orthographic')
+
+    // Fit != pixels: structured framing differs by mode, PNG bytes do not.
+    expect(orthographic.framing).not.toEqual(legacy.framing)
+    expect(perspective.png).toBe(legacy.png)
+    expect(orthographic.png).toBe(legacy.png)
+  })
+
+  it('renderHeadingDegrees is the negated editor yaw of framing and presets', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    const explicit = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, yawDegrees: 45, tiltDegrees: -20 }),
+      renderOptions,
+    )
+    const preset = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, view: 'three-quarter' }),
+      renderOptions,
+    )
+    const left = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, view: 'left' }),
+      renderOptions,
+    )
+    expect(explicit.ok && preset.ok && left.ok).toBe(true)
+    if (!explicit.ok || !preset.ok || !left.ok) return
+
+    // Explicit yaw is already a render heading (0 = front); the framing
+    // reports editor-camera yaw, its negation.
+    expect(explicit.renderHeadingDegrees).toBe(45)
+    expect(explicit.framing.yawDegrees).toBe(-45)
+    // Presets are authored in editor yaw (+45 three-quarter, +90 left) and
+    // converted by negation into the render heading.
+    expect(preset.renderHeadingDegrees).toBe(-45)
+    expect(preset.framing.yawDegrees).toBe(45)
+    expect(left.renderHeadingDegrees).toBe(-90)
+    expect(left.framing.yawDegrees).toBe(90)
+    for (const result of [explicit, preset, left]) {
+      expect(result.renderHeadingDegrees).toBe(
+        result.framing.yawDegrees === 0 ? 0 : -result.framing.yawDegrees,
+      )
+      expect(result.rasterProjection).toBe('orthographic')
+    }
+  })
+
+  it('metadata passes through the live api additive surface', async () => {
+    stubCanvas()
+    const session = new EditorSession(shellDocument())
+    const api = createLiveEditorApi({ session, renderOptions })
+    const result = await api.renderScene({ baseRevision: 0, view: 'front' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.rasterProjection).toBe('orthographic')
+    expect(result.renderHeadingDegrees).toBe(0)
+    expect(result.framing.projection).toBe('perspective')
+  })
+})
+
+describe('live api render projections', () => {
   it('sample document renders ortho through the api (smoke)', async () => {
     stubCanvas()
     void createSampleDocument

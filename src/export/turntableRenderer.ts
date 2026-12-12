@@ -72,6 +72,12 @@ export interface TurntableCaptureSnapshot {
 /** Capture output with the exact framing reused by every frame. */
 export interface TurntableRenderResult {
   readonly frames: readonly TurntableFrame[]
+  /**
+   * Actual projection of the frame pixels. Always `'orthographic'`: every
+   * capture uses one fixed `OrthographicCamera` (see above), whatever fit
+   * a caller may separately describe.
+   */
+  readonly rasterProjection: 'orthographic'
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
@@ -359,6 +365,7 @@ export async function renderTurntableFrames(
 
     return {
       frames,
+      rasterProjection: 'orthographic',
       framing,
       settings,
       anglesDegrees,

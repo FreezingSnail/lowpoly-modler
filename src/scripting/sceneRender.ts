@@ -21,6 +21,7 @@ import {
 import {
   renderTurntableFrames,
   type TurntableFrame,
+  type TurntableRenderResult,
 } from '../export/turntableRenderer'
 import {
   planTurntableFraming,
@@ -397,8 +398,30 @@ export interface SceneRenderSuccess {
    * union or whole scene) at the sampled pose in the requested
    * projection (perspective helper by default). `yawDegrees` here is
    * editor-camera yaw (-render heading). Always present (additive).
+   *
+   * `framing.projection` names this requested fit only — it never
+   * describes the PNG pixels (see `rasterProjection`). In particular the
+   * legacy perspective fit's distance/FOV/near/far are a perspective
+   * camera fit that the orthographic raster does not use; only an
+   * orthographic request's framing is the raster's exact fit.
    */
   framing: CameraFraming | OrthographicCameraFraming
+  /**
+   * Actual projection of the PNG pixels (additive, R01). Always
+   * `'orthographic'`: the raster comes from the turntable renderer's one
+   * fixed orthographic camera for every request, including legacy
+   * perspective-fit and explicit-perspective requests.
+   */
+  rasterProjection: TurntableRenderResult['rasterProjection']
+  /**
+   * Render heading actually used, in degrees (additive, R01): the world
+   * +Y scene rotation passed to the turntable renderer (0 = front, the
+   * request's `yawDegrees`). This is the negation of the editor-camera
+   * yaw reported as `framing.yawDegrees` — the legacy heading convention.
+   * Preset views are authored in editor yaw and converted by that
+   * negation; explicit `yawDegrees` is already a render heading.
+   */
+  renderHeadingDegrees: number
 }
 
 export interface SceneRenderFailure {
@@ -908,6 +931,7 @@ export async function renderScenePng(
       })
 
   let frame: TurntableFrame
+  let rasterProjection: TurntableRenderResult['rasterProjection']
   try {
     const result = await renderTurntableFrames(
       {
@@ -938,6 +962,7 @@ export async function renderScenePng(
       },
     )
     frame = result.frames[0]
+    rasterProjection = result.rasterProjection
   } catch (error) {
     if (error instanceof SceneRenderError) {
       throw error
@@ -958,6 +983,9 @@ export async function renderScenePng(
   }
 
   const png = framePng(frame)
+  // Render heading = the request yaw handed to the turntable renderer;
+  // framing reports its negation (editor-camera yaw). Normalize -0.
+  const renderHeadingDegrees = framing.yawDegrees === 0 ? 0 : -framing.yawDegrees
   return {
     ok: true,
     revision,
@@ -965,6 +993,8 @@ export async function renderScenePng(
     height: frame.height,
     png: bytesToBase64(png),
     framing,
+    rasterProjection,
+    renderHeadingDegrees,
   }
 }
 

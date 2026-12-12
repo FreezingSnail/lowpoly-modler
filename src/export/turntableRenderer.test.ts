@@ -232,6 +232,7 @@ describe('renderTurntableFrames', () => {
     expect(fake.disposed).toBe(true)
     expect(fake.contextLost).toBe(true)
 
+    expect(result.rasterProjection).toBe('orthographic')
     expect(result.frames).toHaveLength(4)
     expect(result.frames.map((frame) => frame.frameIndex)).toEqual([
       0, 1, 2, 3,
