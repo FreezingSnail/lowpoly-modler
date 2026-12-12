@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes ten scene tools:
+stdio MCP helper. The helper exposes eleven scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -27,6 +27,27 @@ stdio MCP helper. The helper exposes ten scene tools:
 - `insert_component` — insert a saved static native component archive
   with every identity remapped, under a fresh wrapper group, on the
   same shared picker slot (never a caller-supplied path).
+- `get_modeling_reference` — offline reference served from the embedded
+  schema without opening the editor: `topic=index` (paged command
+  index), `topic=command` (one command's constraints/defaults),
+  `topic=primitives` (geometry/transform conventions),
+  `topic=query` (inspection recipes), and `topic=examples` (validated
+  example batches, fetched by name).
+
+The server instructions are a short creation guide rather than a
+repetition of every tool description: workflow stages are blockout →
+silhouette → paint → motion → delivery; start with the compact
+`inspect_scene` summary, pin every edit/render/export to an inspected
+revision (`apply_edits` never infers revision, coerces input, or
+retries an edit), use +Y up / +Z front / parent-local placement /
+XYZW quaternions, render early to check the silhouette, and preserve
+unsaved projects (save returns no path). Detail that used to be
+repeated inline — command constraints, primitive axes/dimensions,
+inspection recipes, and example batches such as `rotate-child-group`
+for spinning a child group on a named clip — is fetched offline via
+`get_modeling_reference` instead. On project replacement, re-run a
+full `inspect_scene`, verify identity, and reacquire the revision;
+never replay the previous write.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to

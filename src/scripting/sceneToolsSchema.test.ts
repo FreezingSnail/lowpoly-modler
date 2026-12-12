@@ -192,6 +192,7 @@ describe('MCP scene tool schema', () => {
     expect(reference.description).toContain('24 fps')
     expect(reference.description).toContain('topic=query')
     expect(reference.description).toContain('topic=examples')
+    expect(reference.description.length).toBeLessThan(2000)
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {
@@ -444,6 +445,9 @@ describe('MCP scene tool schema', () => {
     expect(inspect.description).toContain('Shared Rig')
     expect(inspect.description).toContain('part-topology')
     expect(inspect.inputSchema.description).toContain('part-topology')
+    expect(inspect.description.length).toBeLessThan(2600)
+    expect(String(inspect.inputSchema.description).length).toBeLessThan(2400)
+    expect(inspect.description).toContain('topic=query')
 
     const definitions = object(inspect.inputSchema.$defs)
     const summaryQuery = object(definitions.summaryQuery)

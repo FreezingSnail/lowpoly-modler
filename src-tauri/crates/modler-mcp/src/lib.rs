@@ -2532,6 +2532,25 @@ fn snapshot_result(value: Value) -> CallToolResult {
     result
 }
 
+/// Short creation guide served as the MCP server instructions. Keeps
+/// the safety/revision rules from the long form while pointing at
+/// offline `get_modeling_reference` lookups and validated examples
+/// instead of repeating tool/query detail inline.
+const SERVER_INSTRUCTIONS: &str = "Lowpoly Modler scene tools. Creation workflow: blockout \
+(stable ids, parent-local placement) -> silhouette -> paint -> motion -> delivery. \
+Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision and totals \
+with no face rows; pin every edit, render and export to an inspected revision — \
+apply_edits never infers revision, never coerces input, and never retries an edit. \
+Conventions: +Y up, +Z front, parent-local placement, XYZW quaternions; \
+get_modeling_reference topic=primitives publishes exact axes and dimensions. \
+Look up details offline instead of guessing: topic=primitives, topic=query recipes, \
+topic=examples (fetch rotate-child-group to spin a child group on a named clip), \
+topic=command and topic=index. Render early to check the silhouette; render_scene \
+can sample clip poses for motion review. inspect_scene is read-only. \
+Preserve unsaved projects: save and snapshot are revision-pinned and save returns no path. \
+On project-replaced, re-run full inspect_scene, verify identity, and reacquire the revision. \
+Never replay the previous write. Open one project window to connect automatically as the same local user.";
+
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -2539,40 +2558,7 @@ impl ServerHandler for SceneServer {
                 self.server_name.clone(),
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(
-                "Lowpoly Modler scene tools. Start with the compact inspect_scene summary \
-                 query ({query:{kind:\"summary\"}}) for revision, selection counts and \
-                 part/group/face/paintable/clip totals without face rows; scoped \
-                 parts/faces queries page projected rows for one group or part; \
-                 geometry queries return ranked polygon/triangle budgets and \
-                 bounded duplicate, hidden and enclosed candidates with evidence; \
-                 simplify-preview queries report read-only per-part before/after \
-                 seam-merge counts with skip reasons, and simplify-parts applies \
-                 them pinned by previewRevision (never deletes a part); \
-                 primitive-segments-preview queries forecast changing round \
-                 primitive resolution (8, 16 or 32 segments) in place with \
-                 eligibility and skip reasons, and set-primitive-segments \
-                 applies them pinned by previewRevision, preserving part ids, \
-                 transforms, keys and rig membership; \
-                 changes queries return the bounded delta since a cached revision \
-                 (resyncRequired when history was evicted or the project was replaced); inspect_scene is read-only. \
-                 apply_edits forwards one canonical EditBatchRequest; it never \
-                 infers revision, coerces input or retries an edit. \
-                 get_modeling_reference with topic index serves the paged offline \
-                 command index (names, categories, purposes) from the embedded \
-                 schema without the app; its cursor is bound to the catalog \
-                 version and topic. render_scene \
-                 returns one revision-pinned PNG of the committed rest pose, or \
-                 samples committed clips when frame is supplied (frame alone samples every clip with per-clip clamping); targetPartIds/targetGroupIds, padding, zoom and named views frame a close-up. \
-                 export_scene returns one revision-pinned GLB blob in model-with-animations (default), \
-                 model-only or animation-library mode (library mode takes stored clipIds). \
-                 save_project writes the pinned committed document to the active project's \
-                 authorized destination (no dialog, no path returned) with a cleared outcome \
-                 (saved, unsaved, canceled, busy, stale, failed or unsupported-host) and the \
-                 dirty baseline; snapshot_project returns a standalone native .lowpoly blob \
-                 for the pinned revision without changing the dirty baseline; new_project replaces the open project with a built-in blank or prop-starter template through the same guarded replacement as the editor New command (stale pins, pending saves and active gestures reject, unsaved work returns confirmation-required with no mutation and no force flag); open_project starts an async native file pick (poll with the returned requestId for the delivered outcome; never accepts a caller-supplied path); import_model appends a locally chosen glTF model (plus companions) as one undoable edit through the same shared picker slot, preserving current work and the save destination; insert_component inserts a saved static archive under a fresh wrapper with every identity remapped (clips, shared rigs and locked layouts reject with a reason). Open one project window to connect \
-                 automatically as the same local user.",
-            )
+            .with_instructions(SERVER_INSTRUCTIONS)
     }
 
     async fn list_tools(
@@ -6291,6 +6277,48 @@ mod tests {
                 let kind = command["type"].as_str().unwrap();
                 assert!(canonical.contains(kind), "example {name} command {kind} canonical");
             }
+        }
+    }
+
+    #[test]
+    fn server_instructions_are_short_guide_with_workflow_and_reference_lookup() {
+        let instructions = SERVER_INSTRUCTIONS;
+        assert!(
+            instructions.len() <= 1400,
+            "short guide must stay bounded, got {} bytes",
+            instructions.len()
+        );
+        for marker in [
+            "summary first",
+            "revision",
+            "+Y up",
+            "+Z front",
+            "parent-local",
+            "XYZW",
+            "get_modeling_reference",
+            "topic=primitives",
+            "topic=query",
+            "topic=examples",
+            "blockout",
+            "silhouette",
+            "paint",
+            "motion",
+            "delivery",
+            "Render early",
+            "unsaved",
+            "project-replaced",
+            "reacquire",
+            "Never replay",
+        ] {
+            assert!(instructions.contains(marker), "guide must mention {marker}");
+        }
+        for marker in [
+            "never infers revision",
+            "never retries",
+            "no path",
+            "read-only",
+        ] {
+            assert!(instructions.contains(marker), "guide keeps rule: {marker}");
         }
     }
 }
