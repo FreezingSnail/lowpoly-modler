@@ -351,6 +351,7 @@ describe('MCP scene tool schema', () => {
       'projection',
       'fovDegrees',
       'cameraMode',
+      'camera',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -405,6 +406,46 @@ describe('MCP scene tool schema', () => {
     expect(object(properties.cameraMode)).toMatchObject({
       type: 'string',
       enum: ['physical'],
+    })
+    const fixedCamera = object(properties.camera)
+    expect(fixedCamera.type).toBe('object')
+    expect(fixedCamera.additionalProperties).toBe(false)
+    expect(fixedCamera.required).toEqual(['position', 'target'])
+    const fixedCameraProps = object(fixedCamera.properties)
+    expect(Object.keys(fixedCameraProps)).toEqual([
+      'position',
+      'target',
+      'up',
+      'projection',
+      'fovDegrees',
+      'orthoHeight',
+    ])
+    for (const field of ['position', 'target', 'up'] as const) {
+      expect(object(fixedCameraProps[field]).$ref).toBe('#/$defs/vec3')
+    }
+    expect(object(fixedCameraProps.projection)).toMatchObject({
+      type: 'string',
+      enum: ['perspective', 'orthographic'],
+    })
+    expect(object(fixedCameraProps.fovDegrees)).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+      exclusiveMaximum: 180,
+    })
+    expect(object(fixedCameraProps.orthoHeight)).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+    })
+    // Local vec3 def inside the render schema (no cross-tool $ref).
+    expect(object(render.inputSchema.$defs).vec3).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y', 'z'],
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+        z: { type: 'number' },
+      },
     })
     expect(render.description).toContain('targetPartIds')
     expect(render.description).toContain('unknown-part')

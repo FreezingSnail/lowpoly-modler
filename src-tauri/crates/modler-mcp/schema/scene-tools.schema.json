@@ -4336,7 +4336,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply an explicit fixed camera object (camera with absolute position/target/up and a perspective fovDegrees or orthographic orthoHeight) that stays fixed across sampled frames and returns additive fixedCamera metadata; it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4442,6 +4442,32 @@
             "type": "string",
             "enum": ["physical"],
             "description": "Explicit camera mode. 'physical' renders a real perspective camera fitted aspect-safely to the framing bounds (effective vertical FOV from fovDegrees, default 45) and returns additive camera metadata (pose, distance, near, far) with framing near/far/distance mirroring it; incompatible with projection 'orthographic'. Omitted keeps the legacy orthographic raster (rasterProjection 'orthographic', no camera metadata)."
+          },
+          "camera": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["position", "target"],
+            "description": "Explicit fixed camera: absolute position/target (required), up (default +Y, not parallel to the view), projection ('perspective' default, or 'orthographic' implied by orthoHeight), fovDegrees for perspective or orthoHeight (world-unit frustum height, required for orthographic). Clip planes derive from rest-pose scene depth and the pose never refits across sampled frames. Incompatible with cameraMode, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees; conflicting or singular fields reject invalid-arguments naming the field.",
+            "properties": {
+              "position": { "$ref": "#/$defs/vec3" },
+              "target": { "$ref": "#/$defs/vec3" },
+              "up": { "$ref": "#/$defs/vec3" },
+              "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
+              "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+              "orthoHeight": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        "$defs": {
+          "vec3": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "z"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" }
+            }
           }
         }
       }

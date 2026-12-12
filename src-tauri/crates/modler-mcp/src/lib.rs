@@ -2282,6 +2282,17 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive explicit fixed-camera metadata (R04) passes through
+    // verbatim when present, mirroring the camera guard above.
+    let fixed_camera = value.get("fixedCamera").cloned();
+    if let Some(fixed_camera) = &fixed_camera {
+        if !fixed_camera.is_object() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     let raster_projection = value.get("rasterProjection").cloned();
     if let Some(raster_projection) = &raster_projection {
         if !raster_projection.is_string() {
@@ -2324,6 +2335,9 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(camera) = camera {
         structured["camera"] = camera;
+    }
+    if let Some(fixed_camera) = fixed_camera {
+        structured["fixedCamera"] = fixed_camera;
     }
     for field in ["viewMatrix", "projectionMatrix"] {
         if let Some(matrix) = value.get(field).cloned() {
@@ -3013,6 +3027,59 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("cameraMode"));
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("camera"));
+        let fixed_camera = &render["inputSchema"]["properties"]["camera"];
+        assert_eq!(fixed_camera["type"], "object");
+        assert_eq!(fixed_camera["additionalProperties"], false);
+        assert_eq!(
+            fixed_camera["required"].as_array().unwrap(),
+            &vec![json!("position"), json!("target")]
+        );
+        assert_eq!(
+            fixed_camera["properties"]["position"]["$ref"],
+            "#/$defs/vec3"
+        );
+        assert_eq!(
+            fixed_camera["properties"]["target"]["$ref"],
+            "#/$defs/vec3"
+        );
+        assert_eq!(
+            fixed_camera["properties"]["up"]["$ref"],
+            "#/$defs/vec3"
+        );
+        assert_eq!(
+            fixed_camera["properties"]["projection"]["enum"],
+            json!(["perspective", "orthographic"])
+        );
+        assert_eq!(
+            fixed_camera["properties"]["fovDegrees"]["exclusiveMinimum"],
+            json!(0)
+        );
+        assert_eq!(
+            fixed_camera["properties"]["fovDegrees"]["exclusiveMaximum"],
+            json!(180)
+        );
+        assert_eq!(
+            fixed_camera["properties"]["orthoHeight"]["exclusiveMinimum"],
+            json!(0)
+        );
+        // Local vec3 def inside the render schema (no cross-tool $ref).
+        assert_eq!(
+            render["inputSchema"]["$defs"]["vec3"],
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["x", "y", "z"],
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "z": { "type": "number" }
+                }
+            })
+        );
         assert!(render["description"]
             .as_str()
             .unwrap()
@@ -4642,6 +4709,55 @@ mod tests {
                 assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
             }
         }
+    }
+
+    #[test]
+    fn render_result_passes_fixed_camera_through() {
+        let fixed_camera = json!({
+            "mode": "explicit",
+            "projection": "perspective",
+            "position": { "x": 2, "y": 1, "z": 10 },
+            "target": { "x": 2, "y": 1, "z": 0 },
+            "up": { "x": 0, "y": 1, "z": 0 },
+            "aspect": 1,
+            "distance": 10,
+            "near": 4.75,
+            "far": 21,
+            "fovDegrees": 40,
+            "orthoHeight": null,
+        });
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "fixedCamera": fixed_camera,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["fixedCamera"], fixed_camera);
+
+        // Absent fixedCamera stays absent (legacy results unchanged).
+        let legacy = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+        }));
+        assert_eq!(legacy.is_error, Some(false));
+        assert!(structured(&legacy)["fixedCamera"].is_null());
+
+        let malformed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "fixedCamera": 3,
+        }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
     }
 
     #[test]
