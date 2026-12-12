@@ -87,7 +87,18 @@ export interface MaterialRecord {
    * Applies to textured faces only; solid palette precedence unchanged.
    */
   mapTint?: [number, number, number]
+  /**
+   * Explicit source alpha mode (M4), stored verbatim when the source
+   * declared one (including 'OPAQUE'); absent means unspecified
+   * (legacy alpha handling). Resolved via {@link resolveAlphaMode}.
+   */
+  alphaMode?: AlphaMode
+  /** Explicit MASK cutoff when stored; resolution defaults MASK to 0.5. */
+  alphaCutoff?: number
 }
+
+/** Explicit glTF alpha modes preserved on records/faces (M4). */
+export type AlphaMode = 'OPAQUE' | 'MASK' | 'BLEND'
 
 interface FaceBase {
   id: string
@@ -134,6 +145,14 @@ interface FaceBase {
    * non-identity; applied only on textured faces.
    */
   mapTint?: [number, number, number]
+  /**
+   * Explicit alpha mode for faces WITHOUT a resolvable named-material
+   * binding (M4 dual carrier); stored verbatim when the source
+   * declared one. Absent means unspecified (legacy behavior).
+   */
+  alphaMode?: AlphaMode
+  /** Explicit MASK cutoff for anonymous faces; see record field. */
+  alphaCutoff?: number
 }
 
 /** Authored face settings carried on a face record, all optional. */
@@ -142,6 +161,8 @@ export interface AuthoredFaceFlags {
   twoSided?: true
   unlit?: true
   mapTint?: [number, number, number]
+  alphaMode?: AlphaMode
+  alphaCutoff?: number
 }
 
 /** Whether a face opted into smooth shading. Omission means flat. */
@@ -174,6 +195,8 @@ export function authoredFaceFlags(face: Face): AuthoredFaceFlags {
     ...(face.mapTint === undefined
       ? {}
       : { mapTint: [...face.mapTint] as [number, number, number] }),
+    ...(face.alphaMode === undefined ? {} : { alphaMode: face.alphaMode }),
+    ...(face.alphaCutoff === undefined ? {} : { alphaCutoff: face.alphaCutoff }),
   }
 }
 
@@ -270,6 +293,30 @@ export function resolveEmissive(
     : [...face.emissive]
 }
 
+const ALPHA_MODES: ReadonlySet<string> = new Set(['OPAQUE', 'MASK', 'BLEND'])
+
+function validateAlphaFields(
+  value: { alphaMode?: unknown; alphaCutoff?: unknown },
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (value.alphaMode !== undefined && !ALPHA_MODES.has(value.alphaMode as string)) {
+    pushIssue(issues, `${path}.alphaMode`, 'expected OPAQUE, MASK or BLEND')
+  }
+  if (
+    value.alphaCutoff !== undefined &&
+    (typeof value.alphaCutoff !== 'number' ||
+      !Number.isFinite(value.alphaCutoff) ||
+      value.alphaCutoff < 0)
+  ) {
+    pushIssue(
+      issues,
+      `${path}.alphaCutoff`,
+      'expected a finite nonnegative alpha cutoff',
+    )
+  }
+}
+
 function validateEmissiveTriple(
   value: unknown,
   path: string,
@@ -319,6 +366,49 @@ export function resolveMapTint(
   return face.mapTint === undefined || isIdentityMapTint(face.mapTint)
     ? null
     : [...face.mapTint]
+}
+
+/**
+ * Resolved explicit alpha mode (M4): record wins when resolvable and
+ * specified, else the face flag, else null (unspecified/legacy).
+ */
+export function resolveAlphaMode(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Pick<Face, 'materialId' | 'alphaMode'>,
+): AlphaMode | null {
+  const materialId = face.materialId ?? null
+  if (materialId !== null) {
+    const material = documentMaterials(document).find(
+      (candidate) => candidate.id === materialId,
+    )
+    if (material?.alphaMode !== undefined) {
+      return material.alphaMode
+    }
+  }
+  return face.alphaMode ?? null
+}
+
+/**
+ * Resolved MASK cutoff (M4): stored record/face cutoff (record first),
+ * defaulting to 0.5 for MASK, undefined for other/unspecified modes.
+ */
+export function resolveAlphaCutoff(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Pick<Face, 'materialId' | 'alphaMode' | 'alphaCutoff'>,
+): number | undefined {
+  const materialId = face.materialId ?? null
+  if (materialId !== null) {
+    const material = documentMaterials(document).find(
+      (candidate) => candidate.id === materialId,
+    )
+    if (material?.alphaCutoff !== undefined) {
+      return material.alphaCutoff
+    }
+  }
+  if (face.alphaCutoff !== undefined) {
+    return face.alphaCutoff
+  }
+  return resolveAlphaMode(document, face) === 'MASK' ? 0.5 : undefined
 }
 
 /** Whether an emissive triple is exactly black (normalized to absent). */
@@ -575,6 +665,12 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           ...(material.mapTint === undefined
             ? {}
             : { mapTint: [...material.mapTint] as [number, number, number] }),
+          ...(material.alphaMode === undefined
+            ? {}
+            : { alphaMode: material.alphaMode }),
+          ...(material.alphaCutoff === undefined
+            ? {}
+            : { alphaCutoff: material.alphaCutoff }),
         }))
       : [],
     textureSize: {
@@ -1280,6 +1376,7 @@ function validateMesh(
     if (face.mapTint !== undefined) {
       validateEmissiveTriple(face.mapTint, `${facePath}.mapTint`, issues)
     }
+    validateAlphaFields(face, facePath, issues)
 
     if (face.textureId === null) {
       if (face.slot !== null) {
@@ -1488,6 +1585,7 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       if (material.mapTint !== undefined) {
         validateEmissiveTriple(material.mapTint, `${path}.mapTint`, issues)
       }
+      validateAlphaFields(material, path, issues)
     })
   }
 

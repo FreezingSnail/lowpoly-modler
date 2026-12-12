@@ -367,6 +367,16 @@ non-identity tint is present; pre-M3 archives with baked pixels load
 at identity tint unchanged. `update-material` colour edits do not
 clear `mapTint`.
 
+Alpha modes (M4) ride the same dual carrier: `MaterialRecord.alphaMode`/
+`alphaCutoff` and per-face equivalents, stored verbatim only when the
+source declared them (`resolveAlphaMode`/`resolveAlphaCutoff`; cutoff
+defaults to 0.5 for MASK at resolution, stored cutoffs apply to MASK
+only). Unspecified remains distinguishable from explicit `OPAQUE`:
+unspecified keeps the legacy alpha<1 transparency behaviour, explicit
+OPAQUE forces opaque, MASK discards below cutoff, BLEND blends without
+depth write. Archives emit formatVersion 11 only when an alpha field
+is present.
+
 The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
 record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:
 'part' | 'group', name, extras }` for one node by stable id, with the

@@ -618,6 +618,16 @@ export async function importGltfMaterials(
           ? { mapTint: [f[0], f[1], f[2]] as [number, number, number] }
           : {}
       })(),
+      // M4: explicit mode verbatim; cutoff only stored for MASK.
+      ...(sourceMaterial.alphaModeExplicit === true
+        ? {
+            alphaMode: sourceMaterial.alphaMode,
+            ...(sourceMaterial.alphaMode === 'MASK' &&
+            sourceMaterial.alphaCutoffExplicit === true
+              ? { alphaCutoff: sourceMaterial.alphaCutoff }
+              : {}),
+          }
+        : {}),
     })
   }
   const materialIdFor = (appearance: GltfFaceAppearance): string | undefined =>
@@ -647,6 +657,17 @@ export async function importGltfMaterials(
         // bound faces ride the record instead.
         ...(boundMaterialId === undefined && appearance.sourceMaterial?.unlit === true
           ? { unlit: true as const }
+          : {}),
+        // M4 dual carrier: anonymous explicit alpha rides the face.
+        ...(boundMaterialId === undefined &&
+        appearance.sourceMaterial?.alphaModeExplicit === true
+          ? {
+              alphaMode: appearance.sourceMaterial.alphaMode,
+              ...(appearance.sourceMaterial.alphaMode === 'MASK' &&
+              appearance.sourceMaterial.alphaCutoffExplicit === true
+                ? { alphaCutoff: appearance.sourceMaterial.alphaCutoff }
+                : {}),
+            }
           : {}),
         // M2 dual carrier: anonymous emissive rides the face (non-black only).
         ...(boundMaterialId === undefined &&

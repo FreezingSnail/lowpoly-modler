@@ -150,6 +150,10 @@ export interface GltfSourceMaterialMetadata {
   baseColorImageIndex: number | null
   baseColorImageUri: string | null
   alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'
+  /** True when the source declared a valid alphaMode (M4 explicitness). */
+  alphaModeExplicit: boolean
+  /** True when alphaCutoff was present and valid (finite, >= 0). */
+  alphaCutoffExplicit: boolean
   alphaCutoff: number
   /** Validated emissiveFactor triple (linear, [0,1]); null when absent/invalid/black-normalized downstream. */
   emissiveFactor: readonly [number, number, number] | null
@@ -1090,7 +1094,7 @@ function scanExtensions(
     warnings.push(
       warning(
         'simplified-material',
-        'Unlit materials will use the editor\'s flat lit shading.',
+        'Unlit materials are preserved as unlit.',
         'extensionsUsed',
       ),
     )
@@ -1205,13 +1209,36 @@ function scanConversionFeatures(
       continue
     }
 
-    const alphaMode = asString(material.alphaMode) ?? 'OPAQUE'
-    if (alphaMode === 'MASK' || alphaMode === 'BLEND') {
-      errors.push(
-        issue(
-          'unsupported-feature',
-          `Material "${asString(material.name) ?? index}" uses ${alphaMode} transparency, which is not supported. Use opaque materials for the first pass.`,
-          { path: `materials[${index}].alphaMode` },
+    const alphaModeValue = asString(material.alphaMode)
+    const alphaModeValid =
+      alphaModeValue === 'OPAQUE' || alphaModeValue === 'MASK' || alphaModeValue === 'BLEND'
+    if (material.alphaMode !== undefined && !alphaModeValid) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" has an invalid alphaMode; treated as unspecified.`,
+          `materials[${index}].alphaMode`,
+        ),
+      )
+    }
+    const cutoffValid =
+      typeof material.alphaCutoff === 'number' &&
+      Number.isFinite(material.alphaCutoff) &&
+      material.alphaCutoff >= 0
+    if (material.alphaCutoff !== undefined && !cutoffValid) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" has an invalid alphaCutoff; ignored.`,
+          `materials[${index}].alphaCutoff`,
+        ),
+      )
+    } else if (material.alphaCutoff !== undefined && alphaModeValue !== 'MASK') {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" alphaCutoff is only meaningful for MASK; ignored.`,
+          `materials[${index}].alphaCutoff`,
         ),
       )
     }
@@ -2236,11 +2263,14 @@ function readMaterials(
     if (material.occlusionTexture !== undefined) textureSlots.push('occlusion')
     if (material.emissiveTexture !== undefined) textureSlots.push('emissive')
 
-    const alphaModeValue = asString(material.alphaMode) ?? 'OPAQUE'
-    const alphaMode =
-      alphaModeValue === 'MASK' || alphaModeValue === 'BLEND'
-        ? alphaModeValue
-        : 'OPAQUE'
+    const alphaModeValue = asString(material.alphaMode)
+    const alphaModeExplicit =
+      alphaModeValue === 'OPAQUE' || alphaModeValue === 'MASK' || alphaModeValue === 'BLEND'
+    const alphaMode = alphaModeExplicit ? alphaModeValue : 'OPAQUE'
+    const alphaCutoffExplicit =
+      typeof material.alphaCutoff === 'number' &&
+      Number.isFinite(material.alphaCutoff) &&
+      material.alphaCutoff >= 0
 
     return {
       index,
@@ -2251,7 +2281,11 @@ function readMaterials(
       baseColorImageIndex: base.imageIndex,
       baseColorImageUri: baseImage?.uri ?? null,
       alphaMode,
-      alphaCutoff: asFiniteNumber(material.alphaCutoff) ?? 0.5,
+      alphaModeExplicit,
+      alphaCutoffExplicit,
+      alphaCutoff: alphaCutoffExplicit
+        ? (material.alphaCutoff as number)
+        : 0.5,
       emissiveFactor: parseEmissiveFactor(material.emissiveFactor),
       doubleSided: material.doubleSided === true,
       unlit:

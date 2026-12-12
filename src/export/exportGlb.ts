@@ -201,7 +201,22 @@ function createExportMaterial(
       })
   material.name = info.key
 
-  if (alpha < 1) {
+  // M4: explicit modes map to exporter derivation (transparent ->
+  // BLEND, alphaTest>0 -> MASK+cutoff, else opaque). Unspecified keeps
+  // the exact legacy alpha<1 transparency behaviour.
+  if (info.alphaMode === 'MASK') {
+    material.alphaTest = info.alphaCutoff ?? 0.5
+    material.transparent = false
+    material.depthWrite = true
+  } else if (info.alphaMode === 'BLEND') {
+    material.transparent = true
+    material.depthWrite = false
+    material.opacity = alpha
+  } else if (info.alphaMode === 'OPAQUE') {
+    material.transparent = false
+    material.alphaTest = 0
+    material.opacity = 1
+  } else if (alpha < 1) {
     material.transparent = true
     material.opacity = alpha
   }
