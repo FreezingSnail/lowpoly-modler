@@ -3260,8 +3260,16 @@ mod tests {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            vec!["kind", "nodeId"]
+            vec!["includeDescendants", "kind", "nodeId"]
         );
+        assert_eq!(
+            spatial_query["properties"]["includeDescendants"]["type"],
+            "boolean"
+        );
+        assert!(spatial_query["description"]
+            .as_str()
+            .unwrap()
+            .contains("bounds"));
         let face_paint_query = &defs["facePaintQuery"];
         assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
         assert_eq!(face_paint_query["additionalProperties"], false);

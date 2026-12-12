@@ -685,6 +685,22 @@ describe('MCP scene tool schema', () => {
       'kind',
       'cursor',
     ])
+    const spatialQuery = object(definitions.spatialQuery)
+    expect(spatialQuery.required).toEqual(['kind', 'nodeId'])
+    expect(spatialQuery.additionalProperties).toBe(false)
+    expect(object(object(spatialQuery.properties).kind).const).toBe('spatial')
+    expect(object(object(spatialQuery.properties).nodeId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(
+      object(object(spatialQuery.properties).includeDescendants),
+    ).toMatchObject({ type: 'boolean' })
+    expect(Object.keys(object(spatialQuery.properties))).toEqual([
+      'kind',
+      'nodeId',
+      'includeDescendants',
+    ])
+    expect(spatialQuery.description).toContain('bounds')
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
