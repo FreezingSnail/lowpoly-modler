@@ -2189,7 +2189,15 @@ fn tool_error(code: &str, message: &str) -> CallToolResult {
 }
 
 fn transport_error_result(error: SceneTransportError) -> CallToolResult {
-    tool_result(error.as_value(), true)
+    // Editor/transport messages are surfaced only after the shared IPC
+    // sanitizer: safe text passes verbatim, anything carrying paths,
+    // control characters, URLs, backslashes or excess length collapses
+    // to the generic fallback (D07). Codes are preserved.
+    let sanitized = SceneTransportError::new(
+        error.code.clone(),
+        modler_scene_ipc::sanitize_error_message(&error.message),
+    );
+    tool_result(sanitized.as_value(), true)
 }
 
 fn apply_result(value: Value) -> CallToolResult {
@@ -5313,6 +5321,31 @@ mod tests {
         assert_eq!(value["code"], codes::BUSY);
         assert!(value.get("ok").is_none());
         assert!(value.get("revision").is_none());
+    }
+
+    #[test]
+    fn transport_errors_never_surface_secret_laden_messages() {
+        let secret = "failure at /Users/example-user/secret-token-xyz\u{1}value";
+        let result = transport_error_result(SceneTransportError::new(
+            "invalid-arguments",
+            secret,
+        ));
+        assert_eq!(result.is_error, Some(true));
+        let value = structured(&result).clone();
+        assert_eq!(value["code"], "invalid-arguments");
+        let serialized = compact_json(&value);
+        assert!(!serialized.contains("secret-token-xyz"), "{serialized}");
+        assert!(!serialized.contains("example-user"), "{serialized}");
+        assert!(!serialized.contains('\u{1}'), "{serialized}");
+
+        let safe = transport_error_result(SceneTransportError::new(
+            codes::BUSY,
+            "The editor has an active transaction.",
+        ));
+        assert_eq!(
+            structured(&safe)["message"],
+            "The editor has an active transaction."
+        );
     }
 
     #[tokio::test]

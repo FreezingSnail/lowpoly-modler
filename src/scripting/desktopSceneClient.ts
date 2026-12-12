@@ -9,7 +9,11 @@
  */
 
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core'
-import { InspectionError } from './editDsl'
+import {
+  InspectionError,
+  explainInspectionQueryRejection,
+  validateInspectionQuery,
+} from './editDsl'
 import type {
   EditBatchResult,
   SceneInspection,
@@ -505,11 +509,26 @@ export function createDesktopSceneClient(
         request.action === 'inspect' && request.query !== undefined
       if (cause instanceof InspectionError) {
         // Typed read failures keep their stable code but never echo the
-        // exception text or the raw query back to the MCP caller.
+        // exception text or the raw query back to the MCP caller. For
+        // invalid-arguments, re-validate locally and surface only the
+        // allowlisted path/reason/allowed-fields explanation (D07);
+        // unrecognized input text is never interpolated.
+        let message = 'The inspection query was rejected.'
+        if (cause.code === 'invalid-arguments' && request.query !== undefined) {
+          const kind =
+            typeof request.query === 'object' && request.query !== null
+              ? (request.query as { kind?: unknown }).kind
+              : undefined
+          const explanation = explainInspectionQueryRejection(
+            validateInspectionQuery(request.query),
+            kind,
+          )
+          if (explanation !== null) message = explanation.message
+        }
         result = {
           kind: 'error',
           code: cause.code,
-          message: 'The inspection query was rejected.',
+          message,
         }
       } else if (detailInspect) {
         // An unexpected detail failure is not the full-inspect or apply

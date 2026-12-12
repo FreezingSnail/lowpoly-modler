@@ -1047,6 +1047,59 @@ describe('desktop scene client', () => {
     expect(JSON.stringify(reply?.args.result)).not.toContain('clip-a')
   })
 
+  it('explains a faces limit rejection with cursor guidance and no leaked text', async () => {
+    const { client, inspectDetails, emit, calls } = setup()
+    inspectDetails.mockImplementationOnce(() => {
+      throw new InspectionError(
+        'invalid-arguments',
+        'raw failure at /Users/example-user/secret-token-xyz with value secret-value-xyz',
+      )
+    })
+    await client.subscribeScene('Project')
+    emit(requestEvent({ query: { kind: 'faces', limit: 5 } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toMatchObject({ code: 'invalid-arguments', kind: 'error' })
+    const message = (reply?.args.result as { message: string }).message
+    expect(message).toContain('unknown-field')
+    expect(message).toContain('query.limit')
+    expect(message).toContain('nextCursor')
+    expect(message).toContain('cursor')
+    for (const allowed of ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor']) {
+      expect(message).toContain(allowed)
+    }
+    expect(message).not.toContain('secret-token-xyz')
+    expect(message).not.toContain('example-user')
+    expect(message).not.toContain('secret-value-xyz')
+    expect(message).not.toMatch(/[\u0000-\u001f]/
+    )
+  })
+
+  it('never echoes secret-laden unknown field names, values, or kinds', async () => {
+    const secretKey = '/Users/example-user/secret-token-xyz'
+    for (const query of [
+      { kind: 'faces', [secretKey]: 1 },
+      { kind: 'faces', fields: ['/Users/example-user/secret-value-xyz'] },
+      { kind: secretKey },
+      { kind: 'face-paint', faceRef: { partId: 'part-a', [secretKey]: 'x' } },
+    ]) {
+      const { client, inspectDetails, emit, calls } = setup()
+      inspectDetails.mockImplementationOnce(() => {
+        throw new InspectionError('invalid-arguments', `leak ${secretKey}`)
+      })
+      await client.subscribeScene('Project')
+      emit(requestEvent({ query: query as never }))
+      await flush()
+      const reply = calls.find((call) => call.command === 'scene_reply')
+      const serialized = JSON.stringify(reply?.args.result)
+      expect(serialized).not.toContain('secret-token-xyz')
+      expect(serialized).not.toContain('example-user')
+      expect(serialized).not.toContain('secret-value-xyz')
+      expect(serialized).not.toMatch(/[\u0000-\u001f]/)
+    }
+  })
+
   it('returns a generic incompatible error for an unexpected detail failure', async () => {
     const { client, inspectDetails, emit, calls } = setup()
     inspectDetails.mockImplementationOnce(() => {

@@ -285,6 +285,35 @@ pub struct ErrorFrame {
     pub message: String,
 }
 
+/// Generic replacement for error messages that fail the safety check.
+pub const GENERIC_ERROR_MESSAGE: &str = "The editor rejected the request.";
+
+/// Whether an editor-supplied error message is safe to surface to the
+/// MCP caller verbatim: bounded, no control characters, no URLs, no
+/// backslashes, and no filesystem-path prefixes.
+pub fn error_message_is_safe(message: &str) -> bool {
+    message.len() <= 1024
+        && !message.chars().any(char::is_control)
+        && !message.contains("://")
+        && !message.contains('\\')
+        && !message.contains("/Users/")
+        && !message.contains("/home/")
+        && !message.contains("/private/")
+        && !message.contains("/var/")
+        && !message.contains("/tmp/")
+}
+
+/// Return `message` verbatim when safe, otherwise the generic fallback.
+/// Untrusted text (paths, control characters, private values) never
+/// reaches callers through this path.
+pub fn sanitize_error_message(message: &str) -> String {
+    if error_message_is_safe(message) {
+        message.to_owned()
+    } else {
+        GENERIC_ERROR_MESSAGE.to_owned()
+    }
+}
+
 /// Stable transport failure codes visible to the MCP host.
 pub mod codes {
     pub const APP_UNAVAILABLE: &str = "app-unavailable";
@@ -915,5 +944,30 @@ mod tests {
         assert_eq!(codes::SCENE_TOO_LARGE, "scene-too-large");
         assert_eq!(codes::TIMEOUT, "timeout");
         assert_eq!(codes::EDIT_OUTCOME_UNKNOWN, "edit-outcome-unknown");
+    }
+
+    #[test]
+    fn error_message_sanitizer_drops_paths_controls_and_urls() {
+        assert_eq!(
+            sanitize_error_message("The inspection query was rejected."),
+            "The inspection query was rejected."
+        );
+        for unsafe_message in [
+            "failure at /Users/example-user/secret-token-xyz",
+            "boom\u{1}control",
+            "see https://example.invalid/secret",
+            "path C:\\Users\\example-user\\secret",
+            "line\nbreak",
+        ] {
+            assert_eq!(
+                sanitize_error_message(unsafe_message),
+                GENERIC_ERROR_MESSAGE,
+                "unsafe message must be replaced: {unsafe_message:?}"
+            );
+        }
+        assert_eq!(
+            sanitize_error_message(&"x".repeat(2048)),
+            GENERIC_ERROR_MESSAGE
+        );
     }
 }

@@ -11617,6 +11617,116 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
   }
 }
 
+/** Allowlisted query fields per inspection kind, mirroring the validator. */
+export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  summary: ['kind', 'cursor'],
+  clips: ['kind', 'cursor', 'includeLibraryEligibility'],
+  keys: ['kind', 'clipId', 'cursor'],
+  'face-paint': ['kind', 'faceId', 'faceRef'],
+  'sheet-layout': ['kind', 'textureId'],
+  'uv-layout': ['kind', 'textureId', 'cursor'],
+  intersections: ['kind', 'nodeIds', 'cursor'],
+  'shared-rig': ['kind', 'cursor'],
+  'part-topology': ['kind', 'partId', 'element', 'cursor'],
+  parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
+  faces: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
+  changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
+  geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
+  'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
+  'primitive-segments-preview': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'segments',
+    'cursor',
+  ],
+  'export-budget': ['kind'],
+  'node-metadata': ['kind', 'nodeId'],
+  spatial: ['kind', 'nodeId', 'includeDescendants'],
+  'asset-check': ['kind', 'rootGroupId', 'limits'],
+  materials: ['kind', 'cursor'],
+}
+
+const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
+  ...Object.values(INSPECTION_QUERY_ALLOWED_FIELDS).flat(),
+  // Nested validator fields and the one known-safe misspelling whose
+  // path may be shown verbatim (`limit` is a known safe spelling).
+  'revision',
+  'offset',
+  'name',
+  'maxSpanM',
+  'maxMeshes',
+  'maxSurfaces',
+  'limit',
+])
+
+/** Sanitized rejection explanation safe to surface to MCP callers. */
+export interface SanitizedInspectionRejection {
+  reason: 'unknown-field' | 'missing-field' | 'invalid-field' | 'invalid-query'
+  path: string
+  allowedFields: string[]
+  guidance: string
+  message: string
+}
+
+/**
+ * Translate the first validator issue into allowlisted path/reason/
+ * allowed-fields guidance. Only known-safe field spellings (the
+ * allowlist vocabulary plus `limit`) are ever interpolated; unrecognized
+ * input keys, values and validator message text are never echoed.
+ */
+export function explainInspectionQueryRejection(
+  issues: readonly InspectionQueryIssue[],
+  kind: unknown,
+): SanitizedInspectionRejection | null {
+  const first = issues[0]
+  if (!first) return null
+  const allowedFields =
+    typeof kind === 'string'
+      ? [...(INSPECTION_QUERY_ALLOWED_FIELDS[kind] ?? [])]
+      : []
+  const segments = first.path
+    .split('.')
+    .map((segment) => segment.replace(/\[\d+\]$/, ''))
+  const allSegmentsKnown = segments.every((segment) =>
+    KNOWN_INSPECTION_FIELD_NAMES.has(segment),
+  )
+  const path = allSegmentsKnown
+    ? `query.${first.path}`
+    : KNOWN_INSPECTION_FIELD_NAMES.has(first.field)
+      ? `query.${first.field}`
+      : 'query'
+  const unknownKind = typeof kind !== 'string' || allowedFields.length === 0
+  const reason: SanitizedInspectionRejection['reason'] = unknownKind
+    ? 'invalid-query'
+    : segments.some((segment) => !KNOWN_INSPECTION_FIELD_NAMES.has(segment))
+      || first.field === 'limit'
+      ? 'unknown-field'
+      : first.message.startsWith('missing')
+        ? 'missing-field'
+        : 'invalid-field'
+  const guidance =
+    reason === 'unknown-field' && first.field === 'limit'
+      ? "There is no limit field; page with cursor by reusing the previous page's nextCursor as cursor."
+      : reason === 'unknown-field'
+        ? 'Remove the unknown field and resubmit; per-kind fields are listed in get_modeling_reference topic=query.'
+        : reason === 'missing-field'
+          ? 'Supply the missing required field and resubmit.'
+          : reason === 'invalid-query'
+            ? 'Use a known query kind from get_modeling_reference topic=query.'
+            : path.startsWith('query.cursor')
+              ? 'Reuse a nextCursor returned by an earlier page as cursor.'
+              : 'Fix the field value and resubmit.'
+  const message =
+    allowedFields.length > 0
+      ? `Inspection query rejected (${reason}) at ${path}. Allowed fields: ${allowedFields.join(', ')}. ${guidance}`
+      : `Inspection query rejected (${reason}) at ${path}. ${guidance}`
+  return { reason, path, allowedFields, guidance, message }
+}
+
 /**
  * Validate an unknown value and return it as a `SceneInspectionQuery`. Throws
  * an `InspectionQueryValidationError` carrying every invalid-arguments issue.
