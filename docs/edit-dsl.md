@@ -851,6 +851,40 @@ followed by the border ids in loop order, the centre vertex ids, and any
 touched texture ids — so the centre id can be consumed directly by a
 later `pull-face` revision.
 
+### `align-parts`
+
+Align 2-64 parts so each world-bounds centre coordinate on one world axis
+matches an explicit anchor part's, through the same `alignPartsToAnchor`
+kernel as the editor's Align action. Only that one world coordinate
+moves (converted through each part's parent chain, so rotated or
+non-uniformly scaled parents translate exactly); the other two world
+coordinates, rotations, scales, pivots and the anchor record are
+preserved. Discover part ids by inspection before sending this command.
+
+```json
+{
+  "type": "align-parts",
+  "partIds": ["wheel-0", "wheel-1", "wheel-2", "wheel-3"],
+  "anchorId": "wheel-0",
+  "axis": "y"
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partIds` | 2-64 distinct stored part ids, including the anchor. Fewer, more, malformed or duplicate lists are `invalid-part-ids`. Unknown entries are `unknown-part` on `partIds[i]`; a group id reports that it is a group, not a part. |
+| `anchorId` | Exact stored id of the anchor part. It must be one of `partIds`; otherwise `invalid-part-ids` on `anchorId` at planning. The anchor never moves and is never reported as affected. |
+| `axis` | World axis to match: `x`, `y` or `z`. Anything else is `invalid-axis`. |
+
+Every listed part — anchor included — must be editable, mirroring the
+editor align action: locked parts reject with `part-locked` and hidden
+parts with `part-hidden` on `partIds[i]`. Keyed parts align at rest like
+`transform-part` (animation tracks are preserved). A non-anchor part
+under a singular parent transform rejects with `singular-parent` on
+`partIds[i]`. Vertex-less parts contribute no bounds and are skipped,
+following the kernel. Aligning an already-aligned set is a no-op. A
+changed alignment reports only the moved part ids.
+
 ### `set-face-shading`
 
 Set or clear the authored smooth-shading flag on faces of one part, through

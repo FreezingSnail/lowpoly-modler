@@ -887,6 +887,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "align-parts-wheels-y",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Align the four wheel centres on Y to the first wheel",
+        "commands": [
+          {
+            "type": "align-parts",
+            "partIds": ["wheel-0", "wheel-1", "wheel-2", "wheel-3"],
+            "anchorId": "wheel-0",
+            "axis": "y"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2442,6 +2458,37 @@
             "partId": "part-wall",
             "faceId": "face-wall-front",
             "scale": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "align-parts-single-part",
+      "expectedCodes": ["invalid-part-ids"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "align-parts",
+            "partIds": ["wheel-0"],
+            "anchorId": "wheel-0",
+            "axis": "y"
+          }
+        ]
+      }
+    },
+    {
+      "name": "align-parts-missing-anchor",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "align-parts",
+            "partIds": ["wheel-0", "wheel-1"],
+            "axis": "y"
           }
         ]
       }

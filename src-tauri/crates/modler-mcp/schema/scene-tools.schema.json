@@ -482,6 +482,9 @@
                 },
                 {
                   "$ref": "#/$defs/insetFace"
+                },
+                {
+                  "$ref": "#/$defs/alignParts"
                 }
               ]
             }
@@ -3101,6 +3104,43 @@
               }
             },
             "description": "Insets one face at the editor fixed INSET_FACE_SCALE (0.75) through the paint-preserving insetFaceWithPaint operation: the centre keeps the requested face id (and, for a shared-atlas mapped face, its texture, slot and paint with UVs cropped by the same factor), each perimeter edge gains a border quad with its own allocated paint region sampled from the original mapping, and the original outer corners stay for neighbouring faces. Unmapped faces are remapped by allocation. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Non-convex, nonplanar or degenerate faces and unsupported (legacy or imported) paint mappings reject with unsupported-geometry; a full atlas or allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed inset reports affected.faceIds with the centre id first, then the border ids in loop order, plus the centre vertex ids and any touched texture ids, so the centre id can be consumed directly by a later pull-face revision. One undo step."
+          },
+          "alignParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partIds",
+              "anchorId",
+              "axis"
+            ],
+            "properties": {
+              "type": {
+                "const": "align-parts"
+              },
+              "partIds": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Two to 64 distinct stored part ids to align, including the anchor. Group ids reject with unknown-part at the offending index."
+              },
+              "anchorId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "The part that stays put; must be one of partIds (invalid-part-ids on anchorId otherwise). Its world-bounds centre on axis is the target."
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "World axis whose bounds-centre coordinate is matched to the anchor: x, y or z. The other two world coordinates are unchanged."
+              }
+            },
+            "description": "Aligns the listed parts so each world-bounds centre coordinate on axis matches the anchor part's, through the editor alignPartsToAnchor operation: only that one world coordinate moves, and rotations, scales, pivots and the anchor record are preserved (local positions are recomputed through each part's parent chain, so rotated or non-uniformly scaled parents translate exactly). Every listed part — anchor included — must exist and be editable: unknown or group ids reject with unknown-part, locked parts with part-locked and hidden parts with part-hidden, each on the offending partIds[i], mirroring the editor align action. A part whose parent transform is singular rejects with singular-parent. Keyed parts align at rest like transform-part (clips are preserved). Vertex-less parts contribute no bounds and are skipped, following the kernel. Already-aligned sets are no-ops. A changed alignment reports only the moved part ids (never the anchor). One undo step."
           }
         }
       }

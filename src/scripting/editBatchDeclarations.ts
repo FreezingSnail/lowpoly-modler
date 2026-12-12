@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 54 commands (migrated in
+ * command-field metadata of all 55 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -338,6 +338,14 @@ export const MAX_RECOLORED_FACES_PER_COMMAND = 4096
  */
 export const MAX_MOVE_VERTICES = 256
 
+/**
+ * `align-parts` member cap (lowpoly-modler-e9n.4). One command aligns 2-64
+ * distinct parts (anchor included) on one world axis, bounding the wire
+ * size and the affected-id list while fitting whole rigs (four wheels,
+ * window rows) comfortably.
+ */
+export const MAX_ALIGN_PARTS = 64
+
 export const MIN_GRADIENT_STOPS = 2
 export const MAX_GRADIENT_STOPS = 32
 export const MIN_STRIPE_COLORS = 2
@@ -372,6 +380,7 @@ export type EditFieldSchemaKind =
   | 'rigNamespace'
   | 'vertexIdPair'
   | 'vertexIdList'
+  | 'alignPartIdList'
   | 'referenceIdList'
   | 'enum'
   | 'const'
@@ -2010,8 +2019,41 @@ export const INSET_FACE_DECLARATION: EditCommandDeclaration = {
     'Insets one face at the editor fixed INSET_FACE_SCALE (0.75) through the paint-preserving insetFaceWithPaint operation: the centre keeps the requested face id (and, for a shared-atlas mapped face, its texture, slot and paint with UVs cropped by the same factor), each perimeter edge gains a border quad with its own allocated paint region sampled from the original mapping, and the original outer corners stay for neighbouring faces. Unmapped faces are remapped by allocation. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked); faceId must name a face on that part (unknown-face, with a distinct message for a face owned by another part). Non-convex, nonplanar or degenerate faces and unsupported (legacy or imported) paint mappings reject with unsupported-geometry; a full atlas or allocation failure rejects with paint-allocation-failed, both leaving the batch unapplied. A changed inset reports affected.faceIds with the centre id first, then the border ids in loop order, plus the centre vertex ids and any touched texture ids, so the centre id can be consumed directly by a later pull-face revision. One undo step.',
 }
 
+/** `align-parts`: match world-bounds centres on one axis to an explicit anchor part. */
+export const ALIGN_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'align-parts',
+  schemaName: 'alignParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'align-parts' },
+    {
+      name: 'partIds',
+      required: true,
+      kind: 'alignPartIdList',
+      description:
+        'Two to 64 distinct stored part ids to align, including the anchor. Group ids reject with unknown-part at the offending index.',
+    },
+    {
+      name: 'anchorId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'The part that stays put; must be one of partIds (invalid-part-ids on anchorId otherwise). Its world-bounds centre on axis is the target.',
+    },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'World axis whose bounds-centre coordinate is matched to the anchor: x, y or z. The other two world coordinates are unchanged.',
+    },
+  ],
+  description:
+    'Aligns the listed parts so each world-bounds centre coordinate on axis matches the anchor part\'s, through the editor alignPartsToAnchor operation: only that one world coordinate moves, and rotations, scales, pivots and the anchor record are preserved (local positions are recomputed through each part\'s parent chain, so rotated or non-uniformly scaled parents translate exactly). Every listed part — anchor included — must exist and be editable: unknown or group ids reject with unknown-part, locked parts with part-locked and hidden parts with part-hidden, each on the offending partIds[i], mirroring the editor align action. A part whose parent transform is singular rejects with singular-parent. Keyed parts align at rest like transform-part (clips are preserved). Vertex-less parts contribute no bounds and are skipped, following the kernel. Already-aligned sets are no-ops. A changed alignment reports only the moved part ids (never the anchor). One undo step.',
+}
+
 /**
- * All 54 command declarations in published `oneOf` order (the order the
+ * All 55 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2032,7 +2074,8 @@ export const INSET_FACE_DECLARATION: EditCommandDeclaration = {
  * simplify-parts command, then the lowpoly-modler-1p3.19
  * set-primitive-segments command, then the lowpoly-modler-e9n.1
  * move-vertices command, then the lowpoly-modler-e9n.2 pull-face command, then
- * the lowpoly-modler-e9n.3 inset-face command).
+ * the lowpoly-modler-e9n.3 inset-face command, then the
+ * lowpoly-modler-e9n.4 align-parts command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2090,6 +2133,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
   INSET_FACE_DECLARATION,
+  ALIGN_PARTS_DECLARATION,
 ]
 
 /**
@@ -2337,6 +2381,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'inset-face',
     rule: 'partId must name an existing part in the working document (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message, and a face removed by an earlier command rejects as unknown). The inset runs through the editor insetFaceWithPaint kernel on the candidate at the fixed INSET_FACE_SCALE: the centre keeps the requested face id (shared-atlas mapped faces keep texture, slot and paint with cropped UVs; unmapped faces are remapped by allocation) and each border quad receives its own allocated slot sampled from the original mapping. Faces that are non-convex, nonplanar, degenerate or under three corners, and paint mappings the helper cannot preserve (legacy per-part pages, imported textures, missing texture, UVs leaving the atlas slot), reject with unsupported-geometry on faceId. A full atlas or any side/centre allocation failure rejects with paint-allocation-failed on faceId and publishes nothing. A changed inset reports the part, centre-then-border face ids in loop order, centre vertex ids and touched texture ids.',
+  },
+  {
+    command: 'align-parts',
+    rule: 'partIds must hold 2-64 distinct stored ids (invalid-part-ids at shape validation); every entry must name an existing part in the working document (unknown-part on partIds[i], with a distinct group-id message). anchorId must be one of partIds (invalid-part-ids on anchorId at planning). axis must be x, y or z (invalid-axis). Locked parts reject with part-locked and hidden parts with part-hidden on partIds[i] — the anchor included, mirroring the editor align action — while keyed parts align at rest with clips preserved like transform-part. A non-anchor part whose parent world matrix is singular (determinant zero or non-finite) rejects with singular-parent on partIds[i]. The alignment runs through alignPartsToAnchor on the candidate with the anchor ordered last: only the chosen world-bounds centre coordinate moves, other coordinates, rotations, scales, pivots and the anchor record are preserved, and vertex-less parts are skipped. Already-aligned sets are no-ops; a changed alignment reports only moved part ids, never the anchor.',
   },
 ]
 
@@ -2716,6 +2764,14 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           items: refSchema('referenceId'),
         }
         break
+      case 'alignPartIdList':
+        schema = {
+          type: 'array',
+          minItems: 2,
+          maxItems: MAX_ALIGN_PARTS,
+          items: refSchema('referenceId'),
+        }
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -2816,7 +2872,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 54) and the shared defs
+ * envelope plus one `$defs` entry per command (all 55) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in
