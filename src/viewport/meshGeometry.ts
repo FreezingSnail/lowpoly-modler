@@ -98,6 +98,14 @@ export interface DerivedMaterialInfo {
    * into separate materials when their sidedness differs.
    */
   twoSided: boolean
+  /**
+   * Resolved authored-material binding of the face that first defined
+   * this info (B1): the face's `materialId` when it resolves against
+   * the materials list, for solid and textured faces alike; otherwise
+   * null (unassigned/dangling). Additive only — grouping and picking
+   * stay keyed by `key` above.
+   */
+  materialId: string | null
 }
 
 export interface DerivedPartGeometry {
@@ -133,6 +141,26 @@ function toVector3(value: Vec3): THREE.Vector3 {
 
 function toVec3(value: THREE.Vector3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
+}
+
+/**
+ * The resolvable authored-material binding of a face: its `materialId`
+ * when present in `materials`, else null. Recorded for solid and
+ * textured faces alike (name emission only; appearance precedence in
+ * `resolveFaceAppearanceColor` is unchanged). Single source shared by
+ * derivation info and export bucketing.
+ */
+export function resolveBoundMaterialId(
+  face: Pick<Face, 'materialId'>,
+  materials: readonly MaterialRecord[] | undefined,
+): string | null {
+  const materialId = face.materialId ?? null
+  if (materialId === null) {
+    return null
+  }
+  return (materials ?? []).some((material) => material.id === materialId)
+    ? materialId
+    : null
 }
 
 function materialKeyForFace(face: Face, mesh: Mesh, appearanceColor: Rgba): string {
@@ -208,6 +236,7 @@ export function derivePartGeometry(
         textureId: face.textureId,
         slot: face.slot,
         twoSided,
+        materialId: resolveBoundMaterialId(face, materialDocument.materials),
       })
     }
 

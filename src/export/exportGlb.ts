@@ -32,6 +32,7 @@ import type {
 import {
   createNodeLocalMatrix,
   derivePartGeometry,
+  resolveBoundMaterialId,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
@@ -213,13 +214,26 @@ export interface ExportMaterialCache {
  * Create a fresh material cache for one export build. Equal keys return
  * the same THREE.Material instance across parts/meshes of that build;
  * `dispose` releases every cache-created material exactly once.
- * Naming: first material for a derived info key keeps `info.key`; later
- * distinct-binding materials for the same key get `@binding` appended.
+ *
+ * Naming (B1): a bound surface (bucket binding, else the info's
+ * recorded `materialId` — textured faces included) takes its authored
+ * MaterialRecord name; anonymous surfaces keep the derived-key fallback
+ * (`info.key`). Names are allocated build-wide in first-use order:
+ * the first distinct cache key wanting a base name takes it plain,
+ * later distinct keys colliding on the same base get `#2`, `#3`, …
  */
-export function createExportMaterialCache(): ExportMaterialCache {
+export function createExportMaterialCache(
+  materials: readonly import('../editor/document').MaterialRecord[] = [],
+): ExportMaterialCache {
   const byKey = new Map<string, THREE.MeshStandardMaterial>()
   const owned: THREE.MeshStandardMaterial[] = []
-  const seenInfoKeys = new Set<string>()
+  const recordsById = new Map(materials.map((material) => [material.id, material]))
+  const allocatedCounts = new Map<string, number>()
+  const allocateName = (baseName: string): string => {
+    const count = (allocatedCounts.get(baseName) ?? 0) + 1
+    allocatedCounts.set(baseName, count)
+    return count === 1 ? baseName : `${baseName}#${count}`
+  }
   let disposed = false
   return {
     get materials(): readonly THREE.MeshStandardMaterial[] {
@@ -236,10 +250,12 @@ export function createExportMaterialCache(): ExportMaterialCache {
       if (info.twoSided) {
         material.side = THREE.DoubleSide
       }
-      if (seenInfoKeys.has(info.key)) {
-        material.name = `${info.key}@${binding === '' ? 'unassigned' : binding}`
-      }
-      seenInfoKeys.add(info.key)
+      const boundId = binding.startsWith('material:')
+        ? binding.slice('material:'.length)
+        : info.materialId
+      const authoredName =
+        boundId !== null ? recordsById.get(boundId)?.name : undefined
+      material.name = allocateName(authoredName ?? info.key)
       byKey.set(key, material)
       owned.push(material)
       return material
@@ -328,16 +344,13 @@ function deriveExportBuckets(
 ): ExportBucket[] {
   const infoByKey = new Map(derived.materials.map((info) => [info.key, info]))
   const facesById = new Map(part.mesh.faces.map((face) => [face.id, face]))
-  const materialIds = new Set((materials ?? []).map((material) => material.id))
   const bindingForSpan = (span: (typeof derived.faceSpans)[number]): string => {
     const face = facesById.get(span.faceId)
     if (face === undefined || face.textureId !== null) {
       return ''
     }
-    const materialId = face.materialId ?? null
-    return materialId !== null && materialIds.has(materialId)
-      ? `material:${materialId}`
-      : ''
+    const materialId = resolveBoundMaterialId(face, materials)
+    return materialId !== null ? `material:${materialId}` : ''
   }
 
   const buckets: ExportBucket[] = []
@@ -450,7 +463,8 @@ function createPartMesh(
   // xrj.3: resolve bucket materials through the per-build cache so equal
   // keys share one THREE.Material (→ one GLTF material) across parts.
   const cacheOwned = options.materialCache !== undefined
-  const materialCache = options.materialCache ?? createExportMaterialCache()
+  const materialCache =
+    options.materialCache ?? createExportMaterialCache(options.materials ?? [])
   const materials: THREE.Material[] = []
   if (buckets.length === 0) {
     materials.push(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }))
@@ -521,7 +535,7 @@ export function createExportScene(document: ProjectDocument): ExportScene {
     materials: [] as THREE.Material[],
     textures: [] as THREE.DataTexture[],
   }
-  const materialCache = createExportMaterialCache()
+  const materialCache = createExportMaterialCache(document.materials ?? [])
   const texturesById = new Map<string, THREE.DataTexture>()
 
   const textureFor = (textureId: string): THREE.Texture | null => {
@@ -953,7 +967,7 @@ export function createAnimatedExportScene(
     materials: [] as THREE.Material[],
     textures: [] as THREE.DataTexture[],
   }
-  const materialCache = createExportMaterialCache()
+  const materialCache = createExportMaterialCache(document.materials ?? [])
   const texturesById = new Map<string, THREE.DataTexture>()
 
   const textureFor = (textureId: string): THREE.Texture | null => {
@@ -1102,7 +1116,7 @@ export function createSharedRigExportScene(
     materials: [] as THREE.Material[],
     textures: [] as THREE.DataTexture[],
   }
-  const materialCache = createExportMaterialCache()
+  const materialCache = createExportMaterialCache(document.materials ?? [])
   const texturesById = new Map<string, THREE.DataTexture>()
   const textureFor = (textureId: string): THREE.Texture | null => {
     const existing = texturesById.get(textureId)
