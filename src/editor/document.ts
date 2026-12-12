@@ -76,6 +76,11 @@ export interface MaterialRecord {
    * authoritative for its faces' lighting (see {@link resolveUnlit}).
    */
   unlit?: boolean
+  /**
+   * Linear emissive RGB triple in [0,1] (M2); absent or black means no
+   * emission. Retained (but ignored) on unlit bindings — unlit wins.
+   */
+  emissive?: [number, number, number]
 }
 
 interface FaceBase {
@@ -111,6 +116,12 @@ interface FaceBase {
    * ({@link resolveUnlit}).
    */
   unlit?: true
+  /**
+   * Emissive triple for faces WITHOUT a resolvable named-material
+   * binding (M2 dual carrier, mirroring `unlit`). Stored only when
+   * non-black; black/absent means no emission.
+   */
+  emissive?: [number, number, number]
 }
 
 /** Authored face settings carried on a face record, all optional. */
@@ -216,6 +227,58 @@ export function resolveUnlit(
     }
   }
   return face.unlit ?? false
+}
+
+/**
+ * The one shared emissive resolver (M2 dual carrier, mirroring
+ * {@link resolveUnlit}): `record.emissive ?? face.emissive ?? null`,
+ * returned as a fresh triple. Black triples normalize to null at
+ * import/archive boundaries; a stored black triple also resolves to
+ * null here so stale records cannot resurrect emission.
+ */
+export function resolveEmissive(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Pick<Face, 'materialId' | 'emissive'>,
+): [number, number, number] | null {
+  const materialId = face.materialId ?? null
+  if (materialId !== null) {
+    const material = documentMaterials(document).find(
+      (candidate) => candidate.id === materialId,
+    )
+    if (material?.emissive !== undefined) {
+      return isBlackEmissive(material.emissive) ? null : [...material.emissive]
+    }
+  }
+  return face.emissive === undefined || isBlackEmissive(face.emissive)
+    ? null
+    : [...face.emissive]
+}
+
+function validateEmissiveTriple(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!Array.isArray(value) || value.length !== 3) {
+    pushIssue(issues, path, 'expected an [r, g, b] emissive triple')
+    return
+  }
+  value.forEach((channel, index) => {
+    if (typeof channel !== 'number' || !Number.isFinite(channel) || channel < 0 || channel > 1) {
+      pushIssue(
+        issues,
+        `${path}[${index}]`,
+        'expected a finite emissive component in [0, 1]',
+      )
+    }
+  })
+}
+
+/** Whether an emissive triple is exactly black (normalized to absent). */
+export function isBlackEmissive(
+  emissive: readonly [number, number, number],
+): boolean {
+  return emissive[0] === 0 && emissive[1] === 0 && emissive[2] === 0
 }
 
 /** Whether any face in the document carries an authored face setting. */
@@ -459,6 +522,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           name: material.name,
           color: [...material.color] as Rgba,
           ...(material.unlit === true ? { unlit: true } : {}),
+          ...(material.emissive === undefined
+            ? {}
+            : { emissive: [...material.emissive] as [number, number, number] }),
         }))
       : [],
     textureSize: {
@@ -1008,6 +1074,9 @@ function validateMesh(
         'expected true when present; omit the field for lit shading',
       )
     }
+    if (face.emissive !== undefined) {
+      validateEmissiveTriple(face.emissive, `${facePath}.emissive`, issues)
+    }
 
     if (face.textureId === null) {
       if (face.slot !== null) {
@@ -1209,6 +1278,9 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       validateRgba(material.color, `${path}.color`, issues)
       if (material.unlit !== undefined && typeof material.unlit !== 'boolean') {
         pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
+      }
+      if (material.emissive !== undefined) {
+        validateEmissiveTriple(material.emissive, `${path}.emissive`, issues)
       }
     })
   }

@@ -61,14 +61,15 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * bounded validated extras (`assetExtras` plus per-node `extras`); older
  * versions omit both and reject the fields explicitly. Version 8 adds
  * unlit flags (record `unlit` plus per-face `unlit`); older versions omit
- * both and reject the fields explicitly.
+ * both and reject the fields explicitly. Version 9 adds emissive triples
+ * (record/face `emissive`, non-black only); older versions omit and reject.
  */
-export const PROJECT_FORMAT_VERSION = 8
+export const PROJECT_FORMAT_VERSION = 9
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -214,6 +215,39 @@ function validateQuaternionShape(
   }
 }
 
+function validateEmissiveShape(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  formatVersion?: ProjectFormatVersion,
+): void {
+  if (!Array.isArray(value) || value.length !== 3) {
+    pushIssue(issues, path, 'expected an [r, g, b] emissive triple')
+    return
+  }
+  value.forEach((channel, index) => {
+    if (
+      typeof channel !== 'number' ||
+      !Number.isFinite(channel) ||
+      channel < 0 ||
+      channel > 1
+    ) {
+      pushIssue(
+        issues,
+        `${path}[${index}]`,
+        'expected a finite emissive component in [0, 1]',
+      )
+    }
+  })
+  if (formatVersion !== undefined && formatVersion < 9) {
+    pushIssue(
+      issues,
+      path,
+      `emissive requires formatVersion 9, received ${formatVersion}`,
+    )
+  }
+}
+
 function validateRgbaShape(
   value: unknown,
   path: string,
@@ -346,6 +380,10 @@ function validateFaceShape(
         `material assignments require formatVersion 6, received ${formatVersion}`,
       )
     }
+  }
+
+  if (value.emissive !== undefined) {
+    validateEmissiveShape(value.emissive, `${path}.emissive`, issues, formatVersion)
   }
 
   if (value.unlit !== undefined) {
@@ -642,6 +680,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 5 ||
     formatVersion === 6 ||
     formatVersion === 7 ||
+    formatVersion === 8 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -758,6 +797,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 5 ||
     formatVersion === 6 ||
     formatVersion === 7 ||
+    formatVersion === 8 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -817,6 +857,14 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         issues,
       )
       validateRgbaShape(material.color, `${path}.color`, issues)
+      if (material.emissive !== undefined) {
+        validateEmissiveShape(
+          material.emissive,
+          `${path}.emissive`,
+          issues,
+          knownFormatVersion ? formatVersion : undefined,
+        )
+      }
       if (material.unlit !== undefined) {
         if (typeof material.unlit !== 'boolean') {
           pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
@@ -889,6 +937,10 @@ function cloneFace(face: Face): Face {
     baseColor: [...face.baseColor] as Rgba,
     ...authoredFaceFlags(face),
     ...(face.unlit === true ? { unlit: true as const } : {}),
+    ...(face.emissive !== undefined &&
+    !(face.emissive[0] === 0 && face.emissive[1] === 0 && face.emissive[2] === 0)
+      ? { emissive: [...face.emissive] as [number, number, number] }
+      : {}),
     // Assignments persist only when set; absence reads back as null.
     ...(face.materialId != null ? { materialId: face.materialId } : {}),
   }
@@ -960,12 +1012,22 @@ export function serializeProjectManifest(
       part.mesh.faces.some((face) => face.unlit !== undefined),
     )
 
-  const formatVersion: ProjectFormatVersion = hasUnlit
-    ? 8
-    : hasExtras
-      ? 7
-      : hasMaterials
-        ? 6
+  const nonBlack = (triple: readonly [number, number, number] | undefined): boolean =>
+    triple !== undefined && !(triple[0] === 0 && triple[1] === 0 && triple[2] === 0)
+  const hasEmissive =
+    (document.materials ?? []).some((material) => nonBlack(material.emissive)) ||
+    document.parts.some((part) =>
+      part.mesh.faces.some((face) => nonBlack(face.emissive)),
+    )
+
+  const formatVersion: ProjectFormatVersion = hasEmissive
+    ? 9
+    : hasUnlit
+      ? 8
+      : hasExtras
+        ? 7
+        : hasMaterials
+          ? 6
     : document.sharedRig !== undefined
       ? 5
       : hasAuthoredFaceFlags(document)
@@ -1040,17 +1102,21 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
             name: material.name,
             color: [...material.color] as Rgba,
             ...(material.unlit === true ? { unlit: true } : {}),
+            ...(material.emissive !== undefined &&
+            !(material.emissive[0] === 0 && material.emissive[1] === 0 && material.emissive[2] === 0)
+              ? { emissive: [...material.emissive] as [number, number, number] }
+              : {}),
           })),
         }
       : {}),
-    ...((formatVersion === 7 || formatVersion === 8) && document.assetExtras !== undefined
+    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9) && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
   }
@@ -1136,6 +1202,9 @@ export function parseProjectManifest(
       name: material.name,
       color: [...material.color] as Rgba,
       ...(material.unlit === true ? { unlit: true } : {}),
+      ...(material.emissive === undefined
+        ? {}
+        : { emissive: [...material.emissive] as [number, number, number] }),
     })),
     textures,
     textureSize: {

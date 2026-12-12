@@ -16,7 +16,11 @@ import type {
   ProjectDocument,
   TextureRecord,
 } from '../editor/document'
-import { resolveFaceAppearanceColor, resolveUnlit } from '../editor/document'
+import {
+  resolveEmissive,
+  resolveFaceAppearanceColor,
+  resolveUnlit,
+} from '../editor/document'
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
@@ -115,6 +119,7 @@ function computePartRenderKey(
         `t:${face.textureId}s:${face.slot}uv:${uvs}` +
         `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
         `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
+        `em:${resolveEmissive(materialDocument, face)?.join(',') ?? '-'}` +
         `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
     )
   }
@@ -308,6 +313,11 @@ function createMaterial(
   return createDitheredLightingMaterial({
     name: info.key,
     color,
+    // M2: stored triple is already linear — working-space components verbatim.
+    emissive:
+      info.emissive === null
+        ? undefined
+        : new THREE.Color(info.emissive[0], info.emissive[1], info.emissive[2]),
     opacity: alpha,
     transparent: alpha < 1,
     texture,

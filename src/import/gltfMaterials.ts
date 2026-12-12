@@ -659,6 +659,10 @@ export async function importGltfMaterials(
       name: sourceMaterial.authoredName,
       color: linearFactorToRgba(materialFactor(appearance)),
       ...(sourceMaterial.unlit === true ? { unlit: true } : {}),
+      ...(sourceMaterial.emissiveFactor != null &&
+      !(sourceMaterial.emissiveFactor[0] === 0 && sourceMaterial.emissiveFactor[1] === 0 && sourceMaterial.emissiveFactor[2] === 0)
+        ? { emissive: [...sourceMaterial.emissiveFactor] as [number, number, number] }
+        : {}),
     })
   }
   const materialIdFor = (appearance: GltfFaceAppearance): string | undefined =>
@@ -688,6 +692,20 @@ export async function importGltfMaterials(
         // bound faces ride the record instead.
         ...(boundMaterialId === undefined && appearance.sourceMaterial?.unlit === true
           ? { unlit: true as const }
+          : {}),
+        // M2 dual carrier: anonymous emissive rides the face (non-black only).
+        ...(boundMaterialId === undefined &&
+        appearance.sourceMaterial?.emissiveFactor != null &&
+        !(
+          appearance.sourceMaterial.emissiveFactor[0] === 0 &&
+          appearance.sourceMaterial.emissiveFactor[1] === 0 &&
+          appearance.sourceMaterial.emissiveFactor[2] === 0
+        )
+          ? {
+              emissive: [
+                ...appearance.sourceMaterial.emissiveFactor,
+              ] as [number, number, number],
+            }
           : {}),
         ...(appearance.sourceMaterial?.doubleSided === true || face.twoSided === true
           ? { twoSided: true as const }

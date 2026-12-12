@@ -324,6 +324,21 @@ emits `MeshBasicMaterial` surfaces, which GLTFExporter publishes with
 the `KHR_materials_unlit` extension only on those materials. No
 command or query surface changes in M1.
 
+Emissive factors (M2) ride the same dual carrier: `MaterialRecord.emissive`
+and per-face `emissive`, each an optional linear RGB triple with finite
+components in [0,1]; black/absent means no emission and is normalized
+away at import and archive boundaries. `resolveEmissive` mirrors
+`resolveUnlit` precedence (`record.emissive ?? face.emissive ?? null`).
+Archives emit formatVersion 9 only when a non-black emissive is
+present; version 1–8 files load with emissive absent and reject
+emissive fields. Import diagnostics (warnings, never whole-import
+failures): invalid `emissiveFactor` ignored, emissive maps unsupported,
+`KHR_materials_emissive_strength` unsupported (factor unscaled), and
+unlit+emissive sources retain the factor but ignore it on unlit
+surfaces. Preview adds emissive after dithered shading (no light
+source added); export writes it as linear `emissiveFactor` on lit
+standard materials only.
+
 The `node-metadata` query (`{ kind: 'node-metadata', nodeId }`, exact
 record) returns `{ kind: 'node-metadata', revision, nodeId, nodeKind:
 'part' | 'group', name, extras }` for one node by stable id, with the
