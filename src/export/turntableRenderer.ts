@@ -81,6 +81,10 @@ export interface TurntableRenderResult {
    * perspective camera option.
    */
   readonly rasterProjection: 'orthographic' | 'perspective'
+  /** Column-major view matrix of the camera actually used (R03). */
+  readonly viewMatrix: readonly number[]
+  /** Column-major projection matrix of the camera actually used (R03). */
+  readonly projectionMatrix: readonly number[]
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
@@ -538,6 +542,8 @@ export async function renderTurntableFrames(
     return {
       frames,
       rasterProjection: perspectiveCamera === null ? 'orthographic' : 'perspective',
+      viewMatrix: [...camera.matrixWorldInverse.elements],
+      projectionMatrix: [...camera.projectionMatrix.elements],
       framing,
       settings,
       anglesDegrees,

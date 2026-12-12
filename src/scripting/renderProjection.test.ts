@@ -21,6 +21,7 @@ import {
   parseSceneRenderRequest,
   renderScenePng,
   type CameraFramingBounds,
+  type SceneRenderSuccess,
 } from './sceneRender'
 import { createLiveEditorApi } from './liveEditorApi'
 import { EditorSession } from '../editor/session'
@@ -458,6 +459,111 @@ describe('internal perspective camera (R14)', () => {
         camera,
       })).rejects.toMatchObject({ code: 'render-failed' })
     }
+  })
+})
+
+describe('unified camera angles (R03)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function markerDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-marker',
+      name: 'Marker',
+      parts: [
+        boxPart('part-marker-near', { x: -1.5, y: 0, z: -4 }),
+        boxPart('part-marker-far', { x: 1.5, y: 0.25, z: -8 }),
+      ],
+    })
+  }
+
+  async function renderRaw(
+    raw: Record<string, unknown>,
+  ): Promise<SceneRenderSuccess> {
+    stubCanvas()
+    const result = await renderScenePng(
+      markerDocument(), 0,
+      parseSceneRenderRequest({ width: 64, height: 64, ...raw }),
+      { rendererFactory: capturingFactory().factory },
+    )
+    expect(result.ok).toBe(true)
+    return result as SceneRenderSuccess
+  }
+
+  it('physical preset three-quarter and explicit editor yaw +45/-20 produce identical matrices and PNG', async () => {
+    const preset = await renderRaw({
+      baseRevision: 0, view: 'three-quarter', cameraMode: 'physical',
+    })
+    const explicit = await renderRaw({
+      baseRevision: 0, yawDegrees: 45, tiltDegrees: -20, cameraMode: 'physical',
+    })
+    expect(preset.camera).toBeDefined()
+    expect(explicit.camera).toEqual(preset.camera)
+    expect(explicit.viewMatrix).toEqual(preset.viewMatrix)
+    expect(explicit.projectionMatrix).toEqual(preset.projectionMatrix)
+    expect(explicit.projectionMatrix[11]).toBe(-1)
+    expect(explicit.png).toBe(preset.png)
+    expect(explicit.framing).toEqual(preset.framing)
+    // Explicit physical yaw is editor yaw: heading metadata is its negation.
+    expect(explicit.renderHeadingDegrees).toBe(-45)
+    expect(explicit.framing.yawDegrees).toBe(45)
+    expect(explicit.camera!.position.x).toBeGreaterThan(explicit.camera!.target.x)
+  })
+
+  it('physical overhead and both side presets match explicit editor angles', async () => {
+    const topPreset = await renderRaw({
+      baseRevision: 0, view: 'top', cameraMode: 'physical',
+    })
+    const topExplicit = await renderRaw({
+      baseRevision: 0, yawDegrees: 0, tiltDegrees: -90, cameraMode: 'physical',
+    })
+    expect(topExplicit.viewMatrix).toEqual(topPreset.viewMatrix)
+    expect(topExplicit.projectionMatrix).toEqual(topPreset.projectionMatrix)
+    expect(topExplicit.png).toBe(topPreset.png)
+    expect(topExplicit.camera!.position.y).toBeGreaterThan(topExplicit.camera!.target.y)
+
+    const leftPreset = await renderRaw({
+      baseRevision: 0, view: 'left', cameraMode: 'physical',
+    })
+    const leftExplicit = await renderRaw({
+      baseRevision: 0, yawDegrees: 90, tiltDegrees: 0, cameraMode: 'physical',
+    })
+    expect(leftExplicit.viewMatrix).toEqual(leftPreset.viewMatrix)
+    expect(leftExplicit.camera!.position.x).toBeGreaterThan(leftExplicit.camera!.target.x)
+
+    const rightPreset = await renderRaw({
+      baseRevision: 0, view: 'right', cameraMode: 'physical',
+    })
+    const rightExplicit = await renderRaw({
+      baseRevision: 0, yawDegrees: -90, tiltDegrees: 0, cameraMode: 'physical',
+    })
+    expect(rightExplicit.viewMatrix).toEqual(rightPreset.viewMatrix)
+    expect(rightExplicit.camera!.position.x).toBeLessThan(rightExplicit.camera!.target.x)
+    expect(rightPreset.viewMatrix).not.toEqual(leftPreset.viewMatrix)
+  })
+
+  it('legacy preset and explicit heading still agree, with orthographic matrices reported', async () => {
+    const preset = await renderRaw({
+      baseRevision: 0, view: 'three-quarter',
+    })
+    const explicit = await renderRaw({
+      baseRevision: 0, yawDegrees: -45, tiltDegrees: -20,
+    })
+    expect(preset.rasterProjection).toBe('orthographic')
+    expect(preset.camera).toBeUndefined()
+    expect(preset.viewMatrix).toHaveLength(16)
+    expect(preset.projectionMatrix).toHaveLength(16)
+    expect(preset.projectionMatrix[11]).toBe(0)
+    expect(explicit.viewMatrix).toEqual(preset.viewMatrix)
+    expect(explicit.projectionMatrix).toEqual(preset.projectionMatrix)
+    expect(explicit.png).toBe(preset.png)
+    expect(explicit.renderHeadingDegrees).toBe(-45)
+    expect(explicit.framing.yawDegrees).toBe(45)
   })
 })
 

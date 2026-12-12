@@ -415,7 +415,9 @@ export interface SceneRenderRequest {
    * Explicit camera mode: `'physical'` renders a real perspective camera
    * (aspect-safe fit, effective FOV above) instead of the legacy
    * orthographic raster. Absent = legacy behavior. Incompatible with
-   * `projection: 'orthographic'`.
+   * `projection: 'orthographic'`. In physical mode an explicit
+   * `yawDegrees` is editor-camera yaw (converted to the render heading
+   * once at parse, R03); in legacy mode it stays a render heading.
    */
   cameraMode?: SceneRenderCameraMode
 }
@@ -458,9 +460,22 @@ export interface SceneRenderSuccess {
    * request's `yawDegrees`). This is the negation of the editor-camera
    * yaw reported as `framing.yawDegrees` — the legacy heading convention.
    * Preset views are authored in editor yaw and converted by that
-   * negation; explicit `yawDegrees` is already a render heading.
+   * negation; explicit `yawDegrees` is a render heading in legacy mode
+   * and editor yaw in physical mode (single conversion at parse, R03).
    */
   renderHeadingDegrees: number
+  /**
+   * Column-major view matrix of the camera actually used (R03, additive,
+   * both modes). Legacy mode: the fixed tilt camera's matrix — the scene
+   * heading rotation (`renderHeadingDegrees`) is applied separately by
+   * the turntable pivot, so clip position is
+   * `projectionMatrix * viewMatrix * pivotRotation(heading) * point`.
+   * Physical mode: the orbiting camera's matrix with the pivot
+   * unrotated, so `projectionMatrix * viewMatrix * point` is complete.
+   */
+  viewMatrix: number[]
+  /** Column-major projection matrix of the camera actually used (R03, both modes). */
+  projectionMatrix: number[]
   /**
    * Effective physical camera (R02, additive): present only when the
    * request supplied `cameraMode: 'physical'` and no internal camera
@@ -846,15 +861,23 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     )
   }
 
+  const cameraMode = requireCameraMode(value.cameraMode)
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
-  // Preset yaw is editor-camera yaw; the render heading is its negation.
-  const yawDegrees = value.yawDegrees !== undefined
+  // SINGLE yaw conversion point (R03): the resolved editor-camera yaw is
+  // converted to the legacy render heading (its negation) exactly here.
+  // Physical mode interprets an explicit yaw as editor yaw (same as
+  // presets and `framing.yawDegrees`); legacy mode keeps accepting an
+  // explicit yaw as a render heading verbatim. Presets are editor yaw in
+  // both modes, so they convert identically either way.
+  const explicitYaw = value.yawDegrees !== undefined
     ? requireAngle(value.yawDegrees, 'yawDegrees', DEFAULT_SCENE_RENDER_YAW_DEGREES)
-    : preset === undefined
-      ? DEFAULT_SCENE_RENDER_YAW_DEGREES
-      : 0 - preset.yawDegrees
+    : undefined
+  const editorYaw = explicitYaw ?? preset?.yawDegrees ?? DEFAULT_SCENE_RENDER_YAW_DEGREES
+  const yawDegrees = cameraMode === 'physical' || explicitYaw === undefined
+    ? (editorYaw === 0 ? 0 : -editorYaw)
+    : explicitYaw
   const tiltDegrees = value.tiltDegrees !== undefined
     ? requireAngle(value.tiltDegrees, 'tiltDegrees', DEFAULT_SCENE_RENDER_TILT_DEGREES)
     : preset?.tiltDegrees ?? DEFAULT_SCENE_RENDER_TILT_DEGREES
@@ -877,7 +900,6 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'render_scene.fovDegrees is incompatible with projection orthographic.',
     )
   }
-  const cameraMode = requireCameraMode(value.cameraMode)
   if (cameraMode === 'physical' && projection === 'orthographic') {
     throw new SceneRenderError(
       'invalid-arguments',
@@ -1066,6 +1088,8 @@ export async function renderScenePng(
 
   let frame: TurntableFrame
   let rasterProjection: TurntableRenderResult['rasterProjection']
+  let viewMatrix: readonly number[]
+  let projectionMatrix: readonly number[]
   try {
     const result = await renderTurntableFrames(
       {
@@ -1098,6 +1122,8 @@ export async function renderScenePng(
     )
     frame = result.frames[0]
     rasterProjection = result.rasterProjection
+    viewMatrix = result.viewMatrix
+    projectionMatrix = result.projectionMatrix
   } catch (error) {
     if (error instanceof SceneRenderError) {
       throw error
@@ -1130,6 +1156,8 @@ export async function renderScenePng(
     framing,
     rasterProjection,
     renderHeadingDegrees,
+    viewMatrix: [...viewMatrix],
+    projectionMatrix: [...projectionMatrix],
     ...(physicalCamera !== undefined && options.camera === undefined
       ? { camera: physicalCamera }
       : {}),
