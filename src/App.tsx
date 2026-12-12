@@ -239,6 +239,8 @@ import {
   exportProjectGlbFileDesktop,
   hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  pickProjectFileBytesDesktop,
+  restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
   saveGifFileDesktop,
@@ -849,6 +851,43 @@ export default function App() {
               return { outcome: 'failed' }
           }
         },
+        // MCP open_project (desktop only; the browser host has no native
+        // picker, so the hooks are omitted there and the api reports
+        // unsupported-host). The picker reads raw bytes — the native
+        // side remembers the picked file as the active destination on
+        // read — and the commit hook runs the lifecycle open path
+        // (prepare → gate → commit) synchronously. Nothing is cleared:
+        // kind 'open' keeps the picked destination. Discarded picks ask
+        // Rust to restore the previous destination.
+        ...(desktopRuntime
+          ? {
+              openProjectFile: async () =>
+                pickProjectFileBytesDesktop(),
+              commitOpenedProject: (document) => {
+                try {
+                  const prepared = projectLifecycle.prepareReplacement({
+                    filename: '',
+                    document,
+                  })
+                  const gate = projectLifecycle.gateReplacement()
+                  if (gate.status === 'confirmation-required') {
+                    projectLifecycle.cancelDirtyConfirmation(gate.confirmation)
+                    return { outcome: 'confirmation-required' as const }
+                  }
+                  projectLifecycle.commitPreparedReplacement(prepared)
+                  return { outcome: 'opened' as const }
+                } catch {
+                  return { outcome: 'failed' as const }
+                }
+              },
+              restoreProjectDestination: async () => {
+                await restoreActiveProjectFileDesktop().catch(
+                  () => undefined,
+                )
+              },
+            }
+          : {}),
+        isSavePending: () => projectLifecycle.isSavePending,
       }),
     [session],
   )

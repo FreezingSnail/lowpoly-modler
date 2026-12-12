@@ -40,6 +40,16 @@ fn keep_extension(mut path: PathBuf, extension: &str) -> PathBuf {
 /// overwrite the previously opened file.
 static ACTIVE_PROJECT_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
+/// Depth-1 stack of the destination replaced by the most recent
+/// `remember_active_project_path`: `None` is an empty stack, `Some(prev)`
+/// restores `prev` (which may itself be `None` — no destination before).
+/// The MCP `open_project` flow reads a picked file (remembering it as the
+/// destination) before the editor decodes it; when those bytes are
+/// discarded (corrupt, stale, or superseded by newer edits) the previous
+/// destination is restored instead of stranding saves on the picked file.
+/// UI opens push too, which is harmless: the next remember overwrites.
+static PREVIOUS_PROJECT_PATH: OnceLock<Mutex<Option<Option<PathBuf>>>> = OnceLock::new();
+
 fn active_project_path() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
     ACTIVE_PROJECT_PATH
         .get_or_init(|| Mutex::new(None))
@@ -47,12 +57,29 @@ fn active_project_path() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn previous_project_path() -> std::sync::MutexGuard<'static, Option<Option<PathBuf>>> {
+    PREVIOUS_PROJECT_PATH
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn remember_active_project_path(path: PathBuf) {
-    *active_project_path() = Some(path);
+    let mut current = active_project_path();
+    *previous_project_path() = Some(current.clone());
+    *current = Some(path);
+}
+
+fn restore_active_project_path() {
+    let previous = previous_project_path().take();
+    if let Some(previous) = previous {
+        *active_project_path() = previous;
+    }
 }
 
 fn clear_active_project_path() {
     *active_project_path() = None;
+    *previous_project_path() = None;
 }
 
 fn current_active_project_path() -> Option<PathBuf> {
@@ -294,10 +321,21 @@ pub fn has_active_project_file() -> bool {
 }
 
 /// Forget the active project destination (a fresh New project). Later
-/// dialog saves re-authorize a destination.
+/// dialog saves re-authorize a destination. Also drops any restorable
+/// previous destination, so a late MCP-open restore can never resurrect
+/// a destination the fresh project intentionally forgot.
 #[tauri::command]
 pub fn clear_active_project_file() {
     clear_active_project_path();
+}
+
+/// Restore the destination remembered before the most recent native-dialog
+/// read (depth-1 stack). Used by the MCP `open_project` flow when picked
+/// bytes were read but discarded. No-op when the stack is empty. The path
+/// itself never leaves Rust.
+#[tauri::command]
+pub fn restore_active_project_file() {
+    restore_active_project_path();
 }
 
 /// Write project bytes to the active authorized destination without a
@@ -599,5 +637,30 @@ mod tests {
         clear_active_project_path();
         assert_eq!(save_active_project(b"later archive").unwrap(), None);
         assert_eq!(std::fs::read(&path).unwrap(), b"new archive");
+
+        // Depth-1 restore stack (MCP open_project discarded picks):
+        // remember A, remember B, restore returns saves to A.
+        let other = dir.0.join("other.lowpoly");
+        restore_active_project_path();
+        assert_eq!(current_active_project_path(), None);
+        remember_active_project_path(path.clone());
+        remember_active_project_path(other.clone());
+        assert_eq!(current_active_project_path(), Some(other.clone()));
+        restore_active_project_path();
+        assert_eq!(current_active_project_path(), Some(path.clone()));
+        assert_eq!(
+            save_active_project(b"restored archive").unwrap(),
+            Some("model.lowpoly".to_string())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"restored archive");
+        // Stack is now empty: a second restore is a no-op.
+        restore_active_project_path();
+        assert_eq!(current_active_project_path(), Some(path.clone()));
+        // Remembering over a destination pushes it; clearing drops both
+        // the destination and the restorable previous entry.
+        remember_active_project_path(other.clone());
+        clear_active_project_path();
+        restore_active_project_path();
+        assert_eq!(current_active_project_path(), None);
     }
 }

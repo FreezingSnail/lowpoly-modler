@@ -221,7 +221,8 @@ fn detached_server_initializes_and_lists_tools() {
             "export_scene",
             "save_project",
             "snapshot_project",
-            "new_project"
+            "new_project",
+            "open_project"
         ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -231,6 +232,8 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[5]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[6]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[6]["annotations"]["destructiveHint"], true);
+    assert_eq!(tools[7]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[7]["annotations"]["destructiveHint"], true);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -296,6 +299,45 @@ fn fixture_transport_forwards_new_project_over_stdio() {
         json!({ "baseRevision": 7 }),
     ] {
         let rejected = client.call_tool("new_project", arguments);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+    }
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_forwards_open_project_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-open-project.json"));
+    client.initialize();
+
+    let pending = client.call_tool("open_project", json!({ "baseRevision": 7 }));
+    assert_eq!(pending["isError"], false);
+    assert_eq!(
+        pending["structuredContent"],
+        json!({
+            "ok": true,
+            "outcome": "pending",
+            "revision": 7,
+            "generation": "project#1.1.session.0",
+            "dirty": false,
+            "requestId": "open-1",
+        })
+    );
+    assert_text_matches_structured(&pending);
+    // No path ever crosses the wire in either direction.
+    assert!(pending["structuredContent"].get("filename").is_none());
+    assert!(pending["structuredContent"].get("path").is_none());
+
+    // Malformed arguments are rejected by the sidecar before forwarding:
+    // wrong-typed requestId, caller-supplied path, extra fields.
+    for arguments in [
+        json!({ "baseRevision": 7, "requestId": 42 }),
+        json!({ "baseRevision": 7, "requestId": "" }),
+        json!({ "baseRevision": 7, "path": "/tmp/x.lowpoly" }),
+        json!({ "requestId": "open-1" }),
+    ] {
+        let rejected = client.call_tool("open_project", arguments);
         assert_eq!(rejected["isError"], true);
         assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
     }
@@ -581,7 +623,8 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
             "export_scene",
             "save_project",
             "snapshot_project",
-            "new_project"
+            "new_project",
+            "open_project"
         ]
     );
     let stderr = client.finish();

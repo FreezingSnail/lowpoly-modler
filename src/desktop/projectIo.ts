@@ -103,6 +103,42 @@ export async function hasActiveProjectFileDesktop(): Promise<boolean> {
   }
 }
 
+/**
+ * Show the native open dialog and return the picked file's raw archive
+ * bytes without decoding them (the MCP `open_project` picker hook). The
+ * native side remembers the picked file as the active destination on
+ * read, exactly like `openProjectFileDesktop`; decoding and committing
+ * are the caller's lifecycle path. `null` means the user canceled.
+ */
+export async function pickProjectFileBytesDesktop(): Promise<{
+  bytes: Uint8Array
+} | null> {
+  let picked: PickedProjectFile | null
+  try {
+    picked = await invoke<PickedProjectFile | null>('open_project_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not open project file')
+  }
+  if (picked === null) {
+    return null
+  }
+  return { bytes: Uint8Array.from(picked.bytes) }
+}
+
+/**
+ * Restore the destination remembered before the last native-dialog read
+ * (depth-1 stack, Rust-side). Used by MCP `open_project` when picked
+ * bytes were read but discarded, so the previous destination survives.
+ * No path crosses to the webview.
+ */
+export async function restoreActiveProjectFileDesktop(): Promise<void> {
+  try {
+    await invoke('restore_active_project_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not restore the active project file')
+  }
+}
+
 /** Forget the active project destination (a fresh New project). */
 export async function clearActiveProjectFileDesktop(): Promise<void> {
   try {

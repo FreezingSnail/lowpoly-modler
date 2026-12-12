@@ -93,6 +93,8 @@ pub enum RequestAction {
     SnapshotProject,
     #[serde(rename = "newProject")]
     NewProject,
+    #[serde(rename = "openProject")]
+    OpenProject,
 }
 
 /// One optional request payload.
@@ -188,7 +190,8 @@ where
 /// `query` is the optional opaque inspection selector, `render` carries the
 /// pinned PNG render request, `export` carries the pinned GLB export request,
 /// `save`/`snapshot` carry the pinned native project save/snapshot requests,
-/// and `new_project` carries the guarded template replacement request.
+/// `new_project` carries the guarded template replacement request, and
+/// `open_project` carries the async native-open request.
 /// Each omits from serialization when absent; an explicit `null` is preserved so
 /// the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -238,6 +241,12 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub new_project: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub open_project: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -449,6 +458,7 @@ mod tests {
             save: None,
             snapshot: None,
             new_project: None,
+            open_project: None,
         })
     }
 
@@ -468,6 +478,7 @@ mod tests {
             save: None,
             snapshot: None,
             new_project: None,
+            open_project: None,
         })
     }
 
@@ -483,6 +494,7 @@ mod tests {
             save: Some(RequestPayload::Object(save)),
             snapshot: None,
             new_project: None,
+            open_project: None,
         })
     }
 
@@ -498,6 +510,7 @@ mod tests {
             save: None,
             snapshot: Some(RequestPayload::Object(snapshot)),
             new_project: None,
+            open_project: None,
         })
     }
 
@@ -516,6 +529,26 @@ mod tests {
             save: None,
             snapshot: None,
             new_project: Some(RequestPayload::Object(new_project)),
+            open_project: None,
+        })
+    }
+
+    fn request_with_open_project() -> Envelope {
+        let open_project = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+            ("requestId".to_owned(), Value::from("open-1")),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "request-open-project".to_owned(),
+            action: RequestAction::OpenProject,
+            batch: None,
+            query: None,
+            render: None,
+            export: None,
+            save: None,
+            snapshot: None,
+            new_project: None,
+            open_project: Some(RequestPayload::Object(open_project)),
         })
     }
 
@@ -531,6 +564,7 @@ mod tests {
             save: None,
             snapshot: None,
             new_project: None,
+            open_project: None,
         })
     }
 
@@ -550,6 +584,7 @@ mod tests {
             request_with_save(),
             request_with_snapshot(),
             request_with_new_project(),
+            request_with_open_project(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),

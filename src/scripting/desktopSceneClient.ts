@@ -43,6 +43,7 @@ export interface SceneRequestEvent {
     | 'saveProject'
     | 'snapshotProject'
     | 'newProject'
+    | 'openProject'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -56,6 +57,8 @@ export interface SceneRequestEvent {
   snapshot?: Record<string, unknown>
   /** Revision-pinned guarded template replacement forwarded unchanged. */
   newProject?: Record<string, unknown>
+  /** Revision-pinned async native-open request forwarded unchanged. */
+  openProject?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -430,6 +433,22 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(created),
         }
+      } else if (request.action === 'openProject') {
+        if (request.openProject === undefined) {
+          replyAttention(request, 'The open project request has no arguments.')
+          return
+        }
+        const opened = await api.openProject(request.openProject)
+        // The picker may outlive a grant/generation change; the api's
+        // own pin rechecks cover the document, and a revoked dispatch is
+        // discarded here exactly like the other actions.
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(opened),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -497,6 +516,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'new-project-failed',
           message: 'The renderer could not create a new project.',
+        }
+      } else if (request.action === 'openProject') {
+        result = {
+          kind: 'error',
+          code: 'open-project-failed',
+          message: 'The renderer could not open a project.',
         }
       } else {
         result = {

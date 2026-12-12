@@ -267,7 +267,10 @@ import {
   type SceneExportResult,
 } from './sceneExport'
 import { inspectIntersections } from './sceneIntersections'
-import { encodeProjectArchive } from '../storage/projectArchive'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
 import { projectFileName } from '../ui/projectFile'
 
 /** Property name where the live API is published on a host object. */
@@ -396,6 +399,42 @@ export type NewProjectResult =
     }
   | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
 
+/** Outcome kinds `openProject` can report. */
+export type OpenProjectOutcomeKind =
+  | 'pending'
+  | 'opened'
+  | 'canceled'
+  | 'stale'
+  | 'failed'
+  | 'busy'
+  | 'confirmation-required'
+  | 'unsupported-host'
+
+/** Raw bytes from the host picker hook; `null` means the user canceled. */
+export interface OpenProjectPick {
+  bytes: Uint8Array
+}
+
+/** Host commit-hook answer for one decoded picked document. */
+export interface OpenCommitOutcome {
+  outcome: 'opened' | 'confirmation-required' | 'failed'
+}
+
+export type OpenProjectResult =
+  | {
+      ok: true
+      outcome: OpenProjectOutcomeKind
+      /** Current session revision when the outcome was decided. */
+      revision: number
+      generation: string
+      dirty: boolean
+      savedRevision?: number
+      /** Minted `open-<n>` id while pending/busy, and on terminal delivery. */
+      requestId?: string
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
 /** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
 export interface LiveEditorWeldOptions {
   /** Union runner override (tests); defaults to the bundled Weld worker. */
@@ -479,6 +518,35 @@ export interface LiveEditorApiOptions {
   replaceActiveProject?: (
     template: NewProjectTemplate,
   ) => Promise<NewProjectHostOutcome>
+  /**
+   * Host picker hook for `openProject`: shows the native open dialog and
+   * returns the picked file's raw archive bytes, or `null` when the user
+   * canceled. The desktop app wires this to the native dialog invoke
+   * (which also remembers the picked file as the active destination
+   * Rust-side). Omitted (or no `commitOpenedProject`) means `openProject`
+   * reports `unsupported-host`. Never receives or returns a path to the
+   * MCP caller.
+   */
+  openProjectFile?: (
+    requestId: string,
+  ) => Promise<OpenProjectPick | null>
+  /**
+   * Host commit hook for `openProject`: commits one already-decoded and
+   * validated document through the host project lifecycle's open path
+   * (prepare → dirty gate → commit; the picked file stays the active
+   * destination — nothing is cleared). Synchronous, so no edit can land
+   * between the api's resolve-time guards and the commit.
+   */
+  commitOpenedProject?: (document: ProjectDocument) => OpenCommitOutcome
+  /**
+   * Asks the host to restore the destination remembered before the MCP
+   * picker read its file. Called only when picked bytes were read but the
+   * outcome was not `opened` (failed/stale/confirmation-required/busy),
+   * so a discarded pick can never strand the save destination.
+   */
+  restoreProjectDestination?: () => void | Promise<void>
+  /** Whether a host project save is currently pending (open guard). */
+  isSavePending?: () => boolean
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -554,6 +622,24 @@ export interface LiveEditorApi {
    * no force flag and no path input.
    */
   newProject(value: unknown): Promise<NewProjectResult>
+  /**
+   * Open a locally chosen native project file through the host's native
+   * picker, as a bounded two-phase request. Start with `{baseRevision}`
+   * (guards: malformed → `invalid-arguments`; a live or undelivered
+   * request → `busy`; stale pin → `stale-revision`; active gesture or
+   * pending save → `busy`; dirty → `confirmation-required` immediately,
+   * no picker), which mints an opaque `open-<n>` requestId and returns
+   * `pending`. Poll with `{baseRevision, requestId}` (any baseRevision is
+   * accepted on poll; the pin only guards the start) until a terminal
+   * outcome is delivered exactly once: `opened` (generation/revision
+   * advanced, history reset, clean baseline at the new revision, picked
+   * file is the save destination), `canceled`, `stale` (project replaced
+   * while the picker was open), `confirmation-required` (edits landed
+   * while the picker was open — picked bytes discarded, destination
+   * restored), or `failed` (corrupt bytes, destination restored, fixed
+   * path-free message). Never accepts a caller-supplied path.
+   */
+  openProject(value: unknown): Promise<OpenProjectResult>
   /**
    * Validate, plan and apply one batch as a single undo step. The synchronous
    * path cannot run the cancellable Weld worker, so a batch containing
@@ -10604,6 +10690,18 @@ export function createLiveEditorApi(
   // reports `busy` immediately instead of queueing behind the write.
   let saveInFlight = false
 
+  // One MCP open request at a time: pending while the host picker is up,
+  // then terminal until that outcome is delivered to a poll exactly once.
+  type OpenRequestState = {
+    requestId: string
+    pinGeneration: string
+    pinDocument: ProjectDocument
+    status: 'pending' | 'terminal'
+    terminal?: OpenProjectResult
+  }
+  let openState: OpenRequestState | null = null
+  let openCounter = 0
+
   // --- Changes journal -----------------------------------------------------
   // Bounded per-instance journal of committed document steps, fed by the
   // session subscription rather than by execute/executeAsync alone, so UI
@@ -11544,6 +11642,225 @@ export function createLiveEditorApi(
           ? host.outcome
           : 'failed'
       return outcomeResult(outcome)
+    },
+
+    async openProject(value: unknown): Promise<OpenProjectResult> {
+      const invalid = (): OpenProjectResult => ({
+        ok: false,
+        code: 'invalid-arguments',
+        message: 'open_project arguments are invalid.',
+      })
+      // Exactly {baseRevision} or {baseRevision, requestId}.
+      const parsed = ((): {
+        baseRevision: number
+        requestId?: string
+      } | null => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          return null
+        }
+        const keys = Object.keys(value).sort()
+        const shapeOk =
+          (keys.length === 1 && keys[0] === 'baseRevision') ||
+          (keys.length === 2 &&
+            keys[0] === 'baseRevision' &&
+            keys[1] === 'requestId')
+        if (!shapeOk) {
+          return null
+        }
+        const { baseRevision, requestId } = value as {
+          baseRevision: unknown
+          requestId?: unknown
+        }
+        if (
+          typeof baseRevision !== 'number' ||
+          !Number.isSafeInteger(baseRevision) ||
+          baseRevision < 0
+        ) {
+          return null
+        }
+        if (
+          requestId !== undefined &&
+          (typeof requestId !== 'string' ||
+            requestId.length === 0 ||
+            requestId.length > 128)
+        ) {
+          return null
+        }
+        return {
+          baseRevision,
+          ...(requestId !== undefined ? { requestId } : {}),
+        }
+      })()
+      if (parsed === null) {
+        return invalid()
+      }
+
+      const baselineNow = (): SaveBaselineState | null => readSaveBaseline()
+      const resultFor = (
+        outcome: OpenProjectOutcomeKind,
+        requestId?: string,
+        pinDocument?: ProjectDocument,
+      ): OpenProjectResult => {
+        const baseline = baselineNow()
+        const savedRevision =
+          outcome === 'opened' ? session.revision : baseline?.savedRevision
+        const dirty =
+          baseline?.dirty ??
+          (outcome === 'opened'
+            ? false
+            : pinDocument !== undefined &&
+              session.committedDocument !== pinDocument)
+        return {
+          ok: true,
+          outcome,
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty,
+          ...(savedRevision !== undefined ? { savedRevision } : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          // Host/decode error text is never forwarded: it may embed paths.
+          ...(outcome === 'failed'
+            ? { error: 'The project could not be opened.' }
+            : {}),
+        }
+      }
+
+      // Poll: any baseRevision is accepted; the pin guards only the start.
+      if (parsed.requestId !== undefined) {
+        if (openState === null || openState.requestId !== parsed.requestId) {
+          return invalid()
+        }
+        if (openState.status === 'pending') {
+          return resultFor('pending', openState.requestId, openState.pinDocument)
+        }
+        const terminal = openState.terminal as OpenProjectResult
+        openState = null
+        return terminal
+      }
+
+      // Start: a live or undelivered request rejects before anything else.
+      if (openState !== null) {
+        return resultFor('busy', openState.requestId, openState.pinDocument)
+      }
+      const revision = session.revision
+      const document = session.committedDocument
+      if (parsed.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      if (session.isEditing) {
+        return resultFor('busy', undefined, document)
+      }
+      let savePending = false
+      try {
+        savePending = options.isSavePending?.() === true
+      } catch {
+        savePending = false
+      }
+      if (savePending) {
+        return resultFor('busy', undefined, document)
+      }
+      if (
+        options.openProjectFile === undefined ||
+        options.commitOpenedProject === undefined
+      ) {
+        return resultFor('unsupported-host', undefined, document)
+      }
+      if (baselineNow()?.dirty ?? false) {
+        return resultFor('confirmation-required', undefined, document)
+      }
+
+      openCounter += 1
+      const requestId = `open-${openCounter}`
+      const state: OpenRequestState = {
+        requestId,
+        pinGeneration: currentGenerationToken(document),
+        pinDocument: document,
+        status: 'pending',
+      }
+      openState = state
+
+      const settle = (pick: OpenProjectPick | null | 'error'): void => {
+        if (openState !== state) {
+          return
+        }
+        const finish = (
+          outcome: OpenProjectOutcomeKind,
+          restore: boolean,
+        ): void => {
+          if (restore) {
+            try {
+              void options.restoreProjectDestination?.()
+            } catch {
+              // Best-effort: the outcome itself is unaffected.
+            }
+          }
+          state.status = 'terminal'
+          state.terminal = resultFor(outcome, requestId, state.pinDocument)
+        }
+        if (pick === 'error') {
+          // The picker threw before any bytes were read: no destination
+          // was remembered, so there is nothing to restore.
+          finish('failed', false)
+          return
+        }
+        if (pick === null) {
+          finish('canceled', false)
+          return
+        }
+        // Bytes were read: the picked file is now the remembered
+        // destination. Every non-opened terminal restores the previous
+        // one so a discarded pick cannot strand the save target.
+        if (currentGenerationToken(session.committedDocument) !== state.pinGeneration) {
+          finish('stale', true)
+          return
+        }
+        let picked: ProjectDocument
+        try {
+          picked = decodeProjectArchive(pick.bytes)
+        } catch {
+          finish('failed', true)
+          return
+        }
+        if (session.isEditing) {
+          finish('busy', true)
+          return
+        }
+        if (baselineNow()?.dirty ?? false) {
+          finish('confirmation-required', true)
+          return
+        }
+        let commit: OpenCommitOutcome
+        try {
+          commit = options.commitOpenedProject!(picked)
+        } catch {
+          commit = { outcome: 'failed' }
+        }
+        const commitOutcome =
+          commit !== null &&
+          typeof commit === 'object' &&
+          (commit.outcome === 'opened' ||
+            commit.outcome === 'confirmation-required' ||
+            commit.outcome === 'failed')
+            ? commit.outcome
+            : 'failed'
+        finish(commitOutcome, commitOutcome !== 'opened')
+      }
+
+      let pickPromise: Promise<OpenProjectPick | null>
+      try {
+        pickPromise = Promise.resolve(options.openProjectFile!(requestId))
+      } catch {
+        pickPromise = Promise.reject(new Error('picker failed'))
+      }
+      pickPromise.then(
+        (pick) => settle(pick),
+        () => settle('error'),
+      )
+      return resultFor('pending', requestId, document)
     },
 
     execute(value: unknown): EditBatchResult {

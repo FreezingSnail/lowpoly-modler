@@ -835,9 +835,33 @@ filesystem path:
   Pre-replacement page cursors go stale and changes queries under the old
   generation token resync as `project-replaced`.
 
-All three are exposed over the scene socket/MCP transport as the
-`saveProject`, `snapshotProject` and `newProject` actions behind
-`save_project`/`snapshot_project`/`new_project`
+- `openProject({baseRevision, requestId?})` is a bounded two-phase
+  native-open request. Start (no `requestId`) pins the current revision
+  and launches the host picker hook `openProjectFile(requestId)`; polls
+  (`{baseRevision, requestId}`, any pin accepted) return `pending` until
+  the terminal outcome is delivered exactly once. The state machine
+  (single live request, delivered-once terminal) lives in the api; the
+  picker promise resolves in the background and is re-guarded at settle:
+  generation moved → `stale`, bytes undecodable → `failed` (fixed
+  path-free message), gesture active → `busy`, dirty now →
+  `confirmation-required` — every discard of read bytes asks the host to
+  `restoreProjectDestination()` (the desktop restores the Rust depth-1
+  destination stack). A clean resolve decodes first, then calls the
+  synchronous `commitOpenedProject(document)` host hook, which commits
+  through the lifecycle open path (prepare → gate → commit; the picked
+  file stays the active destination, nothing is cleared) and reports
+  `opened` with the new revision/generation and a clean baseline.
+  Guard order at start: malformed → `invalid-arguments`; live or
+  undelivered request → `busy` with its `requestId`; stale pin →
+  `stale-revision`; active gesture or `isSavePending()` →
+  `busy`; missing hooks → `unsupported-host`; dirty →
+  `confirmation-required` with no picker. The result is
+  `{ok:true,outcome,revision,generation,dirty,savedRevision?,requestId?,error?}`
+  and never contains a path or filename.
+
+All four are exposed over the scene socket/MCP transport as the
+`saveProject`, `snapshotProject`, `newProject` and `openProject` actions
+behind `save_project`/`snapshot_project`/`new_project`/`open_project`
 (see [desktop-mcp.md](./desktop-mcp.md)).
 
 ## Revision semantics
