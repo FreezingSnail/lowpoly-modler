@@ -1,0 +1,259 @@
+/**
+ * Shared pure named-material operations (M6): the single patch/create
+ * semantics behind both the MCP planner (`liveEditorApi`) and the GUI
+ * material inspector, so scripted and hand edits agree exactly.
+ *
+ * Patch semantics (cyp.5): omitted fields preserve; explicit null
+ * resets that field to absent; black emissive / identity mapTint
+ * normalize to absent; unlit stores only `true`. Unsupported resulting
+ * combinations reject: unlit + non-black emissive, or an alphaCutoff
+ * while the resulting alphaMode is not MASK.
+ */
+import {
+  type AlphaMode,
+  type MaterialRecord,
+  type ProjectDocument,
+  type Rgba,
+} from './document'
+
+export interface MaterialPatch {
+  name?: string
+  color?: Rgba
+  unlit?: boolean | null
+  emissive?: [number, number, number] | null
+  mapTint?: [number, number, number] | null
+  alphaMode?: AlphaMode | null
+  alphaCutoff?: number | null
+}
+
+export type MaterialOpFailureCode =
+  | 'unknown-material'
+  | 'duplicate-material'
+  | 'invalid-material-appearance'
+  | 'part-locked'
+
+export type MaterialOpResult =
+  | { ok: true; document: ProjectDocument; changed: boolean }
+  | {
+      ok: false
+      code: MaterialOpFailureCode
+      field: string
+      message: string
+      partId?: string
+    }
+
+export function normalizeEmissiveField(
+  value: [number, number, number] | null | undefined,
+): [number, number, number] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value[0] === 0 && value[1] === 0 && value[2] === 0) return undefined
+  return [value[0], value[1], value[2]]
+}
+
+export function normalizeMapTintField(
+  value: [number, number, number] | null | undefined,
+): [number, number, number] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value[0] === 1 && value[1] === 1 && value[2] === 1) return undefined
+  return [value[0], value[1], value[2]]
+}
+
+function triplesEqual(
+  a: [number, number, number] | undefined,
+  b: [number, number, number] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
+}
+
+function comboFailure(
+  candidate: {
+    unlit?: boolean
+    emissive?: [number, number, number]
+    alphaMode?: AlphaMode
+    alphaCutoff?: number
+  },
+): { field: string; message: string } | null {
+  if (candidate.unlit === true && candidate.emissive !== undefined) {
+    return {
+      field: 'emissive',
+      message: 'unlit materials cannot carry emissive',
+    }
+  }
+  if (candidate.alphaCutoff !== undefined && candidate.alphaMode !== 'MASK') {
+    return {
+      field: 'alphaCutoff',
+      message: 'alphaCutoff requires alphaMode MASK',
+    }
+  }
+  return null
+}
+
+export function createMaterialDocument(
+  document: ProjectDocument,
+  input: {
+    id: string
+    name: string
+    color: Rgba
+    unlit?: boolean | null
+    emissive?: [number, number, number] | null
+    mapTint?: [number, number, number] | null
+    alphaMode?: AlphaMode | null
+    alphaCutoff?: number | null
+  },
+): MaterialOpResult {
+  const materials = document.materials ?? []
+  if (materials.some((m) => m.id === input.id)) {
+    return {
+      ok: false,
+      code: 'duplicate-material',
+      field: 'materialId',
+      message: `material "${input.id}" already exists`,
+    }
+  }
+  const emissive = normalizeEmissiveField(input.emissive)
+  const mapTint = normalizeMapTintField(input.mapTint)
+  const alphaMode = input.alphaMode ?? undefined
+  const alphaCutoff =
+    alphaMode === 'MASK' ? (input.alphaCutoff ?? undefined) : undefined
+  const combo = comboFailure({
+    ...(input.unlit === true ? { unlit: true } : {}),
+    ...(emissive === undefined ? {} : { emissive }),
+    ...(alphaMode === undefined ? {} : { alphaMode }),
+    ...(input.alphaCutoff != null && alphaMode !== 'MASK'
+      ? { alphaCutoff: input.alphaCutoff }
+      : alphaCutoff === undefined
+        ? {}
+        : { alphaCutoff }),
+  })
+  if (combo !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...combo }
+  }
+  const record: MaterialRecord = {
+    id: input.id,
+    name: input.name,
+    color: [...input.color] as Rgba,
+    ...(input.unlit === true ? { unlit: true } : {}),
+    ...(emissive === undefined ? {} : { emissive }),
+    ...(mapTint === undefined ? {} : { mapTint }),
+    ...(alphaMode === undefined ? {} : { alphaMode }),
+    ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+  }
+  return {
+    ok: true,
+    changed: true,
+    document: { ...document, materials: [...materials, record] },
+  }
+}
+
+/**
+ * Patch one material. `lockedPartIds` are the context's locked part set:
+ * any referencing face on a locked part rejects the whole patch.
+ * Identical results report `changed: false` with the input document.
+ */
+export function patchMaterialDocument(
+  document: ProjectDocument,
+  materialId: string,
+  patch: MaterialPatch,
+  lockedPartIds: ReadonlySet<string>,
+): MaterialOpResult {
+  const materials = document.materials ?? []
+  const material = materials.find((candidate) => candidate.id === materialId)
+  if (material === undefined) {
+    return {
+      ok: false,
+      code: 'unknown-material',
+      field: 'materialId',
+      message: `unknown material "${materialId}"`,
+    }
+  }
+
+  const name = patch.name ?? material.name
+  const color =
+    patch.color === undefined ? material.color : ([...patch.color] as Rgba)
+  const unlit =
+    patch.unlit === undefined
+      ? material.unlit
+      : patch.unlit === true
+        ? true
+        : undefined
+  const emissive =
+    patch.emissive === undefined
+      ? normalizeEmissiveField(material.emissive)
+      : normalizeEmissiveField(patch.emissive)
+  const mapTint =
+    patch.mapTint === undefined
+      ? normalizeMapTintField(material.mapTint)
+      : normalizeMapTintField(patch.mapTint)
+  const alphaMode =
+    patch.alphaMode === undefined
+      ? material.alphaMode
+      : (patch.alphaMode ?? undefined)
+  const alphaCutoff =
+    patch.alphaCutoff === undefined
+      ? material.alphaCutoff
+      : (patch.alphaCutoff ?? undefined)
+
+  const combo = comboFailure({
+    ...(unlit === true ? { unlit: true } : {}),
+    ...(emissive === undefined ? {} : { emissive }),
+    ...(alphaMode === undefined ? {} : { alphaMode }),
+    ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
+  })
+  if (combo !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...combo }
+  }
+
+  const changed =
+    name !== material.name ||
+    color[0] !== material.color[0] ||
+    color[1] !== material.color[1] ||
+    color[2] !== material.color[2] ||
+    color[3] !== material.color[3] ||
+    unlit !== material.unlit ||
+    !triplesEqual(emissive, normalizeEmissiveField(material.emissive)) ||
+    !triplesEqual(mapTint, normalizeMapTintField(material.mapTint)) ||
+    alphaMode !== material.alphaMode ||
+    alphaCutoff !== material.alphaCutoff
+  if (!changed) {
+    return { ok: true, changed: false, document }
+  }
+
+  for (const part of document.parts) {
+    if (
+      lockedPartIds.has(part.id) &&
+      part.mesh.faces.some((face) => face.materialId === materialId)
+    ) {
+      return {
+        ok: false,
+        code: 'part-locked',
+        field: 'materialId',
+        message: `material "${materialId}" is used by locked part "${part.id}"`,
+        partId: part.id,
+      }
+    }
+  }
+
+  const next: MaterialRecord = { ...material, name, color }
+  if (unlit === true) next.unlit = true
+  else delete next.unlit
+  if (emissive === undefined) delete next.emissive
+  else next.emissive = emissive
+  if (mapTint === undefined) delete next.mapTint
+  else next.mapTint = mapTint
+  if (alphaMode === undefined) delete next.alphaMode
+  else next.alphaMode = alphaMode
+  if (alphaCutoff === undefined) delete next.alphaCutoff
+  else next.alphaCutoff = alphaCutoff
+
+  return {
+    ok: true,
+    changed: true,
+    document: {
+      ...document,
+      materials: materials.map((candidate) =>
+        candidate.id === materialId ? next : candidate,
+      ),
+    },
+  }
+}
