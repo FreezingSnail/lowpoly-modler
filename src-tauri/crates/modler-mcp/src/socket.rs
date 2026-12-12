@@ -310,7 +310,10 @@ impl SocketTransport {
     }
 
     fn convert_error(&self, error: ErrorFrame) -> SceneTransportError {
-        SceneTransportError::new(error.code, error.message)
+        let mut transport =
+            SceneTransportError::new(error.code, error.message);
+        transport.details = error.details;
+        transport
     }
 
     fn terminal(&self, state: &mut ClientState, error: SceneTransportError) -> SceneTransportError {
@@ -1030,6 +1033,7 @@ mod tests {
                     id: None,
                     code: codes::AGENT_STARTING.to_owned(),
                     message: "The in-app agent session is still starting.".to_owned(),
+                    details: None,
                 }),
             )
             .unwrap();
@@ -1112,6 +1116,7 @@ mod tests {
                         id: Some(request.id),
                         code: codes::APPROVAL_REQUIRED.to_owned(),
                         message: "Approve this connection in Modler".to_owned(),
+                        details: None,
                     }),
                 )
                 .unwrap();
@@ -1154,6 +1159,7 @@ mod tests {
                     id: None,
                     code: codes::INCOMPATIBLE.to_owned(),
                     message: "unsupported scene protocol".to_owned(),
+                    details: None,
                 }),
             )
             .unwrap();
@@ -1888,6 +1894,7 @@ mod tests {
                     id: Some(request.id),
                     code: codes::SCENE_TOO_LARGE.to_owned(),
                     message: "The scene exceeds the response bound.".to_owned(),
+                    details: None,
                 }),
             )
             .unwrap();
@@ -2156,6 +2163,7 @@ mod tests {
                     code: codes::ACCESS_DENIED.to_owned(),
                     message: "That in-app agent ticket is invalid, stale or already used."
                         .to_owned(),
+                    details: None,
                 }),
             )
             .unwrap();

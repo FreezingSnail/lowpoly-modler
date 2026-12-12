@@ -1,0 +1,22 @@
+{
+  "inspect": {
+    "error": {
+      "code": "invalid-arguments",
+      "message": "Inspection query rejected (unknown-field) at query.limit. Allowed fields: kind, groupId, partId, includeDescendants, fields, cursor. There is no limit field; page with cursor by reusing the previous page's nextCursor as cursor.",
+      "details": {
+        "path": "query.limit",
+        "reason": "unknown-field",
+        "allowedFields": [
+          "kind",
+          "groupId",
+          "partId",
+          "includeDescendants",
+          "fields",
+          "cursor"
+        ],
+        "guidance": "There is no limit field; page with cursor by reusing the previous page's nextCursor as cursor."
+      }
+    }
+  },
+  "apply": "apply-success-result.json"
+}

@@ -283,6 +283,61 @@ pub struct ErrorFrame {
     pub id: Option<String>,
     pub code: String,
     pub message: String,
+    /// Optional sanitized validation details (D08). Additive: frames
+    /// from older senders omit it and decode with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ErrorDetails>,
+}
+
+/// Sanitized structured validation details carried on typed inspection
+/// failures (D08): allowlisted path, reason, allowed fields and safe
+/// next-action guidance. Never carries raw input text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorDetails {
+    pub path: String,
+    pub reason: String,
+    pub allowed_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<String>,
+}
+
+impl ErrorDetails {
+    /// Return the details only when every field stays inside the
+    /// sanitized vocabulary; otherwise `None` (details drop, the
+    /// surrounding code/message still flow through their own gates).
+    pub fn sanitized(self) -> Option<Self> {
+        fn token_ok(value: &str, max_len: usize) -> bool {
+            !value.is_empty()
+                && value.len() <= max_len
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '-'))
+        }
+        if !token_ok(&self.path, 128) {
+            return None;
+        }
+        if !matches!(
+            self.reason.as_str(),
+            "unknown-field" | "missing-field" | "invalid-field" | "invalid-query"
+        ) {
+            return None;
+        }
+        if self.allowed_fields.len() > 32
+            || !self
+                .allowed_fields
+                .iter()
+                .all(|field| token_ok(field, 64))
+        {
+            return None;
+        }
+        if let Some(guidance) = &self.guidance {
+            if guidance.len() > 512 || !error_message_is_safe(guidance) {
+                return None;
+            }
+        }
+        Some(self)
+    }
 }
 
 /// Generic replacement for error messages that fail the safety check.
@@ -429,6 +484,8 @@ pub fn read_frame<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, Fram
 }
 
 /// Decode one raw payload as an envelope, enforcing the same size bound.
+/// Error-frame details are sanitized on decode: details outside the
+/// allowlisted vocabulary drop to `None` (code/message unaffected).
 pub fn decode_envelope(payload: &[u8], limit: usize) -> Result<Envelope, FrameError> {
     if payload.is_empty() {
         return Err(FrameError::Empty);
@@ -439,7 +496,14 @@ pub fn decode_envelope(payload: &[u8], limit: usize) -> Result<Envelope, FrameEr
             limit,
         });
     }
-    Ok(serde_json::from_slice(payload)?)
+    let envelope: Envelope = serde_json::from_slice(payload)?;
+    Ok(match envelope {
+        Envelope::Error(mut frame) => {
+            frame.details = frame.details.and_then(ErrorDetails::sanitized);
+            Envelope::Error(frame)
+        }
+        other => other,
+    })
 }
 
 /// Read and decode one envelope.
@@ -702,11 +766,13 @@ mod tests {
                 id: Some("request-1".to_owned()),
                 code: codes::BUSY.to_owned(),
                 message: "The editor is busy".to_owned(),
+                details: None,
             }),
             Envelope::Error(ErrorFrame {
                 id: None,
                 code: codes::APP_UNAVAILABLE.to_owned(),
                 message: "Modler is not running".to_owned(),
+                details: None,
             }),
         ];
 
@@ -969,5 +1035,69 @@ mod tests {
             sanitize_error_message(&"x".repeat(2048)),
             GENERIC_ERROR_MESSAGE
         );
+    }
+
+    #[test]
+    fn error_details_round_trip_and_invalid_details_drop_on_decode() {
+        let envelope = Envelope::Error(ErrorFrame {
+            id: Some("r1".to_owned()),
+            code: "invalid-arguments".to_owned(),
+            message: "rejected".to_owned(),
+            details: Some(ErrorDetails {
+                path: "query.limit".to_owned(),
+                reason: "unknown-field".to_owned(),
+                allowed_fields: vec!["kind".to_owned(), "cursor".to_owned()],
+                guidance: Some("Reuse nextCursor as cursor.".to_owned()),
+            }),
+        });
+        let encoded = encode_frame(&envelope, MAX_REQUEST_BYTES).unwrap();
+        let decoded = read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(decoded, envelope);
+
+        for bad_details in [
+            ErrorDetails {
+                path: "/Users/example-user/secret".to_owned(),
+                reason: "unknown-field".to_owned(),
+                allowed_fields: vec!["kind".to_owned()],
+                guidance: None,
+            },
+            ErrorDetails {
+                path: "query.limit".to_owned(),
+                reason: "made-up-reason".to_owned(),
+                allowed_fields: vec!["kind".to_owned()],
+                guidance: None,
+            },
+            ErrorDetails {
+                path: "query.limit".to_owned(),
+                reason: "unknown-field".to_owned(),
+                allowed_fields: vec!["x".repeat(80)],
+                guidance: None,
+            },
+        ] {
+            let envelope = Envelope::Error(ErrorFrame {
+                id: None,
+                code: "invalid-arguments".to_owned(),
+                message: "rejected".to_owned(),
+                details: Some(bad_details),
+            });
+            let encoded = encode_frame(&envelope, MAX_REQUEST_BYTES).unwrap();
+            let decoded = read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap();
+            match decoded {
+                Envelope::Error(decoded) => {
+                    assert_eq!(decoded.details, None, "invalid details must drop")
+                }
+                other => panic!("expected error envelope, got {other:?}"),
+            }
+        }
+
+        // Old frames without details still decode (backward compatible).
+        let envelope = Envelope::Error(ErrorFrame {
+            id: None,
+            code: "busy".to_owned(),
+            message: "busy".to_owned(),
+            details: None,
+        });
+        let encoded = encode_frame(&envelope, MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap(), envelope);
     }
 }

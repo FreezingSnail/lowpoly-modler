@@ -122,7 +122,14 @@ pub struct SceneRequestEvent {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SceneReplyPayload {
     Result { data: Map<String, Value> },
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+        /// Optional sanitized validation details (D08), forwarded
+        /// verbatim into the IPC error frame when present.
+        #[serde(default)]
+        details: Option<modler_scene_ipc::ErrorDetails>,
+    },
 }
 
 /// Sink used by the router so tests can avoid a Tauri event loop.
@@ -164,7 +171,11 @@ pub trait AttachmentControl: Send + Sync {
 #[derive(Debug, Clone)]
 pub enum ReplyOutcome {
     Result(Map<String, Value>),
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+        details: Option<modler_scene_ipc::ErrorDetails>,
+    },
 }
 
 /// Transport failure returned by the router to the socket thread.
@@ -365,6 +376,7 @@ impl Router {
                 let _ = dispatch.reply.send(ReplyOutcome::Error {
                     code: reason.to_owned(),
                     message: "The scene attachment is no longer active.".to_owned(),
+                    details: None,
                 });
             }
         }
@@ -691,7 +703,15 @@ impl SceneManager {
 
         let outcome = match payload {
             SceneReplyPayload::Result { data } => ReplyOutcome::Result(data),
-            SceneReplyPayload::Error { code, message } => ReplyOutcome::Error { code, message },
+            SceneReplyPayload::Error {
+                code,
+                message,
+                details,
+            } => ReplyOutcome::Error {
+                code,
+                message,
+                details,
+            },
         };
         let _ = dispatch.reply.send(outcome);
         Ok(())

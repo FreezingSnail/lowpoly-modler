@@ -119,6 +119,10 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 pub struct SceneTransportError {
     pub code: String,
     pub message: String,
+    /// Optional sanitized validation details (D08), additive and
+    /// backward compatible: absent on legacy errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<modler_scene_ipc::ErrorDetails>,
 }
 
 impl SceneTransportError {
@@ -126,11 +130,29 @@ impl SceneTransportError {
         Self {
             code: code.into(),
             message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn with_details(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        details: modler_scene_ipc::ErrorDetails,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details: Some(details),
         }
     }
 
     fn as_value(&self) -> Value {
-        json!({ "code": self.code, "message": self.message })
+        let mut value = json!({ "code": self.code, "message": self.message });
+        if let Some(details) = &self.details {
+            value["details"] = serde_json::to_value(details)
+                .expect("error details must serialize");
+        }
+        value
     }
 }
 
@@ -2194,10 +2216,11 @@ fn transport_error_result(error: SceneTransportError) -> CallToolResult {
     // sanitizer: safe text passes verbatim, anything carrying paths,
     // control characters, URLs, backslashes or excess length collapses
     // to the generic fallback (D07). Codes are preserved.
-    let sanitized = SceneTransportError::new(
+    let mut sanitized = SceneTransportError::new(
         error.code.clone(),
         modler_scene_ipc::sanitize_error_message(&error.message),
     );
+    sanitized.details = error.details.clone().and_then(|details| details.sanitized());
     tool_result(sanitized.as_value(), true)
 }
 

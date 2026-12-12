@@ -122,6 +122,7 @@ fn send_error(
             id,
             code: code.to_owned(),
             message: message.into(),
+            details: None,
         }),
     );
 }
@@ -883,7 +884,11 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         manager.confirm_full_inspect(&attachment_id);
                     }
                 }
-                Ok(super::ReplyOutcome::Error { code, message }) => {
+                Ok(super::ReplyOutcome::Error {
+                    code,
+                    message,
+                    details,
+                }) => {
                     let terminal = matches!(
                         code.as_str(),
                         modler_scene_ipc::codes::SESSION_ENDED
@@ -893,6 +898,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         id: Some(request_id.clone()),
                         code,
                         message,
+                        details,
                     });
                     let _ = write_reply(&writer, &request_id, &envelope);
                     if terminal {

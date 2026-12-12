@@ -76,9 +76,17 @@ export type SceneEvent =
   | { type: 'state'; state: SceneStateSnapshot }
   | { type: 'request'; request: SceneRequestEvent }
 
+/** Sanitized structured details carried on typed inspection failures (D08). */
+export interface SceneErrorDetails {
+  path: string
+  reason: string
+  allowedFields: string[]
+  guidance?: string
+}
+
 export type SceneReplyPayload =
   | { kind: 'result'; data: Record<string, unknown> }
-  | { kind: 'error'; code: string; message: string }
+  | { kind: 'error'; code: string; message: string; details?: SceneErrorDetails }
 
 export interface SceneChannel<T> {
   onmessage: ((message: T) => void) | null
@@ -514,6 +522,7 @@ export function createDesktopSceneClient(
         // allowlisted path/reason/allowed-fields explanation (D07);
         // unrecognized input text is never interpolated.
         let message = 'The inspection query was rejected.'
+        let details: SceneErrorDetails | undefined
         if (cause.code === 'invalid-arguments' && request.query !== undefined) {
           const kind =
             typeof request.query === 'object' && request.query !== null
@@ -523,12 +532,21 @@ export function createDesktopSceneClient(
             validateInspectionQuery(request.query),
             kind,
           )
-          if (explanation !== null) message = explanation.message
+          if (explanation !== null) {
+            message = explanation.message
+            details = {
+              path: explanation.path,
+              reason: explanation.reason,
+              allowedFields: explanation.allowedFields,
+              guidance: explanation.guidance,
+            }
+          }
         }
         result = {
           kind: 'error',
           code: cause.code,
           message,
+          ...(details === undefined ? {} : { details }),
         }
       } else if (detailInspect) {
         // An unexpected detail failure is not the full-inspect or apply

@@ -1061,6 +1061,14 @@ describe('desktop scene client', () => {
 
     const reply = calls.find((call) => call.command === 'scene_reply')
     expect(reply?.args.result).toMatchObject({ code: 'invalid-arguments', kind: 'error' })
+    expect((reply?.args.result as { details?: unknown }).details).toMatchObject({
+      path: 'query.limit',
+      reason: 'unknown-field',
+      allowedFields: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
+    })
+    expect(
+      ((reply?.args.result as { details: { guidance: string } }).details.guidance),
+    ).toContain('nextCursor')
     const message = (reply?.args.result as { message: string }).message
     expect(message).toContain('unknown-field')
     expect(message).toContain('query.limit')

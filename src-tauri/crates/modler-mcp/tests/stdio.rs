@@ -763,3 +763,34 @@ fn busy_and_timeout_errors_are_outside_the_edit_result_shape() {
     assert_text_matches_structured(&oversized);
     timeout.finish();
 }
+
+#[test]
+fn inspect_bad_limit_returns_structured_details_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-inspect-details.json"));
+    client.initialize();
+    let result = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "faces", "limit": 5 } }),
+    );
+    assert_eq!(result["isError"], true);
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["code"], "invalid-arguments");
+    assert_eq!(structured["details"]["path"], "query.limit");
+    assert_eq!(structured["details"]["reason"], "unknown-field");
+    assert_eq!(
+        structured["details"]["allowedFields"],
+        json!(["kind", "groupId", "partId", "includeDescendants", "fields", "cursor"])
+    );
+    assert!(
+        structured["details"]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("nextCursor")
+    );
+    assert!(structured["message"]
+        .as_str()
+        .unwrap()
+        .contains("query.limit"));
+    assert_text_matches_structured(&result);
+    client.finish();
+}
