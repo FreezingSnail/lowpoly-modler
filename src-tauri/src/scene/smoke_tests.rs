@@ -138,7 +138,8 @@ fn spawn_renderer(
                 RequestAction::Render
                 | RequestAction::Export
                 | RequestAction::SaveProject
-                | RequestAction::SnapshotProject => continue,
+                | RequestAction::SnapshotProject
+                | RequestAction::NewProject => continue,
             };
             let _ = manager.reply(
                 "main",

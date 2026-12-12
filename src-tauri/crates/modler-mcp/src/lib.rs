@@ -58,16 +58,18 @@ pub const RENDER_SCENE: &str = "render_scene";
 pub const EXPORT_SCENE: &str = "export_scene";
 pub const SAVE_PROJECT: &str = "save_project";
 pub const SNAPSHOT_PROJECT: &str = "snapshot_project";
+pub const NEW_PROJECT: &str = "new_project";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 6] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 7] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
     EXPORT_SCENE,
     SAVE_PROJECT,
     SNAPSHOT_PROJECT,
+    NEW_PROJECT,
 ];
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
@@ -118,8 +120,9 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `save_project` receives the unmodified `save_project` arguments and returns
 /// its structured outcome verbatim; `snapshot_project` receives the unmodified
 /// `snapshot_project` arguments and returns one canonical snapshot result
-/// carrying base64 native-archive data. The transport never validates or
-/// rewrites those payloads.
+/// carrying base64 native-archive data; `new_project` receives the
+/// unmodified `new_project` arguments and returns its guarded replacement
+/// outcome verbatim. The transport never validates or rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
     fn inspect(
         &self,
@@ -133,6 +136,10 @@ pub trait SceneTransport: Send + Sync + 'static {
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn snapshot_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn new_project(
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
@@ -205,6 +212,18 @@ impl SceneTransport for DetachedTransport {
             ))
         })
     }
+
+    fn new_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +239,8 @@ struct FixtureFile {
     save_project: Option<FixtureStep>,
     #[serde(default)]
     snapshot_project: Option<FixtureStep>,
+    #[serde(default)]
+    new_project: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,6 +296,7 @@ pub struct FixtureTransport {
     export: Option<FixtureBehavior>,
     save_project: Option<FixtureBehavior>,
     snapshot_project: Option<FixtureBehavior>,
+    new_project: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -305,6 +327,10 @@ impl FixtureTransport {
                 .transpose()?,
             snapshot_project: fixture
                 .snapshot_project
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            new_project: fixture
+                .new_project
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -377,6 +403,21 @@ impl SceneTransport for FixtureTransport {
                 None => Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
                     "The fixture transport has no snapshot response.",
+                )),
+            }
+        })
+    }
+
+    fn new_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.new_project {
+                Some(new_project) => new_project.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no new project response.",
                 )),
             }
         })
@@ -472,6 +513,7 @@ impl SceneServer {
             EXPORT_SCENE => Ok(self.export_value(arguments).await.into()),
             SAVE_PROJECT => Ok(self.save_value(arguments).await.into()),
             SNAPSHOT_PROJECT => Ok(self.snapshot_value(arguments).await.into()),
+            NEW_PROJECT => Ok(self.new_value(arguments).await.into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -526,6 +568,17 @@ impl SceneServer {
         }
     }
 
+    async fn new_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = new_project_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.new_project(request).await {
+            Ok(value) => new_project_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
     async fn snapshot_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Err(message) = pinned_revision_request(&arguments, SNAPSHOT_PROJECT) {
             return tool_error("invalid-arguments", &message);
@@ -556,6 +609,30 @@ fn pinned_revision_request(
     } else {
         Err(format!(
             "{tool} accepts exactly {{ baseRevision }} with a non-negative safe-integer revision"
+        ))
+    }
+}
+
+/// Validate the outer `new_project` arguments before any transport call:
+/// exactly `{ baseRevision, template }` with a JavaScript-safe
+/// non-negative integer revision and a built-in template name. No path,
+/// destination or force fields are accepted; the editor decides the
+/// stale/pending/dirty guards.
+fn new_project_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    let valid_revision = matches!(
+        arguments.get("baseRevision"),
+        Some(Value::Number(number))
+            if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+    );
+    let valid_template = matches!(
+        arguments.get("template"),
+        Some(Value::String(template)) if template == "blank" || template == "prop-starter"
+    );
+    if arguments.len() == 2 && valid_revision && valid_template {
+        Ok(())
+    } else {
+        Err(format!(
+            "{NEW_PROJECT} accepts exactly {{ baseRevision, template }} with a non-negative safe-integer revision and a built-in template (blank or prop-starter)"
         ))
     }
 }
@@ -739,6 +816,32 @@ fn export_result(value: Value) -> CallToolResult {
     result
 }
 
+/// Shape one guarded template-replacement outcome. Editor failures
+/// (`ok:false`, e.g. a stale revision) pass through as tool errors; clear
+/// host outcomes (`created`, `confirmation-required`, `busy`,
+/// `unsupported-host`, `failed`) pass through verbatim.
+fn new_project_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+    let outcome = value.get("outcome").and_then(Value::as_str);
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let template = value.get("template").and_then(Value::as_str);
+    let outcome_valid = matches!(
+        outcome,
+        Some("created" | "confirmation-required" | "busy" | "unsupported-host" | "failed")
+    );
+    let template_valid = matches!(template, Some("blank" | "prop-starter"));
+    if !outcome_valid || revision.is_none() || generation.is_none() || !template_valid {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected new project result.",
+        );
+    }
+    tool_result(value, false)
+}
+
 /// Shape one native save outcome. Editor failures (`ok:false`, e.g. a stale
 /// revision) pass through as tool errors; clear host outcomes pass through
 /// verbatim as structured content with no path anywhere in the result.
@@ -752,9 +855,7 @@ fn save_result(value: Value) -> CallToolResult {
     let dirty = value.get("dirty").and_then(Value::as_bool);
     let outcome_valid = matches!(
         outcome,
-        Some(
-            "saved" | "unsaved" | "canceled" | "busy" | "stale" | "failed" | "unsupported-host"
-        )
+        Some("saved" | "unsaved" | "canceled" | "busy" | "stale" | "failed" | "unsupported-host")
     );
     if !outcome_valid || revision.is_none() || generation.is_none() || dirty.is_none() {
         return tool_error(
@@ -851,7 +952,7 @@ impl ServerHandler for SceneServer {
                  authorized destination (no dialog, no path returned) with a cleared outcome \
                  (saved, unsaved, canceled, busy, stale, failed or unsupported-host) and the \
                  dirty baseline; snapshot_project returns a standalone native .lowpoly blob \
-                 for the pinned revision without changing the dirty baseline. Open one project window to connect \
+                 for the pinned revision without changing the dirty baseline; new_project replaces the open project with a built-in blank or prop-starter template through the same guarded replacement as the editor New command (stale pins, pending saves and active gestures reject, unsaved work returns confirmation-required with no mutation and no force flag). Open one project window to connect \
                  automatically as the same local user.",
             )
     }
@@ -919,6 +1020,7 @@ mod tests {
         export: Mutex<Option<Value>>,
         save: Mutex<Option<Value>>,
         snapshot: Mutex<Option<Value>>,
+        new_project: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -1013,10 +1115,28 @@ mod tests {
                 }))
             })
         }
+
+        fn new_project(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.new_project.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "outcome": "created",
+                    "revision": 8,
+                    "generation": "project#1.2.session.1",
+                    "template": "prop-starter",
+                    "dirty": false,
+                    "savedRevision": 8,
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_six_scene_tools() {
+    fn catalog_exposes_exactly_the_seven_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -1028,7 +1148,8 @@ mod tests {
                 RENDER_SCENE,
                 EXPORT_SCENE,
                 SAVE_PROJECT,
-                SNAPSHOT_PROJECT
+                SNAPSHOT_PROJECT,
+                NEW_PROJECT
             ]
         );
     }
@@ -1038,7 +1159,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 7);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -2328,6 +2449,106 @@ mod tests {
         assert!(transport.save.lock().unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn new_project_forwards_validated_arguments_and_passes_outcome_verbatim() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([
+            ("baseRevision".to_owned(), json!(7)),
+            ("template".to_owned(), json!("prop-starter")),
+        ]);
+
+        let result = server.new_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.new_project.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result),
+            &json!({
+                "ok": true,
+                "outcome": "created",
+                "revision": 8,
+                "generation": "project#1.2.session.1",
+                "template": "prop-starter",
+                "dirty": false,
+                "savedRevision": 8,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn new_project_rejects_invalid_arguments_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::new(),
+            Map::from_iter([("baseRevision".to_owned(), json!(7))]),
+            Map::from_iter([("template".to_owned(), json!("blank"))]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("template".to_owned(), json!("nope")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("template".to_owned(), json!("blank")),
+                ("force".to_owned(), json!(true)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("template".to_owned(), json!("blank")),
+                ("path".to_owned(), json!("/tmp/model.lowpoly")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(-1)),
+                ("template".to_owned(), json!("blank")),
+            ]),
+        ] {
+            let result = server.new_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.new_project.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn new_project_failures_pass_through_and_malformed_outcomes_are_incompatible() {
+        let stale = new_project_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene and retry with the current revision.",
+        }));
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+
+        let confirmation = new_project_result(json!({
+            "ok": true,
+            "outcome": "confirmation-required",
+            "revision": 7,
+            "generation": "project#1.1.session.0",
+            "template": "blank",
+            "dirty": true,
+        }));
+        assert_eq!(confirmation.is_error, Some(false));
+
+        let malformed = new_project_result(json!({ "ok": true, "outcome": "created" }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+
+        let wrong_template = new_project_result(json!({
+            "ok": true,
+            "outcome": "created",
+            "revision": 8,
+            "generation": "project#1.2.session.1",
+            "template": "nope",
+        }));
+        assert_eq!(wrong_template.is_error, Some(true));
+        assert_eq!(structured(&wrong_template)["code"], codes::INCOMPATIBLE);
+    }
+
     #[test]
     fn save_failures_pass_through_and_malformed_outcomes_are_incompatible() {
         let stale = save_result(json!({
@@ -2440,13 +2661,12 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("animation-library"));
-        assert!(schema["description"]
-            .as_str()
-            .unwrap()
-            .contains("clipIds"));
+        assert!(schema["description"].as_str().unwrap().contains("clipIds"));
         let properties = schema["properties"].as_object().unwrap();
-        let keys: Vec<_> = properties.keys().map(String::as_str).collect();
-        // serde_json maps are key-sorted without preserve_order.
+        let mut keys: Vec<_> = properties.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        // Key order depends on serde_json preserve_order feature
+        // unification (workspace builds enable it), so compare sorted.
         assert_eq!(keys, vec!["baseRevision", "clipIds", "mode"]);
         assert_eq!(
             schema["required"].as_array().unwrap(),

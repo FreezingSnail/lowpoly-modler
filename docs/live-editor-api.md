@@ -805,8 +805,35 @@ filesystem path:
   Failures are `{ok:false,code,message}` with `stale-revision`,
   `invalid-arguments` or `snapshot-failed`.
 
-Both are exposed over the scene socket/MCP transport as the `saveProject`
-and `snapshotProject` actions behind `save_project`/`snapshot_project`
+- `newProject({baseRevision, template})` replaces the open project with a
+  built-in template (`blank` — the UI New default document — or
+  `prop-starter`, a deterministic stool assembled by
+  `createTemplateDocument` in `src/editor/projectTemplates.ts`) through
+  the optional host hook `replaceActiveProject(template)` in
+  `LiveEditorApiOptions`. The hook receives only the validated template
+  id — never a path, document bytes or a force flag. The desktop `App`
+  wires the hook to the project lifecycle's guarded replacement
+  (`replaceWithTemplate`): pending save → `busy`, active edit gesture →
+  `busy`, dirty → `confirmation-required` with no mutation (document,
+  history, selection and destination all untouched, the gate confirmation
+  withdrawn immediately). On success it commits through the same boundary
+  as UI New/Open (generation advance, saved baseline reset to the new
+  document, session publish last), and only then forgets the prior active
+  destination, exactly like the UI's fresh-project commit. Malformed
+  arguments (anything but exactly `{baseRevision, template}` with a
+  built-in template) are `invalid-arguments` and a mismatched pin is
+  `stale-revision`, both before the hook runs; without the hook the
+  outcome is `unsupported-host` (an active gesture still reports `busy`
+  first). The result is
+  `{ok:true,outcome,revision,generation,template,dirty,savedRevision?,error?}`
+  with the *new* revision/generation after `created`; host error text is
+  never forwarded (`failed` carries a fixed path-free message).
+  Pre-replacement page cursors go stale and changes queries under the old
+  generation token resync as `project-replaced`.
+
+All three are exposed over the scene socket/MCP transport as the
+`saveProject`, `snapshotProject` and `newProject` actions behind
+`save_project`/`snapshot_project`/`new_project`
 (see [desktop-mcp.md](./desktop-mcp.md)).
 
 ## Revision semantics

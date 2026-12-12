@@ -367,6 +367,7 @@ impl SocketTransport {
         export: Option<Map<String, Value>>,
         save: Option<Map<String, Value>>,
         snapshot: Option<Map<String, Value>>,
+        new_project: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -389,6 +390,7 @@ impl SocketTransport {
             export: export.map(RequestPayload::Object),
             save: save.map(RequestPayload::Object),
             snapshot: snapshot.map(RequestPayload::Object),
+            new_project: new_project.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -539,6 +541,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 None,
+                None,
             )
         })
     }
@@ -562,6 +565,7 @@ impl SceneTransport for SocketTransport {
                 &mut state,
                 RequestAction::Apply,
                 Some(batch),
+                None,
                 None,
                 None,
                 None,
@@ -595,6 +599,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 None,
+                None,
             )
         })
     }
@@ -621,6 +626,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(export),
+                None,
                 None,
                 None,
             )
@@ -654,6 +660,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 Some(save),
                 None,
+                None,
             )
         })
     }
@@ -685,6 +692,39 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(snapshot),
+                None,
+            )
+        })
+    }
+
+    fn new_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let new_project = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP new project request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(
+                &mut state,
+                RequestAction::NewProject,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(new_project),
             )
         })
     }
@@ -1027,6 +1067,7 @@ mod tests {
             RequestAction::Export => panic!("unexpected export request"),
             RequestAction::SaveProject => panic!("unexpected save request"),
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
+            RequestAction::NewProject => panic!("unexpected new project request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1074,10 +1115,7 @@ mod tests {
                     other => panic!("expected object batch, got {other:?}"),
                 };
                 assert_eq!(batch["commands"][0]["type"], "weld-parts");
-                assert_eq!(
-                    batch["commands"][0]["destinationId"],
-                    "part-camper-saddle"
-                );
+                assert_eq!(batch["commands"][0]["destinationId"], "part-camper-saddle");
                 // Simulate a lost reply: the worker outlives the call deadline.
                 std::thread::sleep(Duration::from_millis(80));
                 true
@@ -1097,6 +1135,7 @@ mod tests {
             RequestAction::Export => panic!("unexpected export request"),
             RequestAction::SaveProject => panic!("unexpected save request"),
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
+            RequestAction::NewProject => panic!("unexpected new project request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1188,6 +1227,7 @@ mod tests {
             RequestAction::Export => panic!("unexpected export request"),
             RequestAction::SaveProject => panic!("unexpected save request"),
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
+            RequestAction::NewProject => panic!("unexpected new project request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1461,6 +1501,62 @@ mod tests {
         assert_eq!(result["filename"], "Snapshot fixture.lowpoly");
         assert_eq!(result["bytes"], "UEsDBA==");
         assert_eq!(seen.lock().unwrap().as_ref().unwrap()["baseRevision"], 7);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_project_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::NewProject);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            assert!(request.render.is_none());
+            assert!(request.export.is_none());
+            assert!(request.save.is_none());
+            assert!(request.snapshot.is_none());
+            if let Some(RequestPayload::Object(new_project)) = request.new_project {
+                *seen_by_server.lock().unwrap() = Some(new_project);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("outcome".to_owned(), Value::String("created".to_owned())),
+                        ("revision".to_owned(), Value::from(8)),
+                        (
+                            "generation".to_owned(),
+                            Value::String("project#1.2.session.1".to_owned()),
+                        ),
+                        (
+                            "template".to_owned(),
+                            Value::String("prop-starter".to_owned()),
+                        ),
+                        ("dirty".to_owned(), Value::Bool(false)),
+                        ("savedRevision".to_owned(), Value::from(8)),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .new_project(serde_json::json!({ "baseRevision": 7, "template": "prop-starter" }))
+            .await
+            .unwrap();
+        assert_eq!(result["outcome"], "created");
+        assert_eq!(result["template"], "prop-starter");
+        let seen = seen.lock().unwrap();
+        let seen = seen.as_ref().unwrap();
+        assert_eq!(seen["baseRevision"], 7);
+        assert_eq!(seen["template"], "prop-starter");
         server.join().unwrap();
     }
 

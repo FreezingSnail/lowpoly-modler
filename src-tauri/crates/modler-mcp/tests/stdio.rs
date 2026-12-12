@@ -220,7 +220,8 @@ fn detached_server_initializes_and_lists_tools() {
             "render_scene",
             "export_scene",
             "save_project",
-            "snapshot_project"
+            "snapshot_project",
+            "new_project"
         ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -228,6 +229,8 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[4]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[5]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[6]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[6]["annotations"]["destructiveHint"], true);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -255,6 +258,46 @@ fn detached_server_initializes_and_lists_tools() {
         assert_eq!(invalid["isError"], true);
         assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
         assert_text_matches_structured(&invalid);
+    }
+
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_forwards_new_project_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-new-project.json"));
+    client.initialize();
+
+    let created = client.call_tool(
+        "new_project",
+        json!({ "baseRevision": 7, "template": "prop-starter" }),
+    );
+    assert_eq!(created["isError"], false);
+    assert_eq!(
+        created["structuredContent"],
+        json!({
+            "ok": true,
+            "outcome": "created",
+            "revision": 8,
+            "generation": "project#1.2.session.1",
+            "template": "prop-starter",
+            "dirty": false,
+            "savedRevision": 8,
+        })
+    );
+    assert_text_matches_structured(&created);
+
+    // Malformed arguments (unknown template, force flag, path) are
+    // rejected by the sidecar before any transport call.
+    for arguments in [
+        json!({ "baseRevision": 7, "template": "nope" }),
+        json!({ "baseRevision": 7, "template": "blank", "force": true }),
+        json!({ "baseRevision": 7, "template": "blank", "path": "/tmp/x.lowpoly" }),
+        json!({ "baseRevision": 7 }),
+    ] {
+        let rejected = client.call_tool("new_project", arguments);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
     }
 
     client.finish();
@@ -376,7 +419,10 @@ fn fixture_transport_forwards_export_modes_over_stdio() {
     ] {
         let exported = client.call_tool("export_scene", arguments);
         assert_eq!(exported["isError"], false);
-        assert_eq!(exported["structuredContent"]["filename"], "Export fixture.glb");
+        assert_eq!(
+            exported["structuredContent"]["filename"],
+            "Export fixture.glb"
+        );
         assert_eq!(exported["content"][0]["type"], "resource");
         assert_eq!(
             exported["content"][0]["resource"]["mimeType"],
@@ -532,7 +578,10 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
             "inspect_scene",
             "apply_edits",
             "render_scene",
-            "export_scene"
+            "export_scene",
+            "save_project",
+            "snapshot_project",
+            "new_project"
         ]
     );
     let stderr = client.finish();
