@@ -830,6 +830,8 @@ describe('MCP scene tool schema', () => {
       'reparentNode',
       'transformGroup',
       'setWorldTransform',
+      'rotateGroup',
+      'rotateNode',
       'resizePart',
       'setPart',
       'setPivot',

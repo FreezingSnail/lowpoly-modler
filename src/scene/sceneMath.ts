@@ -413,3 +413,64 @@ export function worldMatrixToLocalTransform(
     scale: toVec3(scale),
   }
 }
+
+/**
+ * Normalize an axis-angle rotation (N08): the axis is normalized and the
+ * angle folded into (−180, 180] degrees, so four 90° turns compose back
+ * to the identity rotation (up to quaternion sign). Throws `RangeError`
+ * for a non-finite angle or a zero/non-finite axis.
+ */
+export function axisAngleQuaternion(axis: Vec3, degrees: number): Quaternion {
+  if (!Number.isFinite(degrees)) {
+    throw new RangeError(`Rotation degrees must be finite; received ${degrees}.`)
+  }
+  const length = Math.hypot(axis.x, axis.y, axis.z)
+  if (!(length > 0) || !Number.isFinite(length)) {
+    throw new RangeError('Rotation axis must be a finite non-zero vector.')
+  }
+  const normalized = ((degrees % 360) + 360) % 360
+  const folded = normalized > 180 ? normalized - 360 : normalized
+  const quaternion = new THREE.Quaternion(
+    axis.x / length,
+    axis.y / length,
+    axis.z / length,
+    0,
+  ).setFromAxisAngle(
+    new THREE.Vector3(axis.x / length, axis.y / length, axis.z / length),
+    THREE.MathUtils.degToRad(folded),
+  )
+  return toQuaternion(quaternion)
+}
+
+/**
+ * Local rotation (N08 postmultiplication): `current * axisAngle`, i.e.
+ * the turn is expressed in the node's own frame before its rotation.
+ * Position/scale (and thus the world pivot) are untouched.
+ */
+export function rotateLocalRotation(
+  current: Quaternion,
+  axis: Vec3,
+  degrees: number,
+): Quaternion {
+  const turn = axisAngleQuaternion(axis, degrees)
+  const result = new THREE.Quaternion(current.x, current.y, current.z, current.w)
+    .multiply(new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w))
+  return toQuaternion(result)
+}
+
+/**
+ * World rotation (N08 premultiplication): `axisAngle * current`, i.e.
+ * the turn is expressed in the parent/world frame. Callers keep the
+ * world pivot fixed by converting the rotated world handle back to a
+ * local transform (see `worldMatrixToLocalTransform`).
+ */
+export function rotateWorldRotation(
+  current: Quaternion,
+  axis: Vec3,
+  degrees: number,
+): Quaternion {
+  const turn = axisAngleQuaternion(axis, degrees)
+  const result = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
+    .multiply(new THREE.Quaternion(current.x, current.y, current.z, current.w))
+  return toQuaternion(result)
+}

@@ -723,6 +723,60 @@ export const SET_WORLD_TRANSFORM_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
+/**
+ * Shared axis/degrees/space fields for the rotate commands (N08): one
+ * axis-angle handler serves both, distinguishing local
+ * postmultiplication from world premultiplication via `space`.
+ */
+const ROTATE_AXIS_FIELD: EditFieldDeclaration = {
+  name: 'axis',
+  required: true,
+  kind: 'vec3',
+  description:
+    'Rotation axis (finite, non-zero; normalized by the handler). Local space: the node frame before this rotation. World space: the scene frame.',
+}
+const ROTATE_DEGREES_FIELD: EditFieldDeclaration = {
+  name: 'degrees',
+  required: true,
+  kind: 'number',
+  description:
+    'Signed rotation angle in degrees (finite; normalized modulo 360 by the handler).',
+}
+const ROTATE_SPACE_FIELD: EditFieldDeclaration = {
+  name: 'space',
+  required: false,
+  kind: 'enum',
+  values: ['local', 'world'],
+  description:
+    "Rotation frame: 'local' postmultiplies the node rotation about the axis in its own frame; 'world' premultiplies about the axis through the world pivot, which stays fixed. Defaults to 'local'.",
+}
+
+/** `rotate-group`: rotate one existing group about its pivot (N08). */
+export const ROTATE_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'rotate-group',
+  schemaName: 'rotateGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'rotate-group' },
+    { name: 'groupId', required: true, kind: 'stableId' },
+    ROTATE_AXIS_FIELD,
+    ROTATE_DEGREES_FIELD,
+    ROTATE_SPACE_FIELD,
+  ],
+}
+
+/** `rotate-node`: rotate one existing part or group about its pivot (N08). */
+export const ROTATE_NODE_DECLARATION: EditCommandDeclaration = {
+  type: 'rotate-node',
+  schemaName: 'rotateNode',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'rotate-node' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    ROTATE_AXIS_FIELD,
+    ROTATE_DEGREES_FIELD,
+    ROTATE_SPACE_FIELD,
+  ],
+}
+
 /** `set-part`: existing part plus at least one of name or baseColor. */
 export const SET_PART_DECLARATION: EditCommandDeclaration = {
   type: 'set-part',
@@ -2546,6 +2600,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   REPARENT_NODE_DECLARATION,
   TRANSFORM_GROUP_DECLARATION,
   SET_WORLD_TRANSFORM_DECLARATION,
+  ROTATE_GROUP_DECLARATION,
+  ROTATE_NODE_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -2660,6 +2716,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-world-transform',
     rule: 'nodeId must name an existing part or group in the working document (unknown-node; ambiguous part/group ids reject); position is the absolute world pivot position and rotation/scale (when present) are absolute world components with omitted components kept from the current world pose; conversion uses the working parent chain (T(position) * R * S * T(-pivot), pivot preserved) and the reconstructed world matrix must match within relative 1e-6, otherwise transform-not-representable (shear under a rotated non-uniform parent, or a sheared current pose when a component must be borrowed); locked targets reject with part-locked.',
+  },
+  {
+    command: 'rotate-group',
+    rule: 'groupId must name an existing group (unknown-group, a part id is the wrong kind); axis must be a finite non-zero vec3 (invalid-axis) and degrees a finite number (invalid-degrees), normalized modulo 360; space local postmultiplies the group rotation about the axis in its own frame, space world premultiplies about the axis through the fixed world pivot (transform-not-representable when no local TRS reconstructs it); locked groups reject with part-locked.',
+  },
+  {
+    command: 'rotate-node',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis must be a finite non-zero vec3 (invalid-axis) and degrees a finite number (invalid-degrees), normalized modulo 360; space local postmultiplies the node rotation about the axis in its own frame, space world premultiplies about the axis through the fixed world pivot (transform-not-representable when no local TRS reconstructs it); locked targets reject with part-locked.',
   },
   {
     command: 'resize-part',

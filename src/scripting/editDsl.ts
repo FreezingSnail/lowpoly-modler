@@ -308,6 +308,8 @@ import {
   SIMPLIFY_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
+  ROTATE_GROUP_DECLARATION,
+  ROTATE_NODE_DECLARATION,
   SET_WORLD_TRANSFORM_DECLARATION,
   TRANSFORM_GROUP_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -717,6 +719,33 @@ export interface SetWorldTransformCommand {
   rotation?: Quaternion
   /** Absolute world scale (each positive); omitted keeps the current world scale. */
   scale?: Vec3
+}
+
+/** Rotation frame for the rotate commands (N08): own-frame postmultiply vs world premultiply. */
+export type RotateSpace = 'local' | 'world'
+
+/** Shared axis-angle fields of `rotate-group` / `rotate-node` (N08). */
+export interface RotateFields {
+  /** Finite non-zero rotation axis (normalized by the handler). */
+  axis: Vec3
+  /** Signed angle in degrees (finite; normalized modulo 360). */
+  degrees: number
+  /** 'local' (default) postmultiplies in the node frame; 'world' premultiplies about the fixed world pivot. */
+  space?: RotateSpace
+}
+
+/** Rotate one existing group about its pivot by an axis angle in degrees (N08). */
+export interface RotateGroupCommand extends RotateFields {
+  type: 'rotate-group'
+  /** Stable id of an existing group. */
+  groupId: string
+}
+
+/** Rotate one existing part or group about its pivot by an axis angle in degrees (N08). */
+export interface RotateNodeCommand extends RotateFields {
+  type: 'rotate-node'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
 }
 
 /**
@@ -2285,6 +2314,8 @@ export type EditCommand =
   | ReparentNodeCommand
   | TransformGroupCommand
   | SetWorldTransformCommand
+  | RotateGroupCommand
+  | RotateNodeCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
@@ -4097,6 +4128,7 @@ export type EditDslIssueCode =
   | 'unknown-command'
   | 'invalid-id'
   | 'invalid-axis'
+  | 'invalid-degrees'
   | 'invalid-factor'
   | 'invalid-segments'
   | 'invalid-color'
@@ -4315,6 +4347,12 @@ const TRANSFORM_GROUP_FIELDS = TRANSFORM_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_WORLD_TRANSFORM_FIELDS = SET_WORLD_TRANSFORM_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ROTATE_GROUP_FIELDS = ROTATE_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ROTATE_NODE_FIELDS = ROTATE_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
@@ -5510,6 +5548,118 @@ function validateSetWorldTransform(
   if ('scale' in command) {
     validateScale(command.scale, `${path}.scale`, commandIndex, issues)
   }
+}
+
+/** Validate the shared axis/degrees/space fields of the rotate commands (N08). */
+function validateRotateFields(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('axis' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'missing axis',
+      ),
+    )
+  } else {
+    const axis = command.axis
+    const axisValid = isRecord(axis)
+      && Number.isFinite(axis.x)
+      && Number.isFinite(axis.y)
+      && Number.isFinite(axis.z)
+      && Math.hypot(axis.x as number, axis.y as number, axis.z as number) > 0
+    if (!axisValid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.axis`,
+          commandIndex,
+          'axis',
+          'expected a finite non-zero axis vector',
+        ),
+      )
+    }
+  }
+
+  if (!('degrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.degrees`,
+        commandIndex,
+        'degrees',
+        'missing degrees',
+      ),
+    )
+  } else if (typeof command.degrees !== 'number' || !Number.isFinite(command.degrees)) {
+    issues.push(
+      issue(
+        'invalid-degrees',
+        `${path}.degrees`,
+        commandIndex,
+        'degrees',
+        'expected a finite number of degrees',
+      ),
+    )
+  }
+
+  if ('space' in command && command.space !== 'local' && command.space !== 'world') {
+    issues.push(
+      issue(
+        'invalid-coordinate-space',
+        `${path}.space`,
+        commandIndex,
+        'space',
+        'expected space "local" or "world"',
+      ),
+    )
+  }
+}
+
+function validateRotateGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ROTATE_GROUP_FIELDS, path, commandIndex, issues)
+  if (!('groupId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.groupId`,
+        commandIndex,
+        'groupId',
+        'missing groupId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.groupId,
+      `${path}.groupId`,
+      commandIndex,
+      'groupId',
+      issues,
+    )
+  }
+  validateRotateFields(command, path, commandIndex, issues)
+}
+
+function validateRotateNode(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ROTATE_NODE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+  validateRotateFields(command, path, commandIndex, issues)
 }
 
 function validateResizePart(
@@ -10634,6 +10784,12 @@ function validateCommand(
       return
     case 'set-world-transform':
       validateSetWorldTransform(value, path, index, issues)
+      return
+    case 'rotate-group':
+      validateRotateGroup(value, path, index, issues)
+      return
+    case 'rotate-node':
+      validateRotateNode(value, path, index, issues)
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)

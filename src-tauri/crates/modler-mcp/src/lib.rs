@@ -671,11 +671,11 @@ struct ReferenceRow {
 /// drift marker: tests require every generated command to be classified.
 fn reference_category(name: &str) -> &'static str {
     match name {
-        "add-part" | "transform-part" | "set-world-transform" | "resize-part" | "set-part" | "set-pivot"
+        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "resize-part" | "set-part" | "set-pivot"
         | "delete-part" | "duplicate-part" | "move-vertices" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" => "part",
-        "create-group" | "reparent-node" | "transform-group" | "set-group-pivot"
+        "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "set-group-pivot"
         | "group-parts" | "mirror-group" | "create-socket" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
@@ -701,6 +701,8 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "add-part" => "Creates a primitive part at a parent-local position.",
         "transform-part" => "Moves, rotates or rescales one part by partId.",
         "set-world-transform" => "Sets a node's absolute world pose by nodeId.",
+        "rotate-group" => "Rotates one group about its pivot by axis and degrees.",
+        "rotate-node" => "Rotates one node about its pivot by axis and degrees.",
         "create-group" => "Creates a named group with a caller-supplied stable id.",
         "reparent-node" => "Moves a node under a new parent group, preserving world placement.",
         "transform-group" => "Moves, rotates or rescales one group by groupId.",
@@ -3434,6 +3436,8 @@ mod tests {
                 "reparent-node",
                 "transform-group",
                 "set-world-transform",
+                "rotate-group",
+                "rotate-node",
                 "resize-part",
                 "set-part",
                 "set-pivot",
@@ -3508,13 +3512,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 65 command defs.
+        // envelope and all 67 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 77);
+        assert_eq!(generated_defs.len(), 79);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -5636,7 +5640,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 65);
+        assert_eq!(expected.len(), 67);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

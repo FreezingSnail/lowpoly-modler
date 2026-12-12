@@ -186,6 +186,8 @@ import {
   createParentWorldMatrix,
   createPartWorldMatrix,
   orientedBoundsFromPoints,
+  rotateLocalRotation,
+  rotateWorldRotation,
   worldMatrixToLocalTransform,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
@@ -5347,6 +5349,282 @@ function applySetWorldTransform(
       candidateIndex === groupIndex ? (candidate as GroupRecord) : candidateGroup,
     ),
   }
+}
+
+/**
+ * Shared axis-angle rotation handler for `rotate-group` and
+ * `rotate-node` (N08). Local space postmultiplies the node rotation
+ * about the axis in its own frame; world space premultiplies about the
+ * axis through the fixed world pivot — position (the pivot location)
+ * never changes in either mode. World mode converts through the working
+ * hierarchy and verifies by reconstruction (relative 1e-6); sheared
+ * current poses and unrepresentable targets reject
+ * `transform-not-representable` before anything is written.
+ */
+function applyRotateCommon(
+  working: ProjectDocument,
+  node: PartRecord | GroupRecord,
+  isPart: boolean,
+  command: {
+    readonly axis: { x: number; y: number; z: number }
+    readonly degrees: number
+    readonly space?: 'local' | 'world'
+  },
+  commandPath: string,
+  index: number,
+  field: string,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    field,
+  )
+  const normalizedDegrees = ((command.degrees % 360) + 360) % 360
+  if (normalizedDegrees === 0) {
+    return working
+  }
+
+  let nextRotation: Quaternion
+  let nextScale = node.scale
+  if (command.space === 'world') {
+    const currentWorld = createNodeWorldMatrix(node, working)
+    const analysis = analyzeWorldMatrix(currentWorld)
+    if (analysis.trs === null) {
+      fail(
+        issue(
+          'transform-not-representable',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+        ),
+      )
+    }
+    const worldPivot = new THREE.Vector3(node.pivot.x, node.pivot.y, node.pivot.z)
+      .applyMatrix4(currentWorld)
+    const worldRotation = rotateWorldRotation(
+      analysis.trs!.rotation,
+      command.axis,
+      command.degrees,
+    )
+    const handleWorld = new THREE.Matrix4().compose(
+      worldPivot,
+      new THREE.Quaternion(worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w),
+      new THREE.Vector3(analysis.trs!.scale.x, analysis.trs!.scale.y, analysis.trs!.scale.z),
+    )
+    const local = worldMatrixToLocalTransform(node, working, handleWorld)
+    const localFinite =
+      Number.isFinite(local.position.x)
+      && Number.isFinite(local.position.y)
+      && Number.isFinite(local.position.z)
+      && Number.isFinite(local.rotation.x)
+      && Number.isFinite(local.rotation.y)
+      && Number.isFinite(local.rotation.z)
+      && Number.isFinite(local.rotation.w)
+      && Number.isFinite(local.scale.x)
+      && Number.isFinite(local.scale.y)
+      && Number.isFinite(local.scale.z)
+      && local.scale.x !== 0
+      && local.scale.y !== 0
+      && local.scale.z !== 0
+    if (!localFinite) {
+      fail(
+        issue(
+          'transform-not-representable',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `world rotation for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+        ),
+      )
+    }
+    const candidate = { ...node, position: local.position, rotation: local.rotation, scale: local.scale }
+    const expectedWorld = handleWorld
+      .clone()
+      .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+    const actualWorld = createNodeWorldMatrix(candidate, working)
+    const magnification = Math.max(
+      1,
+      ...expectedWorld.elements.map((value) => Math.abs(value)),
+    )
+    const maxDifference = expectedWorld.elements.reduce(
+      (worst, value, elementIndex) =>
+        Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+      0,
+    )
+    if (!(maxDifference <= 1e-6 * magnification)) {
+      fail(
+        issue(
+          'transform-not-representable',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `world rotation for "${node.id}" is not representable in its parent space (shear)`,
+        ),
+      )
+    }
+    nextRotation = local.rotation
+    nextScale = local.scale
+    if (
+      vec3Equal(local.position, node.position)
+      && quaternionEqual(nextRotation, node.rotation)
+      && vec3Equal(nextScale, node.scale)
+    ) {
+      return working
+    }
+    // World rotation about the pivot can require a local position change
+    // (parent compensation); record it through the candidate below by
+    // carrying the local position on the node spread.
+    recordAffected(affected, isPart ? 'part' : 'group', node.id)
+    const worldCandidate = {
+      ...node,
+      position: local.position,
+      rotation: nextRotation,
+      scale: nextScale,
+    }
+    return isPart
+      ? {
+          ...working,
+          parts: working.parts.map((candidate) =>
+            candidate.id === node.id ? (worldCandidate as PartRecord) : candidate,
+          ),
+        }
+      : {
+          ...working,
+          groups: working.groups.map((candidate) =>
+            candidate.id === node.id ? (worldCandidate as GroupRecord) : candidate,
+          ),
+        }
+  }
+
+  nextRotation = rotateLocalRotation(node.rotation, command.axis, command.degrees)
+  if (quaternionEqual(nextRotation, node.rotation)) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  const nextNode = { ...node, rotation: nextRotation }
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((candidate) =>
+          candidate.id === node.id ? (nextNode as PartRecord) : candidate,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((candidate) =>
+          candidate.id === node.id ? (nextNode as GroupRecord) : candidate,
+        ),
+      }
+}
+
+function applyRotateGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'rotate-group' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const group = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (group === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    nodeLockedBlock(working, group!.id, viewState),
+    commandPath,
+    index,
+    'groupId',
+  )
+  const normalizedDegrees = ((command.degrees % 360) + 360) % 360
+  if (normalizedDegrees === 0) {
+    return working
+  }
+  return applyRotateCommon(
+    working,
+    group!,
+    false,
+    command,
+    commandPath,
+    index,
+    'groupId',
+    viewState,
+    affected,
+  )
+}
+
+function applyRotateNode(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'rotate-node' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const node = part ?? group!
+  requireUnlocked(
+    part !== undefined
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+  const normalizedDegrees = ((command.degrees % 360) + 360) % 360
+  if (normalizedDegrees === 0) {
+    return working
+  }
+  return applyRotateCommon(
+    working,
+    node,
+    part !== undefined,
+    command,
+    commandPath,
+    index,
+    'nodeId',
+    viewState,
+    affected,
+  )
 }
 
 function applyResizePart(
@@ -12158,6 +12436,10 @@ function applyPlannedCommand(
       return applyTransformGroup(working, command, index, viewState, affected)
     case 'set-world-transform':
       return applySetWorldTransform(working, command, index, viewState, affected)
+    case 'rotate-group':
+      return applyRotateGroup(working, command, index, viewState, affected)
+    case 'rotate-node':
+      return applyRotateNode(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':

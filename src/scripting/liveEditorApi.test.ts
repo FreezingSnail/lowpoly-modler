@@ -4844,6 +4844,329 @@ describe('live editor api set-world-transform (N07)', () => {
   })
 })
 
+describe('live editor api rotate commands (N08)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function rotateFixture(): ProjectDocument {
+    const tilted = createPart({
+      id: 'part-tilt',
+      name: 'Tilted',
+      parentGroupId: 'g-tilt',
+      transform: {
+        position: { x: 1, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0.5, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-tilt' }),
+    })
+    const spinner = createPart({
+      id: 'part-spin',
+      name: 'Spinner',
+      transform: {
+        position: { x: 2, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-spin' }),
+    })
+    return createProject({
+      id: 'project-rotate',
+      name: 'Rotate',
+      groups: [
+        createGroup({
+          id: 'g-tilt', name: 'Tilt', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw(45),
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({ id: 'g-spin', name: 'Spin group' }),
+      ],
+      parts: [tilted, spinner],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function quatDot(
+    a: { x: number; y: number; z: number; w: number },
+    b: { x: number; y: number; z: number; w: number },
+  ): number {
+    return Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)
+  }
+
+  it('four local 90° turns restore orientation; a 360° turn is a no-op', () => {
+    const session = new EditorSession(rotateFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-spin')
+    expect(before.local.rotation).toEqual(identity)
+
+    for (let turn = 0; turn < 4; turn += 1) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: turn,
+        commands: [{
+          type: 'rotate-node',
+          nodeId: 'part-spin',
+          axis: { x: 1, y: 0, z: 0 },
+          degrees: 90,
+        }],
+      })
+      expect(result).toMatchObject({ ok: true, revision: turn + 1 })
+    }
+    const after = spatialOf(api, 'part-spin')
+    // Quaternion double-cover: orientation restored (dot ≈ 1, matrix equal),
+    // pivot world position never moved.
+    expect(quatDot(after.local.rotation, identity)).toBeCloseTo(1, 9)
+    for (let i = 0; i < 16; i += 1) {
+      expect(after.worldMatrix[i]).toBeCloseTo(before.worldMatrix[i], 9)
+    }
+    expect(after.worldPivot).toEqual(before.worldPivot)
+
+    const docBeforeNoop = session.document
+    const noop = api.execute({
+      dslVersion: 1,
+      baseRevision: 4,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-spin',
+        axis: { x: 0, y: 1, z: 0 },
+        degrees: 360,
+      }],
+    })
+    expect(noop).toMatchObject({ ok: true, revision: 4 })
+    expect(session.document).toBe(docBeforeNoop)
+  })
+
+  it('world premultiplication differs from local postmultiplication on a tilted node, pivot fixed', () => {
+    const session = new EditorSession(rotateFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-tilt')
+    expect(before.worldPivot.x).toBeCloseTo(5 + Math.SQRT1_2, 9)
+    expect(before.worldPivot.z).toBeCloseTo(-Math.SQRT1_2, 9)
+
+    const localTurn = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-tilt',
+        axis: { x: 0, y: 0, z: 1 },
+        degrees: 90,
+        space: 'local',
+      }],
+    })
+    expect(localTurn).toMatchObject({ ok: true, revision: 1 })
+    const localResult = spatialOf(api, 'part-tilt')
+    expect(localResult.local.rotation.z).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(localResult.local.rotation.w).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(localResult.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(localResult.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(localResult.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+
+    // Undo, then the same degrees about the same world axis.
+    expect(session.undo()).toBe(true)
+    const worldTurn = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-tilt',
+        axis: { x: 0, y: 0, z: 1 },
+        degrees: 90,
+        space: 'world',
+      }],
+    })
+    expect(worldTurn).toMatchObject({ ok: true })
+    const worldResult = spatialOf(api, 'part-tilt')
+    expect(worldResult.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(worldResult.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(worldResult.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+
+    // Expected world-space result: local = Ry(-45°) * Rz(90°) * Ry(45°),
+    // which is not the local postmultiplication Rz(90°).
+    const q = (degrees: number, axis: 'x' | 'y' | 'z') => {
+      const half = (degrees * Math.PI) / 360
+      return new THREE.Quaternion(
+        axis === 'x' ? Math.sin(half) : 0,
+        axis === 'y' ? Math.sin(half) : 0,
+        axis === 'z' ? Math.sin(half) : 0,
+        Math.cos(half),
+      )
+    }
+    const expected = q(-45, 'y').multiply(q(90, 'z')).multiply(q(45, 'y'))
+    expect(quatDot(worldResult.local.rotation, expected)).toBeCloseTo(1, 9)
+    expect(quatDot(worldResult.local.rotation, localResult.local.rotation))
+      .toBeLessThan(0.99)
+  })
+
+  it('rotate-group rotates groups (and rejects parts); rotate-node accepts either', () => {
+    const session = new EditorSession(rotateFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const wrongKind = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-group',
+        groupId: 'part-spin',
+        axis: { x: 0, y: 1, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(wrongKind.ok ? [] : wrongKind.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-group',
+        path: 'commands[0].groupId',
+        commandIndex: 0,
+        field: 'groupId',
+      }),
+    )
+    expect(session.revision).toBe(0)
+
+    const groupTurn = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-group',
+        groupId: 'g-spin',
+        axis: { x: 0, y: 1, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(groupTurn).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: expect.objectContaining({ groupIds: ['g-spin'] }),
+    })
+    expect(spatialOf(api, 'g-spin').local.rotation.y).toBeCloseTo(Math.SQRT1_2, 9)
+
+    const nodeTurn = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'g-spin',
+        axis: { x: 0, y: 1, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(nodeTurn).toMatchObject({ ok: true, revision: 2 })
+    expect(Math.abs(spatialOf(api, 'g-spin').local.rotation.w)).toBeCloseTo(0, 9)
+  })
+
+  it('rejects zero axis, invalid degrees, unknown and locked targets atomically', () => {
+    const start = rotateFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-spin'] }),
+    })
+
+    const zeroAxis = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-spin',
+        axis: { x: 0, y: 0, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(zeroAxis.ok ? [] : zeroAxis.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const badDegrees = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-spin',
+        axis: { x: 1, y: 0, z: 0 },
+        degrees: Number.NaN,
+      }],
+    })
+    expect(badDegrees.ok ? [] : badDegrees.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-degrees',
+        path: 'commands[0].degrees',
+        commandIndex: 0,
+        field: 'degrees',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'rotate-node',
+        nodeId: 'part-missing',
+        axis: { x: 1, y: 0, z: 0 },
+        degrees: 90,
+      }],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-group',
+          groupId: 'g-spin',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'rotate-node',
+          nodeId: 'part-spin',
+          axis: { x: 1, y: 0, z: 0 },
+          degrees: 90,
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 

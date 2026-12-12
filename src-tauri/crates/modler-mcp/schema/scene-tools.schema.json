@@ -438,6 +438,12 @@
                   "$ref": "#/$defs/setWorldTransform"
                 },
                 {
+                  "$ref": "#/$defs/rotateGroup"
+                },
+                {
+                  "$ref": "#/$defs/rotateNode"
+                },
+                {
                   "$ref": "#/$defs/resizePart"
                 },
                 {
@@ -1061,6 +1067,72 @@
               "scale": {
                 "$ref": "#/$defs/positiveScale",
                 "description": "Absolute world scale, each component finite and positive. Omitted keeps the current world scale."
+              }
+            }
+          },
+          "rotateGroup": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "groupId",
+              "axis",
+              "degrees"
+            ],
+            "properties": {
+              "type": {
+                "const": "rotate-group"
+              },
+              "groupId": {
+                "$ref": "#/$defs/stableId"
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "Rotation axis (finite, non-zero; normalized by the handler). Local space: the node frame before this rotation. World space: the scene frame."
+              },
+              "degrees": {
+                "type": "number",
+                "description": "Signed rotation angle in degrees (finite; normalized modulo 360 by the handler)."
+              },
+              "space": {
+                "enum": [
+                  "local",
+                  "world"
+                ],
+                "description": "Rotation frame: 'local' postmultiplies the node rotation about the axis in its own frame; 'world' premultiplies about the axis through the world pivot, which stays fixed. Defaults to 'local'."
+              }
+            }
+          },
+          "rotateNode": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "axis",
+              "degrees"
+            ],
+            "properties": {
+              "type": {
+                "const": "rotate-node"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "Rotation axis (finite, non-zero; normalized by the handler). Local space: the node frame before this rotation. World space: the scene frame."
+              },
+              "degrees": {
+                "type": "number",
+                "description": "Signed rotation angle in degrees (finite; normalized modulo 360 by the handler)."
+              },
+              "space": {
+                "enum": [
+                  "local",
+                  "world"
+                ],
+                "description": "Rotation frame: 'local' postmultiplies the node rotation about the axis in its own frame; 'world' premultiplies about the axis through the world pivot, which stays fixed. Defaults to 'local'."
               }
             }
           },
