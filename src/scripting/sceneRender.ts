@@ -21,6 +21,7 @@ import {
 import {
   renderTurntableFrames,
   type TurntableFrame,
+  type TurntablePerspectiveCameraOptions,
   type TurntableRenderResult,
 } from '../export/turntableRenderer'
 import {
@@ -403,14 +404,18 @@ export interface SceneRenderSuccess {
    * describes the PNG pixels (see `rasterProjection`). In particular the
    * legacy perspective fit's distance/FOV/near/far are a perspective
    * camera fit that the orthographic raster does not use; only an
-   * orthographic request's framing is the raster's exact fit.
+   * orthographic request's framing is the raster's exact fit. (When the
+   * internal perspective camera option is supplied, framing still
+   * describes the requested fit, not the supplied camera.)
    */
   framing: CameraFraming | OrthographicCameraFraming
   /**
-   * Actual projection of the PNG pixels (additive, R01). Always
-   * `'orthographic'`: the raster comes from the turntable renderer's one
-   * fixed orthographic camera for every request, including legacy
-   * perspective-fit and explicit-perspective requests.
+   * Actual projection of the PNG pixels (additive, R01). `'orthographic'`
+   * for every legacy request: the raster comes from the turntable
+   * renderer's one fixed orthographic camera, including legacy
+   * perspective-fit and explicit-perspective requests. `'perspective'`
+   * only when the internal camera option of `SceneRenderOptions` is
+   * supplied (R14); the requested `projection` fit never changes this.
    */
   rasterProjection: TurntableRenderResult['rasterProjection']
   /**
@@ -448,6 +453,12 @@ export interface SceneRenderOptions {
   rendererFactory?: (
     canvas: HTMLCanvasElement,
   ) => import('three').WebGLRenderer
+  /**
+   * Internal perspective camera for the single pinned frame (R14),
+   * passed through to the turntable renderer. Not a request field: no
+   * DSL/MCP change. Omitted keeps the legacy orthographic raster.
+   */
+  camera?: TurntablePerspectiveCameraOptions
 }
 
 const REQUEST_FIELDS = new Set([
@@ -959,6 +970,7 @@ export async function renderScenePng(
         ...(options.rendererFactory === undefined
           ? {}
           : { rendererFactory: options.rendererFactory }),
+        ...(options.camera === undefined ? {} : { camera: options.camera }),
       },
     )
     frame = result.frames[0]

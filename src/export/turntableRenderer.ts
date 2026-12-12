@@ -6,13 +6,15 @@
  * every planned angle into a private render target. The live viewport scene,
  * renderer, camera, selection helpers and editor history are never touched.
  *
- * Frames use one fixed orthographic camera and one pivot group. All pixels are
+ * Frames use one fixed orthographic camera and one pivot group, unless a
+ * single pinned frame supplies the internal perspective camera option
+ * (R14). All pixels are
  * read back at exactly `cellWidth x cellHeight`, independent of device pixel
  * ratio, then flipped into top-left row order. Clear pixels stay transparent.
  */
 
 import * as THREE from 'three'
-import type { ProjectDocument } from '../editor/document'
+import type { ProjectDocument, Vec3 } from '../editor/document'
 import {
   DocumentScene,
 } from '../viewport/sceneObjects'
@@ -73,16 +75,43 @@ export interface TurntableCaptureSnapshot {
 export interface TurntableRenderResult {
   readonly frames: readonly TurntableFrame[]
   /**
-   * Actual projection of the frame pixels. Always `'orthographic'`: every
-   * capture uses one fixed `OrthographicCamera` (see above), whatever fit
-   * a caller may separately describe.
+   * Actual projection of the frame pixels: `'orthographic'` for every
+   * legacy/multi-shot capture (one fixed `OrthographicCamera`), or
+   * `'perspective'` only when a single pinned frame supplied the internal
+   * perspective camera option.
    */
-  readonly rasterProjection: 'orthographic'
+  readonly rasterProjection: 'orthographic' | 'perspective'
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
   /** Absolute scene rotations in frame order. */
   readonly anglesDegrees: readonly number[]
+}
+
+/**
+ * Internal perspective camera for one pinned frame (R14). The pose is a
+ * fixed world-space camera: `position` looking at `target` with `up`
+ * (default +Y), a vertical `fovDegrees` lens, and an optional `aspect`
+ * (default the cell aspect). `near`/`far` default to a safe range derived
+ * from the fit bounds' corner depths along the view direction, so every
+ * corner in front of the camera lies inside the clip range. The scene
+ * still rotates through the pivot group; only the camera changes.
+ */
+export interface TurntablePerspectiveCameraOptions {
+  /** Vertical field of view in degrees; finite, `0 < fov < 180`. */
+  readonly fovDegrees: number
+  /** Width/height ratio; defaults to `cellWidth / cellHeight`. */
+  readonly aspect?: number
+  /** Camera position in world space (finite components). */
+  readonly position: Vec3
+  /** World point the camera looks at; must differ from `position`. */
+  readonly target: Vec3
+  /** Camera up vector; defaults to +Y, must not be parallel to the view. */
+  readonly up?: Vec3
+  /** Near clip distance; positive finite, defaults to half the closest corner depth. */
+  readonly near?: number
+  /** Far clip distance; must exceed `near`, defaults to twice the farthest corner depth. */
+  readonly far?: number
 }
 
 export interface TurntableRenderOptions {
@@ -93,6 +122,13 @@ export interface TurntableRenderOptions {
    * `render_scene` uses this for one pinned view; sprite sheets leave it unset.
    */
   readonly anglesDegrees?: readonly number[]
+  /**
+   * Internal perspective camera (R14) for the single pinned frame. Only
+   * allowed with `anglesDegrees` holding exactly one angle; multi-shot
+   * grid captures reject it so sprite-sheet/GIF exports stay unchanged.
+   * Omitted keeps the legacy orthographic raster byte-for-byte.
+   */
+  readonly camera?: TurntablePerspectiveCameraOptions
   /**
    * Test seam. The real path constructs an offscreen `WebGLRenderer`; tests
    * can substitute a recorder without changing the capture code.
@@ -180,6 +216,112 @@ function addFixedLights(scene: THREE.Scene): void {
   scene.add(fillLight)
 }
 
+interface NormalizedPerspectiveCamera {
+  readonly fovDegrees: number
+  readonly aspect: number
+  readonly position: THREE.Vector3
+  readonly target: THREE.Vector3
+  readonly up: THREE.Vector3
+  readonly near: number
+  readonly far: number
+}
+
+function finiteCameraVec3(value: Vec3, field: string): THREE.Vector3 {
+  if (
+    !Number.isFinite(value.x)
+    || !Number.isFinite(value.y)
+    || !Number.isFinite(value.z)
+  ) {
+    throw new RangeError(
+      `Turntable perspective camera ${field} must have finite components.`,
+    )
+  }
+  return new THREE.Vector3(value.x, value.y, value.z)
+}
+
+/**
+ * Validate a supplied perspective camera and resolve a safe clip range.
+ * Defaults derive from the fit bounds: every corner in front of the camera
+ * lies between `near` (half the closest corner depth) and `far` (twice
+ * the farthest), so a supplied pose cannot clip the framed scene by
+ * default. Throws `RangeError` before any renderer allocation.
+ */
+function normalizePerspectiveCamera(
+  camera: TurntablePerspectiveCameraOptions,
+  cellWidth: number,
+  cellHeight: number,
+  fitBounds: THREE.Box3,
+): NormalizedPerspectiveCamera {
+  if (
+    !Number.isFinite(camera.fovDegrees)
+    || camera.fovDegrees <= 0
+    || camera.fovDegrees >= 180
+  ) {
+    throw new RangeError(
+      `Turntable perspective camera fovDegrees must be finite with 0 < fov < 180; received ${camera.fovDegrees}.`,
+    )
+  }
+  const aspect = camera.aspect ?? cellWidth / cellHeight
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    throw new RangeError(
+      `Turntable perspective camera aspect must be finite and positive; received ${aspect}.`,
+    )
+  }
+  const position = finiteCameraVec3(camera.position, 'position')
+  const target = finiteCameraVec3(camera.target, 'target')
+  const viewDirection = target.clone().sub(position)
+  const distance = viewDirection.length()
+  if (!(distance > 1e-12)) {
+    throw new RangeError(
+      'Turntable perspective camera target must differ from its position.',
+    )
+  }
+  viewDirection.divideScalar(distance)
+  const up = camera.up === undefined
+    ? new THREE.Vector3(0, 1, 0)
+    : finiteCameraVec3(camera.up, 'up')
+  const upLength = up.length()
+  if (!(upLength > 1e-12)) {
+    throw new RangeError('Turntable perspective camera up must be nonzero.')
+  }
+  const parallel = new THREE.Vector3().crossVectors(viewDirection, up.clone().divideScalar(upLength))
+  if (parallel.length() <= 1e-9) {
+    throw new RangeError(
+      'Turntable perspective camera up must not be parallel to the view direction.',
+    )
+  }
+
+  const depths: number[] = []
+  for (const x of [fitBounds.min.x, fitBounds.max.x]) {
+    for (const y of [fitBounds.min.y, fitBounds.max.y]) {
+      for (const z of [fitBounds.min.z, fitBounds.max.z]) {
+        const depth = new THREE.Vector3(x, y, z).sub(position).dot(viewDirection)
+        if (depth > 0) {
+          depths.push(depth)
+        }
+      }
+    }
+  }
+  if (depths.length === 0) {
+    throw new RangeError(
+      'Turntable perspective camera does not face the scene bounds: no corner is in front of it.',
+    )
+  }
+  const near = camera.near ?? Math.min(...depths) / 2
+  const far = camera.far ?? Math.max(...depths) * 2
+  if (
+    !Number.isFinite(near)
+    || !Number.isFinite(far)
+    || near <= 0
+    || far <= near
+  ) {
+    throw new RangeError(
+      `Turntable perspective camera clip range must have finite near > 0 and far > near; received near ${near}, far ${far}.`,
+    )
+  }
+  return { fovDegrees: camera.fovDegrees, aspect, position, target, up, near, far }
+}
+
 /**
  * Render the current visible pose at every planned angle.
  *
@@ -228,8 +370,17 @@ export async function renderTurntableFrames(
     options.anglesDegrees === undefined
       ? shotAngles(angleSettings)
       : normalizeAngles(options.anglesDegrees)
+  if (
+    options.camera !== undefined
+    && (options.anglesDegrees === undefined || anglesDegrees.length !== 1)
+  ) {
+    throw new RangeError(
+      'Turntable perspective camera is only supported for a single pinned frame: supply anglesDegrees with exactly one angle.',
+    )
+  }
+  const fitBounds = snapshot.framingBounds ?? bounds
   const framing = planTurntableFraming({
-    bounds: snapshot.framingBounds ?? bounds,
+    bounds: fitBounds,
     tiltDegrees: snapshot.tiltDegrees,
     anglesDegrees,
     cellWidth: settings.cellWidth,
@@ -238,6 +389,14 @@ export async function renderTurntableFrames(
       ? {}
       : { pixelsPerUnitScale: snapshot.framingScale }),
   })
+  const perspectiveCamera = options.camera === undefined
+    ? null
+    : normalizePerspectiveCamera(
+        options.camera,
+        settings.cellWidth,
+        settings.cellHeight,
+        fitBounds,
+      )
 
   throwIfAborted(options.signal)
 
@@ -294,21 +453,34 @@ export async function renderTurntableFrames(
     pivotGroup.add(documentScene.root)
     scene.add(pivotGroup)
 
-    const camera = new THREE.OrthographicCamera(
-      -framing.halfWidth,
-      framing.halfWidth,
-      framing.halfHeight,
-      -framing.halfHeight,
-      framing.near,
-      framing.far,
-    )
-    camera.position.copy(framing.cameraPosition)
-    camera.rotation.set(
-      THREE.MathUtils.degToRad(snapshot.tiltDegrees),
-      0,
-      0,
-      'YXZ',
-    )
+    const camera: THREE.OrthographicCamera | THREE.PerspectiveCamera = perspectiveCamera === null
+      ? new THREE.OrthographicCamera(
+          -framing.halfWidth,
+          framing.halfWidth,
+          framing.halfHeight,
+          -framing.halfHeight,
+          framing.near,
+          framing.far,
+        )
+      : new THREE.PerspectiveCamera(
+          perspectiveCamera.fovDegrees,
+          perspectiveCamera.aspect,
+          perspectiveCamera.near,
+          perspectiveCamera.far,
+        )
+    if (perspectiveCamera === null) {
+      camera.position.copy(framing.cameraPosition)
+      camera.rotation.set(
+        THREE.MathUtils.degToRad(snapshot.tiltDegrees),
+        0,
+        0,
+        'YXZ',
+      )
+    } else {
+      camera.position.copy(perspectiveCamera.position)
+      camera.up.copy(perspectiveCamera.up)
+      camera.lookAt(perspectiveCamera.target)
+    }
     camera.updateMatrixWorld(true)
     camera.updateProjectionMatrix()
 
@@ -365,7 +537,7 @@ export async function renderTurntableFrames(
 
     return {
       frames,
-      rasterProjection: 'orthographic',
+      rasterProjection: perspectiveCamera === null ? 'orthographic' : 'perspective',
       framing,
       settings,
       anglesDegrees,

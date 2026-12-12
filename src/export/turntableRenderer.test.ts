@@ -273,6 +273,55 @@ describe('renderTurntableFrames', () => {
     }
   })
 
+  it('renders one pinned frame through a supplied perspective camera', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    const result = await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      anglesDegrees: [30],
+      camera: {
+        fovDegrees: 60,
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+      },
+    })
+
+    expect(result.rasterProjection).toBe('perspective')
+    expect(result.frames).toHaveLength(1)
+    expect(result.frames[0].angleDegrees).toBe(30)
+    expect(fake.cameraPositions).toEqual([[0, 0, 10]])
+    const elements = fake.projections[0]
+    expect(elements[5]).toBeCloseTo(1 / Math.tan(Math.PI / 6), 12)
+    // Default aspect is the 32x48 cell aspect: e[0] = e[5] / aspect.
+    expect(elements[0]).toBeCloseTo(elements[5] * (48 / 32), 12)
+    expect(elements[11]).toBe(-1)
+  })
+
+  it('rejects a perspective camera on multi-shot captures and invalid poses', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    const camera = {
+      fovDegrees: 60,
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    }
+    await expect(renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      camera,
+    })).rejects.toThrowError(/single.*frame|anglesDegrees/i)
+    await expect(renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      anglesDegrees: [0, 90],
+      camera,
+    })).rejects.toThrowError(/single.*frame|anglesDegrees/i)
+    await expect(renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      anglesDegrees: [0],
+      camera: { ...camera, fovDegrees: 190 },
+    })).rejects.toThrowError(RangeError)
+    expect(fake.renderCount).toBe(0)
+  })
+
   it('flips WebGL bottom-left rows into top-left RGBA output', async () => {
     stubCanvas()
     const fake = new FakeRenderer()

@@ -33,12 +33,14 @@ const WIDE_FLAT: CameraFramingBounds = {
 class FrameRenderer {
   outputColorSpace = ''
   signature = 0
+  camera: THREE.Camera | null = null
   setPixelRatio(): void {}
   setSize(): void {}
   setClearColor(): void {}
   setRenderTarget(): void {}
   clear(): void {}
-  render(scene: THREE.Scene): void {
+  render(scene: THREE.Scene, camera?: THREE.Camera): void {
+    this.camera = camera ?? null
     let signature = 0
     scene.traverse((object) => {
       if (object instanceof THREE.Mesh) {
@@ -356,6 +358,106 @@ describe('live api render projections', () => {
     // Read-only: revision/history untouched by every call above.
     expect(session.revision).toBe(0)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('internal perspective camera (R14)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function depthDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-depth',
+      name: 'Depth',
+      parts: [
+        boxPart('part-near', { x: -1.5, y: 0, z: -4 }),
+        boxPart('part-far', { x: 1.5, y: 0, z: -8 }),
+      ],
+    })
+  }
+
+  it('near cube projects twice as wide as far cube at a fixed lens; legacy stays orthographic', async () => {
+    stubCanvas()
+    const doc = depthDocument()
+    const request = parseSceneRenderRequest({
+      baseRevision: 0, width: 64, height: 64, yawDegrees: 0, tiltDegrees: 0,
+    })
+
+    const perspectiveCapture = capturingFactory()
+    const perspective = await renderScenePng(doc, 0, request, {
+      rendererFactory: perspectiveCapture.factory,
+      camera: {
+        fovDegrees: 60,
+        position: { x: 0, y: 0, z: 0 },
+        target: { x: 0, y: 0, z: -1 },
+      },
+    })
+    expect(perspective.ok).toBe(true)
+    if (!perspective.ok) return
+    expect(perspective.rasterProjection).toBe('perspective')
+
+    const camera = perspectiveCapture.renderer.camera
+    expect(camera).toBeInstanceOf(THREE.PerspectiveCamera)
+    const perspectiveCamera = camera as THREE.PerspectiveCamera
+    expect(perspectiveCamera.fov).toBe(60)
+    expect(perspectiveCamera.aspect).toBeCloseTo(1, 12)
+    // Safe derived clip range contains every bounds corner depth (3.5..8.5).
+    expect(perspectiveCamera.near).toBeGreaterThan(0)
+    expect(perspectiveCamera.near).toBeLessThan(3.5)
+    expect(perspectiveCamera.far).toBeGreaterThan(8.5)
+    perspectiveCamera.updateMatrixWorld(true)
+
+    const projectedWidthAt = (centerX: number, depth: number): number => {
+      const left = new THREE.Vector3(centerX - 0.5, 0, -depth).project(perspectiveCamera)
+      const right = new THREE.Vector3(centerX + 0.5, 0, -depth).project(perspectiveCamera)
+      return right.x - left.x
+    }
+    const nearWidth = projectedWidthAt(-1.5, 4)
+    const farWidth = projectedWidthAt(1.5, 8)
+    expect(nearWidth).toBeCloseTo(1 / (4 * Math.tan(Math.PI / 6)), 6)
+    expect(farWidth).toBeCloseTo(1 / (8 * Math.tan(Math.PI / 6)), 6)
+    expect(nearWidth / farWidth).toBeCloseTo(2, 6)
+
+    // Omitted camera: legacy orthographic raster, unchanged tag.
+    const legacyCapture = capturingFactory()
+    const legacy = await renderScenePng(doc, 0, request, {
+      rendererFactory: legacyCapture.factory,
+    })
+    expect(legacy.ok).toBe(true)
+    if (!legacy.ok) return
+    expect(legacy.rasterProjection).toBe('orthographic')
+    expect(legacyCapture.renderer.camera).toBeInstanceOf(THREE.OrthographicCamera)
+  })
+
+  it('rejects invalid internal camera poses', async () => {
+    stubCanvas()
+    const doc = depthDocument()
+    const request = parseSceneRenderRequest({ baseRevision: 0, width: 64, height: 64 })
+    const badCameras = [
+      { fovDegrees: 180, position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 } },
+      { fovDegrees: 0, position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 } },
+      { fovDegrees: 60, position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 } },
+      { fovDegrees: 60, position: { x: Number.NaN, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 } },
+      {
+        fovDegrees: 60, position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 },
+        near: 10, far: 5,
+      },
+      {
+        fovDegrees: 60, position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 1, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+      },
+    ]
+    for (const camera of badCameras) {
+      await expect(renderScenePng(doc, 0, request, {
+        rendererFactory: capturingFactory().factory,
+        camera,
+      })).rejects.toMatchObject({ code: 'render-failed' })
+    }
   })
 })
 
