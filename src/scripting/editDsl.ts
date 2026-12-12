@@ -145,6 +145,7 @@
  */
 
 import {
+  validateAssetProfile,
   validateExtrasRecord,
   type JsonRecord,
   type Quaternion,
@@ -291,6 +292,7 @@ import {
   SET_FACE_SHADING_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
+  SET_ASSET_PROFILE_DECLARATION,
   SET_METADATA_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
@@ -677,6 +679,26 @@ export interface SetMetadataCommand {
   nodeId: string
   /** Replacement extras record, or null to clear. */
   extras: JsonRecord | null
+}
+
+/**
+ * Attach/replace the explicit spatial contract (A1) on a top-level
+ * asset root group, stored as `extras.assetProfile` (version 1).
+ */
+export interface SetAssetProfileCommand {
+  type: 'set-asset-profile'
+  /** Exact stored id of an existing top-level group. */
+  rootGroupId: string
+  /** Document-wide unique stable asset id. */
+  assetId: string
+  /** Asset family name (nonblank, at most 120 code points). */
+  family: string
+  units: 'meters'
+  up: '+Y'
+  forward: '+X' | '-X' | '+Z' | '-Z'
+  right: '+X' | '-X' | '+Z' | '-Z'
+  /** Finite local-space origin point (root group local space) + label. */
+  origin: { position: [number, number, number]; label: string }
 }
 
 export interface SetPartCommand {
@@ -2144,6 +2166,7 @@ export type EditCommand =
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
+  | SetAssetProfileCommand
   | SetPivotCommand
   | DeletePartCommand
   | DuplicatePartCommand
@@ -3661,6 +3684,8 @@ export type EditDslIssueCode =
   | 'invalid-clip-update'
   | 'invalid-part-update'
   | 'invalid-metadata'
+  | 'invalid-asset-profile'
+  | 'invalid-root-group'
   | 'duplicate-id'
   | 'unknown-group'
   | 'invalid-parent'
@@ -3860,6 +3885,8 @@ const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
 )
 const SET_PART_FIELDS = SET_PART_DECLARATION.fields.map((field) => field.name)
 const SET_METADATA_FIELDS = SET_METADATA_DECLARATION.fields.map((field) => field.name)
+const SET_ASSET_PROFILE_FIELDS =
+  SET_ASSET_PROFILE_DECLARATION.fields.map((field) => field.name)
 const SET_PIVOT_FIELDS = SET_PIVOT_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5075,6 +5102,41 @@ function validateFillFace(
     )
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+function validateSetAssetProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_ASSET_PROFILE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'rootGroupId', issues)
+  // Delegate the profile shape (assetId grammar, family/label bounds,
+  // units/up, axis distinctness, origin) to the shared document-boundary
+  // validator so wire and load checks can never drift.
+  const candidate = {
+    version: 1,
+    assetId: command.assetId,
+    family: command.family,
+    units: command.units,
+    up: command.up,
+    forward: command.forward,
+    right: command.right,
+    origin: command.origin,
+  }
+  for (const validationIssue of validateAssetProfile(candidate, path)) {
+    const field = validationIssue.path.slice(path.length).split('.')[1]?.split('[')[0] ?? 'assetProfile'
+    issues.push(
+      issue(
+        'invalid-asset-profile',
+        validationIssue.path,
+        commandIndex,
+        field,
+        validationIssue.message,
+      ),
+    )
   }
 }
 
@@ -9517,6 +9579,9 @@ function validateCommand(
       return
     case 'set-metadata':
       validateSetMetadata(value, path, index, issues)
+      return
+    case 'set-asset-profile':
+      validateSetAssetProfile(value, path, index, issues)
       return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)

@@ -9,21 +9,42 @@
           {
             "type": "add-part",
             "primitive": "box",
-            "position": { "x": 1, "y": 0.5, "z": -2 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-            "scale": { "x": 2, "y": 1, "z": 0.5 }
+            "position": {
+              "x": 1,
+              "y": 0.5,
+              "z": -2
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            },
+            "scale": {
+              "x": 2,
+              "y": 1,
+              "z": 0.5
+            }
           },
           {
             "type": "transform-part",
             "partId": "part-sign",
-            "position": { "x": 3, "y": 1, "z": 0 },
+            "position": {
+              "x": 3,
+              "y": 1,
+              "z": 0
+            },
             "rotation": {
               "x": 0,
               "y": 0.7071067811865476,
               "z": 0,
               "w": 0.7071067811865476
             },
-            "scale": { "x": 2, "y": 1, "z": 0.5 }
+            "scale": {
+              "x": 2,
+              "y": 1,
+              "z": 0.5
+            }
           },
           {
             "type": "resize-part",
@@ -34,7 +55,12 @@
           {
             "type": "fill-face",
             "faceId": "part-wall-face-front",
-            "color": [12, 34, 56, 255]
+            "color": [
+              12,
+              34,
+              56,
+              255
+            ]
           }
         ]
       }
@@ -55,7 +81,12 @@
           {
             "type": "fill-face",
             "faceId": "part-sign-face-front",
-            "color": [235, 180, 60, 255]
+            "color": [
+              235,
+              180,
+              60,
+              255
+            ]
           }
         ]
       }
@@ -69,7 +100,11 @@
           {
             "type": "add-part",
             "primitive": "car-body",
-            "position": { "x": 0, "y": 0, "z": 0 }
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            }
           }
         ]
       }
@@ -89,9 +124,18 @@
           {
             "type": "add-part",
             "primitive": "sphere",
-            "position": { "x": 0, "y": 1, "z": -2 },
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": -2
+            },
             "name": "Thorax",
-            "baseColor": [18, 52, 86, 255],
+            "baseColor": [
+              18,
+              52,
+              86,
+              255
+            ],
             "parentGroupId": "group-body"
           }
         ]
@@ -107,7 +151,11 @@
           {
             "type": "transform-part",
             "partId": "part-sign",
-            "position": { "x": 0, "y": 2, "z": -2 }
+            "position": {
+              "x": 0,
+              "y": 2,
+              "z": -2
+            }
           }
         ]
       }
@@ -123,7 +171,12 @@
             "type": "set-part",
             "partId": "part-sign",
             "name": "Shop Sign",
-            "baseColor": [235, 180, 60, 255]
+            "baseColor": [
+              235,
+              180,
+              60,
+              255
+            ]
           }
         ]
       }
@@ -138,7 +191,11 @@
           {
             "type": "set-pivot",
             "partId": "part-sign",
-            "pivot": { "x": 0, "y": 0.5, "z": -0.25 }
+            "pivot": {
+              "x": 0,
+              "y": 0.5,
+              "z": -0.25
+            }
           },
           {
             "type": "create-clip",
@@ -150,8 +207,17 @@
             "clipId": "clip-sign-idle",
             "nodeId": "part-sign",
             "frame": 0,
-            "position": { "x": 0, "y": 1, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            }
           }
         ]
       }
@@ -174,26 +240,61 @@
             "clipId": "clip-sign-squash",
             "nodeId": "part-sign",
             "frame": 0,
-            "position": { "x": 0, "y": 1, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-            "scale": { "x": 1, "y": 1, "z": 1 }
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
           },
           {
             "type": "set-key",
             "clipId": "clip-sign-squash",
             "nodeId": "part-sign",
             "frame": 12,
-            "position": { "x": 0, "y": 1, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-            "scale": { "x": 2, "y": 0.5, "z": 1 }
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            },
+            "scale": {
+              "x": 2,
+              "y": 0.5,
+              "z": 1
+            }
           },
           {
             "type": "set-key",
             "clipId": "clip-sign-squash",
             "nodeId": "part-sign",
             "frame": 24,
-            "position": { "x": 0, "y": 1, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            }
           }
         ]
       }
@@ -224,14 +325,22 @@
           {
             "type": "transform-group",
             "groupId": "group-arm-r7-1",
-            "position": { "x": 1, "y": 2, "z": 0 },
+            "position": {
+              "x": 1,
+              "y": 2,
+              "z": 0
+            },
             "rotation": {
               "x": 0,
               "y": 0.7071067811865476,
               "z": 0,
               "w": 0.7071067811865476
             },
-            "scale": { "x": 1, "y": 1, "z": 1 }
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
           }
         ]
       }
@@ -280,8 +389,17 @@
             "clipId": "clip-idle",
             "nodeId": "part-sign",
             "frame": 0,
-            "position": { "x": 0, "y": 1, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            }
           },
           {
             "type": "move-key",
@@ -313,7 +431,11 @@
           {
             "type": "set-group-pivot",
             "groupId": "group-arm",
-            "pivot": { "x": 0, "y": 0.25, "z": 0 }
+            "pivot": {
+              "x": 0,
+              "y": 0.25,
+              "z": 0
+            }
           },
           {
             "type": "capture-shared-rig",
@@ -346,34 +468,78 @@
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "line",
-            "start": { "x": 0, "y": 0 },
-            "end": { "x": 7, "y": 3 },
-            "color": [12, 34, 56, 255]
+            "start": {
+              "x": 0,
+              "y": 0
+            },
+            "end": {
+              "x": 7,
+              "y": 3
+            },
+            "color": [
+              12,
+              34,
+              56,
+              255
+            ]
           },
           {
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "rectangle",
-            "start": { "x": 0.25, "y": 0.25 },
-            "end": { "x": 0.75, "y": 0.75 },
-            "color": [200, 100, 50, 255],
+            "start": {
+              "x": 0.25,
+              "y": 0.25
+            },
+            "end": {
+              "x": 0.75,
+              "y": 0.75
+            },
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ],
             "space": "face"
           },
           {
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "filled-rectangle",
-            "start": { "x": 1, "y": 1 },
-            "end": { "x": 4, "y": 2 },
-            "color": [10, 20, 30, 255]
+            "start": {
+              "x": 1,
+              "y": 1
+            },
+            "end": {
+              "x": 4,
+              "y": 2
+            },
+            "color": [
+              10,
+              20,
+              30,
+              255
+            ]
           },
           {
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "filled-ellipse",
-            "start": { "x": 0.1, "y": 0.1 },
-            "end": { "x": 0.4, "y": 0.4 },
-            "color": [40, 50, 60, 255],
+            "start": {
+              "x": 0.1,
+              "y": 0.1
+            },
+            "end": {
+              "x": 0.4,
+              "y": 0.4
+            },
+            "color": [
+              40,
+              50,
+              60,
+              255
+            ],
             "space": "face"
           }
         ]
@@ -415,14 +581,20 @@
           {
             "type": "set-edge-length",
             "partId": "part-awning",
-            "vertexIds": ["vertex-awning-front-left", "vertex-awning-front-right"],
+            "vertexIds": [
+              "vertex-awning-front-left",
+              "vertex-awning-front-right"
+            ],
             "length": 1.5
           },
           {
             "type": "set-face-shading",
             "partId": "part-box",
             "smoothShading": true,
-            "faceIds": ["face-box-front", "face-box-side"]
+            "faceIds": [
+              "face-box-front",
+              "face-box-side"
+            ]
           },
           {
             "type": "set-face-shading",
@@ -439,7 +611,10 @@
           {
             "type": "bevel-edge",
             "partId": "part-box",
-            "vertexIds": ["vertex-box-top-front-left", "vertex-box-top-front-right"],
+            "vertexIds": [
+              "vertex-box-top-front-left",
+              "vertex-box-top-front-right"
+            ],
             "width": 0.1,
             "segments": 2
           }
@@ -455,14 +630,33 @@
         "commands": [
           {
             "type": "transform-parts",
-            "partIds": ["part-seat-base", "part-seat-back"],
-            "translation": { "x": 0.5, "y": 0, "z": -1 },
-            "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 },
-            "scale": { "x": 1.5, "y": 1, "z": 1 }
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ],
+            "translation": {
+              "x": 0.5,
+              "y": 0,
+              "z": -1
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0.7071067811865476,
+              "z": 0,
+              "w": 0.7071067811865476
+            },
+            "scale": {
+              "x": 1.5,
+              "y": 1,
+              "z": 1
+            }
           },
           {
             "type": "group-parts",
-            "partIds": ["part-seat-base", "part-seat-back"],
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ],
             "groupId": "group-seat",
             "name": "Seat"
           }
@@ -479,7 +673,11 @@
           {
             "type": "linear-array",
             "partId": "part-tile",
-            "offset": { "x": 1.5, "y": 0, "z": 0 },
+            "offset": {
+              "x": 1.5,
+              "y": 0,
+              "z": 0
+            },
             "count": 80,
             "idPrefix": "tile-row"
           }
@@ -497,7 +695,11 @@
             "type": "radial-array",
             "partId": "part-tile",
             "axis": "y",
-            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "pivot": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "sweepDegrees": 360,
             "count": 16,
             "idPrefix": "panel-ring"
@@ -535,16 +737,38 @@
             "idPrefix": "debris-field",
             "seed": 7,
             "bounds": {
-              "min": { "x": -20, "y": -20, "z": -20 },
-              "max": { "x": 20, "y": 20, "z": 20 }
+              "min": {
+                "x": -20,
+                "y": -20,
+                "z": -20
+              },
+              "max": {
+                "x": 20,
+                "y": 20,
+                "z": 20
+              }
             },
             "count": 80,
-            "rotationDegrees": { "min": 0, "max": 360 },
-            "scaleRange": { "min": 0.5, "max": 1.5 },
+            "rotationDegrees": {
+              "min": 0,
+              "max": 360
+            },
+            "scaleRange": {
+              "min": 0.5,
+              "max": 1.5
+            },
             "exclusions": [
               {
-                "min": { "x": -5, "y": -5, "z": -5 },
-                "max": { "x": 5, "y": 5, "z": 5 }
+                "min": {
+                  "x": -5,
+                  "y": -5,
+                  "z": -5
+                },
+                "max": {
+                  "x": 5,
+                  "y": 5,
+                  "z": 5
+                }
               }
             ]
           }
@@ -560,7 +784,11 @@
         "commands": [
           {
             "type": "create-arc",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "radius": 2,
             "tubeRadius": 0.5,
             "spanDegrees": 270,
@@ -580,14 +808,36 @@
         "commands": [
           {
             "type": "lathe-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "profile": [
-              { "radius": 0, "height": -1 },
-              { "radius": 2, "height": -1 },
-              { "radius": 2, "height": 0 },
-              { "radius": 1, "height": 0 },
-              { "radius": 1, "height": 1 },
-              { "radius": 0, "height": 1 }
+              {
+                "radius": 0,
+                "height": -1
+              },
+              {
+                "radius": 2,
+                "height": -1
+              },
+              {
+                "radius": 2,
+                "height": 0
+              },
+              {
+                "radius": 1,
+                "height": 0
+              },
+              {
+                "radius": 1,
+                "height": 1
+              },
+              {
+                "radius": 0,
+                "height": 1
+              }
             ],
             "segments": 8,
             "smoothShading": true
@@ -604,17 +854,45 @@
         "commands": [
           {
             "type": "sweep-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "path": [
-              { "x": 0, "y": 0, "z": 0 },
-              { "x": 2, "y": 0, "z": 0 },
-              { "x": 2, "y": 0, "z": 2 }
+              {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              {
+                "x": 2,
+                "y": 0,
+                "z": 0
+              },
+              {
+                "x": 2,
+                "y": 0,
+                "z": 2
+              }
             ],
             "section": [
-              { "x": -0.5, "y": -0.5 },
-              { "x": 0.5, "y": -0.5 },
-              { "x": 0.5, "y": 0.5 },
-              { "x": -0.5, "y": 0.5 }
+              {
+                "x": -0.5,
+                "y": -0.5
+              },
+              {
+                "x": 0.5,
+                "y": -0.5
+              },
+              {
+                "x": 0.5,
+                "y": 0.5
+              },
+              {
+                "x": -0.5,
+                "y": 0.5
+              }
             ],
             "caps": true,
             "smoothShading": true
@@ -634,9 +912,17 @@
             "selector": {
               "groupId": "g-band",
               "includeDescendants": true,
-              "orientation": { "axis": "y", "sign": "positive" }
+              "orientation": {
+                "axis": "y",
+                "sign": "positive"
+              }
             },
-            "color": [200, 100, 50, 255]
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
@@ -649,8 +935,18 @@
         "commands": [
           {
             "type": "recolor-faces",
-            "selector": { "faceIds": ["part-a-face-top", "part-b-face-front"] },
-            "color": [1, 2, 3, 255]
+            "selector": {
+              "faceIds": [
+                "part-a-face-top",
+                "part-b-face-front"
+              ]
+            },
+            "color": [
+              1,
+              2,
+              3,
+              255
+            ]
           }
         ]
       }
@@ -664,12 +960,42 @@
         "commands": [
           {
             "type": "paint-gradient",
-            "selector": { "partId": "part-planet" },
-            "direction": { "x": 0, "y": 1, "z": 0 },
+            "selector": {
+              "partId": "part-planet"
+            },
+            "direction": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
             "stops": [
-              { "offset": 0.25, "color": [10, 10, 40, 255] },
-              { "offset": 0.5, "color": [40, 120, 200, 255] },
-              { "offset": 0.75, "color": [255, 200, 80, 255] }
+              {
+                "offset": 0.25,
+                "color": [
+                  10,
+                  10,
+                  40,
+                  255
+                ]
+              },
+              {
+                "offset": 0.5,
+                "color": [
+                  40,
+                  120,
+                  200,
+                  255
+                ]
+              },
+              {
+                "offset": 0.75,
+                "color": [
+                  255,
+                  200,
+                  80,
+                  255
+                ]
+              }
             ]
           }
         ]
@@ -683,9 +1009,37 @@
         "commands": [
           {
             "type": "paint-stripes",
-            "selector": { "faceIds": ["part-ring-face-0", "part-ring-face-1"] },
-            "direction": { "x": 1, "y": 0, "z": 0 },
-            "colors": [[255, 0, 0, 255], [255, 255, 255, 255], [0, 0, 255, 255]],
+            "selector": {
+              "faceIds": [
+                "part-ring-face-0",
+                "part-ring-face-1"
+              ]
+            },
+            "direction": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            },
+            "colors": [
+              [
+                255,
+                0,
+                0,
+                255
+              ],
+              [
+                255,
+                255,
+                255,
+                255
+              ],
+              [
+                0,
+                0,
+                255,
+                255
+              ]
+            ],
             "period": 0.25,
             "phase": 0.125
           }
@@ -703,21 +1057,35 @@
             "type": "create-material",
             "materialId": "mat-crimson",
             "name": "Crimson",
-            "color": [190, 20, 80, 255]
+            "color": [
+              190,
+              20,
+              80,
+              255
+            ]
           },
           {
             "type": "assign-material",
-            "selector": { "partId": "part-sign" },
+            "selector": {
+              "partId": "part-sign"
+            },
             "materialId": "mat-crimson"
           },
           {
             "type": "update-material",
             "materialId": "mat-crimson",
-            "color": [210, 40, 90, 255]
+            "color": [
+              210,
+              40,
+              90,
+              255
+            ]
           },
           {
             "type": "detach-material",
-            "selector": { "partId": "part-sign" }
+            "selector": {
+              "partId": "part-sign"
+            }
           },
           {
             "type": "delete-material",
@@ -775,9 +1143,17 @@
           {
             "type": "animate-orbit",
             "clipId": "clip-motion",
-            "nodeIds": ["part-orbit-a", "part-orbit-b", "part-orbit-c"],
+            "nodeIds": [
+              "part-orbit-a",
+              "part-orbit-b",
+              "part-orbit-c"
+            ],
             "axis": "y",
-            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "pivot": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "cycles": 1,
             "staggerCycles": 0.25,
             "alignRotation": false,
@@ -787,8 +1163,15 @@
           {
             "type": "animate-oscillate",
             "clipId": "clip-motion",
-            "nodeIds": ["part-osc-a", "part-osc-b"],
-            "direction": { "x": 0, "y": 2, "z": 0 },
+            "nodeIds": [
+              "part-osc-a",
+              "part-osc-b"
+            ],
+            "direction": {
+              "x": 0,
+              "y": 2,
+              "z": 0
+            },
             "amplitude": 0.5,
             "cycles": 2,
             "phaseCycles": 0.125,
@@ -799,7 +1182,9 @@
           {
             "type": "animate-pulse",
             "clipId": "clip-motion",
-            "nodeIds": ["part-pulse-a"],
+            "nodeIds": [
+              "part-pulse-a"
+            ],
             "amplitude": 0.3,
             "cycles": 4,
             "startFrame": 0,
@@ -851,8 +1236,15 @@
           {
             "type": "move-vertices",
             "partId": "part-wall",
-            "vertexIds": ["vertex-wall-2", "vertex-wall-3"],
-            "delta": { "x": 0, "y": 0.5, "z": 0.25 }
+            "vertexIds": [
+              "vertex-wall-2",
+              "vertex-wall-3"
+            ],
+            "delta": {
+              "x": 0,
+              "y": 0.5,
+              "z": 0.25
+            }
           }
         ]
       }
@@ -897,7 +1289,12 @@
         "commands": [
           {
             "type": "align-parts",
-            "partIds": ["wheel-0", "wheel-1", "wheel-2", "wheel-3"],
+            "partIds": [
+              "wheel-0",
+              "wheel-1",
+              "wheel-2",
+              "wheel-3"
+            ],
             "anchorId": "wheel-0",
             "axis": "y"
           }
@@ -914,7 +1311,11 @@
           {
             "type": "set-dimensions",
             "partId": "wheel-0",
-            "dimensions": { "x": 0.5, "y": 2, "z": 2 }
+            "dimensions": {
+              "x": 0.5,
+              "y": 2,
+              "z": 2
+            }
           }
         ]
       }
@@ -928,24 +1329,52 @@
         "commands": [
           {
             "type": "loft-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "stations": [
               {
                 "z": 0,
                 "points": [
-                  { "x": -2, "y": -1.5 },
-                  { "x": 2, "y": -1.5 },
-                  { "x": 2, "y": 1.5 },
-                  { "x": -2, "y": 1.5 }
+                  {
+                    "x": -2,
+                    "y": -1.5
+                  },
+                  {
+                    "x": 2,
+                    "y": -1.5
+                  },
+                  {
+                    "x": 2,
+                    "y": 1.5
+                  },
+                  {
+                    "x": -2,
+                    "y": 1.5
+                  }
                 ]
               },
               {
                 "z": 2,
                 "points": [
-                  { "x": -1.5, "y": -1 },
-                  { "x": 1.5, "y": -1 },
-                  { "x": 1.5, "y": 1 },
-                  { "x": -1.5, "y": 1 }
+                  {
+                    "x": -1.5,
+                    "y": -1
+                  },
+                  {
+                    "x": 1.5,
+                    "y": -1
+                  },
+                  {
+                    "x": 1.5,
+                    "y": 1
+                  },
+                  {
+                    "x": -1.5,
+                    "y": 1
+                  }
                 ]
               }
             ]
@@ -968,7 +1397,12 @@
             "faceId": "face-wall-front",
             "width": 1024,
             "height": 512,
-            "background": [32, 64, 128, 255]
+            "background": [
+              32,
+              64,
+              128,
+              255
+            ]
           }
         ]
       }
@@ -983,7 +1417,14 @@
           {
             "type": "set-metadata",
             "nodeId": "wheel-0",
-            "extras": { "steering": true, "position": [1, 2, 3] }
+            "extras": {
+              "steering": true,
+              "position": [
+                1,
+                2,
+                3
+              ]
+            }
           }
         ]
       }
@@ -1013,10 +1454,18 @@
           {
             "type": "project-uv",
             "partId": "part-wall",
-            "faceIds": ["face-wall-front", "face-wall-back"],
+            "faceIds": [
+              "face-wall-front",
+              "face-wall-back"
+            ],
             "textureId": "sheet-cabinet",
             "plane": "XY",
-            "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 512,
+              "height": 256
+            }
           }
         ]
       }
@@ -1031,11 +1480,50 @@
           {
             "type": "transform-uv",
             "partId": "part-wall",
-            "faceIds": ["face-wall-front"],
-            "pivotPx": { "x": 256, "y": 128 },
-            "scale": { "x": 1.5, "y": 0.5 },
+            "faceIds": [
+              "face-wall-front"
+            ],
+            "pivotPx": {
+              "x": 256,
+              "y": 128
+            },
+            "scale": {
+              "x": 1.5,
+              "y": 0.5
+            },
             "quarterTurns": 1,
-            "offsetPx": { "x": 2, "y": -3 }
+            "offsetPx": {
+              "x": 2,
+              "y": -3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-asset-profile-vehicle",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Declare vehicle spatial contract",
+        "commands": [
+          {
+            "type": "set-asset-profile",
+            "rootGroupId": "vehicle-root",
+            "assetId": "vehicle.camper",
+            "family": "vehicle",
+            "units": "meters",
+            "up": "+Y",
+            "forward": "+X",
+            "right": "+Z",
+            "origin": {
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "label": "ground-center"
+            }
           }
         ]
       }
@@ -1044,7 +1532,9 @@
   "invalid": [
     {
       "name": "unknown-envelope-field",
-      "expectedCodes": ["unknown-field"],
+      "expectedCodes": [
+        "unknown-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1061,7 +1551,9 @@
     },
     {
       "name": "unknown-command-field",
-      "expectedCodes": ["unknown-field"],
+      "expectedCodes": [
+        "unknown-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1078,7 +1570,9 @@
     },
     {
       "name": "unsupported-version",
-      "expectedCodes": ["unsupported-version"],
+      "expectedCodes": [
+        "unsupported-version"
+      ],
       "batch": {
         "dslVersion": 2,
         "baseRevision": 0,
@@ -1094,7 +1588,9 @@
     },
     {
       "name": "empty-batch",
-      "expectedCodes": ["empty-batch"],
+      "expectedCodes": [
+        "empty-batch"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1103,7 +1599,9 @@
     },
     {
       "name": "invalid-revision",
-      "expectedCodes": ["invalid-revision"],
+      "expectedCodes": [
+        "invalid-revision"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 1.5,
@@ -1119,7 +1617,9 @@
     },
     {
       "name": "blank-label",
-      "expectedCodes": ["invalid-label"],
+      "expectedCodes": [
+        "invalid-label"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1136,7 +1636,9 @@
     },
     {
       "name": "invalid-id",
-      "expectedCodes": ["invalid-id"],
+      "expectedCodes": [
+        "invalid-id"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1152,7 +1654,9 @@
     },
     {
       "name": "invalid-axis",
-      "expectedCodes": ["invalid-axis"],
+      "expectedCodes": [
+        "invalid-axis"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1168,7 +1672,9 @@
     },
     {
       "name": "invalid-factor",
-      "expectedCodes": ["invalid-factor"],
+      "expectedCodes": [
+        "invalid-factor"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1184,7 +1690,9 @@
     },
     {
       "name": "invalid-color",
-      "expectedCodes": ["invalid-color"],
+      "expectedCodes": [
+        "invalid-color"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1192,14 +1700,20 @@
           {
             "type": "fill-face",
             "faceId": "part-sign-face-front",
-            "color": [0, 0, 0]
+            "color": [
+              0,
+              0,
+              0
+            ]
           }
         ]
       }
     },
     {
       "name": "transform-without-fields",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1213,7 +1727,9 @@
     },
     {
       "name": "zero-length-quaternion",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1221,14 +1737,21 @@
           {
             "type": "transform-part",
             "partId": "part-sign",
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 0 }
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 0
+            }
           }
         ]
       }
     },
     {
       "name": "unknown-primitive",
-      "expectedCodes": ["unknown-primitive"],
+      "expectedCodes": [
+        "unknown-primitive"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1236,14 +1759,20 @@
           {
             "type": "add-part",
             "primitive": "torus",
-            "position": { "x": 0, "y": 0, "z": 0 }
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "add-part-missing-position",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1257,7 +1786,9 @@
     },
     {
       "name": "update-clip-without-metadata",
-      "expectedCodes": ["invalid-clip-update"],
+      "expectedCodes": [
+        "invalid-clip-update"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1271,7 +1802,9 @@
     },
     {
       "name": "set-key-zero-rotation",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1281,15 +1814,26 @@
             "clipId": "clip-idle",
             "nodeId": "part-sign",
             "frame": 0,
-            "position": { "x": 0, "y": 0, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 0 }
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 0
+            }
           }
         ]
       }
     },
     {
       "name": "set-key-nonfinite-scale",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1299,16 +1843,31 @@
             "clipId": "clip-idle",
             "nodeId": "part-sign",
             "frame": 0,
-            "position": { "x": 0, "y": 0, "z": 0 },
-            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-            "scale": { "x": 1, "y": null, "z": 1 }
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            },
+            "scale": {
+              "x": 1,
+              "y": null,
+              "z": 1
+            }
           }
         ]
       }
     },
     {
       "name": "draw-face-shape-invalid-kind",
-      "expectedCodes": ["invalid-shape"],
+      "expectedCodes": [
+        "invalid-shape"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1317,16 +1876,29 @@
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "triangle",
-            "start": { "x": 0, "y": 0 },
-            "end": { "x": 1, "y": 1 },
-            "color": [0, 0, 0, 255]
+            "start": {
+              "x": 0,
+              "y": 0
+            },
+            "end": {
+              "x": 1,
+              "y": 1
+            },
+            "color": [
+              0,
+              0,
+              0,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "draw-face-shape-negative-pixel",
-      "expectedCodes": ["invalid-pixel-coordinate"],
+      "expectedCodes": [
+        "invalid-pixel-coordinate"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1335,16 +1907,29 @@
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "line",
-            "start": { "x": -1, "y": 0 },
-            "end": { "x": 1, "y": 1 },
-            "color": [0, 0, 0, 255]
+            "start": {
+              "x": -1,
+              "y": 0
+            },
+            "end": {
+              "x": 1,
+              "y": 1
+            },
+            "color": [
+              0,
+              0,
+              0,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "draw-face-shape-invalid-space",
-      "expectedCodes": ["invalid-coordinate-space"],
+      "expectedCodes": [
+        "invalid-coordinate-space"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1353,9 +1938,20 @@
             "type": "draw-face-shape",
             "faceId": "part-sign-face-front",
             "kind": "line",
-            "start": { "x": 0, "y": 0 },
-            "end": { "x": 1, "y": 1 },
-            "color": [0, 0, 0, 255],
+            "start": {
+              "x": 0,
+              "y": 0
+            },
+            "end": {
+              "x": 1,
+              "y": 1
+            },
+            "color": [
+              0,
+              0,
+              0,
+              255
+            ],
             "space": "atlas"
           }
         ]
@@ -1363,7 +1959,9 @@
     },
     {
       "name": "animation-invalid-frame",
-      "expectedCodes": ["invalid-frame"],
+      "expectedCodes": [
+        "invalid-frame"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1380,7 +1978,9 @@
     },
     {
       "name": "set-part-without-changes",
-      "expectedCodes": ["invalid-part-update"],
+      "expectedCodes": [
+        "invalid-part-update"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1394,7 +1994,9 @@
     },
     {
       "name": "set-part-invalid-color",
-      "expectedCodes": ["invalid-color"],
+      "expectedCodes": [
+        "invalid-color"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1402,14 +2004,21 @@
           {
             "type": "set-part",
             "partId": "part-sign",
-            "baseColor": [256, 0, 0, 255]
+            "baseColor": [
+              256,
+              0,
+              0,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "set-pivot-missing-pivot",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1423,7 +2032,9 @@
     },
     {
       "name": "set-pivot-nonfinite-component",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1431,14 +2042,20 @@
           {
             "type": "set-pivot",
             "partId": "part-sign",
-            "pivot": { "x": 0, "y": "0.5", "z": 0 }
+            "pivot": {
+              "x": 0,
+              "y": "0.5",
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "create-group-missing-name",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1452,7 +2069,9 @@
     },
     {
       "name": "create-group-malformed-parent",
-      "expectedCodes": ["invalid-id"],
+      "expectedCodes": [
+        "invalid-id"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1468,7 +2087,9 @@
     },
     {
       "name": "reparent-node-missing-parent",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1482,7 +2103,9 @@
     },
     {
       "name": "transform-group-without-fields",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1496,7 +2119,9 @@
     },
     {
       "name": "transform-group-invalid-scale",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1504,14 +2129,20 @@
           {
             "type": "transform-group",
             "groupId": "group-body",
-            "scale": { "x": 1, "y": 0, "z": 1 }
+            "scale": {
+              "x": 1,
+              "y": 0,
+              "z": 1
+            }
           }
         ]
       }
     },
     {
       "name": "duplicate-part-missing-new-id",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1525,7 +2156,9 @@
     },
     {
       "name": "duplicate-part-invalid-mirror-axis",
-      "expectedCodes": ["invalid-axis"],
+      "expectedCodes": [
+        "invalid-axis"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1541,7 +2174,9 @@
     },
     {
       "name": "delete-part-missing-id",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1554,7 +2189,9 @@
     },
     {
       "name": "capture-shared-rig-invalid-namespace",
-      "expectedCodes": ["invalid-rig-namespace"],
+      "expectedCodes": [
+        "invalid-rig-namespace"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1569,7 +2206,9 @@
     },
     {
       "name": "capture-shared-rig-invalid-replace",
-      "expectedCodes": ["invalid-replace"],
+      "expectedCodes": [
+        "invalid-replace"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1585,7 +2224,9 @@
     },
     {
       "name": "set-edge-length-invalid-length",
-      "expectedCodes": ["invalid-edge-length"],
+      "expectedCodes": [
+        "invalid-edge-length"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1593,7 +2234,10 @@
           {
             "type": "set-edge-length",
             "partId": "part-awning",
-            "vertexIds": ["vertex-a", "vertex-b"],
+            "vertexIds": [
+              "vertex-a",
+              "vertex-b"
+            ],
             "length": 0
           }
         ]
@@ -1601,7 +2245,9 @@
     },
     {
       "name": "set-edge-length-duplicate-vertex",
-      "expectedCodes": ["invalid-vertex-pair"],
+      "expectedCodes": [
+        "invalid-vertex-pair"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1609,7 +2255,10 @@
           {
             "type": "set-edge-length",
             "partId": "part-awning",
-            "vertexIds": ["vertex-a", "vertex-a"],
+            "vertexIds": [
+              "vertex-a",
+              "vertex-a"
+            ],
             "length": 1
           }
         ]
@@ -1617,7 +2266,9 @@
     },
     {
       "name": "set-face-shading-empty-face-list",
-      "expectedCodes": ["invalid-face-ids"],
+      "expectedCodes": [
+        "invalid-face-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1633,7 +2284,9 @@
     },
     {
       "name": "cut-face-invalid-fraction",
-      "expectedCodes": ["invalid-cut-fraction"],
+      "expectedCodes": [
+        "invalid-cut-fraction"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1650,7 +2303,9 @@
     },
     {
       "name": "bevel-edge-invalid-segments",
-      "expectedCodes": ["invalid-segments"],
+      "expectedCodes": [
+        "invalid-segments"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1658,7 +2313,10 @@
           {
             "type": "bevel-edge",
             "partId": "part-box",
-            "vertexIds": ["vertex-a", "vertex-b"],
+            "vertexIds": [
+              "vertex-a",
+              "vertex-b"
+            ],
             "width": 0.1,
             "segments": 4
           }
@@ -1667,73 +2325,109 @@
     },
     {
       "name": "transform-parts-single-part",
-      "expectedCodes": ["invalid-part-ids"],
+      "expectedCodes": [
+        "invalid-part-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "transform-parts",
-            "partIds": ["part-seat-base"],
-            "translation": { "x": 1, "y": 0, "z": 0 }
+            "partIds": [
+              "part-seat-base"
+            ],
+            "translation": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "transform-parts-duplicate-part",
-      "expectedCodes": ["invalid-part-ids"],
+      "expectedCodes": [
+        "invalid-part-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "transform-parts",
-            "partIds": ["part-seat-base", "part-seat-base"],
-            "scale": { "x": 2, "y": 2, "z": 2 }
+            "partIds": [
+              "part-seat-base",
+              "part-seat-base"
+            ],
+            "scale": {
+              "x": 2,
+              "y": 2,
+              "z": 2
+            }
           }
         ]
       }
     },
     {
       "name": "transform-parts-missing-delta",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "transform-parts",
-            "partIds": ["part-seat-base", "part-seat-back"]
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ]
           }
         ]
       }
     },
     {
       "name": "transform-parts-nonpositive-scale",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "transform-parts",
-            "partIds": ["part-seat-base", "part-seat-back"],
-            "scale": { "x": 0, "y": 1, "z": 1 }
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ],
+            "scale": {
+              "x": 0,
+              "y": 1,
+              "z": 1
+            }
           }
         ]
       }
     },
     {
       "name": "group-parts-invalid-group-id",
-      "expectedCodes": ["invalid-id"],
+      "expectedCodes": [
+        "invalid-id"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "group-parts",
-            "partIds": ["part-seat-base", "part-seat-back"],
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ],
             "groupId": "group seat",
             "name": "Seat"
           }
@@ -1742,14 +2436,19 @@
     },
     {
       "name": "group-parts-blank-name",
-      "expectedCodes": ["invalid-name"],
+      "expectedCodes": [
+        "invalid-name"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "group-parts",
-            "partIds": ["part-seat-base", "part-seat-back"],
+            "partIds": [
+              "part-seat-base",
+              "part-seat-back"
+            ],
             "groupId": "group-seat",
             "name": "  "
           }
@@ -1758,7 +2457,9 @@
     },
     {
       "name": "linear-array-count-over-cap",
-      "expectedCodes": ["invalid-count"],
+      "expectedCodes": [
+        "invalid-count"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1766,7 +2467,11 @@
           {
             "type": "linear-array",
             "partId": "part-tile",
-            "offset": { "x": 1.5, "y": 0, "z": 0 },
+            "offset": {
+              "x": 1.5,
+              "y": 0,
+              "z": 0
+            },
             "count": 257,
             "idPrefix": "tile-row"
           }
@@ -1775,7 +2480,9 @@
     },
     {
       "name": "radial-array-sweep-over-cap",
-      "expectedCodes": ["invalid-sweep"],
+      "expectedCodes": [
+        "invalid-sweep"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1784,7 +2491,11 @@
             "type": "radial-array",
             "partId": "part-tile",
             "axis": "y",
-            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "pivot": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "sweepDegrees": 450,
             "count": 4,
             "idPrefix": "panel-ring"
@@ -1794,7 +2505,9 @@
     },
     {
       "name": "radial-array-bad-axis",
-      "expectedCodes": ["invalid-axis"],
+      "expectedCodes": [
+        "invalid-axis"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1803,7 +2516,11 @@
             "type": "radial-array",
             "partId": "part-tile",
             "axis": "w",
-            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "pivot": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "sweepDegrees": 90,
             "count": 4,
             "idPrefix": "panel-ring"
@@ -1813,7 +2530,9 @@
     },
     {
       "name": "mirror-group-bad-axis",
-      "expectedCodes": ["invalid-axis"],
+      "expectedCodes": [
+        "invalid-axis"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1829,7 +2548,9 @@
     },
     {
       "name": "mirror-group-missing-group-id",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1844,7 +2565,9 @@
     },
     {
       "name": "scatter-parts-bad-seed",
-      "expectedCodes": ["invalid-seed"],
+      "expectedCodes": [
+        "invalid-seed"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1855,8 +2578,16 @@
             "idPrefix": "debris-field",
             "seed": 4294967296,
             "bounds": {
-              "min": { "x": -20, "y": -20, "z": -20 },
-              "max": { "x": 20, "y": 20, "z": 20 }
+              "min": {
+                "x": -20,
+                "y": -20,
+                "z": -20
+              },
+              "max": {
+                "x": 20,
+                "y": 20,
+                "z": 20
+              }
             },
             "count": 80
           }
@@ -1865,7 +2596,9 @@
     },
     {
       "name": "scatter-parts-bad-bounds",
-      "expectedCodes": ["invalid-bounds"],
+      "expectedCodes": [
+        "invalid-bounds"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1876,8 +2609,16 @@
             "idPrefix": "debris-field",
             "seed": 7,
             "bounds": {
-              "min": { "x": 20, "y": -20, "z": -20 },
-              "max": { "x": -20, "y": 20, "z": 20 }
+              "min": {
+                "x": 20,
+                "y": -20,
+                "z": -20
+              },
+              "max": {
+                "x": -20,
+                "y": 20,
+                "z": 20
+              }
             },
             "count": 80
           }
@@ -1886,7 +2627,9 @@
     },
     {
       "name": "scatter-parts-bad-scale-range",
-      "expectedCodes": ["invalid-scale-range"],
+      "expectedCodes": [
+        "invalid-scale-range"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -1897,25 +2640,42 @@
             "idPrefix": "debris-field",
             "seed": 7,
             "bounds": {
-              "min": { "x": -20, "y": -20, "z": -20 },
-              "max": { "x": 20, "y": 20, "z": 20 }
+              "min": {
+                "x": -20,
+                "y": -20,
+                "z": -20
+              },
+              "max": {
+                "x": 20,
+                "y": 20,
+                "z": 20
+              }
             },
             "count": 80,
-            "scaleRange": { "min": 0, "max": 1.5 }
+            "scaleRange": {
+              "min": 0,
+              "max": 1.5
+            }
           }
         ]
       }
     },
     {
       "name": "create-arc-bad-radius",
-      "expectedCodes": ["invalid-arc-radius"],
+      "expectedCodes": [
+        "invalid-arc-radius"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "create-arc",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "radius": 0,
             "tubeRadius": 0.5,
             "spanDegrees": 270,
@@ -1927,14 +2687,20 @@
     },
     {
       "name": "create-arc-tube-not-less-than-radius",
-      "expectedCodes": ["invalid-arc-tube-radius"],
+      "expectedCodes": [
+        "invalid-arc-tube-radius"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "create-arc",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "radius": 2,
             "tubeRadius": 2,
             "spanDegrees": 270,
@@ -1946,14 +2712,20 @@
     },
     {
       "name": "create-arc-bad-span",
-      "expectedCodes": ["invalid-arc-span"],
+      "expectedCodes": [
+        "invalid-arc-span"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "create-arc",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "radius": 2,
             "tubeRadius": 0.5,
             "spanDegrees": 0,
@@ -1965,19 +2737,37 @@
     },
     {
       "name": "lathe-profile-self-intersecting",
-      "expectedCodes": ["self-intersecting-lathe-profile"],
+      "expectedCodes": [
+        "self-intersecting-lathe-profile"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "lathe-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "profile": [
-              { "radius": 1, "height": -1 },
-              { "radius": 2, "height": 1 },
-              { "radius": 1, "height": 1 },
-              { "radius": 2, "height": -1 }
+              {
+                "radius": 1,
+                "height": -1
+              },
+              {
+                "radius": 2,
+                "height": 1
+              },
+              {
+                "radius": 1,
+                "height": 1
+              },
+              {
+                "radius": 2,
+                "height": -1
+              }
             ],
             "segments": 8
           }
@@ -1986,18 +2776,33 @@
     },
     {
       "name": "lathe-profile-interior-pole",
-      "expectedCodes": ["invalid-lathe-pole"],
+      "expectedCodes": [
+        "invalid-lathe-pole"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "lathe-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "profile": [
-              { "radius": 1, "height": -1 },
-              { "radius": 0, "height": 0 },
-              { "radius": 1, "height": 1 }
+              {
+                "radius": 1,
+                "height": -1
+              },
+              {
+                "radius": 0,
+                "height": 0
+              },
+              {
+                "radius": 1,
+                "height": 1
+              }
             ],
             "segments": 8
           }
@@ -2006,24 +2811,54 @@
     },
     {
       "name": "sweep-profile-reversal",
-      "expectedCodes": ["reversed-sweep-path"],
+      "expectedCodes": [
+        "reversed-sweep-path"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "sweep-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "path": [
-              { "x": 0, "y": 0, "z": 0 },
-              { "x": 1, "y": 0, "z": 0 },
-              { "x": 0, "y": 0, "z": 0 }
+              {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              }
             ],
             "section": [
-              { "x": -0.5, "y": -0.5 },
-              { "x": 0.5, "y": -0.5 },
-              { "x": 0.5, "y": 0.5 },
-              { "x": -0.5, "y": 0.5 }
+              {
+                "x": -0.5,
+                "y": -0.5
+              },
+              {
+                "x": 0.5,
+                "y": -0.5
+              },
+              {
+                "x": 0.5,
+                "y": 0.5
+              },
+              {
+                "x": -0.5,
+                "y": 0.5
+              }
             ]
           }
         ]
@@ -2031,23 +2866,49 @@
     },
     {
       "name": "sweep-profile-bowtie-section",
-      "expectedCodes": ["self-intersecting-sweep-section"],
+      "expectedCodes": [
+        "self-intersecting-sweep-section"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "sweep-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "path": [
-              { "x": 0, "y": 0, "z": 0 },
-              { "x": 2, "y": 0, "z": 0 }
+              {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              {
+                "x": 2,
+                "y": 0,
+                "z": 0
+              }
             ],
             "section": [
-              { "x": 0, "y": 0 },
-              { "x": 3, "y": 3 },
-              { "x": 3, "y": 0 },
-              { "x": 0, "y": 1 }
+              {
+                "x": 0,
+                "y": 0
+              },
+              {
+                "x": 3,
+                "y": 3
+              },
+              {
+                "x": 3,
+                "y": 0
+              },
+              {
+                "x": 0,
+                "y": 1
+              }
             ]
           }
         ]
@@ -2055,7 +2916,9 @@
     },
     {
       "name": "recolor-faces-explicit-and-scope-combo",
-      "expectedCodes": ["invalid-face-selector"],
+      "expectedCodes": [
+        "invalid-face-selector"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2063,104 +2926,196 @@
           {
             "type": "recolor-faces",
             "selector": {
-              "faceIds": ["part-a-face-top"],
+              "faceIds": [
+                "part-a-face-top"
+              ],
               "groupId": "g-band"
             },
-            "color": [200, 100, 50, 255]
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "recolor-faces-empty-explicit-list",
-      "expectedCodes": ["invalid-face-selector"],
+      "expectedCodes": [
+        "invalid-face-selector"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "recolor-faces",
-            "selector": { "faceIds": [] },
-            "color": [200, 100, 50, 255]
+            "selector": {
+              "faceIds": []
+            },
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "recolor-faces-bad-orientation-axis",
-      "expectedCodes": ["invalid-face-selector"],
+      "expectedCodes": [
+        "invalid-face-selector"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "recolor-faces",
-            "selector": { "orientation": { "axis": "w", "sign": "positive" } },
-            "color": [200, 100, 50, 255]
+            "selector": {
+              "orientation": {
+                "axis": "w",
+                "sign": "positive"
+              }
+            },
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "recolor-faces-bad-orientation-sign",
-      "expectedCodes": ["invalid-face-selector"],
+      "expectedCodes": [
+        "invalid-face-selector"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "recolor-faces",
-            "selector": { "orientation": { "axis": "y", "sign": "up" } },
-            "color": [200, 100, 50, 255]
+            "selector": {
+              "orientation": {
+                "axis": "y",
+                "sign": "up"
+              }
+            },
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "recolor-faces-descendants-without-group",
-      "expectedCodes": ["invalid-face-selector"],
+      "expectedCodes": [
+        "invalid-face-selector"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "recolor-faces",
-            "selector": { "partId": "part-a", "includeDescendants": true },
-            "color": [200, 100, 50, 255]
+            "selector": {
+              "partId": "part-a",
+              "includeDescendants": true
+            },
+            "color": [
+              200,
+              100,
+              50,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "paint-gradient-single-stop",
-      "expectedCodes": ["invalid-gradient-stop"],
+      "expectedCodes": [
+        "invalid-gradient-stop"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "paint-gradient",
-            "selector": { "partId": "part-a" },
-            "direction": { "x": 1, "y": 0, "z": 0 },
-            "stops": [{ "offset": 0, "color": [0, 0, 0, 255] }]
+            "selector": {
+              "partId": "part-a"
+            },
+            "direction": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            },
+            "stops": [
+              {
+                "offset": 0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ]
+              }
+            ]
           }
         ]
       }
     },
     {
       "name": "paint-gradient-non-increasing-stops",
-      "expectedCodes": ["invalid-gradient-stop"],
+      "expectedCodes": [
+        "invalid-gradient-stop"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "paint-gradient",
-            "selector": { "partId": "part-a" },
-            "direction": { "x": 1, "y": 0, "z": 0 },
+            "selector": {
+              "partId": "part-a"
+            },
+            "direction": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            },
             "stops": [
-              { "offset": 0.5, "color": [0, 0, 0, 255] },
-              { "offset": 0.5, "color": [255, 255, 255, 255] }
+              {
+                "offset": 0.5,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ]
+              },
+              {
+                "offset": 0.5,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              }
             ]
           }
         ]
@@ -2168,18 +3123,42 @@
     },
     {
       "name": "paint-gradient-zero-direction",
-      "expectedCodes": ["invalid-gradient-direction"],
+      "expectedCodes": [
+        "invalid-gradient-direction"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "paint-gradient",
-            "selector": { "partId": "part-a" },
-            "direction": { "x": 0, "y": 0, "z": 0 },
+            "selector": {
+              "partId": "part-a"
+            },
+            "direction": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "stops": [
-              { "offset": 0, "color": [0, 0, 0, 255] },
-              { "offset": 1, "color": [255, 255, 255, 255] }
+              {
+                "offset": 0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ]
+              },
+              {
+                "offset": 1,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              }
             ]
           }
         ]
@@ -2187,16 +3166,37 @@
     },
     {
       "name": "paint-stripes-zero-period",
-      "expectedCodes": ["invalid-stripe-period"],
+      "expectedCodes": [
+        "invalid-stripe-period"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "paint-stripes",
-            "selector": { "partId": "part-a" },
-            "direction": { "x": 1, "y": 0, "z": 0 },
-            "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+            "selector": {
+              "partId": "part-a"
+            },
+            "direction": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            },
+            "colors": [
+              [
+                255,
+                0,
+                0,
+                255
+              ],
+              [
+                0,
+                0,
+                255,
+                255
+              ]
+            ],
             "period": 0
           }
         ]
@@ -2204,16 +3204,31 @@
     },
     {
       "name": "paint-stripes-single-colour-palette",
-      "expectedCodes": ["invalid-stripe-palette"],
+      "expectedCodes": [
+        "invalid-stripe-palette"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "paint-stripes",
-            "selector": { "partId": "part-a" },
-            "direction": { "x": 1, "y": 0, "z": 0 },
-            "colors": [[255, 0, 0, 255]],
+            "selector": {
+              "partId": "part-a"
+            },
+            "direction": {
+              "x": 1,
+              "y": 0,
+              "z": 0
+            },
+            "colors": [
+              [
+                255,
+                0,
+                0,
+                255
+              ]
+            ],
             "period": 0.5
           }
         ]
@@ -2221,21 +3236,27 @@
     },
     {
       "name": "assign-material-missing-material-id",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "assign-material",
-            "selector": { "partId": "part-a" }
+            "selector": {
+              "partId": "part-a"
+            }
           }
         ]
       }
     },
     {
       "name": "create-material-invalid-color",
-      "expectedCodes": ["invalid-color"],
+      "expectedCodes": [
+        "invalid-color"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2244,14 +3265,21 @@
             "type": "create-material",
             "materialId": "mat-broken",
             "name": "Broken",
-            "color": [255, 0, 300, 255]
+            "color": [
+              255,
+              0,
+              300,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "update-material-without-name-or-color",
-      "expectedCodes": ["invalid-material-update"],
+      "expectedCodes": [
+        "invalid-material-update"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2265,7 +3293,9 @@
     },
     {
       "name": "animate-rotation-zero-turns",
-      "expectedCodes": ["invalid-turns"],
+      "expectedCodes": [
+        "invalid-turns"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2284,7 +3314,9 @@
     },
     {
       "name": "animate-rotation-bad-axis",
-      "expectedCodes": ["invalid-axis"],
+      "expectedCodes": [
+        "invalid-axis"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2303,7 +3335,9 @@
     },
     {
       "name": "animate-rotation-empty-range",
-      "expectedCodes": ["invalid-animate-range"],
+      "expectedCodes": [
+        "invalid-animate-range"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2322,7 +3356,9 @@
     },
     {
       "name": "animate-pulse-amplitude-too-large",
-      "expectedCodes": ["invalid-pulse-amplitude"],
+      "expectedCodes": [
+        "invalid-pulse-amplitude"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2330,7 +3366,9 @@
           {
             "type": "animate-pulse",
             "clipId": "clip-motion",
-            "nodeIds": ["part-pulse-a"],
+            "nodeIds": [
+              "part-pulse-a"
+            ],
             "amplitude": 1,
             "cycles": 1,
             "startFrame": 0,
@@ -2341,7 +3379,9 @@
     },
     {
       "name": "animate-oscillate-zero-direction",
-      "expectedCodes": ["invalid-direction"],
+      "expectedCodes": [
+        "invalid-direction"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2349,8 +3389,14 @@
           {
             "type": "animate-oscillate",
             "clipId": "clip-motion",
-            "nodeIds": ["part-osc-a"],
-            "direction": { "x": 0, "y": 0, "z": 0 },
+            "nodeIds": [
+              "part-osc-a"
+            ],
+            "direction": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "amplitude": 0.5,
             "cycles": 1,
             "startFrame": 0,
@@ -2361,7 +3407,9 @@
     },
     {
       "name": "animate-orbit-empty-node-ids",
-      "expectedCodes": ["invalid-node-ids"],
+      "expectedCodes": [
+        "invalid-node-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2371,7 +3419,11 @@
             "clipId": "clip-motion",
             "nodeIds": [],
             "axis": "y",
-            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "pivot": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "cycles": 1,
             "startFrame": 0,
             "endFrame": 288
@@ -2381,7 +3433,9 @@
     },
     {
       "name": "simplify-parts-missing-preview-revision",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2395,7 +3449,9 @@
     },
     {
       "name": "simplify-parts-negative-preview-revision",
-      "expectedCodes": ["invalid-preview-revision"],
+      "expectedCodes": [
+        "invalid-preview-revision"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2410,7 +3466,9 @@
     },
     {
       "name": "simplify-parts-both-group-and-part-scope",
-      "expectedCodes": ["invalid-simplify-scope"],
+      "expectedCodes": [
+        "invalid-simplify-scope"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2426,7 +3484,9 @@
     },
     {
       "name": "set-primitive-segments-missing-preview-revision",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2441,7 +3501,9 @@
     },
     {
       "name": "set-primitive-segments-missing-segments",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2456,7 +3518,9 @@
     },
     {
       "name": "set-primitive-segments-invalid-segments",
-      "expectedCodes": ["invalid-segments"],
+      "expectedCodes": [
+        "invalid-segments"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2472,7 +3536,9 @@
     },
     {
       "name": "set-primitive-segments-both-group-and-part-scope",
-      "expectedCodes": ["invalid-primitive-segments-scope"],
+      "expectedCodes": [
+        "invalid-primitive-segments-scope"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 7,
@@ -2489,7 +3555,9 @@
     },
     {
       "name": "move-vertices-duplicate-vertex",
-      "expectedCodes": ["invalid-vertex-ids"],
+      "expectedCodes": [
+        "invalid-vertex-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2497,15 +3565,24 @@
           {
             "type": "move-vertices",
             "partId": "part-wall",
-            "vertexIds": ["vertex-wall-2", "vertex-wall-2"],
-            "delta": { "x": 0, "y": 0.5, "z": 0 }
+            "vertexIds": [
+              "vertex-wall-2",
+              "vertex-wall-2"
+            ],
+            "delta": {
+              "x": 0,
+              "y": 0.5,
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "move-vertices-empty-vertex-list",
-      "expectedCodes": ["invalid-vertex-ids"],
+      "expectedCodes": [
+        "invalid-vertex-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2514,14 +3591,20 @@
             "type": "move-vertices",
             "partId": "part-wall",
             "vertexIds": [],
-            "delta": { "x": 0, "y": 0.5, "z": 0 }
+            "delta": {
+              "x": 0,
+              "y": 0.5,
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "move-vertices-vertex-ids-not-a-list",
-      "expectedCodes": ["invalid-vertex-ids"],
+      "expectedCodes": [
+        "invalid-vertex-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2530,14 +3613,20 @@
             "type": "move-vertices",
             "partId": "part-wall",
             "vertexIds": "vertex-wall-2",
-            "delta": { "x": 0, "y": 0.5, "z": 0 }
+            "delta": {
+              "x": 0,
+              "y": 0.5,
+              "z": 0
+            }
           }
         ]
       }
     },
     {
       "name": "move-vertices-delta-missing-component",
-      "expectedCodes": ["invalid-delta"],
+      "expectedCodes": [
+        "invalid-delta"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2545,15 +3634,22 @@
           {
             "type": "move-vertices",
             "partId": "part-wall",
-            "vertexIds": ["vertex-wall-2"],
-            "delta": { "x": 0, "y": 0.5 }
+            "vertexIds": [
+              "vertex-wall-2"
+            ],
+            "delta": {
+              "x": 0,
+              "y": 0.5
+            }
           }
         ]
       }
     },
     {
       "name": "pull-face-zero-distance",
-      "expectedCodes": ["invalid-distance"],
+      "expectedCodes": [
+        "invalid-distance"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2569,7 +3665,9 @@
     },
     {
       "name": "pull-face-missing-distance",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2584,7 +3682,9 @@
     },
     {
       "name": "inset-face-extra-field",
-      "expectedCodes": ["unknown-field"],
+      "expectedCodes": [
+        "unknown-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2600,14 +3700,18 @@
     },
     {
       "name": "align-parts-single-part",
-      "expectedCodes": ["invalid-part-ids"],
+      "expectedCodes": [
+        "invalid-part-ids"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "align-parts",
-            "partIds": ["wheel-0"],
+            "partIds": [
+              "wheel-0"
+            ],
             "anchorId": "wheel-0",
             "axis": "y"
           }
@@ -2616,14 +3720,19 @@
     },
     {
       "name": "align-parts-missing-anchor",
-      "expectedCodes": ["missing-field"],
+      "expectedCodes": [
+        "missing-field"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "align-parts",
-            "partIds": ["wheel-0", "wheel-1"],
+            "partIds": [
+              "wheel-0",
+              "wheel-1"
+            ],
             "axis": "y"
           }
         ]
@@ -2631,7 +3740,9 @@
     },
     {
       "name": "set-dimensions-empty",
-      "expectedCodes": ["invalid-dimensions"],
+      "expectedCodes": [
+        "invalid-dimensions"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2646,30 +3757,57 @@
     },
     {
       "name": "loft-profile-mismatched-points",
-      "expectedCodes": ["mismatched-loft-points"],
+      "expectedCodes": [
+        "mismatched-loft-points"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
         "commands": [
           {
             "type": "loft-profile",
-            "position": { "x": 0, "y": 0, "z": 0 },
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
             "stations": [
               {
                 "z": 0,
                 "points": [
-                  { "x": -2, "y": -1.5 },
-                  { "x": 2, "y": -1.5 },
-                  { "x": 2, "y": 1.5 },
-                  { "x": -2, "y": 1.5 }
+                  {
+                    "x": -2,
+                    "y": -1.5
+                  },
+                  {
+                    "x": 2,
+                    "y": -1.5
+                  },
+                  {
+                    "x": 2,
+                    "y": 1.5
+                  },
+                  {
+                    "x": -2,
+                    "y": 1.5
+                  }
                 ]
               },
               {
                 "z": 2,
                 "points": [
-                  { "x": -1.5, "y": -1 },
-                  { "x": 1.5, "y": -1 },
-                  { "x": 1.5, "y": 1 }
+                  {
+                    "x": -1.5,
+                    "y": -1
+                  },
+                  {
+                    "x": 1.5,
+                    "y": -1
+                  },
+                  {
+                    "x": 1.5,
+                    "y": 1
+                  }
                 ]
               }
             ]
@@ -2679,7 +3817,9 @@
     },
     {
       "name": "create-paint-sheet-oversize",
-      "expectedCodes": ["invalid-sheet-size"],
+      "expectedCodes": [
+        "invalid-sheet-size"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2692,14 +3832,21 @@
             "faceId": "face-wall-front",
             "width": 4096,
             "height": 4096,
-            "background": [32, 64, 128, 255]
+            "background": [
+              32,
+              64,
+              128,
+              255
+            ]
           }
         ]
       }
     },
     {
       "name": "project-uv-bad-plane",
-      "expectedCodes": ["invalid-plane"],
+      "expectedCodes": [
+        "invalid-plane"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2707,17 +3854,26 @@
           {
             "type": "project-uv",
             "partId": "part-wall",
-            "faceIds": ["face-wall-front"],
+            "faceIds": [
+              "face-wall-front"
+            ],
             "textureId": "sheet-cabinet",
             "plane": "YZ",
-            "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 512,
+              "height": 256
+            }
           }
         ]
       }
     },
     {
       "name": "transform-uv-negative-scale",
-      "expectedCodes": ["invalid-transform"],
+      "expectedCodes": [
+        "invalid-transform"
+      ],
       "batch": {
         "dslVersion": 1,
         "baseRevision": 0,
@@ -2725,11 +3881,53 @@
           {
             "type": "transform-uv",
             "partId": "part-wall",
-            "faceIds": ["face-wall-front"],
-            "pivotPx": { "x": 256, "y": 128 },
-            "scale": { "x": -1, "y": 1 },
+            "faceIds": [
+              "face-wall-front"
+            ],
+            "pivotPx": {
+              "x": 256,
+              "y": 128
+            },
+            "scale": {
+              "x": -1,
+              "y": 1
+            },
             "quarterTurns": 0,
-            "offsetPx": { "x": 0, "y": 0 }
+            "offsetPx": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-asset-profile-bad-units",
+      "expectedCodes": [
+        "invalid-asset-profile"
+      ],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Reject non-meter units",
+        "commands": [
+          {
+            "type": "set-asset-profile",
+            "rootGroupId": "vehicle-root",
+            "assetId": "vehicle.camper",
+            "family": "vehicle",
+            "units": "feet",
+            "up": "+Y",
+            "forward": "+X",
+            "right": "+Z",
+            "origin": {
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "label": "ground-center"
+            }
           }
         ]
       }

@@ -264,7 +264,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 61 command defs, in declaration order after the shared set.
+    // 12 shared defs + 62 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -345,6 +345,7 @@ describe('generated MCP apply_edits schema', () => {
       'set-metadata',
       'project-uv',
       'transform-uv',
+      'set-asset-profile',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1300,11 +1301,22 @@ describe('generated MCP apply_edits schema', () => {
           quarterTurns: 1,
           offsetPx: { x: 2, y: -3 },
         },
+        {
+          type: 'set-asset-profile',
+          rootGroupId: 'vehicle-root',
+          assetId: 'vehicle.camper',
+          family: 'vehicle',
+          units: 'meters',
+          up: '+Y',
+          forward: '+X',
+          right: '+Z',
+          origin: { position: [0, 0, 0], label: 'ground-center' },
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 61
+    // The generated catalog describes the same batch: the demo covers all 62
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

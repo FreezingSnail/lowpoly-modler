@@ -432,6 +432,7 @@ export type EditFieldSchemaKind =
   | 'boolean'
   | 'nullableReferenceId'
   | 'nullableExtrasRecord'
+  | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
 export interface EditFieldDeclaration {
@@ -2305,8 +2306,47 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
     'Replaces the entire extras record on one existing part or group (null clears it). Extras are bounded: depth at most 8 (root = 1), at most 16 KiB serialized UTF-8 per record, no unsafe keys (__proto__/constructor/prototype) at any depth, finite JSON values only, and top-level keys starting with "_" are reserved and rejected. nodeId must name an existing part or group (unknown-node); locked parts and groups with locked descendants reject with part-locked. An identical record is a no-op.',
 }
 
+/** `set-asset-profile`: attach/replace the spatial contract on a top-level asset root group. */
+export const SET_ASSET_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'set-asset-profile',
+  schemaName: 'setAssetProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-asset-profile' },
+    { name: 'rootGroupId', required: true, kind: 'referenceId' },
+    { name: 'assetId', required: true, kind: 'stableId' },
+    { name: 'family', required: true, kind: 'clipName' },
+    { name: 'units', required: true, kind: 'enum', values: ['meters'] },
+    { name: 'up', required: true, kind: 'enum', values: ['+Y'] },
+    {
+      name: 'forward',
+      required: true,
+      kind: 'enum',
+      values: ['+X', '-X', '+Z', '-Z'],
+      description:
+        'Signed horizontal forward axis. Must be distinct from right and not its opposite (collinear pairs reject).',
+    },
+    {
+      name: 'right',
+      required: true,
+      kind: 'enum',
+      values: ['+X', '-X', '+Z', '-Z'],
+      description:
+        'Signed horizontal right axis, distinct from forward and not its opposite. No handedness rule is enforced beyond distinctness.',
+    },
+    {
+      name: 'origin',
+      required: true,
+      kind: 'assetOrigin',
+      description:
+        'Local-space origin point {position:[x,y,z], label} in the root group local space; position finite, label nonblank (at most 120 code points).',
+    },
+  ],
+  description:
+    'Stores an explicit spatial contract as extras.assetProfile (version 1) on one existing TOP-LEVEL group (parentGroupId null); other extras keys on the group are preserved and group transforms/children are never touched (no auto-rotation). assetId uses the stable-id grammar and must be unique document-wide across profiles. family is a nonblank name of at most 120 code points. units must be exactly "meters" and up exactly "+Y"; forward/right are signed horizontal axes (+X/-X/+Z/-Z) that must be distinct and not opposite. origin.position is a finite [x,y,z] point in root-group local space with a nonblank label. A part id or nested group rejects with invalid-root-group, an unknown id with unknown-group, a duplicate assetId with duplicate-id, locked self/descendants with part-locked, and collinear axes with invalid-asset-profile. An identical profile is a no-op. Read it back with the node-metadata query; it publishes unchanged as the GLB root node extras.',
+}
+
 /**
- * All 61 command declarations in published `oneOf` order (the order the
+ * All command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2333,7 +2373,8 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-e9n.6 loft-profile command, then the
  * lowpoly-modler-1fa.1 create-paint-sheet command, then the
  * lowpoly-modler-1fa.2 project-uv command, then the
- * lowpoly-modler-1fa.3 transform-uv command).
+ * lowpoly-modler-1fa.3 transform-uv command, then the
+ * lowpoly-modler-3vw.1 set-asset-profile command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2398,6 +2439,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_METADATA_DECLARATION,
   PROJECT_UV_DECLARATION,
   TRANSFORM_UV_DECLARATION,
+  SET_ASSET_PROFILE_DECLARATION,
 ]
 
 /**
@@ -2665,6 +2707,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'set-metadata',
     rule: 'nodeId must name an existing part or group (unknown-node); extras must be null (clear) or a bounded record (depth at most 8, at most 16 KiB serialized, unsafe keys rejected at any depth, finite JSON values only, top-level "_" keys reserved) otherwise invalid-metadata. Locked parts, locked groups and groups with locked descendants reject with part-locked. An identical record is a no-op.',
+  },
+  {
+    command: 'set-asset-profile',
+    rule: 'rootGroupId must name an existing top-level group (unknown-group; a part id or nested group rejects with invalid-root-group); assetId must be unique document-wide across profiles (duplicate-id); forward/right must be distinct orthogonal signed horizontal axes (invalid-asset-profile); locked self, descendant groups and descendant parts reject with part-locked. An identical profile is a no-op.',
   },
   {
     command: 'project-uv',
@@ -3155,6 +3201,24 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'partDimensions':
         schema = partDimensionsSchema()
+        break
+      case 'assetOrigin':
+        schema = {
+          type: 'object',
+          additionalProperties: false,
+          required: ['position', 'label'],
+          properties: {
+            position: {
+              type: 'array',
+              items: { type: 'number' },
+              minItems: 3,
+              maxItems: 3,
+              description:
+                'Finite local-space origin point [x, y, z] in the root group local space.',
+            },
+            label: refSchema('clipName'),
+          },
+        }
         break
       case 'loftStationList':
         schema = loftStationListSchema()
