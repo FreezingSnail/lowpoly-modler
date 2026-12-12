@@ -972,6 +972,36 @@
           }
         ]
       }
+    },
+    {
+      "name": "set-metadata-steering",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Tag the wheel node with steering extras",
+        "commands": [
+          {
+            "type": "set-metadata",
+            "nodeId": "wheel-0",
+            "extras": { "steering": true, "position": [1, 2, 3] }
+          }
+        ]
+      }
+    },
+    {
+      "name": "set-metadata-clear",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Clear extras from a node",
+        "commands": [
+          {
+            "type": "set-metadata",
+            "nodeId": "wheel-0",
+            "extras": null
+          }
+        ]
+      }
     }
   ],
   "invalid": [

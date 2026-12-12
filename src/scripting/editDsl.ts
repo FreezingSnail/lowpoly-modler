@@ -138,7 +138,13 @@
  * structured so callers can report both the command index and the field.
  */
 
-import type { Quaternion, Rgba, Vec3 } from '../editor/document'
+import {
+  validateExtrasRecord,
+  type JsonRecord,
+  type Quaternion,
+  type Rgba,
+  type Vec3,
+} from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type {
   PrimitiveKind,
@@ -274,6 +280,7 @@ import {
   SET_FACE_SHADING_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
   SET_KEY_DECLARATION,
+  SET_METADATA_DECLARATION,
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
@@ -647,6 +654,18 @@ export interface TransformGroupCommand {
  * faces keep their base colour, UVs, slot, texture record and texture bytes.
  * At least one of `name` or `baseColor` is required.
  */
+/**
+ * Replace a node's entire bounded extras record (B5); `null` clears it.
+ * Top-level `_`-prefixed keys are reserved and rejected.
+ */
+export interface SetMetadataCommand {
+  type: 'set-metadata'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Replacement extras record, or null to clear. */
+  extras: JsonRecord | null
+}
+
 export interface SetPartCommand {
   type: 'set-part'
   /** Exact stored id of an existing part. */
@@ -2039,6 +2058,7 @@ export type EditCommand =
   | TransformGroupCommand
   | ResizePartCommand
   | SetPartCommand
+  | SetMetadataCommand
   | SetPivotCommand
   | DeletePartCommand
   | DuplicatePartCommand
@@ -2624,6 +2644,13 @@ export interface GeometryInspectionQuery {
  */
 export interface ExportBudgetInspectionQuery {
   kind: 'export-budget'
+}
+
+/** Read one node's semantic extras by stable id (B5). Exact record. */
+export interface NodeMetadataInspectionQuery {
+  kind: 'node-metadata'
+  /** Exact stored part or group id. */
+  nodeId: string
 }
 
 /** Scoped geometry totals, counted over the scoped parts on every page. */
@@ -3275,6 +3302,7 @@ export type SceneInspectionQuery =
   | FacesInspectionQuery
   | GeometryInspectionQuery
   | ExportBudgetInspectionQuery
+  | NodeMetadataInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
@@ -3439,6 +3467,16 @@ export interface ExportBudgetInspectionResult {
   textureBytes: number
 }
 
+/** Result of a node-metadata query: one node's cloned extras (or null). */
+export interface NodeMetadataInspectionResult {
+  kind: 'node-metadata'
+  revision: ProjectRevision
+  nodeId: string
+  nodeKind: 'part' | 'group'
+  name: string
+  extras: JsonRecord | null
+}
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
@@ -3446,6 +3484,7 @@ export type SceneInspectionQueryResult =
   | FacesInspectionResult
   | GeometryInspectionResult
   | ExportBudgetInspectionResult
+  | NodeMetadataInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
@@ -3534,6 +3573,7 @@ export type EditDslIssueCode =
   | 'invalid-loop'
   | 'invalid-clip-update'
   | 'invalid-part-update'
+  | 'invalid-metadata'
   | 'duplicate-id'
   | 'unknown-group'
   | 'invalid-parent'
@@ -3726,6 +3766,7 @@ const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_PART_FIELDS = SET_PART_DECLARATION.fields.map((field) => field.name)
+const SET_METADATA_FIELDS = SET_METADATA_DECLARATION.fields.map((field) => field.name)
 const SET_PIVOT_FIELDS = SET_PIVOT_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -4935,6 +4976,65 @@ function validateFillFace(
     )
   } else {
     validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+function validateSetMetadata(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_METADATA_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('extras' in command)) {
+    issues.push(
+      issue(
+        'invalid-metadata',
+        `${path}.extras`,
+        commandIndex,
+        'extras',
+        'expected an extras record or null',
+      ),
+    )
+    return
+  }
+  if (command.extras === null) {
+    return
+  }
+  for (const validationIssue of validateExtrasRecord(
+    command.extras,
+    `${path}.extras`,
+  )) {
+    issues.push(
+      issue(
+        'invalid-metadata',
+        validationIssue.path,
+        commandIndex,
+        'extras',
+        validationIssue.message,
+      ),
+    )
+  }
+  if (
+    typeof command.extras === 'object' &&
+    command.extras !== null &&
+    !Array.isArray(command.extras)
+  ) {
+    for (const key of Object.keys(command.extras)) {
+      if (key.startsWith('_')) {
+        issues.push(
+          issue(
+            'invalid-metadata',
+            `${path}.extras.${key}`,
+            commandIndex,
+            'extras',
+            `top-level extras key "${key}" is reserved`,
+          ),
+        )
+      }
+    }
   }
 }
 
@@ -9004,6 +9104,9 @@ function validateCommand(
     case 'set-part':
       validateSetPart(value, path, index, issues)
       return
+    case 'set-metadata':
+      validateSetMetadata(value, path, index, issues)
+      return
     case 'set-pivot':
       validateSetPivot(value, path, index, issues)
       return
@@ -9576,6 +9679,27 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             ),
           )
         }
+      }
+      return issues
+    }
+    case 'node-metadata': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'nodeId'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('nodeId' in value)) {
+        issues.push(
+          inspectionQueryIssue('nodeId', 'nodeId', 'missing nodeId'),
+        )
+      } else {
+        validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
       }
       return issues
     }

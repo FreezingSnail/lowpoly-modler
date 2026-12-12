@@ -200,6 +200,10 @@
       "query": { "kind": "export-budget" }
     },
     {
+      "name": "node-metadata-one-part",
+      "query": { "kind": "node-metadata", "nodeId": "part-wall" }
+    },
+    {
       "name": "simplify-preview-whole-scene",
       "query": { "kind": "simplify-preview" }
     },
@@ -247,6 +251,11 @@
       "name": "export-budget-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "export-budget", "cursor": { "revision": 7, "offset": 64 } }
+    },
+    {
+      "name": "node-metadata-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "node-metadata", "nodeId": "part-wall", "cursor": { "revision": 7, "offset": 64 } }
     },
     {
       "name": "primitive-segments-preview-missing-segments",

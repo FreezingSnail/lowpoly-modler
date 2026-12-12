@@ -236,7 +236,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 61 defs', () => {
+  it('is the full published apply schema, envelope and all 70 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -260,7 +260,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 58 command defs, in declaration order after the shared set.
+    // 12 shared defs + 59 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -273,6 +273,7 @@ describe('generated MCP apply_edits schema', () => {
       'imagePoint',
       'facePoint',
       'rigNamespace',
+      'extrasRecord',
       ...EDIT_COMMAND_DECLARATIONS.map((decl) => decl.schemaName),
     ])
   })
@@ -337,6 +338,7 @@ describe('generated MCP apply_edits schema', () => {
       'set-dimensions',
       'loft-profile',
       'create-paint-sheet',
+      'set-metadata',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1209,6 +1211,11 @@ describe('generated MCP apply_edits schema', () => {
           width: 1024,
           height: 512,
           background: [32, 64, 128, 255],
+        },
+        {
+          type: 'set-metadata',
+          nodeId: 'wheel-0',
+          extras: { steering: true, position: [1, 2, 3] },
         },
       ],
     }

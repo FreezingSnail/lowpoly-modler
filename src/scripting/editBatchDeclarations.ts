@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 58 commands (migrated in
+ * command-field metadata of all 59 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -412,6 +412,7 @@ export type EditFieldSchemaKind =
   | 'integer'
   | 'boolean'
   | 'nullableReferenceId'
+  | 'nullableExtrasRecord'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
 export interface EditFieldDeclaration {
@@ -2173,8 +2174,21 @@ export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
     'Sets exact part-local lengths on the requested axes by adjusting only the part local scale (sign preserved): newScale = scale × (target / (extent × |scale|)), with extent measured from the part mesh vertices. Position, rotation, pivot and mesh (including UVs) are untouched, and unspecified axes keep their scale. partId must name an existing part (a group id rejects with unknown-part) and must be unlocked (part-locked). A requested axis with zero local extent (or a vertex-less mesh) rejects with zero-extent; the required factor must lie within the resize-part bounds (0.001-1000) and produce a finite nonzero scale, otherwise invalid-factor. A changed set reports only the part. One undo step.',
 }
 
+/** `set-metadata`: replace a node's whole bounded extras record; null clears it. */
+export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
+  type: 'set-metadata',
+  schemaName: 'setMetadata',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-metadata' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    { name: 'extras', required: true, kind: 'nullableExtrasRecord' },
+  ],
+  description:
+    'Replaces the entire extras record on one existing part or group (null clears it). Extras are bounded: depth at most 8 (root = 1), at most 16 KiB serialized UTF-8 per record, no unsafe keys (__proto__/constructor/prototype) at any depth, finite JSON values only, and top-level keys starting with "_" are reserved and rejected. nodeId must name an existing part or group (unknown-node); locked parts and groups with locked descendants reject with part-locked. An identical record is a no-op.',
+}
+
 /**
- * All 58 command declarations in published `oneOf` order (the order the
+ * All 59 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2261,6 +2275,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
+  SET_METADATA_DECLARATION,
 ]
 
 /**
@@ -2525,6 +2540,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     command: 'create-paint-sheet',
     rule: 'textureId must be a stable id not already present in document.textures (duplicate-id on textureId at planning); name must be nonblank at most 120 code points (invalid-name); width/height must be integers 1-4096 with width*height <= 8388608 (invalid-sheet-size at shape validation, rechecked at planning); background must be a solid RGBA colour (invalid-color). partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceId must name a face on that part (unknown-face, distinct foreign message) that is still solid (already-mapped on faceId otherwise). The face loop is projected with the atlas planar basis and fitted aspect-preserving and centred into the sheet at pixel centres (upper-left origin); a zero-area projection rejects with zero-projection-area on faceId before anything is allocated. The sheet record mirrors imported-image semantics (kind imported, source {name, uri:null, mimeType image/png, width, height, wrap clamp}, ownerPartId = partId) filled with background; the face takes textureId with slot 0 and fitted UVs, baseColor unchanged, and no existing slot page is touched.',
   },
+  {
+    command: 'set-metadata',
+    rule: 'nodeId must name an existing part or group (unknown-node); extras must be null (clear) or a bounded record (depth at most 8, at most 16 KiB serialized, unsafe keys rejected at any depth, finite JSON values only, top-level "_" keys reserved) otherwise invalid-metadata. Locked parts, locked groups and groups with locked descendants reject with part-locked. An identical record is a no-op.',
+  },
 ]
 
 /** Canonical order of the shared `$defs` vocabulary in the published schema. */
@@ -2540,6 +2559,7 @@ export const SHARED_SCHEMA_DEF_NAMES = [
   'imagePoint',
   'facePoint',
   'rigNamespace',
+  'extrasRecord',
 ] as const
 
 /** Map a `$ref`-style field kind to its shared `$defs` name. */
@@ -2626,6 +2646,13 @@ function sharedDefSchema(name: string): Record<string, unknown> {
             },
           },
         ],
+      }
+    case 'extrasRecord':
+      return {
+        type: 'object',
+        additionalProperties: true,
+        description:
+          'Bounded extras record: depth at most 8 (root = 1), at most 16 KiB serialized UTF-8, unsafe keys (__proto__/constructor/prototype) rejected at any depth, top-level "_" prefixed keys reserved. Depth/size/key limits are semantic validation performed by the TypeScript editor.',
       }
     case 'poseRotation':
       return {
@@ -2918,6 +2945,11 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           oneOf: [refSchema('referenceId'), { type: 'null' }],
         }
         break
+      case 'nullableExtrasRecord':
+        schema = {
+          oneOf: [refSchema('extrasRecord'), { type: 'null' }],
+        }
+        break
       case 'vertexIdPair':
         schema = {
           type: 'array',
@@ -3055,7 +3087,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 58) and the shared defs
+ * envelope plus one `$defs` entry per command (all 59) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

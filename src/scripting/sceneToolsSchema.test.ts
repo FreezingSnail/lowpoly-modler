@@ -380,6 +380,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/simplifyPreviewQuery',
       '#/$defs/primitiveSegmentsPreviewQuery',
       '#/$defs/exportBudgetQuery',
+      '#/$defs/nodeMetadataQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -579,6 +580,21 @@ describe('MCP scene tool schema', () => {
     expect(Object.keys(object(exportBudgetQuery.properties))).toEqual(['kind'])
     expect(inspect.description).toContain('export-budget query')
     expect(inspect.inputSchema.description).toContain('export-budget query')
+    const nodeMetadataQuery = object(definitions.nodeMetadataQuery)
+    expect(nodeMetadataQuery.required).toEqual(['kind', 'nodeId'])
+    expect(nodeMetadataQuery.additionalProperties).toBe(false)
+    expect(object(object(nodeMetadataQuery.properties).kind).const).toBe(
+      'node-metadata',
+    )
+    expect(object(object(nodeMetadataQuery.properties).nodeId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(Object.keys(object(nodeMetadataQuery.properties))).toEqual([
+      'kind',
+      'nodeId',
+    ])
+    expect(inspect.description).toContain('node-metadata query')
+    expect(inspect.inputSchema.description).toContain('node-metadata query')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
     expect(simplifyPreviewQuery.required).toEqual(['kind'])
     expect(simplifyPreviewQuery.additionalProperties).toBe(false)
@@ -758,6 +774,7 @@ describe('MCP scene tool schema', () => {
       'setDimensions',
       'loftProfile',
       'createPaintSheet',
+      'setMetadata',
     ])
 
     const definitions = schemaDefinitions()
@@ -1517,7 +1534,10 @@ describe('MCP scene tool schema', () => {
     expect(MIN_QUATERNION_LENGTH).toBeGreaterThan(0)
     expect(MAX_INSPECTION_PAGE_ROWS).toBe(64)
 
-    for (const value of Object.values(definitions)) {
+    for (const [defName, value] of Object.entries(definitions)) {
+      // extrasRecord is an open record by design; the runtime validator
+      // bounds its depth/size/keys (JSON Schema cannot express those).
+      if (defName === 'extrasRecord') continue
       if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
         const candidate = value as JsonObject
         if (candidate.type === 'object') {
@@ -1586,6 +1606,7 @@ describe('MCP scene tool schema', () => {
       'set-face-shading',
       'set-group-pivot',
       'set-key',
+      'set-metadata',
       'set-part',
       'set-pivot',
       'set-primitive-segments',

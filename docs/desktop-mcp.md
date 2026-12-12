@@ -1229,6 +1229,19 @@ one batch and one undo step, and the geometry totals and exported
 GLB triangle counts after the apply match the preview's `after`
 counts.
 
+Semantic extras on a single part or group are read with a
+`node-metadata` query and replaced wholesale with `set-metadata`
+(`extras: null` clears; bounded records only — depth ≤ 8, ≤ 16 KiB,
+unsafe keys rejected, top-level `_` keys reserved):
+
+```json
+{ "query": { "kind": "node-metadata", "nodeId": "wheel-0" } }
+```
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [{ "type": "set-metadata", "nodeId": "wheel-0", "extras": { "steering": true } }] }
+```
+
 To refresh a cached scene after other edits (including Undo and Redo in
 the app) without a full read, send a `changes` query with the revision
 your cache is at, echoing the `generation` token returned by your last
