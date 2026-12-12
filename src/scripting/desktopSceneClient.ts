@@ -44,6 +44,7 @@ export interface SceneRequestEvent {
     | 'snapshotProject'
     | 'newProject'
     | 'openProject'
+    | 'importModel'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -59,6 +60,8 @@ export interface SceneRequestEvent {
   newProject?: Record<string, unknown>
   /** Revision-pinned async native-open request forwarded unchanged. */
   openProject?: Record<string, unknown>
+  /** Revision-pinned async model-import request forwarded unchanged. */
+  importModel?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -449,6 +452,19 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(opened),
         }
+      } else if (request.action === 'importModel') {
+        if (request.importModel === undefined) {
+          replyAttention(request, 'The import model request has no arguments.')
+          return
+        }
+        const imported = await api.importModel(request.importModel)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(imported),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -522,6 +538,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'open-project-failed',
           message: 'The renderer could not open a project.',
+        }
+      } else if (request.action === 'importModel') {
+        result = {
+          kind: 'error',
+          code: 'import-model-failed',
+          message: 'The renderer could not import the model.',
         }
       } else {
         result = {

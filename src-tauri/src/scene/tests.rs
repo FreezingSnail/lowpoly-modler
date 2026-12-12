@@ -145,6 +145,7 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
@@ -170,6 +171,7 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -185,6 +187,7 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             Some(Map::new()),
+            None,
             None,
             None,
             None,
@@ -216,6 +219,7 @@ fn export_dispatch_requires_an_export_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -228,6 +232,7 @@ fn export_dispatch_requires_an_export_payload_and_forwards_it() {
             &attachment,
             "export-missing",
             RequestAction::Export,
+            None,
             None,
             None,
             None,
@@ -262,6 +267,7 @@ fn save_and_snapshot_dispatch_require_their_payloads_and_forward_them() {
             None,
             None,
             None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
@@ -277,6 +283,7 @@ fn save_and_snapshot_dispatch_require_their_payloads_and_forward_them() {
             None,
             None,
             Some(payload()),
+            None,
             None,
             None,
             None,
@@ -313,6 +320,7 @@ fn save_and_snapshot_dispatch_require_their_payloads_and_forward_them() {
             None,
             None,
             Some(payload()),
+            None,
             None,
             None,
             now_millis() + 1_000,

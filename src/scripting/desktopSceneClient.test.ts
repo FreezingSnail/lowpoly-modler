@@ -123,6 +123,15 @@ function setup(options: { generation?: () => number } = {}) {
     dirty: false,
     requestId: 'open-1',
   }))
+  const importModel = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'pending',
+    kind: 'import',
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    dirty: false,
+    requestId: 'import-1',
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -134,6 +143,7 @@ function setup(options: { generation?: () => number } = {}) {
     snapshotProject,
     newProject,
     openProject,
+    importModel,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -148,7 +158,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, emit, calls }
 }
 
 function requestEvent(
@@ -850,6 +860,51 @@ describe('desktop scene client', () => {
       },
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/')
+  })
+
+  it('routes an import-model start and returns its pending outcome verbatim', async () => {
+    const { client, importModel, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const start = { baseRevision: 7 }
+    emit(requestEvent({ action: 'importModel', importModel: start }))
+    await flush()
+
+    expect(importModel).toHaveBeenCalledTimes(1)
+    expect(importModel).toHaveBeenCalledWith(start)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'pending',
+        kind: 'import',
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        dirty: false,
+        requestId: 'import-1',
+      },
+    })
+  })
+
+  it('maps an unexpected import-model throw without leaking internals', async () => {
+    const { client, importModel, emit, calls } = setup()
+    importModel.mockRejectedValueOnce(new Error('load /secret/path/model.glb failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'importModel',
+        importModel: { baseRevision: 7 },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'import-model-failed',
+      message: 'The renderer could not import the model.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })
 
   it('routes an open-project poll unchanged', async () => {

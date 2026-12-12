@@ -369,6 +369,7 @@ impl SocketTransport {
         snapshot: Option<Map<String, Value>>,
         new_project: Option<Map<String, Value>>,
         open_project: Option<Map<String, Value>>,
+        import_model: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -393,6 +394,7 @@ impl SocketTransport {
             snapshot: snapshot.map(RequestPayload::Object),
             new_project: new_project.map(RequestPayload::Object),
             open_project: open_project.map(RequestPayload::Object),
+            import_model: import_model.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -545,6 +547,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 None,
+                None,
             )
         })
     }
@@ -568,6 +571,7 @@ impl SceneTransport for SocketTransport {
                 &mut state,
                 RequestAction::Apply,
                 Some(batch),
+                None,
                 None,
                 None,
                 None,
@@ -605,6 +609,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 None,
+                None,
             )
         })
     }
@@ -631,6 +636,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(export),
+                None,
                 None,
                 None,
                 None,
@@ -668,6 +674,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 None,
+                None,
             )
         })
     }
@@ -699,6 +706,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(snapshot),
+                None,
                 None,
                 None,
             )
@@ -734,6 +742,7 @@ impl SceneTransport for SocketTransport {
                 None,
                 Some(new_project),
                 None,
+                None,
             )
         })
     }
@@ -767,6 +776,41 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(open_project),
+                None,
+            )
+        })
+    }
+
+    fn import_model(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let import_model = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP import model request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(
+                &mut state,
+                RequestAction::ImportModel,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(import_model),
             )
         })
     }
@@ -1111,6 +1155,7 @@ mod tests {
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
             RequestAction::NewProject => panic!("unexpected new project request"),
             RequestAction::OpenProject => panic!("unexpected open project request"),
+            RequestAction::ImportModel => panic!("unexpected import model request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1180,6 +1225,7 @@ mod tests {
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
             RequestAction::NewProject => panic!("unexpected new project request"),
             RequestAction::OpenProject => panic!("unexpected open project request"),
+            RequestAction::ImportModel => panic!("unexpected import model request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1273,6 +1319,7 @@ mod tests {
             RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
             RequestAction::NewProject => panic!("unexpected new project request"),
             RequestAction::OpenProject => panic!("unexpected open project request"),
+            RequestAction::ImportModel => panic!("unexpected import model request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1657,6 +1704,65 @@ mod tests {
             .unwrap();
         assert_eq!(result["outcome"], "pending");
         assert_eq!(result["requestId"], "open-1");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.as_ref().unwrap()["baseRevision"], 7);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn import_model_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::ImportModel);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            assert!(request.render.is_none());
+            assert!(request.export.is_none());
+            assert!(request.save.is_none());
+            assert!(request.snapshot.is_none());
+            assert!(request.new_project.is_none());
+            assert!(request.open_project.is_none());
+            if let Some(RequestPayload::Object(import_model)) = request.import_model {
+                *seen_by_server.lock().unwrap() = Some(import_model);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        (
+                            "outcome".to_owned(),
+                            Value::String("pending".to_owned()),
+                        ),
+                        ("kind".to_owned(), Value::String("import".to_owned())),
+                        ("revision".to_owned(), Value::from(7)),
+                        (
+                            "generation".to_owned(),
+                            Value::String("project#1.1.session.0".to_owned()),
+                        ),
+                        ("dirty".to_owned(), Value::Bool(false)),
+                        (
+                            "requestId".to_owned(),
+                            Value::String("import-1".to_owned()),
+                        ),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .import_model(serde_json::json!({ "baseRevision": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(result["outcome"], "pending");
+        assert_eq!(result["requestId"], "import-1");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.as_ref().unwrap()["baseRevision"], 7);
         server.join().unwrap();
