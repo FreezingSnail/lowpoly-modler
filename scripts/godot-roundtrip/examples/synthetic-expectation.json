@@ -1,0 +1,12 @@
+{
+  "nodes": [
+    { "name": "Body", "position": [0, 0.7, 0] },
+    { "name": "AxleFL", "position": [-1.2, 0, 0.9], "extras": { "steering": true } },
+    { "name": "AxleFR", "position": [1.2, 0, 0.9], "extras": { "steering": true } },
+    { "name": "AxleRL", "position": [-1.2, 0, -0.9] },
+    { "name": "AxleRR", "position": [1.2, 0, -0.9] }
+  ],
+  "materials": [
+    { "name": "Roadliner_BodyPaint", "surfaces": 1 }
+  ]
+}

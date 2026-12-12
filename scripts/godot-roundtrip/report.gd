@@ -1,9 +1,21 @@
 extends SceneTree
-## Headless round-trip report: instantiate a staged .glb, walk
-## MeshInstance3D nodes, and print one GODOT_REPORT_JSON line with
-## mesh/surface/triangle counts, scene AABB, and distinct solid surface
-## base colours (textured surfaces are skipped). Run after
+## Headless round-trip report: instantiate a staged .glb, walk the whole
+## tree, and print one GODOT_REPORT_JSON line with mesh/surface/triangle
+## counts, scene AABB, distinct solid surface base colours (textured
+## surfaces are skipped for swatches), per-node records (name, relative
+## path, world position, preserved node extras from meta["extras"] —
+## where Godot's glTF importer stores node extras), and per-surface
+## material names in traversal order. Run after
 ## `godot --headless --editor --import` staged the model.
+
+var _meshes := 0
+var _surfaces := 0
+var _triangles := 0
+var _swatches: Array[String] = []
+var _aabb := AABB()
+var _have_aabb := false
+var _nodes: Array = []
+var _surface_materials: Array = []
 
 func _init() -> void:
 	_run.call_deferred()
@@ -20,33 +32,55 @@ func _run() -> void:
 		return
 	var root := scene.instantiate()
 	get_root().add_child(root)
+	_walk(root, String(root.name))
 
-	var meshes := 0
-	var surfaces := 0
-	var triangles := 0
-	var swatches: Array[String] = []
-	var aabb := AABB()
-	var have_aabb := false
+	var report := {
+		"meshes": _meshes,
+		"surfaces": _surfaces,
+		"triangles": _triangles,
+		"aabb": {
+			"min": [_aabb.position.x, _aabb.position.y, _aabb.position.z],
+			"max": [
+				_aabb.position.x + _aabb.size.x,
+				_aabb.position.y + _aabb.size.y,
+				_aabb.position.z + _aabb.size.z,
+			],
+		},
+		"swatches": _swatches,
+		"nodes": _nodes,
+		"surfaceMaterials": _surface_materials,
+	}
+	print("GODOT_REPORT_JSON:" + JSON.stringify(report))
+	quit(0)
 
-	var stack: Array[Node] = [root]
-	while not stack.is_empty():
-		var node: Node = stack.pop_back()
-		for child in node.get_children():
-			stack.push_back(child)
-		if node is MeshInstance3D:
-			var mi := node as MeshInstance3D
-			var mesh := mi.mesh
-			if mesh == null:
-				continue
-			meshes += 1
+func _walk(node: Node, path: String) -> void:
+	var extras = null
+	if node.has_meta("extras"):
+		extras = node.get_meta("extras")
+	var position = null
+	if node is Node3D:
+		var gp := (node as Node3D).global_position
+		position = [gp.x, gp.y, gp.z]
+	_nodes.append({
+		"name": String(node.name),
+		"path": path,
+		"position": position,
+		"extras": extras,
+	})
+
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var mesh := mi.mesh
+		if mesh != null:
+			_meshes += 1
 			var world_aabb := mi.global_transform * mesh.get_aabb()
-			if have_aabb:
-				aabb = aabb.merge(world_aabb)
+			if _have_aabb:
+				_aabb = _aabb.merge(world_aabb)
 			else:
-				aabb = world_aabb
-				have_aabb = true
+				_aabb = world_aabb
+				_have_aabb = true
 			for s in range(mesh.get_surface_count()):
-				surfaces += 1
+				_surfaces += 1
 				var arrays := mesh.surface_get_arrays(s)
 				var verts: Array = arrays[Mesh.ARRAY_VERTEX]
 				var idx: Array = arrays[Mesh.ARRAY_INDEX]
@@ -55,10 +89,14 @@ func _run() -> void:
 					count = idx.size()
 				else:
 					count = verts.size()
-				triangles += count / 3
+				_triangles += count / 3
 				var mat := mesh.surface_get_material(s)
 				if mat == null:
 					mat = mi.get_surface_override_material(s)
+				if mat != null:
+					_surface_materials.append(String(mat.resource_name))
+				else:
+					_surface_materials.append(null)
 				if mat is BaseMaterial3D:
 					var bm := mat as BaseMaterial3D
 					if bm.albedo_texture == null:
@@ -68,22 +106,8 @@ func _run() -> void:
 							int(round(clampf(c.g * 255.0, 0.0, 255.0))),
 							int(round(clampf(c.b * 255.0, 0.0, 255.0))),
 						]
-						if not swatches.has(hex):
-							swatches.append(hex)
+						if not _swatches.has(hex):
+							_swatches.append(hex)
 
-	var report := {
-		"meshes": meshes,
-		"surfaces": surfaces,
-		"triangles": triangles,
-		"aabb": {
-			"min": [aabb.position.x, aabb.position.y, aabb.position.z],
-			"max": [
-				aabb.position.x + aabb.size.x,
-				aabb.position.y + aabb.size.y,
-				aabb.position.z + aabb.size.z,
-			],
-		},
-		"swatches": swatches,
-	}
-	print("GODOT_REPORT_JSON:" + JSON.stringify(report))
-	quit(0)
+	for child in node.get_children():
+		_walk(child, path + "/" + String(child.name))

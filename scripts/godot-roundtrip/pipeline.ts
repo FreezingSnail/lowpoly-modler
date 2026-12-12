@@ -13,16 +13,16 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { encode as encodePng } from 'fast-png'
-import { createIdentityTransform, createProject, type ProjectDocument, type Rgba } from '../../src/editor/document'
+import { createGroup, createIdentityTransform, createProject, type ProjectDocument, type Rgba } from '../../src/editor/document'
 import { createPrimitivePart } from '../../src/editor/primitives'
 import { derivePartGeometry } from '../../src/viewport/meshGeometry'
 import { countModelExport, exportProjectGlb } from '../../src/export/exportGlb'
 import { appendImportedModel, importModelFiles, type GltfImportFile } from '../../src/import/modelImport'
 import { decodeProjectArchive, encodeProjectArchive } from '../../src/storage/projectArchive'
 // @ts-expect-error plain-JS modules have no declarations
-import { compareReports } from './compare.mjs'
+import { compareReports, evaluateExpectations } from './compare.mjs'
 // @ts-expect-error plain-JS modules have no declarations
-import { discoverGodot, EXIT_CODES, gltfCompanionNames, parseArgs, usageText } from './planner.mjs'
+import { discoverGodot, EXIT_CODES, gltfCompanionNames, parseArgs, usageText, validateExpectation } from './planner.mjs'
 // @ts-expect-error plain-JS modules have no declarations
 import { createSystemRunner, parseEngineVersion, parseGodotReport } from './runner.mjs'
 
@@ -42,6 +42,10 @@ export interface RoundtripOptions {
   input: string | null
   out: string | null
   keep: boolean
+  /** Expectation JSON path (B4); null = legacy behavior. */
+  expect?: string | null
+  /** Test injection: document to round-trip instead of building one. */
+  documentOverride?: ProjectDocument
 }
 
 export interface RoundtripDeps {
@@ -92,6 +96,84 @@ function roundTripDocument(document: ProjectDocument): ProjectDocument {
   return decodeProjectArchive(encodeProjectArchive(document))
 }
 
+/**
+ * Synthetic vehicle (B4): painted Body + 4 axle groups with wheels;
+ * front axles carry steering extras. Material bound by stable id.
+ */
+export function syntheticVehicleDocument(): ProjectDocument {
+  const bodyPaint = { id: 'mat-body-paint', name: 'Roadliner_BodyPaint', color: [154, 109, 72, 255] as Rgba }
+  const axle = (name: string, x: number, z: number, steering: boolean) => ({
+    group: {
+      ...createGroup({
+        id: `group-${name.toLowerCase()}`,
+        name,
+        transform: {
+          ...createIdentityTransform(),
+          position: { x, y: 0, z },
+        },
+      }),
+      ...(steering ? { extras: { steering: true } as ProjectDocument['groups'][number]['extras'] } : {}),
+    },
+    wheel: {
+      ...createPrimitivePart({
+        id: `part-wheel-${name.toLowerCase()}`,
+        name: `Wheel${name.slice(4)}`,
+        kind: 'box',
+        baseColor: [40, 40, 44, 255],
+        parentGroupId: `group-${name.toLowerCase()}`,
+        transform: {
+          ...createIdentityTransform(),
+          position: { x: 0, y: 0.35, z: 0 },
+        },
+      }),
+    },
+  })
+  const axles = [
+    axle('AxleFL', -1.2, 0.9, true),
+    axle('AxleFR', 1.2, 0.9, true),
+    axle('AxleRL', -1.2, -0.9, false),
+    axle('AxleRR', 1.2, -0.9, false),
+  ]
+  const bodyBase = createPrimitivePart({
+    id: 'part-body',
+    name: 'Body',
+    kind: 'box',
+    baseColor: [154, 109, 72, 255],
+    transform: {
+      ...createIdentityTransform(),
+      position: { x: 0, y: 0.7, z: 0 },
+    },
+  })
+  const body = {
+    ...bodyBase,
+    mesh: {
+      vertices: bodyBase.mesh.vertices,
+      faces: bodyBase.mesh.faces.map((face) => ({ ...face, materialId: bodyPaint.id })),
+    },
+  }
+  return createProject({
+    id: 'godot-roundtrip-vehicle',
+    name: 'Synthetic vehicle',
+    groups: axles.map((a) => a.group),
+    parts: [body, ...axles.map((a) => a.wheel)],
+    materials: [bodyPaint],
+  })
+}
+
+/** Shipped expectation for {@link syntheticVehicleDocument} (examples/synthetic-expectation.json). */
+export function syntheticExpectation(): Record<string, unknown> {
+  return {
+    nodes: [
+      { name: 'Body', position: [0, 0.7, 0] },
+      { name: 'AxleFL', position: [-1.2, 0, 0.9], extras: { steering: true } },
+      { name: 'AxleFR', position: [1.2, 0, 0.9], extras: { steering: true } },
+      { name: 'AxleRL', position: [-1.2, 0, -0.9] },
+      { name: 'AxleRR', position: [1.2, 0, -0.9] },
+    ],
+    materials: [{ name: 'Roadliner_BodyPaint', surfaces: 1 }],
+  }
+}
+
 function sourceSwatches(document: ProjectDocument): string[] {
   const seen = new Set<string>()
   for (const part of document.parts) {
@@ -116,12 +198,32 @@ function nodeFile(name: string, bytes: Uint8Array): GltfImportFile {
 
 interface PreparedInput {
   document: ProjectDocument
-  kind: 'synthetic-chair' | 'gltf'
+  kind: 'synthetic-chair' | 'synthetic-vehicle' | 'gltf'
   basename?: string
 }
 
 async function prepareSynthetic(): Promise<PreparedInput> {
   return { document: roundTripDocument(syntheticChairDocument()), kind: 'synthetic-chair' }
+}
+
+function loadExpectation(
+  expectPath: string,
+): { ok: true; expectation: unknown } | { ok: false; error: string } {
+  const absolute = resolve(expectPath)
+  if (!existsSync(absolute)) {
+    return { ok: false, error: `expectation file not found: ${basename(absolute)}` }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(absolute, 'utf8'))
+  } catch {
+    return { ok: false, error: `expectation file is not valid JSON: ${basename(absolute)}` }
+  }
+  const issues = validateExpectation(parsed)
+  if (issues.length > 0) {
+    return { ok: false, error: `invalid expectation: ${issues.join('; ')}` }
+  }
+  return { ok: true, expectation: parsed }
 }
 
 async function prepareInput(
@@ -172,10 +274,27 @@ export async function runRoundtrip(
   options: RoundtripOptions,
   deps: RoundtripDeps,
 ): Promise<RoundtripOutcome> {
+  let expectation: unknown
+  if (options.expect !== null && options.expect !== undefined) {
+    const loaded = loadExpectation(options.expect)
+    if (!loaded.ok) {
+      return { exitCode: EXIT_CODES.USAGE_ENV, error: loaded.error }
+    }
+    expectation = loaded.expectation
+  }
+
   const preparedResult =
-    options.input === null
-      ? { ok: true as const, prepared: await prepareSynthetic() }
-      : await prepareInput(options.input)
+    options.documentOverride !== undefined
+      ? {
+          ok: true as const,
+          prepared: {
+            document: roundTripDocument(options.documentOverride),
+            kind: 'synthetic-vehicle' as const,
+          },
+        }
+      : options.input === null
+        ? { ok: true as const, prepared: await prepareSynthetic() }
+        : await prepareInput(options.input)
   if (!preparedResult.ok) {
     return { exitCode: preparedResult.exitCode, error: preparedResult.error }
   }
@@ -234,14 +353,33 @@ export async function runRoundtrip(
       triangles: godotReport.triangles,
       aabb: godotReport.aabb,
       swatches: godotReport.swatches ?? [],
+      nodes: godotReport.nodes ?? [],
+      surfaceMaterials: godotReport.surfaceMaterials ?? [],
     }
     const failures = compareReports({ source, godot, syntheticChair: kind === 'synthetic-chair' })
+    let driftFailures: { kind: string; path: string; message: string }[] = []
+    if (expectation !== undefined) {
+      driftFailures = evaluateExpectations(expectation, {
+        nodes: godot.nodes,
+        surfaces: godot.surfaceMaterials.map((material: unknown) => ({ material })),
+      })
+      failures.push(...driftFailures.map((f) => f.message))
+    }
     const report: Record<string, unknown> = {
       engineVersion,
-      input: kind === 'synthetic-chair' ? { kind } : { kind, path: inputBasename },
+      input:
+        kind === 'gltf' ? { kind, path: inputBasename } : { kind },
       source,
       godot,
       verdict: { pass: failures.length === 0, failures },
+      ...(expectation === undefined
+        ? {}
+        : {
+            expectations: {
+              pass: driftFailures.length === 0,
+              failures: driftFailures,
+            },
+          }),
     }
     return {
       exitCode: failures.length === 0 ? EXIT_CODES.OK : EXIT_CODES.COMPARE_FAIL,
