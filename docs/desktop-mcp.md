@@ -1529,6 +1529,30 @@ and filenames as the editor export dialog:
 { "baseRevision": 3, "mode": "model-only" }
 ```
 
+To export one static group without unrelated references, add
+`rootGroupId` (explicit `mode: "model-only"` is required — an omitted
+mode means the legacy bundled export and is incompatible):
+
+```json
+{ "baseRevision": 3, "mode": "model-only", "rootGroupId": "g-splitter" }
+```
+
+The scoped export includes the group's descendant meshes plus its
+ancestor groups as transform-only nodes (their transforms preserve the
+subtree's exact world placement), keeps only materials and textures
+referenced by the included faces (a shared atlas page is kept when an
+included face references it, even if its owner part is excluded), and
+preserves node/asset extras. Everything else — sibling subtrees, unused
+materials/textures, clips — is absent, and a Shared Rig declared on the
+document neither participates nor leaks in: if the rig's root or any
+recorded control group falls inside the scope or its ancestor chain the
+export is rejected with `incompatible-shared-rig` (a wholly disjoint rig
+does not block the scoped export). Unknown group ids return
+`unknown-group`, a part id passed as `rootGroupId` returns
+`invalid-root-group`, and a scope with no descendant geometry returns
+`empty-scene`. Omitting `rootGroupId` keeps whole-scene exports
+byte-identical to before.
+
 For a library, supply the exact stored clip ids from a clips inspection page
 (`clipIds` is accepted only in this mode, and a nonempty array of distinct
 ids is required; missing clips are never inferred or silently omitted):

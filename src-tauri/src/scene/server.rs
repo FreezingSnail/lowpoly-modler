@@ -1363,7 +1363,14 @@ mod tests {
         };
         let registration_id = sink.states.lock().unwrap()[0].registration_id.clone();
 
-        let export = Map::from_iter([("baseRevision".to_owned(), serde_json::Value::from(1))]);
+        let export = Map::from_iter([
+            ("baseRevision".to_owned(), serde_json::Value::from(1)),
+            ("mode".to_owned(), serde_json::Value::from("model-only")),
+            (
+                "rootGroupId".to_owned(),
+                serde_json::Value::from("g-splitter"),
+            ),
+        ]);
         write_envelope(
             &mut stream,
             &Envelope::Request(RequestFrame {

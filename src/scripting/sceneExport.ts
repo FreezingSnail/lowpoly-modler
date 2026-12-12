@@ -50,6 +50,9 @@ export type SceneExportFailureCode =
   | 'incompatible-clip'
   | 'shared-rig-required'
   | 'shared-rig-changed'
+  | 'unknown-group'
+  | 'invalid-root-group'
+  | 'incompatible-shared-rig'
   | 'export-failed'
   | 'scene-too-large'
 
@@ -73,6 +76,13 @@ export interface SceneExportRequest {
    * nonempty array of distinct exact ids.
    */
   clipIds?: string[]
+  /**
+   * Scope the model-only export to this group's subtree (plus its
+   * transform-only ancestor chain). Requires explicit
+   * `mode: 'model-only'`; omitted mode defaults to the legacy bundled
+   * export and is incompatible.
+   */
+  rootGroupId?: string
 }
 
 /** Successful export result carried over the scene IPC and MCP boundary. */
@@ -112,7 +122,7 @@ export interface SceneExportOptions {
   maxBytes?: number
 }
 
-const REQUEST_FIELDS = new Set(['baseRevision', 'mode', 'clipIds'])
+const REQUEST_FIELDS = new Set(['baseRevision', 'mode', 'clipIds', 'rootGroupId'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -199,6 +209,23 @@ export function parseSceneExportRequest(value: unknown): SceneExportRequest {
     )
   }
 
+  let rootGroupId: string | undefined
+  if (value.rootGroupId !== undefined) {
+    if (typeof value.rootGroupId !== 'string' || !/\S/.test(value.rootGroupId)) {
+      throw invalidArguments(
+        'export_scene.rootGroupId must be a nonblank group id string.',
+      )
+    }
+    // Omitted mode defaults to the legacy bundled (model-with-animations)
+    // export, so a scoped export must say model-only explicitly.
+    if (mode !== 'model-only') {
+      throw invalidArguments(
+        'export_scene.rootGroupId may only be supplied with mode "model-only".',
+      )
+    }
+    rootGroupId = value.rootGroupId
+  }
+
   const request: SceneExportRequest = { baseRevision }
   if (mode !== undefined) {
     request.mode = mode
@@ -206,7 +233,121 @@ export function parseSceneExportRequest(value: unknown): SceneExportRequest {
   if (clipIds !== undefined) {
     request.clipIds = clipIds
   }
+  if (rootGroupId !== undefined) {
+    request.rootGroupId = rootGroupId
+  }
   return request
+}
+
+/**
+ * Derive the scoped document for one static group export: the root
+ * group's subtree (groups + descendant parts) plus its ancestor chain
+ * as transform-only groups, materials/textures referenced by included
+ * faces only (a texture record is kept by reference even when its
+ * owner part is excluded), clips dropped, and any Shared Rig
+ * declaration removed. A rig intersecting the scope or the ancestor
+ * chain (root control or any recorded control group) is rejected;
+ * a wholly disjoint rig simply does not participate. The input
+ * document is never mutated.
+ */
+export function scopeDocumentToGroup(
+  document: ProjectDocument,
+  rootGroupId: string,
+): ProjectDocument {
+  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
+  if (!groupsById.has(rootGroupId)) {
+    if (document.parts.some((part) => part.id === rootGroupId)) {
+      throw new SceneExportError(
+        'invalid-root-group',
+        `export_scene.rootGroupId "${rootGroupId}" is a part, not a group.`,
+      )
+    }
+    throw new SceneExportError(
+      'unknown-group',
+      `export_scene.rootGroupId "${rootGroupId}" does not name a group in the committed document.`,
+    )
+  }
+
+  const ancestors = new Set<string>()
+  let cursor = groupsById.get(rootGroupId)?.parentGroupId ?? null
+  while (cursor !== null && groupsById.has(cursor) && !ancestors.has(cursor)) {
+    ancestors.add(cursor)
+    cursor = groupsById.get(cursor)?.parentGroupId ?? null
+  }
+
+  const childrenByParent = new Map<string, string[]>()
+  for (const group of document.groups) {
+    if (group.parentGroupId !== null) {
+      const siblings = childrenByParent.get(group.parentGroupId) ?? []
+      siblings.push(group.id)
+      childrenByParent.set(group.parentGroupId, siblings)
+    }
+  }
+  const subtree = new Set<string>([rootGroupId])
+  const queue = [rootGroupId]
+  while (queue.length > 0) {
+    const current = queue.pop() as string
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (!subtree.has(child)) {
+        subtree.add(child)
+        queue.push(child)
+      }
+    }
+  }
+
+  if (document.sharedRig !== undefined) {
+    const rigGroupIds = new Set<string>([
+      document.sharedRig.rootGroupId,
+      ...document.sharedRig.controls.map((control) => control.groupId),
+    ])
+    const intersects = [...rigGroupIds].some(
+      (id) => subtree.has(id) || ancestors.has(id),
+    )
+    if (intersects) {
+      throw new SceneExportError(
+        'incompatible-shared-rig',
+        'export_scene.rootGroupId scope intersects the declared Shared Rig; scoped export is incompatible.',
+      )
+    }
+  }
+
+  const parts = document.parts.filter(
+    (part) => part.parentGroupId !== null && subtree.has(part.parentGroupId),
+  )
+  if (parts.length === 0) {
+    throw new SceneExportError(
+      'empty-scene',
+      `export_scene.rootGroupId "${rootGroupId}" contains no descendant parts to export.`,
+    )
+  }
+
+  const includedGroups = new Set([...ancestors, ...subtree])
+  const materialIds = new Set<string>()
+  const textureIds = new Set<string>()
+  for (const part of parts) {
+    for (const face of part.mesh.faces) {
+      const materialId = (face as { materialId?: string | null }).materialId
+      if (typeof materialId === 'string' && materialId.length > 0) {
+        materialIds.add(materialId)
+      }
+      const textureId = (face as { textureId?: string | null }).textureId
+      if (typeof textureId === 'string' && textureId.length > 0) {
+        textureIds.add(textureId)
+      }
+    }
+  }
+
+  return {
+    ...document,
+    groups: document.groups.filter((group) => includedGroups.has(group.id)),
+    parts,
+    textures: document.textures.filter((texture) => textureIds.has(texture.id)),
+    materials: (document.materials ?? []).filter((material) =>
+      materialIds.has(material.id),
+    ),
+    clips: [],
+    sharedRig: undefined,
+  }
 }
 
 /** Map one shared-rig exporter failure onto its stable MCP-facing code. */
@@ -241,12 +382,24 @@ export async function exportSceneGlb(
 ): Promise<SceneExportSuccess> {
   const mode: GlbExportMode = request.mode ?? 'model-with-animations'
 
-  // Model exports keep the visible-geometry check. A library holding a
-  // valid rig and clips is allowed even when the project has no meshes.
-  if (
+  // Scoped static-group export: derive the scoped document first (rig
+  // intersection and empty-scope rejections happen before any export),
+  // then run the unchanged model-only serializer and size bound on it.
+  let exportDocument = document
+  if (request.rootGroupId !== undefined) {
+    exportDocument = scopeDocumentToGroup(document, request.rootGroupId)
+    if (visiblePosedBounds(exportDocument, new Set<string>()) === null) {
+      throw new SceneExportError(
+        'empty-scene',
+        `export_scene.rootGroupId "${request.rootGroupId}" contains no visible geometry to export.`,
+      )
+    }
+  } else if (
     mode !== 'animation-library' &&
     visiblePosedBounds(document, new Set<string>()) === null
   ) {
+    // Model exports keep the visible-geometry check. A library holding a
+    // valid rig and clips is allowed even when the project has no meshes.
     throw new SceneExportError(
       'empty-scene',
       'The committed project has no visible geometry to export.',
@@ -258,18 +411,20 @@ export async function exportSceneGlb(
   // The legacy baseRevision-only request calls the exporter exactly as
   // before, so its bytes stay identical to the pre-mode bundled export.
   const exportOptions: ExportProjectGlbOptions =
-    request.mode === undefined && request.clipIds === undefined
-      ? {}
-      : {
-          mode,
-          ...(request.clipIds === undefined
-            ? {}
-            : { clipIds: request.clipIds }),
-        }
+    request.rootGroupId !== undefined
+      ? { mode: 'model-only' }
+      : request.mode === undefined && request.clipIds === undefined
+        ? {}
+        : {
+            mode,
+            ...(request.clipIds === undefined
+              ? {}
+              : { clipIds: request.clipIds }),
+          }
 
   let bytes: ArrayBuffer
   try {
-    bytes = await exportProjectGlb(document, exportOptions)
+    bytes = await exportProjectGlb(exportDocument, exportOptions)
   } catch (error) {
     if (error instanceof SceneExportError) {
       throw error
