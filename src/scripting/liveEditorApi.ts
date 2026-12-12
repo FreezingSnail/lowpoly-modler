@@ -275,6 +275,11 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
+import {
+  appendImportedModel,
+  importModelFiles,
+} from '../import/modelImport'
+import type { GltfImportFile } from '../import/gltfImport'
 import { projectFileName } from '../ui/projectFile'
 
 /** Property name where the live API is published on a host object. */
@@ -428,6 +433,7 @@ export type OpenProjectResult =
   | {
       ok: true
       outcome: OpenProjectOutcomeKind
+      kind: 'open'
       /** Current session revision when the outcome was decided. */
       revision: number
       generation: string
@@ -435,6 +441,54 @@ export type OpenProjectResult =
       savedRevision?: number
       /** Minted `open-<n>` id while pending/busy, and on terminal delivery. */
       requestId?: string
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
+/** Outcome kinds `importModel` can report. */
+export type ImportModelOutcomeKind =
+  | 'pending'
+  | 'imported'
+  | 'canceled'
+  | 'stale'
+  | 'failed'
+  | 'busy'
+  | 'unsupported-host'
+
+/** Files picked by the host importer hook (main model + companions). */
+export interface PickedModelFiles {
+  files: readonly { name: string; bytes: Uint8Array }[]
+}
+
+/** Exact appended-fragment counts for one successful import. */
+export interface ImportModelCounts {
+  parts: number
+  groups: number
+  faces: number
+  textures: number
+  materials: number
+}
+
+export type ImportModelResult =
+  | {
+      ok: true
+      outcome: ImportModelOutcomeKind
+      kind: 'import'
+      /** Current session revision when the outcome was decided. */
+      revision: number
+      generation: string
+      dirty: boolean
+      savedRevision?: number
+      /** Minted `import-<n>` id while pending/busy, and on delivery. */
+      requestId?: string
+      /** Imported root group id (only on `imported`). */
+      rootId?: string
+      counts?: ImportModelCounts
+      /** Sanitized warnings, capped; `totalWarnings` is the exact count. */
+      warnings?: string[]
+      totalWarnings?: number
+      /** Missing companion basenames only (only on `failed`). */
+      missingResources?: string[]
       error?: string
     }
   | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
@@ -551,6 +605,16 @@ export interface LiveEditorApiOptions {
   restoreProjectDestination?: () => void | Promise<void>
   /** Whether a host project save is currently pending (open guard). */
   isSavePending?: () => boolean
+  /**
+   * Host picker hook for `importModel`: shows the same native model
+   * picker as the manual importer and returns the picked main file plus
+   * companions as raw bytes, or `null` when the user canceled. The
+   * desktop app wires this to the manual importer's file input.
+   * Omitted means `importModel` reports `unsupported-host`.
+   */
+  importModelFile?: (
+    requestId: string,
+  ) => Promise<PickedModelFiles | null>
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -644,6 +708,22 @@ export interface LiveEditorApi {
    * path-free message). Never accepts a caller-supplied path.
    */
   openProject(value: unknown): Promise<OpenProjectResult>
+  /**
+   * Append a locally chosen glTF/GLB model (plus companions) to the open
+   * project through the same bounded pending/poll protocol as
+   * `openProject`, sharing the single picker slot: starting either tool
+   * while the other is pending or undelivered returns
+   * `{outcome:'busy', requestId:<active>, kind:<active kind>}`, and a
+   * poll by requestId via either tool delivers that request's outcome.
+   * Unlike open/new there is no dirty gate — appending preserves current
+   * work: edits landing while the picker is open are kept and the import
+   * appends onto the latest document as exactly one revision. Terminal
+   * `imported` reports `rootId`, exact fragment `counts`, and bounded
+   * sanitized `warnings` (+ exact `totalWarnings`); `failed` reports
+   * missing companion basenames only. The save destination and saved
+   * baseline are never touched.
+   */
+  importModel(value: unknown): Promise<ImportModelResult>
   /**
    * Validate, plan and apply one batch as a single undo step. The synchronous
    * path cannot run the cancellable Weld worker, so a batch containing
@@ -10928,17 +11008,51 @@ export function createLiveEditorApi(
   // reports `busy` immediately instead of queueing behind the write.
   let saveInFlight = false
 
-  // One MCP open request at a time: pending while the host picker is up,
-  // then terminal until that outcome is delivered to a poll exactly once.
-  type OpenRequestState = {
+  // One MCP picker request at a time, shared by open_project and
+  // import_model: pending while the host picker is up, then terminal
+  // until that outcome is delivered to a poll exactly once. A poll by
+  // requestId via either tool delivers the slot's outcome.
+  type PickerKind = 'open' | 'import'
+  type PickerRequestState = {
+    kind: PickerKind
     requestId: string
     pinGeneration: string
     pinDocument: ProjectDocument
     status: 'pending' | 'terminal'
-    terminal?: OpenProjectResult
+    terminal?: OpenProjectResult | ImportModelResult
   }
-  let openState: OpenRequestState | null = null
-  let openCounter = 0
+  let pickerState: PickerRequestState | null = null
+  let pickerCounter = 0
+  let importCounter = 0
+
+  // Bounded import warnings: at most 8 entries of at most 200 chars,
+  // with the exact total reported alongside.
+  const MAX_IMPORT_WARNINGS = 8
+  const MAX_WARNING_CHARS = 200
+
+  /** Strip any directory portion from path-like tokens in importer text. */
+  const sanitizeImportText = (text: string): string =>
+    text
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(
+        /(?:[A-Za-z]:)?(?:[^\s:'"\\/\]]*[/\\])+([^\s:'"\\/\]]+)/g,
+        '$1',
+      )
+      .trim()
+
+  const importBasename = (name: string): string => {
+    const trimmed = name.trim().split(/[\\/]/).filter((part) => part.length > 0)
+    return trimmed.length > 0 ? trimmed[trimmed.length - 1] : name.trim()
+  }
+
+  const boundImportWarnings = (
+    warnings: readonly { message: string }[],
+  ): { warnings: string[]; totalWarnings: number } => ({
+    warnings: warnings
+      .slice(0, MAX_IMPORT_WARNINGS)
+      .map((warning) => sanitizeImportText(warning.message).slice(0, MAX_WARNING_CHARS)),
+    totalWarnings: warnings.length,
+  })
 
   // --- Changes journal -----------------------------------------------------
   // Bounded per-instance journal of committed document steps, fed by the
@@ -11951,6 +12065,7 @@ export function createLiveEditorApi(
         return {
           ok: true,
           outcome,
+          kind: 'open',
           revision: session.revision,
           generation: currentGenerationToken(session.committedDocument),
           dirty,
@@ -11963,22 +12078,33 @@ export function createLiveEditorApi(
         }
       }
 
+      // Shared-slot view of the live request: pending/busy results carry
+      // the owning kind regardless of which tool is polling/starting.
+      const slotResult = (
+        outcome: 'pending' | 'busy',
+      ): OpenProjectResult => {
+        const state = pickerState as PickerRequestState
+        const base = resultFor(outcome, state.requestId, state.pinDocument)
+        return { ...base, kind: state.kind } as unknown as OpenProjectResult
+      }
+
       // Poll: any baseRevision is accepted; the pin guards only the start.
+      // Either tool may poll any live request id (shared slot).
       if (parsed.requestId !== undefined) {
-        if (openState === null || openState.requestId !== parsed.requestId) {
+        if (pickerState === null || pickerState.requestId !== parsed.requestId) {
           return invalid()
         }
-        if (openState.status === 'pending') {
-          return resultFor('pending', openState.requestId, openState.pinDocument)
+        if (pickerState.status === 'pending') {
+          return slotResult('pending')
         }
-        const terminal = openState.terminal as OpenProjectResult
-        openState = null
+        const terminal = pickerState.terminal as unknown as OpenProjectResult
+        pickerState = null
         return terminal
       }
 
       // Start: a live or undelivered request rejects before anything else.
-      if (openState !== null) {
-        return resultFor('busy', openState.requestId, openState.pinDocument)
+      if (pickerState !== null) {
+        return slotResult('busy')
       }
       const revision = session.revision
       const document = session.committedDocument
@@ -12011,18 +12137,19 @@ export function createLiveEditorApi(
         return resultFor('confirmation-required', undefined, document)
       }
 
-      openCounter += 1
-      const requestId = `open-${openCounter}`
-      const state: OpenRequestState = {
+      pickerCounter += 1
+      const requestId = `open-${pickerCounter}`
+      const state: PickerRequestState = {
+        kind: 'open',
         requestId,
         pinGeneration: currentGenerationToken(document),
         pinDocument: document,
         status: 'pending',
       }
-      openState = state
+      pickerState = state
 
       const settle = (pick: OpenProjectPick | null | 'error'): void => {
-        if (openState !== state) {
+        if (pickerState !== state) {
           return
         }
         const finish = (
@@ -12099,6 +12226,281 @@ export function createLiveEditorApi(
         () => settle('error'),
       )
       return resultFor('pending', requestId, document)
+    },
+
+    async importModel(value: unknown): Promise<ImportModelResult> {
+      const invalid = (): ImportModelResult => ({
+        ok: false,
+        code: 'invalid-arguments',
+        message: 'import_model arguments are invalid.',
+      })
+      const parsed = ((): {
+        baseRevision: number
+        requestId?: string
+      } | null => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          return null
+        }
+        const keys = Object.keys(value).sort()
+        const shapeOk =
+          (keys.length === 1 && keys[0] === 'baseRevision') ||
+          (keys.length === 2 &&
+            keys[0] === 'baseRevision' &&
+            keys[1] === 'requestId')
+        if (!shapeOk) {
+          return null
+        }
+        const { baseRevision, requestId } = value as {
+          baseRevision: unknown
+          requestId?: unknown
+        }
+        if (
+          typeof baseRevision !== 'number' ||
+          !Number.isSafeInteger(baseRevision) ||
+          baseRevision < 0
+        ) {
+          return null
+        }
+        if (
+          requestId !== undefined &&
+          (typeof requestId !== 'string' ||
+            requestId.length === 0 ||
+            requestId.length > 128)
+        ) {
+          return null
+        }
+        return {
+          baseRevision,
+          ...(requestId !== undefined ? { requestId } : {}),
+        }
+      })()
+      if (parsed === null) {
+        return invalid()
+      }
+
+      const importResultFor = (
+        outcome: ImportModelOutcomeKind,
+        requestId?: string,
+        extra: {
+          rootId?: string
+          counts?: ImportModelCounts
+          warnings?: string[]
+          totalWarnings?: number
+          missingResources?: string[]
+        } = {},
+      ): ImportModelResult => {
+        const baseline = readSaveBaseline()
+        return {
+          ok: true,
+          outcome,
+          kind: 'import',
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty: baseline?.dirty ?? session.committedDocument !== pickerPinDoc,
+          ...(baseline?.savedRevision !== undefined
+            ? { savedRevision: baseline.savedRevision }
+            : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          ...extra,
+          ...(outcome === 'failed'
+            ? { error: 'The model could not be imported.' }
+            : {}),
+        }
+      }
+      // Pin document for the dirty fallback (set at launch below).
+      let pickerPinDoc: ProjectDocument = session.committedDocument
+
+      const slotResult = (
+        outcome: 'pending' | 'busy',
+      ): ImportModelResult => {
+        const state = pickerState as PickerRequestState
+        pickerPinDoc = state.pinDocument
+        const base = importResultFor(outcome, state.requestId)
+        return { ...base, kind: state.kind } as unknown as ImportModelResult
+      }
+
+      if (parsed.requestId !== undefined) {
+        if (pickerState === null || pickerState.requestId !== parsed.requestId) {
+          return invalid()
+        }
+        if (pickerState.status === 'pending') {
+          return slotResult('pending')
+        }
+        const terminal = pickerState.terminal as unknown as ImportModelResult
+        pickerState = null
+        return terminal
+      }
+
+      if (pickerState !== null) {
+        return slotResult('busy')
+      }
+      const revision = session.revision
+      const document = session.committedDocument
+      pickerPinDoc = document
+      if (parsed.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      if (session.isEditing) {
+        return importResultFor('busy')
+      }
+      let savePending = false
+      try {
+        savePending = options.isSavePending?.() === true
+      } catch {
+        savePending = false
+      }
+      if (savePending) {
+        return importResultFor('busy')
+      }
+      if (options.importModelFile === undefined) {
+        return importResultFor('unsupported-host')
+      }
+      // No dirty gate: appending preserves current work, including edits
+      // that land while the picker is open.
+
+      pickerCounter += 1
+      const requestId = `import-${pickerCounter}`
+      const state: PickerRequestState = {
+        kind: 'import',
+        requestId,
+        pinGeneration: currentGenerationToken(document),
+        pinDocument: document,
+        status: 'pending',
+      }
+      pickerState = state
+
+      const settleImport = async (
+        pick: PickedModelFiles | null | 'error',
+      ): Promise<void> => {
+        if (pickerState !== state) {
+          return
+        }
+        const finish = (
+          outcome: ImportModelOutcomeKind,
+          extra: {
+            rootId?: string
+            counts?: ImportModelCounts
+            warnings?: string[]
+            totalWarnings?: number
+            missingResources?: string[]
+          } = {},
+        ): void => {
+          pickerPinDoc = state.pinDocument
+          state.status = 'terminal'
+          state.terminal = importResultFor(outcome, requestId, extra)
+        }
+        if (pick === 'error') {
+          finish('failed')
+          return
+        }
+        if (pick === null) {
+          finish('canceled')
+          return
+        }
+        if (
+          currentGenerationToken(session.committedDocument) !==
+          state.pinGeneration
+        ) {
+          finish('stale')
+          return
+        }
+        importCounter += 1
+        const files: GltfImportFile[] = pick.files.map((file) => ({
+          name: file.name,
+          size: file.bytes.byteLength,
+          arrayBuffer: async () => {
+            const buffer = new ArrayBuffer(file.bytes.byteLength)
+            new Uint8Array(buffer).set(file.bytes)
+            return buffer
+          },
+        }))
+        let result: Awaited<ReturnType<typeof importModelFiles>>
+        try {
+          result = await importModelFiles(files, {
+            idPrefix: `import-${importCounter}`,
+          })
+        } catch {
+          finish('failed')
+          return
+        }
+        // The picker/import may have taken time: re-guard immediately
+        // before appending. Generation still pins the guard; revision may
+        // have advanced (append onto the latest document is intended).
+        if (pickerState !== state) {
+          return
+        }
+        if (
+          currentGenerationToken(session.committedDocument) !==
+          state.pinGeneration
+        ) {
+          finish('stale')
+          return
+        }
+        if (!result.ok) {
+          const missingResources = result.missingResources
+            .map(importBasename)
+            .filter((name) => name.length > 0)
+            .slice(0, MAX_IMPORT_WARNINGS)
+          finish('failed', {
+            ...(missingResources.length > 0 ? { missingResources } : {}),
+          })
+          return
+        }
+        if (session.isEditing) {
+          finish('busy')
+          return
+        }
+        const model = result.model
+        const next = appendImportedModel(session.committedDocument, model)
+        let applied: boolean
+        try {
+          applied = session.apply(() => next)
+        } catch {
+          finish('failed')
+          return
+        }
+        if (!applied) {
+          finish('failed')
+          return
+        }
+        const { warnings, totalWarnings } = boundImportWarnings(model.warnings)
+        const faces = model.parts.reduce(
+          (total, part) => total + part.mesh.faces.length,
+          0,
+        )
+        finish('imported', {
+          rootId: model.rootGroupId,
+          counts: {
+            parts: model.parts.length,
+            groups: model.groups.length,
+            faces,
+            textures: model.textures.length,
+            materials: model.materials.length,
+          },
+          warnings,
+          totalWarnings,
+        })
+      }
+
+      let pickPromise: Promise<PickedModelFiles | null>
+      try {
+        pickPromise = Promise.resolve(options.importModelFile!(requestId))
+      } catch {
+        pickPromise = Promise.reject(new Error('picker failed'))
+      }
+      pickPromise.then(
+        (pick) => {
+          void settleImport(pick)
+        },
+        () => {
+          void settleImport('error')
+        },
+      )
+      return importResultFor('pending', requestId)
     },
 
     execute(value: unknown): EditBatchResult {

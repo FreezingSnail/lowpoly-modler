@@ -890,9 +890,31 @@ filesystem path:
   `{ok:true,outcome,revision,generation,dirty,savedRevision?,requestId?,error?}`
   and never contains a path or filename.
 
-All four are exposed over the scene socket/MCP transport as the
-`saveProject`, `snapshotProject`, `newProject` and `openProject` actions
-behind `save_project`/`snapshot_project`/`new_project`/`open_project`
+- `importModel({baseRevision, requestId?})` shares the single picker
+  slot with `openProject` (same pending/poll state machine generalized
+  by `kind`): starting either tool while the other is live or
+  undelivered returns `busy` with the active `requestId` and `kind`, and
+  a poll by requestId via either tool delivers that request's outcome.
+  The picker hook `importModelFile(requestId)` returns the picked main
+  glTF/GLB file plus companions as raw bytes (or `null` on cancel); the
+  desktop app wires it to the manual importer's file input, so dialog,
+  companion selection and traversal guards are the manual path's. There
+  is no dirty gate: at settle the generation token is rechecked
+  (`stale` discards the fragment), the files run through
+  `importModelFiles` with a fresh per-import id prefix, and a clean
+  result appends via `appendImportedModel` + one `session.apply` onto
+  the *latest* document — exactly one revision advance, one Undo step.
+  Failures are sanitized: a fixed path-free message, missing companions
+  by basename only, warnings capped at 8×200 chars (any directory
+  portions stripped) with an exact `totalWarnings`. `imported` reports
+  `rootId` and exact fragment `counts` (parts/groups/faces/textures/
+  materials, named glTF materials included as records). The destination
+  and saved baseline are never touched.
+
+All five are exposed over the scene socket/MCP transport as the
+`saveProject`, `snapshotProject`, `newProject`, `openProject` and
+`importModel` actions behind `save_project`/`snapshot_project`/
+`new_project`/`open_project`/`import_model`
 (see [desktop-mcp.md](./desktop-mcp.md)).
 
 ## Revision semantics

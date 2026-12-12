@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes eight scene tools:
+stdio MCP helper. The helper exposes nine scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -21,6 +21,9 @@ stdio MCP helper. The helper exposes eight scene tools:
   confirmation; no force flag, no path).
 - `open_project` — open a native project chosen in Modler's file picker,
   as a pending/poll request (never a caller-supplied path).
+- `import_model` — append a locally chosen glTF/GLB model (plus
+  companions) as one undoable edit, on the same shared picker slot
+  (never a caller-supplied path).
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -139,7 +142,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with eight tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with nine tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -153,18 +156,20 @@ printf '%s\n' \
 ```
 
 The response names `inspect_scene`, `apply_edits`, `render_scene`,
-`export_scene`, `save_project`, `snapshot_project`, `new_project` and
-`open_project`; diagnostics go to stderr. With `codemode: false` the session
-exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
+`export_scene`, `save_project`, `snapshot_project`, `new_project`,
+`open_project` and `import_model`; diagnostics go to stderr. With
+`codemode: false` the session exposes them as
+`lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
 `lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project`,
-`lowpoly_modler_new_project` and `lowpoly_modler_open_project`. With no app
+`lowpoly_modler_new_project`, `lowpoly_modler_open_project` and
+`lowpoly_modler_import_model`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the eight names above, do not assume a
+If the session shows fewer tools than the nine names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -211,7 +216,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all eight tools. An absent helper path stays
+reload`, then reconnects with all nine tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -1650,6 +1655,41 @@ A fresh New project clears both the destination and the stack. Demo: open
 a saved chair project, observe the new generation token, then submit an
 edit batch pinned to the pre-open revision — it returns `stale-revision`
 and the opened chair document is untouched.
+
+### Append a locally chosen glTF model
+
+`import_model` appends a model chosen in Modler's model picker (the same
+dialog and companion-file selection as the manual importer: one
+`.glb`/`.gltf` main file plus any `.bin`/image companions in a single
+multi-select) to the currently open project as exactly one undoable edit.
+It shares the single picker slot with `open_project`: starting either
+tool while the other is pending or has an undelivered terminal outcome
+returns `{outcome:'busy', requestId:<active>, kind:<active kind>}`, and a
+poll by `requestId` via either tool delivers that request's outcome
+(pending and terminal results carry their owning `kind`). Results never
+contain a path or filename.
+
+Unlike `open_project`/`new_project` there is **no dirty gate**: appending
+preserves current work. Edits that land while the picker is open are kept,
+and the import appends onto the latest document as exactly one revision
+advance from the pre-append revision. Start guards: malformed →
+`invalid-arguments`; stale `baseRevision` → `stale-revision`; active
+gesture or pending save → `busy`; no picker hook → `unsupported-host`.
+
+| Outcome | Meaning |
+| --- | --- |
+| `imported` | The model was appended as one edit. Returns `rootId`, exact fragment `counts` (`parts`, `groups`, `faces`, `textures`, `materials` — named glTF materials become editable material records), bounded sanitized `warnings` (at most 8 entries of at most 200 chars) with an exact `totalWarnings`, plus the new `revision`/`generation`. One Undo removes only the append. Imported ids are fresh per import; duplicate display names are allowed (no renaming or merging). |
+| `canceled` | The user canceled the picker. The document is untouched. |
+| `stale` | The project was replaced while picking. The fragment was discarded; the document is untouched. |
+| `busy` | A gesture became active before the append. Nothing was appended. |
+| `failed` | The model was corrupt or companions were missing. Missing companions are reported by basename only (`missingResources`); the message is fixed and path-free; nothing was appended (no partial state). |
+
+The save destination and saved revision are never changed by an import
+(a clean project simply becomes dirty by the normal revision mismatch).
+Demo: with an accessory part in the document, import a vehicle glTF with
+a root group, four axle-named parts and a named material — `inspect_scene`
+shows the axle parts and the appended material beside the accessory, and
+one Undo removes only the vehicle.
 
 ### Painted hinge example
 

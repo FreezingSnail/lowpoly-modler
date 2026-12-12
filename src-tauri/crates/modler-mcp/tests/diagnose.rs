@@ -75,7 +75,7 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
     assert_eq!(report.server_name.as_deref(), Some("fake-helper"));
     assert_eq!(
         report.missing_tools,
-        ["new_project", "open_project", "save_project", "snapshot_project"],
+        ["import_model", "new_project", "open_project", "save_project", "snapshot_project"],
         "missing expected capabilities are named"
     );
     assert!(report.extra_tools.is_empty());
@@ -194,7 +194,7 @@ fn host_list_missing_tools_are_reported_separately_from_helper() {
     let host = report.host.expect("host section present");
     assert_eq!(
         host.missing_from_host,
-        ["new_project", "open_project", "save_project", "snapshot_project"]
+        ["import_model", "new_project", "open_project", "save_project", "snapshot_project"]
     );
     assert!(host.extra_in_host.is_empty());
 }
@@ -226,7 +226,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(report["schemaStatus"], "match");
     assert_eq!(
         report["host"]["missingFromHost"],
-        serde_json::json!(["new_project", "open_project", "save_project", "snapshot_project"])
+        serde_json::json!(["import_model", "new_project", "open_project", "save_project", "snapshot_project"])
     );
     assert_eq!(report["missingTools"], serde_json::json!([]));
 
@@ -245,7 +245,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         report["missingTools"],
-        serde_json::json!(["new_project", "open_project", "save_project", "snapshot_project"])
+        serde_json::json!(["import_model", "new_project", "open_project", "save_project", "snapshot_project"])
     );
     assert_eq!(report["host"], Value::Null);
 

@@ -138,7 +138,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly eight scene tools', () => {
+  it('publishes the released server and exactly nine scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -149,7 +149,30 @@ describe('MCP scene tool schema', () => {
       'snapshot_project',
       'new_project',
       'open_project',
+      'import_model',
     ])
+  })
+
+  it('publishes a bounded async import_model contract with no path input', () => {
+    const imported = tool('import_model')
+    expect(imported.annotations.readOnlyHint).toBe(false)
+    expect(imported.annotations.destructiveHint).toBe(false)
+    expect(imported.annotations.idempotentHint).toBe(false)
+    expect(imported.inputSchema.type).toBe('object')
+    expect(imported.inputSchema.required).toEqual(['baseRevision'])
+    expect(imported.inputSchema.additionalProperties).toBe(false)
+    const properties = object(imported.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual(['baseRevision', 'requestId'])
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.requestId)).toMatchObject({ type: 'string' })
+    expect(imported.description).toContain('shared picker slot')
+    expect(imported.description).toContain('exactly one revision')
+    expect(imported.description).toContain('basename only')
+    expect(imported.description).toContain('never changed by an import')
   })
 
   it('publishes a bounded async open_project contract with no path input', () => {

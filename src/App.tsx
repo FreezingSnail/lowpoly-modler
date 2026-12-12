@@ -739,6 +739,9 @@ export default function App() {
   const paintStrokeRef = useRef<StrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
+  // Pending MCP import_model picker: when set, the shared file input's
+  // next selection resolves this instead of the manual import flow.
+  const mcpImportPickRef = useRef<((files: File[]) => void) | null>(null)
   const retainedImportFilesRef = useRef<File[]>([])
   const importFrameRef = useRef<string[] | null>(null)
   const addMenuRef = useRef<HTMLDivElement>(null)
@@ -884,6 +887,26 @@ export default function App() {
                 await restoreActiveProjectFileDesktop().catch(
                   () => undefined,
                 )
+              },
+              // MCP import_model: reuse the manual importer's file input
+              // verbatim (same dialog, same multi-select companions). The
+              // next selection resolves this hook instead of the manual
+              // flow via mcpImportPickRef in handleImportFileChange.
+              importModelFile: async () => {
+                const files = await new Promise<File[]>((resolve) => {
+                  mcpImportPickRef.current = resolve
+                  importFileInputRef.current?.click()
+                })
+                if (files.length === 0) {
+                  return null
+                }
+                const picked = await Promise.all(
+                  files.map(async (file) => ({
+                    name: file.name,
+                    bytes: new Uint8Array(await file.arrayBuffer()),
+                  })),
+                )
+                return { files: picked }
               },
             }
           : {}),
@@ -4535,6 +4558,12 @@ export default function App() {
     const input = event.currentTarget
     const selected = Array.from(input.files ?? [])
     input.value = ''
+    if (mcpImportPickRef.current !== null) {
+      const resolvePick = mcpImportPickRef.current
+      mcpImportPickRef.current = null
+      resolvePick(selected)
+      return
+    }
     if (selected.length === 0) {
       return
     }
@@ -5946,7 +5975,23 @@ export default function App() {
               onChange={handleProjectFileChange}
             />
             <input
-              ref={importFileInputRef}
+              ref={(node) => {
+                importFileInputRef.current = node
+                if (node === null) {
+                  return
+                }
+                // Native picker cancel (no change event fires): release a
+                // pending MCP import pick as an empty selection.
+                const onCancel = (): void => {
+                  const resolvePick = mcpImportPickRef.current
+                  if (resolvePick !== null) {
+                    mcpImportPickRef.current = null
+                    resolvePick([])
+                  }
+                }
+                node.addEventListener('cancel', onCancel)
+                return () => node.removeEventListener('cancel', onCancel)
+              }}
               type="file"
               accept=".glb,.gltf,.bin,.png,.jpg,.jpeg"
               multiple

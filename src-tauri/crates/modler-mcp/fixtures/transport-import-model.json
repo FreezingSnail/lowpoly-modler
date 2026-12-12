@@ -1,0 +1,15 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "import_model": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "kind": "import",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "import-1"
+    }
+  }
+}

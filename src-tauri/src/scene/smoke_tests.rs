@@ -140,7 +140,8 @@ fn spawn_renderer(
                 | RequestAction::SaveProject
                 | RequestAction::SnapshotProject
                 | RequestAction::NewProject
-                | RequestAction::OpenProject => continue,
+                | RequestAction::OpenProject
+                | RequestAction::ImportModel => continue,
             };
             let _ = manager.reply(
                 "main",

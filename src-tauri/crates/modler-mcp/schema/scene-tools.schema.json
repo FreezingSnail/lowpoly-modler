@@ -3553,6 +3553,38 @@
           }
         }
       }
+    },
+    {
+      "name": "import_model",
+      "title": "Append a locally chosen glTF model",
+      "description": "Append a native glTF/GLB model (plus its companion files) chosen by the user in Modler's model picker to the project currently open in Modler, as one undoable edit. Uses the same bounded two-phase pending/poll protocol and single shared picker slot as open_project: starting either tool while the other is pending or undelivered returns busy with the active requestId and kind, and a poll by requestId via either tool delivers that request's outcome. Never accepts a caller-supplied path, filename or destination. Unlike open/replace, importing has no dirty gate: appending preserves current work, including edits that land while the picker is open (the import appends onto the latest document as exactly one revision). Start guards: malformed arguments return invalid-arguments, a stale baseRevision returns stale-revision, an active gesture or pending save returns busy, and a host without a picker hook returns unsupported-host. Terminal outcomes are delivered exactly once: imported (returns rootId, exact fragment counts {parts,groups,faces,textures,materials}, bounded sanitized warnings with an exact totalWarnings count, and the new revision/generation), canceled, stale (the project was replaced while picking; fragment discarded), busy, or failed (corrupt model or missing companions; missing companions are reported by basename only, the message is fixed and path-free, and nothing was appended). The save destination and saved baseline are never changed by an import. No raw path or filename is ever returned.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/import-model.json",
+        "title": "ImportModelInput",
+        "description": "import_model accepts exactly {baseRevision} to start, or {baseRevision, requestId} to poll a minted request id on the shared picker slot. It accepts no filename, path, destination or force flag.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
     }
   ]
 }
