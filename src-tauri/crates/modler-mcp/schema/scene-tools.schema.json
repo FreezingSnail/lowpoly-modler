@@ -489,6 +489,12 @@
                   "$ref": "#/$defs/rotateNode"
                 },
                 {
+                  "$ref": "#/$defs/lookAt"
+                },
+                {
+                  "$ref": "#/$defs/offsetAlongAxis"
+                },
+                {
                   "$ref": "#/$defs/alignAxis"
                 },
                 {
@@ -1181,6 +1187,81 @@
                   "world"
                 ],
                 "description": "Rotation frame: 'local' postmultiplies the node rotation about the axis in its own frame; 'world' premultiplies about the axis through the world pivot, which stays fixed. Defaults to 'local'."
+              }
+            }
+          },
+          "lookAt": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "forward"
+            ],
+            "properties": {
+              "type": {
+                "const": "look-at"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "forward": {
+                "$ref": "#/$defs/vec3",
+                "description": "Node-local signed forward axis to aim (finite, non-zero; normalized), e.g. a fighter nose +X as {x:1,y:0,z:0}."
+              },
+              "up": {
+                "$ref": "#/$defs/vec3",
+                "description": "Node-local signed up axis (finite, non-zero, perpendicular to forward). Defaults to the least-aligned canonical axis to forward."
+              },
+              "worldUp": {
+                "$ref": "#/$defs/vec3",
+                "description": "World-space up hint (finite, non-zero; normalized, then orthogonalized against the aim direction). Defaults to the node's current world up direction; a hint parallel to the aim direction falls back to the least-aligned canonical axis."
+              },
+              "target": {
+                "$ref": "#/$defs/vec3",
+                "description": "Absolute world target point. Exactly one of target/targetNodeId (coincident targets reject with invalid-target)."
+              },
+              "targetNodeId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Existing part or group whose world pivot is the aim target. Mutually exclusive with target."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "target"
+                ]
+              },
+              {
+                "required": [
+                  "targetNodeId"
+                ]
+              }
+            ]
+          },
+          "offsetAlongAxis": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "nodeId",
+              "axis",
+              "distance"
+            ],
+            "properties": {
+              "type": {
+                "const": "offset-along-axis"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "$ref": "#/$defs/vec3",
+                "description": "Node-local signed axis of movement (finite, non-zero; normalized by the handler)."
+              },
+              "distance": {
+                "type": "number",
+                "description": "Signed distance in scene units along the local axis (finite; negative reverses, zero is a no-op). The world displacement is the parent-transformed local offset."
               }
             }
           },

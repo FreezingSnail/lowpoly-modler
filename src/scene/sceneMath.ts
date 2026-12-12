@@ -476,6 +476,95 @@ export function rotateWorldRotation(
 }
 
 /**
+ * World rotation aiming a node's local `forward` axis along `direction`
+ * with its local `up` axis as close to `worldUp` as the aim allows
+ * (N10 look-at). `forward`/`up` are node-local signed axes (normalized
+ * here; they must be perpendicular). `worldUp` defaults to the node's
+ * current world up direction; a hint parallel to `direction` falls back
+ * to the least-aligned canonical axis (ties X,Y,Z) before
+ * orthogonalization. Throws `RangeError` on zero/non-finite axes or a
+ * non-perpendicular forward/up pair.
+ */
+/**
+ * World displacement for a local axis offset (N11): the local offset
+ * `axisNormalized * distance` transformed by the parent matrix's linear
+ * part, so a scaled parent scales the world move exactly. Throws
+ * `RangeError` on a zero/non-finite axis or non-finite distance.
+ */
+export function transformedAxisOffset(
+  parentMatrix: THREE.Matrix4,
+  axis: Vec3,
+  distance: number,
+): Vec3 {
+  const length = Math.hypot(axis.x, axis.y, axis.z)
+  if (!(length > 0) || !Number.isFinite(length) || !Number.isFinite(distance)) {
+    throw new RangeError('Axis offset requires a finite non-zero axis and finite distance.')
+  }
+  const localX = (axis.x / length) * distance
+  const localY = (axis.y / length) * distance
+  const localZ = (axis.z / length) * distance
+  const e = parentMatrix.elements
+  return {
+    x: e[0] * localX + e[4] * localY + e[8] * localZ,
+    y: e[1] * localX + e[5] * localY + e[9] * localZ,
+    z: e[2] * localX + e[6] * localY + e[10] * localZ,
+  }
+}
+
+export function lookAtWorldRotation(args: {
+  readonly currentRotation: Quaternion
+  readonly forward: Vec3
+  readonly up: Vec3
+  readonly direction: Vec3
+  readonly worldUp?: Vec3
+}): Quaternion {
+  const finiteUnit = (value: Vec3, field: string): THREE.Vector3 => {
+    const length = Math.hypot(value.x, value.y, value.z)
+    if (!(length > 0) || !Number.isFinite(length)) {
+      throw new RangeError(`Look-at ${field} must be a finite non-zero vector.`)
+    }
+    return new THREE.Vector3(value.x / length, value.y / length, value.z / length)
+  }
+  const forward = finiteUnit(args.forward, 'forward')
+  const upLocal = finiteUnit(args.up, 'up')
+  if (Math.abs(forward.dot(upLocal)) > 1e-6) {
+    throw new RangeError('Look-at forward and up axes must be perpendicular.')
+  }
+  const direction = finiteUnit(args.direction, 'direction')
+  const current = new THREE.Quaternion(
+    args.currentRotation.x,
+    args.currentRotation.y,
+    args.currentRotation.z,
+    args.currentRotation.w,
+  )
+  let hint = args.worldUp === undefined
+    ? upLocal.clone().applyQuaternion(current)
+    : finiteUnit(args.worldUp, 'worldUp')
+  if (Math.abs(hint.dot(direction)) > 1 - 1e-9) {
+    const canonical = leastAlignedCanonicalAxis({
+      x: direction.x,
+      y: direction.y,
+      z: direction.z,
+    })
+    hint = new THREE.Vector3(canonical.x, canonical.y, canonical.z)
+  }
+  const upWorld = hint.clone().addScaledVector(direction, -hint.dot(direction))
+  const upLength = upWorld.length()
+  if (!(upLength > 1e-12)) {
+    throw new RangeError('Look-at world up is parallel to the aim direction.')
+  }
+  upWorld.divideScalar(upLength)
+  // Local orthonormal frame (forward, up, right=up×forward) and its
+  // desired world image (direction, upWorld, upWorld×direction).
+  const rightLocal = new THREE.Vector3().crossVectors(upLocal, forward)
+  const localBasis = new THREE.Matrix4().makeBasis(forward, upLocal, rightLocal)
+  const rightWorld = new THREE.Vector3().crossVectors(upWorld, direction)
+  const worldBasis = new THREE.Matrix4().makeBasis(direction, upWorld, rightWorld)
+  const rotation = worldBasis.multiply(localBasis.transpose())
+  return toQuaternion(new THREE.Quaternion().setFromRotationMatrix(rotation))
+}
+
+/**
  * Canonical axis least aligned with `direction` (smallest absolute
  * component; ties keep X, then Y, then Z order). Deterministic fallback
  * basis for antiparallel shortest arcs (N09/design).

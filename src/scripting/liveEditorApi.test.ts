@@ -5396,6 +5396,511 @@ describe('live editor api align-axis (N09)', () => {
   })
 })
 
+describe('live editor api look-at (N10)', () => {
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function aimFixture(): ProjectDocument {
+    const fighter = createPart({
+      id: 'part-fighter',
+      name: 'Fighter',
+      transform: {
+        position: { x: 0, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-fighter' }),
+    })
+    const wingman = createPart({
+      id: 'part-wingman',
+      name: 'Wingman',
+      parentGroupId: 'g-tilt',
+      transform: {
+        position: { x: 1, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-wingman' }),
+    })
+    const enemy = createPart({
+      id: 'part-enemy',
+      name: 'Enemy',
+      transform: {
+        position: { x: 0, y: 0, z: -10 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-enemy' }),
+    })
+    return createProject({
+      id: 'project-aim',
+      name: 'Aim',
+      groups: [
+        createGroup({
+          id: 'g-tilt', name: 'Tilt', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 },
+            rotation: {
+              x: 0,
+              y: Math.sin(Math.PI / 8),
+              z: 0,
+              w: Math.cos(Math.PI / 8),
+            },
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [fighter, wingman, enemy],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function closeVec(
+    actual: { x: number; y: number; z: number },
+    expected: { x: number; y: number; z: number },
+  ): void {
+    expect(actual.x).toBeCloseTo(expected.x, 9)
+    expect(actual.y).toBeCloseTo(expected.y, 9)
+    expect(actual.z).toBeCloseTo(expected.z, 9)
+  }
+
+  it('aims a fighter +X at an enemy node and inspects the exact basis back', () => {
+    const session = new EditorSession(aimFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-fighter')
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+        targetNodeId: 'part-enemy',
+      }],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-fighter'] },
+    })
+    const after = spatialOf(api, 'part-fighter')
+    closeVec(after.basis.x!, { x: 0, y: 0, z: -1 })
+    closeVec(after.basis.y!, { x: 0, y: 1, z: 0 })
+    closeVec(after.basis.z!, { x: 1, y: 0, z: 0 })
+    expect(after.worldPivot).toEqual(before.worldPivot)
+    expect(after.local.scale).toEqual({ x: 1, y: 1, z: 1 })
+    expect(after.determinant).toBeCloseTo(1, 9)
+  })
+
+  it('aims under a rotated parent by target point, pivot fixed', () => {
+    const session = new EditorSession(aimFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-wingman')
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-wingman',
+        forward: { x: 1, y: 0, z: 0 },
+        target: {
+          x: before.worldPivot.x,
+          y: before.worldPivot.y,
+          z: before.worldPivot.z - 10,
+        },
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-wingman')
+    closeVec(after.basis.x!, { x: 0, y: 0, z: -1 })
+    expect(after.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(after.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(after.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+  })
+
+  it('parallel world up falls back deterministically to the least-aligned canonical axis', () => {
+    const session = new EditorSession(aimFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+        up: { x: 0, y: 0, z: 1 },
+        worldUp: { x: 0, y: 0, z: 5 },
+        target: { x: 0, y: 0, z: -10 },
+      }],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    const after = spatialOf(api, 'part-fighter')
+    closeVec(after.basis.x!, { x: 0, y: 0, z: -1 })
+    // Fallback up is canonical +X (least aligned to -Z, X wins the tie).
+    closeVec(after.basis.z!, { x: 1, y: 0, z: 0 })
+    for (const value of after.worldMatrix) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+  })
+
+  it('rejects coincident targets, both/neither targets, bad axis pairs and locked nodes atomically', () => {
+    const start = aimFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+
+    const coincident = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+        target: { x: 0, y: 0, z: 0 },
+      }],
+    })
+    expect(coincident.ok ? [] : coincident.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].target',
+        commandIndex: 0,
+        field: 'target',
+      }),
+    )
+
+    const both = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+        target: { x: 0, y: 0, z: -10 },
+        targetNodeId: 'part-enemy',
+      }],
+    })
+    expect(both.ok ? [] : both.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-target',
+        path: 'commands[0].targetNodeId',
+        commandIndex: 0,
+        field: 'targetNodeId',
+      }),
+    )
+
+    const neither = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+      }],
+    })
+    expect(neither.ok ? [] : neither.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'missing-field',
+        path: 'commands[0].target',
+        commandIndex: 0,
+        field: 'target',
+      }),
+    )
+
+    const badPair = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'look-at',
+        nodeId: 'part-fighter',
+        forward: { x: 1, y: 0, z: 0 },
+        up: { x: 1, y: 1, z: 0 },
+        target: { x: 0, y: 0, z: -10 },
+      }],
+    })
+    expect(badPair.ok ? [] : badPair.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].up',
+        commandIndex: 0,
+        field: 'up',
+      }),
+    )
+
+    const lockedApi = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-fighter'] }),
+    })
+    const locked = lockedApi.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'rotate-node',
+          nodeId: 'part-wingman',
+          axis: { x: 0, y: 1, z: 0 },
+          degrees: 45,
+        },
+        {
+          type: 'look-at',
+          nodeId: 'part-fighter',
+          forward: { x: 1, y: 0, z: 0 },
+          targetNodeId: 'part-enemy',
+        },
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('live editor api offset-along-axis (N11)', () => {
+  const yaw = (degrees: number) => ({
+    x: 0,
+    y: Math.sin((degrees * Math.PI) / 360),
+    z: 0,
+    w: Math.cos((degrees * Math.PI) / 360),
+  })
+  const identity = { x: 0, y: 0, z: 0, w: 1 }
+
+  function mastFixture(): ProjectDocument {
+    const mast = createPart({
+      id: 'part-mast',
+      name: 'Mast',
+      parentGroupId: 'g-parent',
+      transform: {
+        position: { x: 1, y: 0, z: 0 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-mast' }),
+    })
+    const other = createPart({
+      id: 'part-other',
+      name: 'Other',
+      transform: {
+        position: { x: 9, y: 0, z: 9 }, rotation: identity,
+        scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-other' }),
+    })
+    return createProject({
+      id: 'project-offset',
+      name: 'Offset',
+      groups: [
+        createGroup({
+          id: 'g-parent', name: 'Parent', parentGroupId: null,
+          transform: {
+            position: { x: 5, y: 0, z: 0 }, rotation: yaw(90),
+            scale: { x: 2, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+        createGroup({
+          id: 'g-singular', name: 'Singular', parentGroupId: null,
+          transform: {
+            position: { x: 0, y: 0, z: 0 }, rotation: identity,
+            scale: { x: 0, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+        }),
+      ],
+      parts: [
+        mast,
+        other,
+        createPart({
+          id: 'part-flat-mast',
+          name: 'Flat mast',
+          parentGroupId: 'g-singular',
+          transform: {
+            position: { x: 1, y: 0, z: 0 }, rotation: identity,
+            scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+          },
+          mesh: createBoxMesh({ idPrefix: 'part-flat-mast' }),
+        }),
+      ],
+    })
+  }
+
+  function spatialOf(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
+    return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+  }
+
+  function offsetCommand(distance: number, axis = { x: 1, y: 0, z: 0 }) {
+    return {
+      type: 'offset-along-axis',
+      nodeId: 'part-mast',
+      axis,
+      distance,
+    }
+  }
+
+  it('moves a mast two local units under a scaled rotated parent; negative reverses exactly', () => {
+    const session = new EditorSession(mastFixture())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const before = spatialOf(api, 'part-mast')
+    // Parent: (5,0,0) rotY90 scale(2,1,1); mast local (1,0,0) -> world (5,0,-2).
+    expect(before.worldPivot.x).toBeCloseTo(5, 9)
+    expect(before.worldPivot.z).toBeCloseTo(-2, 9)
+
+    const moved = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [offsetCommand(2)],
+    })
+    expect(moved).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { partIds: ['part-mast'] },
+    })
+    const after = spatialOf(api, 'part-mast')
+    // Local +2 along +X; world displacement is the parent-transformed
+    // local offset: Ry90 * (2*2,0,0) = (0,0,-4).
+    expect(after.local.position).toEqual({ x: 3, y: 0, z: 0 })
+    expect(after.worldPivot.x).toBeCloseTo(5, 9)
+    expect(after.worldPivot.z).toBeCloseTo(-6, 9)
+    expect(after.worldPivot.z - before.worldPivot.z).toBeCloseTo(-4, 9)
+    expect(after.worldPivot.x - before.worldPivot.x).toBeCloseTo(0, 9)
+
+    const reversed = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [offsetCommand(-2)],
+    })
+    expect(reversed).toMatchObject({ ok: true, revision: 2 })
+    const restored = spatialOf(api, 'part-mast')
+    expect(restored.worldPivot.x).toBeCloseTo(before.worldPivot.x, 9)
+    expect(restored.worldPivot.y).toBeCloseTo(before.worldPivot.y, 9)
+    expect(restored.worldPivot.z).toBeCloseTo(before.worldPivot.z, 9)
+    expect(restored.local.position).toEqual({ x: 1, y: 0, z: 0 })
+  })
+
+  it('zero distance is a no-op', () => {
+    const start = mastFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({}),
+    })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [offsetCommand(0)],
+    })
+    expect(result).toMatchObject({ ok: true, revision: 0 })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects zero axis, non-finite distance, unknown/singular/locked targets atomically', () => {
+    const start = mastFixture()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds: ['part-mast'] }),
+    })
+
+    const zeroAxis = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [offsetCommand(1, { x: 0, y: 0, z: 0 })],
+    })
+    expect(zeroAxis.ok ? [] : zeroAxis.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-axis',
+        path: 'commands[0].axis',
+        commandIndex: 0,
+        field: 'axis',
+      }),
+    )
+
+    const badDistance = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [offsetCommand(Number.NaN)],
+    })
+    expect(badDistance.ok ? [] : badDistance.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-distance',
+        path: 'commands[0].distance',
+        commandIndex: 0,
+        field: 'distance',
+      }),
+    )
+
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ ...offsetCommand(1), nodeId: 'part-missing' }],
+    })
+    expect(unknown.ok ? [] : unknown.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-node',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const singular = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ ...offsetCommand(1), nodeId: 'part-flat-mast' }],
+    })
+    expect(singular.ok ? [] : singular.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'transform-not-representable',
+        path: 'commands[0].nodeId',
+        commandIndex: 0,
+        field: 'nodeId',
+      }),
+    )
+
+    const locked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-other',
+          position: { x: 0, y: 0, z: 0 },
+        },
+        offsetCommand(2),
+      ],
+    })
+    expect(locked.ok ? [] : locked.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[1].nodeId',
+        commandIndex: 1,
+        field: 'nodeId',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 

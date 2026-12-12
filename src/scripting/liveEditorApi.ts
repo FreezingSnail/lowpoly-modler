@@ -188,7 +188,10 @@ import {
   orientedBoundsFromPoints,
   rotateLocalRotation,
   rotateWorldRotation,
+  leastAlignedCanonicalAxis,
+  lookAtWorldRotation,
   shortestArcQuaternion,
+  transformedAxisOffset,
   worldMatrixToLocalTransform,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
@@ -5776,6 +5779,435 @@ function applyAlignAxis(
         index,
         'nodeId',
         `aligned pose for "${node.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, node.position)
+    && quaternionEqual(local.rotation, node.rotation)
+    && vec3Equal(local.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((entry) =>
+          entry.id === node.id ? (candidate as PartRecord) : entry,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((entry) =>
+          entry.id === node.id ? (candidate as GroupRecord) : entry,
+        ),
+      }
+}
+
+/**
+ * Aim one node's signed forward axis at a world point or another node's
+ * pivot (N10 look-at). Position and scale are preserved and the world
+ * pivot stays fixed: the desired world rotation comes from sceneMath,
+ * converts through the working hierarchy, and is verified by
+ * reconstruction (relative 1e-6) before anything is written.
+ */
+function applyLookAt(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'look-at' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = part !== undefined
+  const node = part ?? group!
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+
+  const currentWorld = createNodeWorldMatrix(node, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const worldPivot = new THREE.Vector3(node.pivot.x, node.pivot.y, node.pivot.z)
+    .applyMatrix4(currentWorld)
+
+  let targetPoint: { x: number; y: number; z: number }
+  let targetPath = `${commandPath}.target`
+  let targetField = 'target'
+  if (command.targetNodeId !== undefined) {
+    targetPath = `${commandPath}.targetNodeId`
+    targetField = 'targetNodeId'
+    const targetPart = working.parts.find(
+      (candidate) => candidate.id === command.targetNodeId,
+    )
+    const targetGroup = working.groups.find(
+      (candidate) => candidate.id === command.targetNodeId,
+    )
+    if (targetPart !== undefined && targetGroup !== undefined) {
+      fail(
+        issue(
+          'unknown-node',
+          targetPath,
+          index,
+          targetField,
+          `ambiguous node "${command.targetNodeId}" matches both a part and a group`,
+        ),
+      )
+    }
+    const targetNode = targetPart ?? targetGroup
+    if (targetNode === undefined) {
+      fail(
+        issue(
+          'unknown-node',
+          targetPath,
+          index,
+          targetField,
+          `unknown node "${command.targetNodeId}"`,
+        ),
+      )
+    }
+    const targetPivot = new THREE.Vector3(
+      targetNode!.pivot.x,
+      targetNode!.pivot.y,
+      targetNode!.pivot.z,
+    ).applyMatrix4(createNodeWorldMatrix(targetNode!, working))
+    targetPoint = { x: targetPivot.x, y: targetPivot.y, z: targetPivot.z }
+  } else {
+    targetPoint = command.target!
+  }
+  const direction = {
+    x: targetPoint.x - worldPivot.x,
+    y: targetPoint.y - worldPivot.y,
+    z: targetPoint.z - worldPivot.z,
+  }
+  if (!(Math.hypot(direction.x, direction.y, direction.z) > 1e-12)) {
+    fail(
+      issue(
+        'invalid-target',
+        targetPath,
+        index,
+        targetField,
+        `coincident target: node "${node.id}" pivot coincides with the target`,
+      ),
+    )
+  }
+
+  const upLocal = command.up ?? leastAlignedCanonicalAxis(command.forward)
+  let worldRotationValue: Quaternion
+  try {
+    worldRotationValue = lookAtWorldRotation({
+      currentRotation: analysis.trs!.rotation,
+      forward: command.forward,
+      up: upLocal,
+      direction,
+      ...(command.worldUp === undefined ? {} : { worldUp: command.worldUp }),
+    })
+  } catch (error) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `look-at for "${node.id}" is not representable: ${error instanceof Error ? error.message : 'invalid axes'}`,
+      ),
+    )
+  }
+  const handleWorld = new THREE.Matrix4().compose(
+    worldPivot,
+    new THREE.Quaternion(
+      worldRotationValue!.x,
+      worldRotationValue!.y,
+      worldRotationValue!.z,
+      worldRotationValue!.w,
+    ),
+    new THREE.Vector3(analysis.trs!.scale.x, analysis.trs!.scale.y, analysis.trs!.scale.z),
+  )
+  const local = worldMatrixToLocalTransform(node, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `look-at for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = {
+    ...node,
+    position: local.position,
+    rotation: local.rotation,
+    scale: local.scale,
+  }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `look-at for "${node.id}" is not representable in its parent space (shear)`,
+      ),
+    )
+  }
+  if (
+    vec3Equal(local.position, node.position)
+    && quaternionEqual(local.rotation, node.rotation)
+    && vec3Equal(local.scale, node.scale)
+  ) {
+    return working
+  }
+  recordAffected(affected, isPart ? 'part' : 'group', node.id)
+  return isPart
+    ? {
+        ...working,
+        parts: working.parts.map((entry) =>
+          entry.id === node.id ? (candidate as PartRecord) : entry,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((entry) =>
+          entry.id === node.id ? (candidate as GroupRecord) : entry,
+        ),
+      }
+}
+
+/**
+ * Translate one node a signed distance along a node-local axis (N11
+ * offset-along-axis), through the world conversion helper: the desired
+ * world pivot is the current pivot plus the parent-transformed local
+ * offset, converted back into parent space and verified by
+ * reconstruction (relative 1e-6). Rotation, scale and pivot preserved;
+ * zero distance is a no-op after resolution/lock checks.
+ */
+function applyOffsetAlongAxis(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'offset-along-axis' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.nodeId)
+  const group = working.groups.find((candidate) => candidate.id === command.nodeId)
+  if (part !== undefined && group !== undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `ambiguous node "${command.nodeId}" matches both a part and a group`,
+      ),
+    )
+  }
+  if (part === undefined && group === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+  const isPart = part !== undefined
+  const node = part ?? group!
+  requireUnlocked(
+    isPart
+      ? partLockedBlock(working, node.id, viewState)
+      : nodeLockedBlock(working, node.id, viewState),
+    commandPath,
+    index,
+    'nodeId',
+  )
+  if (command.distance === 0) {
+    return working
+  }
+
+  const currentWorld = createNodeWorldMatrix(node, working)
+  const analysis = analyzeWorldMatrix(currentWorld)
+  if (analysis.trs === null) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `current world transform of "${node.id}" is not representable as TRS (${analysis.diagnostic})`,
+      ),
+    )
+  }
+  const parentMatrix = createParentWorldMatrix(node, working)
+  const parentDeterminant = parentMatrix.determinant()
+  if (!(Number.isFinite(parentDeterminant) && parentDeterminant !== 0)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `parent transform of "${node.id}" is singular (degenerate local scale)`,
+      ),
+    )
+  }
+  const worldPivot = new THREE.Vector3(node.pivot.x, node.pivot.y, node.pivot.z)
+    .applyMatrix4(currentWorld)
+  const displacement = transformedAxisOffset(parentMatrix, command.axis, command.distance)
+  const desiredPivot = {
+    x: worldPivot.x + displacement.x,
+    y: worldPivot.y + displacement.y,
+    z: worldPivot.z + displacement.z,
+  }
+  if (
+    !Number.isFinite(desiredPivot.x)
+    || !Number.isFinite(desiredPivot.y)
+    || !Number.isFinite(desiredPivot.z)
+  ) {
+    fail(
+      issue(
+        'invalid-distance',
+        `${commandPath}.distance`,
+        index,
+        'distance',
+        `offset distance ${command.distance} overflows the world pivot of "${node.id}"`,
+      ),
+    )
+  }
+  const handleWorld = new THREE.Matrix4().compose(
+    new THREE.Vector3(desiredPivot.x, desiredPivot.y, desiredPivot.z),
+    new THREE.Quaternion(
+      analysis.trs!.rotation.x,
+      analysis.trs!.rotation.y,
+      analysis.trs!.rotation.z,
+      analysis.trs!.rotation.w,
+    ),
+    new THREE.Vector3(analysis.trs!.scale.x, analysis.trs!.scale.y, analysis.trs!.scale.z),
+  )
+  const local = worldMatrixToLocalTransform(node, working, handleWorld)
+  const localValid =
+    Number.isFinite(local.position.x)
+    && Number.isFinite(local.position.y)
+    && Number.isFinite(local.position.z)
+    && Number.isFinite(local.rotation.x)
+    && Number.isFinite(local.rotation.y)
+    && Number.isFinite(local.rotation.z)
+    && Number.isFinite(local.rotation.w)
+    && Number.isFinite(local.scale.x)
+    && Number.isFinite(local.scale.y)
+    && Number.isFinite(local.scale.z)
+    && local.scale.x !== 0
+    && local.scale.y !== 0
+    && local.scale.z !== 0
+  if (!localValid) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `offset for "${node.id}" is not representable in its parent space (degenerate local scale)`,
+      ),
+    )
+  }
+  const candidate = {
+    ...node,
+    position: local.position,
+    rotation: local.rotation,
+    scale: local.scale,
+  }
+  const expectedWorld = handleWorld
+    .clone()
+    .multiply(new THREE.Matrix4().makeTranslation(-node.pivot.x, -node.pivot.y, -node.pivot.z))
+  const actualWorld = createNodeWorldMatrix(candidate, working)
+  const magnification = Math.max(
+    1,
+    ...expectedWorld.elements.map((value) => Math.abs(value)),
+  )
+  const maxDifference = expectedWorld.elements.reduce(
+    (worst, value, elementIndex) =>
+      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
+    0,
+  )
+  if (!(maxDifference <= 1e-6 * magnification)) {
+    fail(
+      issue(
+        'transform-not-representable',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `offset for "${node.id}" is not representable in its parent space (shear)`,
       ),
     )
   }
@@ -12617,6 +13049,10 @@ function applyPlannedCommand(
       return applyRotateNode(working, command, index, viewState, affected)
     case 'align-axis':
       return applyAlignAxis(working, command, index, viewState, affected)
+    case 'look-at':
+      return applyLookAt(working, command, index, viewState, affected)
+    case 'offset-along-axis':
+      return applyOffsetAlongAxis(working, command, index, viewState, affected)
     case 'resize-part':
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':

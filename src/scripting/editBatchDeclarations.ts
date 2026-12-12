@@ -804,6 +804,82 @@ export const ALIGN_AXIS_DECLARATION: EditCommandDeclaration = {
   ],
 }
 
+/**
+ * `look-at`: aim one node's signed forward axis at a world point or
+ * another node's pivot (N10), position and scale preserved.
+ */
+export const LOOK_AT_DECLARATION: EditCommandDeclaration = {
+  type: 'look-at',
+  schemaName: 'lookAt',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'look-at' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'forward',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Node-local signed forward axis to aim (finite, non-zero; normalized), e.g. a fighter nose +X as {x:1,y:0,z:0}.',
+    },
+    {
+      name: 'up',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Node-local signed up axis (finite, non-zero, perpendicular to forward). Defaults to the least-aligned canonical axis to forward.',
+    },
+    {
+      name: 'worldUp',
+      required: false,
+      kind: 'vec3',
+      description:
+        'World-space up hint (finite, non-zero; normalized, then orthogonalized against the aim direction). Defaults to the node\'s current world up direction; a hint parallel to the aim direction falls back to the least-aligned canonical axis.',
+    },
+    {
+      name: 'target',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Absolute world target point. Exactly one of target/targetNodeId (coincident targets reject with invalid-target).',
+    },
+    {
+      name: 'targetNodeId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Existing part or group whose world pivot is the aim target. Mutually exclusive with target.',
+    },
+  ],
+  atLeastOneOf: [['target'], ['targetNodeId']],
+}
+
+/**
+ * `offset-along-axis`: translate one node a signed distance along a
+ * node-local axis (N11), through the world conversion helper.
+ */
+export const OFFSET_ALONG_AXIS_DECLARATION: EditCommandDeclaration = {
+  type: 'offset-along-axis',
+  schemaName: 'offsetAlongAxis',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'offset-along-axis' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Node-local signed axis of movement (finite, non-zero; normalized by the handler).',
+    },
+    {
+      name: 'distance',
+      required: true,
+      kind: 'number',
+      description:
+        'Signed distance in scene units along the local axis (finite; negative reverses, zero is a no-op). The world displacement is the parent-transformed local offset.',
+    },
+  ],
+}
+
 /** `set-part`: existing part plus at least one of name or baseColor. */
 export const SET_PART_DECLARATION: EditCommandDeclaration = {
   type: 'set-part',
@@ -2629,6 +2705,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_WORLD_TRANSFORM_DECLARATION,
   ROTATE_GROUP_DECLARATION,
   ROTATE_NODE_DECLARATION,
+  LOOK_AT_DECLARATION,
+  OFFSET_ALONG_AXIS_DECLARATION,
   ALIGN_AXIS_DECLARATION,
   RESIZE_PART_DECLARATION,
   SET_PART_DECLARATION,
@@ -2756,6 +2834,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'align-axis',
     rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis and target must be finite non-zero vectors (invalid-axis), normalized by the handler; the shortest world rotation taking the node axis direction to the target is applied about the fixed world pivot (antiparallel targets use the deterministic least-aligned-canonical perpendicular fallback), converted through the working hierarchy and verified by reconstruction (transform-not-representable when the current world pose or the target is sheared/degenerate in parent space); locked targets reject with part-locked.',
+  },
+  {
+    command: 'look-at',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject) and targetNodeId (when present) an existing node whose world pivot is the target; exactly one of target/targetNodeId (invalid-target for both, missing-field for neither, invalid-target for a target coincident with the node world pivot); forward and up are finite non-zero node-local axes (invalid-axis) and must be perpendicular after normalization (invalid-axis on up); worldUp is a finite non-zero world hint orthogonalized against the aim direction with the least-aligned canonical fallback when parallel; conversion uses the working hierarchy about the fixed world pivot and verifies by reconstruction (transform-not-representable when the current world pose or target pose is sheared/degenerate in parent space); position and scale are preserved; locked targets reject with part-locked.',
+  },
+  {
+    command: 'offset-along-axis',
+    rule: 'nodeId must name an existing part or group (unknown-node; ambiguous part/group ids reject); axis must be a finite non-zero vector (invalid-axis) and distance a finite signed number in scene units (invalid-distance; zero is a no-op); the offset is applied in the node local frame through the world conversion helper — world displacement equals the parent-transformed local offset — with the reconstructed world matrix verified within relative 1e-6 (transform-not-representable for sheared/degenerate parent chains); rotation, scale and pivot are preserved; locked targets reject with part-locked.',
   },
   {
     command: 'resize-part',

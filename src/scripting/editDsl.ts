@@ -309,6 +309,8 @@ import {
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
   ALIGN_AXIS_DECLARATION,
+  LOOK_AT_DECLARATION,
+  OFFSET_ALONG_AXIS_DECLARATION,
   ROTATE_GROUP_DECLARATION,
   ROTATE_NODE_DECLARATION,
   SET_WORLD_TRANSFORM_DECLARATION,
@@ -764,6 +766,46 @@ export interface AlignAxisCommand {
   axis: Vec3
   /** Desired world direction for that axis (finite, non-zero; normalized). */
   target: Vec3
+}
+
+/**
+ * Aim one node's signed forward axis at a world point or another node's
+ * pivot (N10 look-at). Position and scale are preserved; the world pivot
+ * stays fixed. Exactly one of `target`/`targetNodeId`.
+ */
+export interface LookAtCommand {
+  type: 'look-at'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Node-local signed forward axis (finite, non-zero, normalized here). */
+  forward: Vec3
+  /**
+   * Node-local signed up axis, perpendicular to `forward`. Defaults to
+   * the least-aligned canonical axis to `forward`.
+   */
+  up?: Vec3
+  /** World-space up hint; defaults to the node's current world up direction. */
+  worldUp?: Vec3
+  /** Absolute world target point. Exactly one of `target`/`targetNodeId`. */
+  target?: Vec3
+  /** Existing node whose world pivot is the aim target. */
+  targetNodeId?: string
+}
+
+/**
+ * Translate one node along a signed local axis (N11 offset-along-axis).
+ * The signed `distance` is in scene units along the normalized local
+ * `axis`; the world displacement is the parent-transformed local
+ * offset. Rotation, scale and pivot are preserved; zero is a no-op.
+ */
+export interface OffsetAlongAxisCommand {
+  type: 'offset-along-axis'
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Node-local signed axis of movement (finite, non-zero; normalized here). */
+  axis: Vec3
+  /** Signed distance in scene units along `axis` (finite; negative reverses). */
+  distance: number
 }
 
 /**
@@ -2335,6 +2377,8 @@ export type EditCommand =
   | RotateGroupCommand
   | RotateNodeCommand
   | AlignAxisCommand
+  | LookAtCommand
+  | OffsetAlongAxisCommand
   | ResizePartCommand
   | SetPartCommand
   | SetMetadataCommand
@@ -4148,6 +4192,7 @@ export type EditDslIssueCode =
   | 'invalid-id'
   | 'invalid-axis'
   | 'invalid-degrees'
+  | 'invalid-target'
   | 'invalid-factor'
   | 'invalid-segments'
   | 'invalid-color'
@@ -4375,6 +4420,12 @@ const ROTATE_NODE_FIELDS = ROTATE_NODE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const ALIGN_AXIS_FIELDS = ALIGN_AXIS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const LOOK_AT_FIELDS = LOOK_AT_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const OFFSET_ALONG_AXIS_FIELDS = OFFSET_ALONG_AXIS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
@@ -5722,6 +5773,203 @@ function validateAlignAxis(
         ),
       )
     }
+  }
+}
+
+function validateLookAt(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, LOOK_AT_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  const finiteAxis = (field: 'forward' | 'up' | 'worldUp'): boolean => {
+    const value = command[field]
+    const valid = isRecord(value)
+      && Number.isFinite(value.x)
+      && Number.isFinite(value.y)
+      && Number.isFinite(value.z)
+      && Math.hypot(value.x as number, value.y as number, value.z as number) > 0
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a finite non-zero ${field} vector`,
+        ),
+      )
+    }
+    return valid
+  }
+
+  let forwardValid = false
+  if (!('forward' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.forward`,
+        commandIndex,
+        'forward',
+        'missing forward',
+      ),
+    )
+  } else {
+    forwardValid = finiteAxis('forward')
+  }
+
+  let upValid = true
+  if ('up' in command) {
+    upValid = finiteAxis('up')
+  }
+  if (forwardValid && upValid && 'up' in command) {
+    const forward = command.forward as Record<string, unknown>
+    const up = command.up as Record<string, unknown>
+    const forwardLength = Math.hypot(
+      forward.x as number,
+      forward.y as number,
+      forward.z as number,
+    )
+    const upLength = Math.hypot(up.x as number, up.y as number, up.z as number)
+    const dot =
+      ((forward.x as number) * (up.x as number)
+        + (forward.y as number) * (up.y as number)
+        + (forward.z as number) * (up.z as number))
+      / (forwardLength * upLength)
+    if (Math.abs(dot) > 1e-6) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.up`,
+          commandIndex,
+          'up',
+          'forward and up axes must be perpendicular',
+        ),
+      )
+    }
+  }
+  if ('worldUp' in command) {
+    finiteAxis('worldUp')
+  }
+
+  const hasTarget = 'target' in command
+  const hasTargetNode = 'targetNodeId' in command
+  if (hasTarget && hasTargetNode) {
+    issues.push(
+      issue(
+        'invalid-target',
+        `${path}.targetNodeId`,
+        commandIndex,
+        'targetNodeId',
+        'target and targetNodeId are mutually exclusive; supply exactly one',
+      ),
+    )
+  } else if (!hasTarget && !hasTargetNode) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.target`,
+        commandIndex,
+        'target',
+        'missing target',
+      ),
+    )
+  } else if (hasTarget) {
+    const value = command.target
+    const valid = isRecord(value)
+      && Number.isFinite(value.x)
+      && Number.isFinite(value.y)
+      && Number.isFinite(value.z)
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-target',
+          `${path}.target`,
+          commandIndex,
+          'target',
+          'expected a finite target point',
+        ),
+      )
+    }
+  } else {
+    validateReferenceId(
+      command.targetNodeId,
+      `${path}.targetNodeId`,
+      commandIndex,
+      'targetNodeId',
+      issues,
+    )
+  }
+}
+
+function validateOffsetAlongAxis(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    OFFSET_ALONG_AXIS_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'missing axis',
+      ),
+    )
+  } else {
+    const axis = command.axis
+    const valid = isRecord(axis)
+      && Number.isFinite(axis.x)
+      && Number.isFinite(axis.y)
+      && Number.isFinite(axis.z)
+      && Math.hypot(axis.x as number, axis.y as number, axis.z as number) > 0
+    if (!valid) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.axis`,
+          commandIndex,
+          'axis',
+          'expected a finite non-zero axis vector',
+        ),
+      )
+    }
+  }
+
+  if (!('distance' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.distance`,
+        commandIndex,
+        'distance',
+        'missing distance',
+      ),
+    )
+  } else if (typeof command.distance !== 'number' || !Number.isFinite(command.distance)) {
+    issues.push(
+      issue(
+        'invalid-distance',
+        `${path}.distance`,
+        commandIndex,
+        'distance',
+        'expected a finite signed distance',
+      ),
+    )
   }
 }
 
@@ -10856,6 +11104,12 @@ function validateCommand(
       return
     case 'align-axis':
       validateAlignAxis(value, path, index, issues)
+      return
+    case 'look-at':
+      validateLookAt(value, path, index, issues)
+      return
+    case 'offset-along-axis':
+      validateOffsetAlongAxis(value, path, index, issues)
       return
     case 'resize-part':
       validateResizePart(value, path, index, issues)
