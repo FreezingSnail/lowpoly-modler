@@ -61,7 +61,8 @@
     "create-paint-sheet",
     "set-metadata",
     "project-uv",
-    "transform-uv"
+    "transform-uv",
+    "set-sheet-layout"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -283,6 +284,9 @@
             },
             {
               "$ref": "#/$defs/transformUv"
+            },
+            {
+              "$ref": "#/$defs/setSheetLayout"
             }
           ]
         }
@@ -3331,6 +3335,66 @@
           }
         },
         "description": "Numerically transforms the UV loops of 1-256 faces that are already arbitrarily mapped onto one same sheet: continuous pixel coords p = (u×texW−0.5, v×texH−0.5) are scaled about pivotPx, rotated quarterTurns clockwise (screen coords: (dx,dy) → (−dy,dx) per turn, normalized mod 4), then translated by offsetPx, and converted back at pixel centres. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked). Every face must exist on the part (unknown-face, distinct foreign message) and be mapped onto the one same sheet (mismatched-sheet for solid, atlas-slot, other-texture or mixed-sheet faces; missing-texture when its texture record is gone). After the transform, any resulting UV outside [0,1] rejects the batch with uv-out-of-bounds naming every offending face id — overlapping islands inside the sheet are allowed. Texture pixels and corner ordering are preserved; only the selected faces' UV loops change. Reports the part and transformed face ids (never the texture). One undo step; a linked sheet's live link ends via the coordinator observe protocol on commit."
+      },
+      "setSheetLayout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "textureId",
+          "regions",
+          "locked"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-sheet-layout"
+          },
+          "textureId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "regions": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "properties": {
+                "name": {
+                  "$ref": "#/$defs/clipName"
+                },
+                "x": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "description": "At most 64 unique named integer rectangles {name, x, y, width, height} inside the texture; overlaps allowed. An empty list with locked:false clears the layout."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "Lock flag for the new layout. Locked requires at least one region. On an already-locked layout only a pure unlock (identical regions, locked:false) is accepted."
+          }
+        },
+        "description": "Replaces one texture's named paint layout (at most 64 unique named in-bounds integer rectangles, overlaps allowed) and its lock flag. `regions: []` with `locked: false` clears the layout entirely. When the current layout is locked, only a pure unlock — identical regions with `locked: false` — is accepted; any region change (including bundled with an unlock) rejects with `layout-locked`. Re-applying the identical layout is a no-op. Unknown textures reject with `missing-texture`; out-of-texture rectangles reject with `invalid-paint-region`. A locked layout is protected afterwards by the shared before/after guard: geometry, UV, dimension or topology changes to that texture reject the whole batch with `layout-locked`, while pixel-only edits (fill, strokes) stay allowed. Reports the texture id. One undo step."
       }
     }
   }

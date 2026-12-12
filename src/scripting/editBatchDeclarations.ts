@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 61 commands (migrated in
+ * command-field metadata of all 62 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -423,6 +423,7 @@ export type EditFieldSchemaKind =
   | 'uvPoint'
   | 'uvScale'
   | 'uvOffset'
+  | 'sheetRegionList'
   | 'loftStationList'
   | 'referenceIdList'
   | 'enum'
@@ -2274,6 +2275,32 @@ export const TRANSFORM_UV_DECLARATION: EditCommandDeclaration = {
     'Numerically transforms the UV loops of 1-256 faces that are already arbitrarily mapped onto one same sheet: continuous pixel coords p = (u×texW−0.5, v×texH−0.5) are scaled about pivotPx, rotated quarterTurns clockwise (screen coords: (dx,dy) → (−dy,dx) per turn, normalized mod 4), then translated by offsetPx, and converted back at pixel centres. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked). Every face must exist on the part (unknown-face, distinct foreign message) and be mapped onto the one same sheet (mismatched-sheet for solid, atlas-slot, other-texture or mixed-sheet faces; missing-texture when its texture record is gone). After the transform, any resulting UV outside [0,1] rejects the batch with uv-out-of-bounds naming every offending face id — overlapping islands inside the sheet are allowed. Texture pixels and corner ordering are preserved; only the selected faces\' UV loops change. Reports the part and transformed face ids (never the texture). One undo step; a linked sheet\'s live link ends via the coordinator observe protocol on commit.',
 }
 
+/** `set-sheet-layout`: replace one texture's named regions + lock flag. */
+export const SET_SHEET_LAYOUT_DECLARATION: EditCommandDeclaration = {
+  type: 'set-sheet-layout',
+  schemaName: 'setSheetLayout',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-sheet-layout' },
+    { name: 'textureId', required: true, kind: 'referenceId' },
+    {
+      name: 'regions',
+      required: true,
+      kind: 'sheetRegionList',
+      description:
+        'At most 64 unique named integer rectangles {name, x, y, width, height} inside the texture; overlaps allowed. An empty list with locked:false clears the layout.',
+    },
+    {
+      name: 'locked',
+      required: true,
+      kind: 'boolean',
+      description:
+        'Lock flag for the new layout. Locked requires at least one region. On an already-locked layout only a pure unlock (identical regions, locked:false) is accepted.',
+    },
+  ],
+  description:
+    'Replaces one texture\'s named paint layout (at most 64 unique named in-bounds integer rectangles, overlaps allowed) and its lock flag. `regions: []` with `locked: false` clears the layout entirely. When the current layout is locked, only a pure unlock — identical regions with `locked: false` — is accepted; any region change (including bundled with an unlock) rejects with `layout-locked`. Re-applying the identical layout is a no-op. Unknown textures reject with `missing-texture`; out-of-texture rectangles reject with `invalid-paint-region`. A locked layout is protected afterwards by the shared before/after guard: geometry, UV, dimension or topology changes to that texture reject the whole batch with `layout-locked`, while pixel-only edits (fill, strokes) stay allowed. Reports the texture id. One undo step.',
+}
+
 export const SET_DIMENSIONS_DECLARATION: EditCommandDeclaration = {
   type: 'set-dimensions',
   schemaName: 'setDimensions',
@@ -2306,7 +2333,7 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 61 command declarations in published `oneOf` order (the order the
+ * All 62 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -2333,7 +2360,8 @@ export const SET_METADATA_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-e9n.6 loft-profile command, then the
  * lowpoly-modler-1fa.1 create-paint-sheet command, then the
  * lowpoly-modler-1fa.2 project-uv command, then the
- * lowpoly-modler-1fa.3 transform-uv command).
+ * lowpoly-modler-1fa.3 transform-uv command, then the
+ * lowpoly-modler-1fa.5 set-sheet-layout command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -2398,6 +2426,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_METADATA_DECLARATION,
   PROJECT_UV_DECLARATION,
   TRANSFORM_UV_DECLARATION,
+  SET_SHEET_LAYOUT_DECLARATION,
 ]
 
 /**
@@ -2673,6 +2702,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'transform-uv',
     rule: 'partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. faceIds must hold 1-256 distinct ids (invalid-face-ids at shape validation), each naming a face on that part (unknown-face; a face owned by another part gets a distinct message). Every face must already be arbitrarily mapped onto ONE same sheet: solid faces, atlas-slot faces, other-texture faces and mixed-sheet selections reject with mismatched-sheet on the offending faceIds[i], and a face whose texture record is missing rejects with missing-texture. pivotPx is an exact finite {x,y} record and scale an exact {x,y} record with each factor finite and in (0,1000], quarterTurns a safe integer normalized mod 4, offsetPx an exact {x,y} record of safe integers (invalid-transform on the offending sub-field at shape validation). Formula per corner: p=(u*texW-0.5, v*texH-0.5); scale about pivot; rotate clockwise in screen coords ((dx,dy)->(-dy,dx) per turn); add offsetPx; uv=((px+0.5)/texW, (py+0.5)/texH). Any resulting UV outside [0,1] rejects with uv-out-of-bounds on faceIds[first offender] naming every offending face id in the message (pre-existing out-of-bounds UVs on selected faces therefore also reject unless the transform brings them back inside; unselected faces are never touched). Overlapping results are allowed. Only selected faces\' UV loops change; pixels, geometry and the texture record are untouched, and the texture id is never reported affected.',
+  },
+  {
+    command: 'set-sheet-layout',
+    rule: 'textureId must name an existing texture (missing-texture). regions must hold at most 64 unique nonblank names (invalid-sheet-layout) of exact {name,x,y,width,height} records with integer x,y >= 0 and width,height >= 1 (invalid-paint-region) lying fully inside the texture (invalid-paint-region on regions[i] at planning); overlaps are allowed. locked must be boolean; locked:true with empty regions rejects (invalid-sheet-layout). When the current layout is locked, only a pure unlock (identical regions, locked:false) is accepted — region changes, re-locking with different regions, or bundling an unlock with other edits to the same texture reject with layout-locked. regions:[] with locked:false clears the layout field. The shared before/after guard (findLayoutViolations) runs on every planned batch: any geometry/UV/dimension/topology change to a texture whose layout was locked in the original document rejects the whole batch with layout-locked, exempting only planner-authorized pure unlocks recorded in the batch (digest must still match). Pixel-only edits never trip the guard (the digest excludes pixels and the lock flag). Identical layout re-application is a no-op.',
   },
 ]
 
@@ -2994,6 +3027,25 @@ function uvOffsetSchema(): Record<string, unknown> {
   }
 }
 
+function sheetRegionListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    maxItems: 64,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name', 'x', 'y', 'width', 'height'],
+      properties: {
+        name: { $ref: '#/$defs/clipName' },
+        x: { type: 'integer', minimum: 0 },
+        y: { type: 'integer', minimum: 0 },
+        width: { type: 'integer', minimum: 1 },
+        height: { type: 'integer', minimum: 1 },
+      },
+    },
+  }
+}
+
 function uvRectSchema(): Record<string, unknown> {
   return {
     type: 'object',
@@ -3179,6 +3231,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'uvOffset':
         schema = uvOffsetSchema()
         break
+      case 'sheetRegionList':
+        schema = sheetRegionListSchema()
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -3279,7 +3334,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 61) and the shared defs
+ * envelope plus one `$defs` entry per command (all 62) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

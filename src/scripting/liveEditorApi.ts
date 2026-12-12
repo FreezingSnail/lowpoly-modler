@@ -28,6 +28,7 @@ import type {
   EditDslIssue,
   EditDslIssueCode,
   FacePaintInspectionResult,
+  SheetLayoutInspectionResult,
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
@@ -132,10 +133,12 @@ import {
   cloneJsonRecord,
   createGroup,
   faceMaterialId,
+  findLayoutViolations,
   isEffectivelyTwoSided,
   isFaceSmoothShading,
   isFaceTwoSided,
   isImportedTexture,
+  sheetLayoutDigest,
 } from '../editor/document'
 import {
   buildMeshAdjacency,
@@ -249,6 +252,7 @@ import {
   SheetOpError,
   createPaintSheetDocument,
   projectUvDocument,
+  setSheetLayoutDocument,
   transformUvDocument,
 } from '../paint/sheetOps'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
@@ -863,6 +867,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-metadata',
   'project-uv',
   'transform-uv',
+  'set-sheet-layout',
 ])
 
 function issue(
@@ -1576,6 +1581,32 @@ function inspectKeys(
 }
 
 /** Texture identity and paint rectangle for one face, without buffers or UVs. */
+function inspectSheetLayoutType(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'sheet-layout' }>,
+): SheetLayoutInspectionResult {
+  const texture = document.textures.find(
+    (candidate) => candidate.id === query.textureId,
+  )
+  if (texture === undefined) {
+    failInspection('missing-texture', 'missing texture')
+  }
+  return {
+    kind: 'sheet-layout',
+    revision,
+    textureId: texture.id,
+    layout:
+      texture.layout === undefined
+        ? null
+        : {
+            regions: texture.layout.regions.map((region) => ({ ...region })),
+            locked: texture.layout.locked,
+          },
+    digest: sheetLayoutDigest(document, texture.id),
+  }
+}
+
 function inspectFacePaint(
   document: ProjectDocument,
   revision: number,
@@ -9804,7 +9835,9 @@ function sheetOpFail(error: SheetOpError, commandPath: string, index: number): n
   const path =
     subject === 'faceIds' && error.faceIndex !== undefined
       ? `${commandPath}.faceIds[${error.faceIndex}]`
-      : `${commandPath}.${subject}`
+      : subject === 'rect' && error.subjectIndex !== undefined
+        ? `${commandPath}.regions[${error.subjectIndex}]`
+        : `${commandPath}.${subject}`
   return fail(
     issue(error.code as EditDslIssueCode, path, index, subject, error.message),
   )
@@ -9844,6 +9877,41 @@ function applyTransformUv(
   recordAffected(affected, 'part', part.id)
   for (const faceId of command.faceIds) {
     recordAffected(affected, 'face', faceId)
+  }
+  return result.document
+}
+
+/**
+ * Replace one texture's named paint layout (regions + lock flag) via
+ * the shared pure op in `sheetOps.ts`. The layout guard in
+ * `finishPlannedBatch` exempts textures targeted here only for the
+ * op-enforced pure-unlock case (digest must still match).
+ */
+function applySetSheetLayout(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-sheet-layout' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  let result: ReturnType<typeof setSheetLayoutDocument>
+  try {
+    result = setSheetLayoutDocument(working, command)
+  } catch (error) {
+    if (error instanceof SheetOpError) {
+      sheetOpFail(error, commandPath, index)
+    }
+    throw error
+  }
+
+  const before = working.textures.find(
+    (candidate) => candidate.id === command.textureId,
+  )
+  const after = result.document.textures.find(
+    (candidate) => candidate.id === command.textureId,
+  )
+  if (JSON.stringify(before?.layout) !== JSON.stringify(after?.layout)) {
+    recordAffected(affected, 'texture', command.textureId)
   }
   return result.document
 }
@@ -11081,6 +11149,8 @@ function applyPlannedCommand(
       return applyProjectUv(working, command, index, viewState, affected)
     case 'transform-uv':
       return applyTransformUv(working, command, index, viewState, affected)
+    case 'set-sheet-layout':
+      return applySetSheetLayout(working, command, index, affected)
   }
 }
 
@@ -11194,7 +11264,33 @@ function finishPlannedBatch(
   document: ProjectDocument,
   working: ProjectDocument,
   affected: MutableAffected,
+  authorizedUnlockTextureIds: ReadonlySet<string> = new Set(),
+  layoutCommandIndex = 0,
 ): PlannedBatch {
+  // Locked paint-layout guard (shared with the GUI session guard): any
+  // geometry/UV/dimension/topology change to a texture locked in the
+  // original document rejects the whole batch. Textures targeted by a
+  // set-sheet-layout command in this batch are exempt only through the
+  // op-enforced pure-unlock rule (regions equal, lock cleared, digest
+  // unchanged) — bundling an unlock with edits to the same texture
+  // still trips the digest check.
+  const violations = findLayoutViolations(
+    document,
+    working,
+    authorizedUnlockTextureIds,
+  )
+  if (violations.length > 0) {
+    const first = violations[0]
+    fail(
+      issue(
+        'layout-locked',
+        `commands[${layoutCommandIndex}].textureId`,
+        layoutCommandIndex,
+        'textureId',
+        first.reason,
+      ),
+    )
+  }
   // The declaration flag is a net before/after comparison: a capture
   // undone by a later clear in the same batch, or a live edit that only
   // makes the stored declaration stale, leaves it identical.
@@ -11235,7 +11331,20 @@ function planBatch(
     )
     accountGeneratedExpansion(before, working, command, index, affected)
   })
-  return finishPlannedBatch(document, working, affected)
+  return finishPlannedBatch(
+    document,
+    working,
+    affected,
+    new Set(
+      commands
+        .filter((command) => command.type === 'set-sheet-layout')
+        .map((command) => command.textureId),
+    ),
+    Math.max(
+      0,
+      commands.findIndex((command) => command.type === 'set-sheet-layout'),
+    ),
+  )
 }
 
 /**
@@ -11281,7 +11390,20 @@ async function planBatchAsync(
     }
     accountGeneratedExpansion(before, working, command, index, affected)
   }
-  return finishPlannedBatch(document, working, affected)
+  return finishPlannedBatch(
+    document,
+    working,
+    affected,
+    new Set(
+      commands
+        .filter((command) => command.type === 'set-sheet-layout')
+        .map((command) => command.textureId),
+    ),
+    Math.max(
+      0,
+      commands.findIndex((command) => command.type === 'set-sheet-layout'),
+    ),
+  )
 }
 
 /** Whether this batch uses any command family added by the epic. */
@@ -11852,6 +11974,8 @@ export function createLiveEditorApi(
           return inspectKeys(document, revision, query)
         case 'face-paint':
           return inspectFacePaint(document, revision, query)
+        case 'sheet-layout':
+          return inspectSheetLayoutType(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
         case 'shared-rig':

@@ -377,6 +377,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
+      '#/$defs/sheetLayoutQuery',
       '#/$defs/intersectionsQuery',
       '#/$defs/sharedRigQuery',
       '#/$defs/partTopologyQuery',
@@ -721,7 +722,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all sixty-one commands with canonical kinds and limits', () => {
+  it('documents all sixty-two commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -784,6 +785,7 @@ describe('MCP scene tool schema', () => {
       'setMetadata',
       'projectUv',
       'transformUv',
+      'setSheetLayout',
     ])
 
     const definitions = schemaDefinitions()
@@ -1620,6 +1622,7 @@ describe('MCP scene tool schema', () => {
       'set-part',
       'set-pivot',
       'set-primitive-segments',
+      'set-sheet-layout',
       'simplify-parts',
       'sweep-profile',
       'transform-group',

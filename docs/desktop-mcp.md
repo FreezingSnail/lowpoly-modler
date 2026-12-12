@@ -1294,6 +1294,15 @@ payload, pass exactly one other `query` object:
 ```
 
 ```json
+{ "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet" } }
+```
+
+A sheet-layout page returns the texture's named regions + lock flag
+(or null) and its layout digest — a fingerprint over dimensions,
+referencing faces/UVs and regions that excludes pixels and the lock
+flag, so repaints never drift it while geometry edits do.
+
+```json
 { "query": { "kind": "intersections", "nodeIds": ["part-wheel"] } }
 ```
 

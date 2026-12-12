@@ -70,6 +70,7 @@ import {
   CREATE_PAINT_SHEET_DECLARATION,
   PROJECT_UV_DECLARATION,
   TRANSFORM_UV_DECLARATION,
+  SET_SHEET_LAYOUT_DECLARATION,
   MAX_TRANSFORM_UV_SCALE,
   MAX_PROJECT_FACES,
   MAX_SHEET_DIMENSION,
@@ -264,7 +265,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 61 command defs, in declaration order after the shared set.
+    // 12 shared defs + 62 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -345,6 +346,7 @@ describe('generated MCP apply_edits schema', () => {
       'set-metadata',
       'project-uv',
       'transform-uv',
+      'set-sheet-layout',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -581,6 +583,24 @@ describe('generated MCP apply_edits schema', () => {
     expect(
       object(object(transformUvSchema.properties).offsetPx).type,
     ).toBe('object')
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(SET_SHEET_LAYOUT_DECLARATION)
+    const setSheetLayoutSchema = object(
+      generatedDefs().setSheetLayout,
+      'setSheetLayout',
+    )
+    expect(setSheetLayoutSchema.required).toEqual([
+      'type',
+      'textureId',
+      'regions',
+      'locked',
+    ])
+    expect(object(object(setSheetLayoutSchema.properties).type).const).toBe(
+      'set-sheet-layout',
+    )
+    expect(object(object(setSheetLayoutSchema.properties).regions)).toMatchObject({
+      type: 'array',
+      maxItems: 64,
+    })
     const setPrimitiveSegmentsSchema = object(
       generatedDefs().setPrimitiveSegments,
       'setPrimitiveSegments',
@@ -1300,11 +1320,20 @@ describe('generated MCP apply_edits schema', () => {
           quarterTurns: 1,
           offsetPx: { x: 2, y: -3 },
         },
+        {
+          type: 'set-sheet-layout',
+          textureId: 'sheet-cabinet',
+          regions: [
+            { name: 'front', x: 0, y: 0, width: 100, height: 80 },
+            { name: 'back', x: 120, y: 0, width: 100, height: 80 },
+          ],
+          locked: true,
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 61
+    // The generated catalog describes the same batch: the demo covers all 62
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

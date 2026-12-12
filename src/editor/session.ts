@@ -25,6 +25,20 @@ export type DocumentEdit = (document: ProjectDocument) => ProjectDocument
 /** Called with the current snapshot after every published change. */
 export type SessionListener = (document: ProjectDocument) => void
 
+/**
+ * Optional commit-boundary guard (locked paint layouts): receives the
+ * before/after snapshots of a discrete edit or a finished gesture and
+ * returns an error message to reject the commit, or null to allow it.
+ * Undo/redo and document replacement are exempt — trusted history
+ * states. Gesture previews are never guarded (only the commit is), so
+ * pixel strokes never hash per-sample; guards should stay cheap when
+ * nothing relevant changed.
+ */
+export type SessionEditGuard = (
+  before: ProjectDocument,
+  after: ProjectDocument,
+) => string | null
+
 interface ActiveTransaction {
   /**
    * Snapshot captured at `begin`. Every preview starts from this baseline so
@@ -47,6 +61,7 @@ export class EditorSession {
   /** Snapshots undone from the tip, newest last, until a new edit branches. */
   private readonly redoHistory: ProjectDocument[] = []
   private active: ActiveTransaction | null = null
+  private editGuard: SessionEditGuard | null = null
 
   constructor(document: ProjectDocument) {
     assertValidProjectDocument(document)
@@ -103,6 +118,17 @@ export class EditorSession {
     return this.active !== null
   }
 
+  /**
+   * Install (or clear, with null) the commit-boundary edit guard. The
+   * guard runs in {@link EditorSession.apply} and at gesture
+   * {@link EditorSession.commit}; a rejection throws and leaves the
+   * session snapshot, revision and history untouched. Undo, redo,
+   * previews and document replacement bypass it by design.
+   */
+  setEditGuard(guard: SessionEditGuard | null): void {
+    this.editGuard = guard
+  }
+
   /** Observe published snapshots. Returns an unsubscribe function. */
   subscribe(listener: SessionListener): () => void {
     this.listeners.add(listener)
@@ -124,6 +150,7 @@ export class EditorSession {
     if (documentsEqual(next, this.current)) {
       return false
     }
+    this.assertGuardAllows(this.current, next)
 
     this.history.push(this.current)
     this.current = next
@@ -175,6 +202,14 @@ export class EditorSession {
         this.emit()
       }
       return false
+    }
+
+    try {
+      this.assertGuardAllows(active.baseline, next)
+    } catch (error) {
+      this.current = active.baseline
+      this.emit()
+      throw error
     }
 
     this.history.push(active.baseline)
@@ -259,6 +294,19 @@ export class EditorSession {
     this.revisionCounter += 1
     this.generationCounter += 1
     this.emit()
+  }
+
+  private assertGuardAllows(
+    before: ProjectDocument,
+    after: ProjectDocument,
+  ): void {
+    if (this.editGuard === null) {
+      return
+    }
+    const message = this.editGuard(before, after)
+    if (message !== null) {
+      throw new Error(message)
+    }
   }
 
   private runEdit(edit: DocumentEdit, baseline: ProjectDocument): ProjectDocument {
