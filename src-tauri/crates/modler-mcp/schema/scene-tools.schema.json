@@ -38,7 +38,8 @@
               { "$ref": "#/$defs/exportBudgetQuery" },
               { "$ref": "#/$defs/nodeMetadataQuery" },
               { "$ref": "#/$defs/assetCheckQuery" },
-              { "$ref": "#/$defs/materialsQuery" }
+              { "$ref": "#/$defs/materialsQuery" },
+              { "$ref": "#/$defs/spatialQuery" }
             ]
           }
         },
@@ -285,6 +286,16 @@
             "properties": {
               "kind": { "const": "materials" },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "spatialQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "nodeId"],
+            "description": "Read one node's rest-pose world transform by stable id: parentGroupId, cloned local TRS and pivot, column-major parent and world matrices, world pivot, normalized signed basis columns, determinant, and the verified world TRS decomposition (null with a diagnostic under shear or degeneracy; never a fabricated rotation). Unknown or ambiguous node ids reject with unknown-node. Read-only; no clip or frame sampling.",
+            "properties": {
+              "kind": { "const": "spatial" },
+              "nodeId": { "$ref": "#/$defs/referenceId" }
             }
           },
           "nodeMetadataQuery": {

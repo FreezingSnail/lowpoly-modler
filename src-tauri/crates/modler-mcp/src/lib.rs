@@ -2863,6 +2863,7 @@ mod tests {
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
                 "#/$defs/materialsQuery",
+                "#/$defs/spatialQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -3083,6 +3084,25 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("materials query"));
+        let spatial_query = &defs["spatialQuery"];
+        assert_eq!(spatial_query["properties"]["kind"]["const"], "spatial");
+        assert_eq!(spatial_query["additionalProperties"], false);
+        assert_eq!(
+            spatial_query["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("nodeId")]
+        );
+        assert_eq!(
+            spatial_query["properties"]["nodeId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            spatial_query["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["kind", "nodeId"]
+        );
         let simplify_preview = &defs["simplifyPreviewQuery"];
         assert_eq!(
             simplify_preview["properties"]["kind"]["const"],
