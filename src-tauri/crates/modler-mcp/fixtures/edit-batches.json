@@ -1430,6 +1430,29 @@
       }
     },
     {
+      "name": "update-material-appearance",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Patch emissive and alpha on a named material",
+        "commands": [
+          {
+            "type": "update-material",
+            "materialId": "mat-red",
+            "emissive": [0.25, 0.5, 1],
+            "alphaMode": "MASK",
+            "alphaCutoff": 0.25
+          },
+          {
+            "type": "update-material",
+            "materialId": "mat-red",
+            "emissive": null,
+            "alphaCutoff": null
+          }
+        ]
+      }
+    },
+    {
       "name": "set-metadata-clear",
       "batch": {
         "dslVersion": 1,
