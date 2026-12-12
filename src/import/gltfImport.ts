@@ -143,6 +143,8 @@ export const DEFAULT_GLTF_IMPORT_LIMITS: Readonly<GltfImportLimits> =
 export interface GltfSourceMaterialMetadata {
   index: number
   name: string
+  /** Authored source name verbatim, or null when the source material is anonymous. */
+  authoredName: string | null
   baseColorFactor: readonly [number, number, number, number]
   baseColorTextureIndex: number | null
   baseColorImageIndex: number | null
@@ -2173,6 +2175,7 @@ function readMaterials(
     return {
       index,
       name: asString(material.name) ?? `Material ${index}`,
+      authoredName: asString(material.name) ?? null,
       baseColorFactor,
       baseColorTextureIndex: base.textureIndex,
       baseColorImageIndex: base.imageIndex,

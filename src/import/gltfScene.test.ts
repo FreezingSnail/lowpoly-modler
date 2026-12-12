@@ -31,6 +31,7 @@ const MATERIALS: GltfSourceMetadata['materials'] = [
   {
     index: 0,
     name: 'Body',
+    authoredName: 'Body',
     baseColorFactor: [0.5, 0.25, 0.125, 1],
     baseColorTextureIndex: null,
     baseColorImageIndex: null,
@@ -46,6 +47,7 @@ const MATERIALS: GltfSourceMetadata['materials'] = [
   {
     index: 1,
     name: 'Panel',
+    authoredName: 'Panel',
     baseColorFactor: [0, 1, 0, 1],
     baseColorTextureIndex: null,
     baseColorImageIndex: null,

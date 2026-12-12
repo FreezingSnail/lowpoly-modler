@@ -15,6 +15,7 @@
 
 import type {
   GroupRecord,
+  MaterialRecord,
   PartRecord,
   ProjectDocument,
   TextureRecord,
@@ -48,6 +49,8 @@ export interface ImportedModel {
   groups: readonly GroupRecord[]
   parts: readonly PartRecord[]
   textures: readonly TextureRecord[]
+  /** Named-material records from the source (B2); appended atomically with parts. */
+  materials: readonly MaterialRecord[]
   warnings: readonly GltfImportWarning[]
   sceneStats: GltfSceneConversionStats
   materialStats: GltfMaterialImportStats
@@ -192,6 +195,7 @@ export async function importModelFiles(
         groups: converted.scene.groups,
         parts: materials.parts,
         textures: materials.textures,
+        materials: materials.materials,
         warnings: materials.warnings,
         sceneStats: converted.scene.stats,
         materialStats: materials.stats,
@@ -212,6 +216,7 @@ export function appendImportedModel(
     groups: [...document.groups, ...model.groups],
     parts: [...document.parts, ...model.parts],
     textures: [...document.textures, ...model.textures],
+    materials: [...(document.materials ?? []), ...(model.materials ?? [])],
   }
 }
 

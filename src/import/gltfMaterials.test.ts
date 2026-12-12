@@ -76,6 +76,7 @@ function materialMetadata(
   return {
     index,
     name,
+    authoredName: name,
     baseColorFactor,
     baseColorTextureIndex: imageIndex,
     baseColorImageIndex: imageIndex,
@@ -372,7 +373,9 @@ describe('importGltfMaterials', () => {
       imported.textures,
     )
     const manifest = serializeProjectManifest(document)
-    expect(manifest.formatVersion).toBe(2)
+    // B2: named source materials now create records + bindings, and
+    // material assignments require formatVersion 6.
+    expect(manifest.formatVersion).toBe(6)
     expect(manifest.textures).toHaveLength(2)
     expect(
       manifest.textures.every(

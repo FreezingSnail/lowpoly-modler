@@ -90,6 +90,7 @@ function importedModel(parts: readonly PartRecord[]): ImportedModel {
     groups: [root],
     parts: parts.map((part) => ({ ...part, parentGroupId: root.id })),
     textures: [],
+    materials: [],
     warnings: [],
     sceneStats: {
       nodeCount: parts.length,

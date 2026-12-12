@@ -24,6 +24,7 @@ import { decode as decodePng, hasPngSignature } from 'fast-png'
 import type { Texture } from 'three'
 import {
   type ImportedImageMetadata,
+  type MaterialRecord,
   type PartRecord,
   type Rgba,
   type TextureRecord,
@@ -76,6 +77,12 @@ export interface GltfMaterialImportSuccess {
   ok: true
   parts: readonly PartRecord[]
   textures: readonly TextureRecord[]
+  /**
+   * Named-material records (B2): one per used source material index with
+   * a nonblank name, in first-appearance order. Anonymous materials
+   * produce no record and their faces stay unbound.
+   */
+  materials: readonly MaterialRecord[]
   warnings: readonly GltfImportWarning[]
   stats: GltfMaterialImportStats
 }
@@ -631,6 +638,33 @@ export async function importGltfMaterials(
 
   const usedRequests = new Set<string>()
 
+  // B2: one editable record per used source material index with a
+  // nonblank name (verbatim), coloured with the same linear-factor ->
+  // sRGB-bytes conversion anonymous solid faces use.
+  const materialRecordByIndex = new Map<number, MaterialRecord>()
+  for (const appearance of scene.appearances) {
+    const sourceIndex = appearance.sourceMaterialIndex
+    const sourceMaterial = appearance.sourceMaterial
+    if (
+      sourceIndex === null ||
+      sourceMaterial === null ||
+      sourceMaterial.authoredName === null ||
+      sourceMaterial.authoredName.trim() === '' ||
+      materialRecordByIndex.has(sourceIndex)
+    ) {
+      continue
+    }
+    materialRecordByIndex.set(sourceIndex, {
+      id: `${prefix}-material-${sourceIndex}`,
+      name: sourceMaterial.authoredName,
+      color: linearFactorToRgba(materialFactor(appearance)),
+    })
+  }
+  const materialIdFor = (appearance: GltfFaceAppearance): string | undefined =>
+    appearance.sourceMaterialIndex === null
+      ? undefined
+      : materialRecordByIndex.get(appearance.sourceMaterialIndex)?.id
+
   const parts: PartRecord[] = scene.parts.map((part) => {
     const faces = part.mesh.faces.map((face) => {
       const appearance = appearanceByFace.get(face.id)
@@ -646,6 +680,15 @@ export async function importGltfMaterials(
       const texture =
         key === null ? undefined : textureByRequest.get(key)
 
+      const boundMaterialId = materialIdFor(appearance)
+      const bindingFields = {
+        ...(boundMaterialId !== undefined ? { materialId: boundMaterialId } : {}),
+        ...(appearance.sourceMaterial?.doubleSided === true || face.twoSided === true
+          ? { twoSided: true as const }
+          : {}),
+        ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
+      }
+
       if (key === null || texture === undefined || appearance.uvs === null) {
         stats.solidFaceCount += 1
         return {
@@ -655,6 +698,7 @@ export async function importGltfMaterials(
           textureId: null,
           slot: null,
           uvs: null,
+          ...bindingFields,
         }
       }
 
@@ -671,6 +715,7 @@ export async function importGltfMaterials(
         textureId: texture.id,
         slot: 0,
         uvs: copyUvs(appearance.uvs),
+        ...bindingFields,
       }
     })
 
@@ -690,6 +735,7 @@ export async function importGltfMaterials(
     ok: true,
     parts,
     textures,
+    materials: [...materialRecordByIndex.values()],
     warnings,
     stats,
   }
