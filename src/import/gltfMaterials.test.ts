@@ -83,6 +83,7 @@ function materialMetadata(
     baseColorImageUri: null,
     alphaMode: 'OPAQUE',
     alphaCutoff: 0.5,
+    emissiveFactor: null,
     doubleSided: false,
     unlit: false,
     metallicFactor: 1,

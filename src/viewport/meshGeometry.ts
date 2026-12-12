@@ -29,6 +29,7 @@ import type {
 } from '../editor/document'
 import {
   isEffectivelyTwoSided,
+  resolveEmissive,
   resolveFaceAppearanceColor,
   resolveUnlit,
 } from '../editor/document'
@@ -101,6 +102,8 @@ export interface DerivedMaterialInfo {
   twoSided: boolean
   /** Resolved unlit flag (M1): record wins over the face flag. */
   unlit: boolean
+  /** Resolved linear emissive triple (M2), or null when absent/black. */
+  emissive: [number, number, number] | null
   /**
    * Resolved authored-material binding of the face that first defined
    * this info (B1): the face's `materialId` when it resolves against
@@ -171,14 +174,17 @@ function materialKeyForFace(
   mesh: Mesh,
   appearanceColor: Rgba,
   unlit: boolean,
+  emissive: [number, number, number] | null,
 ): string {
   const base =
     face.textureId === null
       ? `solid:${appearanceColor.join(',')}`
       : `texture:${face.textureId}`
   const sided = isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
-  // M1: only unlit infos gain the discriminator — lit keys unchanged.
-  return unlit ? `${sided}:unlit` : sided
+  // M1/M2: only unlit/emissive infos gain discriminators — plain lit
+  // grouping and keys are unchanged.
+  const unlitKey = unlit ? `${sided}:unlit` : sided
+  return emissive !== null ? `${unlitKey}:emissive` : unlitKey
 }
 
 /** Effective two-sidedness of one face (explicit flag or one-face rule). */
@@ -239,7 +245,8 @@ export function derivePartGeometry(
     const twoSided = isEffectivelyTwoSided(face, part.mesh)
     const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
     const unlit = resolveUnlit(materialDocument, face)
-    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor, unlit)
+    const emissive = resolveEmissive(materialDocument, face)
+    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor, unlit, emissive)
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
         key: materialKey,
@@ -248,6 +255,7 @@ export function derivePartGeometry(
         slot: face.slot,
         twoSided,
         unlit,
+        emissive,
         materialId: resolveBoundMaterialId(face, materialDocument.materials),
       })
     }

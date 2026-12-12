@@ -182,6 +182,17 @@ function createExportMaterial(
         roughness: 1,
         metalness: 0,
         flatShading: false,
+        // M2: stored triple is already linear; working-space components
+        // verbatim so GLB emissiveFactor matches within 1e-6.
+        ...(info.emissive === null
+          ? {}
+          : {
+              emissive: new THREE.Color(
+                info.emissive[0],
+                info.emissive[1],
+                info.emissive[2],
+              ),
+            }),
       })
   material.name = info.key
 

@@ -151,6 +151,8 @@ export interface GltfSourceMaterialMetadata {
   baseColorImageUri: string | null
   alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'
   alphaCutoff: number
+  /** Validated emissiveFactor triple (linear, [0,1]); null when absent/invalid/black-normalized downstream. */
+  emissiveFactor: readonly [number, number, number] | null
   doubleSided: boolean
   unlit: boolean
   metallicFactor: number
@@ -1246,6 +1248,52 @@ function scanConversionFeatures(
         ),
       )
     }
+
+    const emissiveFactorValid = parseEmissiveFactor(material.emissiveFactor)
+    if (material.emissiveFactor !== undefined && emissiveFactorValid === null) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" has an invalid emissiveFactor; ignored.`,
+          `materials[${index}].emissiveFactor`,
+        ),
+      )
+    }
+    if (material.emissiveTexture !== undefined) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" uses an emissive map; emissive map is unsupported and ignored.`,
+          `materials[${index}].emissiveTexture`,
+        ),
+      )
+    }
+    if (
+      isRecord(material.extensions) &&
+      material.extensions.KHR_materials_emissive_strength !== undefined
+    ) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" uses KHR_materials_emissive_strength; strength is unsupported and ignored.`,
+          `materials[${index}].extensions.KHR_materials_emissive_strength`,
+        ),
+      )
+    }
+    if (
+      emissiveFactorValid !== null &&
+      !(emissiveFactorValid[0] === 0 && emissiveFactorValid[1] === 0 && emissiveFactorValid[2] === 0) &&
+      isRecord(material.extensions) &&
+      material.extensions.KHR_materials_unlit !== undefined
+    ) {
+      warnings.push(
+        warning(
+          'simplified-material',
+          `Material "${asString(material.name) ?? index}" is both unlit and emissive; emissive is retained but ignored on unlit surfaces.`,
+          `materials[${index}]`,
+        ),
+      )
+    }
   }
 
   if (asArray(json.cameras).length > 0) {
@@ -2134,6 +2182,24 @@ function readTextureImageIndex(
   return { textureIndex, imageIndex }
 }
 
+/** Valid emissiveFactor triple (3 finite components in [0,1]), else null. */
+export function parseEmissiveFactor(
+  value: unknown,
+): readonly [number, number, number] | null {
+  if (!Array.isArray(value) || value.length !== 3) {
+    return null
+  }
+  const components = value.map((entry) =>
+    typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1
+      ? entry
+      : null,
+  )
+  if (components.some((entry) => entry === null)) {
+    return null
+  }
+  return components as [number, number, number]
+}
+
 function readMaterials(
   json: JsonObject,
   images: readonly GltfSourceImageMetadata[],
@@ -2186,6 +2252,7 @@ function readMaterials(
       baseColorImageUri: baseImage?.uri ?? null,
       alphaMode,
       alphaCutoff: asFiniteNumber(material.alphaCutoff) ?? 0.5,
+      emissiveFactor: parseEmissiveFactor(material.emissiveFactor),
       doubleSided: material.doubleSided === true,
       unlit:
         isRecord(material.extensions) &&

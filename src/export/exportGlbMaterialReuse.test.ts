@@ -480,6 +480,7 @@ describe('createExportMaterialCache', () => {
     materialId: null,
     ...overrides,
     unlit: overrides.unlit ?? false,
+    emissive: overrides.emissive ?? null,
   })
   const noTexture = (): null => null
 
