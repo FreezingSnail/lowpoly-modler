@@ -378,6 +378,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
       '#/$defs/sheetLayoutQuery',
+      '#/$defs/uvLayoutQuery',
       '#/$defs/intersectionsQuery',
       '#/$defs/sharedRigQuery',
       '#/$defs/partTopologyQuery',

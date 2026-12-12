@@ -3394,6 +3394,13 @@ export interface SheetLayoutInspectionQuery {
   textureId: string
 }
 
+/** Analyze one texture's UV layout: flags, texel density, overlaps. */
+export interface UvLayoutInspectionQuery {
+  kind: 'uv-layout'
+  textureId: string
+  cursor?: SceneInspectionCursor
+}
+
 /** Resolve the texture and paint bounds for one face. */
 export interface FacePaintInspectionQuery {
   kind: 'face-paint'
@@ -3452,6 +3459,7 @@ export type SceneInspectionQuery =
   | KeysInspectionQuery
   | FacePaintInspectionQuery
   | SheetLayoutInspectionQuery
+  | UvLayoutInspectionQuery
   | IntersectionsInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
@@ -3487,6 +3495,44 @@ export interface SheetLayoutInspectionResult {
    * texture exists, with or without a layout.
    */
   digest: string | null
+}
+
+/** One face row of a uv-layout result. */
+export interface UvLayoutFaceRow {
+  partId: string
+  faceId: string
+  outOfRange: boolean
+  degenerate: boolean
+  texelsPerWorldUnit: number | null
+}
+
+/** One positive-area UV overlap pair of a uv-layout result. */
+export interface UvLayoutOverlapPair {
+  faceA: { partId: string; faceId: string }
+  faceB: { partId: string; faceId: string }
+  areaPx: number
+}
+
+/** Result of a uv-layout inspection query. */
+export interface UvLayoutInspectionResult {
+  kind: 'uv-layout'
+  revision: ProjectRevision
+  textureId: string
+  width: number
+  height: number
+  layout: TextureLayout | null
+  digest: string | null
+  totals: {
+    faceCount: number
+    outOfRangeCount: number
+    degenerateCount: number
+    overlapPairCount: number
+    pairsChecked: number
+    truncated: boolean
+  }
+  faces: UvLayoutFaceRow[]
+  overlaps: UvLayoutOverlapPair[]
+  nextCursor: SceneInspectionCursor | null
 }
 
 /** Result of a face-paint inspection query. */
@@ -3650,6 +3696,7 @@ export type SceneInspectionQueryResult =
   | KeysInspectionResult
   | FacePaintInspectionResult
   | SheetLayoutInspectionResult
+  | UvLayoutInspectionResult
   | IntersectionsInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
@@ -10558,6 +10605,30 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      }
+      return issues
+    }
+    case 'uv-layout': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'textureId', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('textureId' in value)) {
+        issues.push(
+          inspectionQueryIssue('textureId', 'textureId', 'missing textureId'),
+        )
+      } else {
+        validateInspectionReference(value.textureId, 'textureId', 'textureId', issues)
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
       }
       return issues
     }

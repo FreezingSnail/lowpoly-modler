@@ -160,6 +160,10 @@ export default function TextureCanvas({
     textureId: string
     polygons: SheetUvPreviewPolygon[]
   } | null>(null)
+  const [uvWarnings, setUvWarnings] = useState<{
+    textureId: string
+    polygons: SheetUvPreviewPolygon[]
+  } | null>(null)
   const [shapeCursor, setShapeCursor] = useState<{
     x: number
     y: number
@@ -1010,6 +1014,19 @@ export default function TextureCanvas({
                       data-face-outline=""
                     />
                   )}
+                  {uvWarnings !== null &&
+                    uvWarnings.textureId === activeTexture.id &&
+                    uvWarnings.polygons.map((warningPolygon) => (
+                      <polygon
+                        key={warningPolygon.faceId}
+                        points={warningPolygon.points
+                          .map((point) => `${point.x},${point.y}`)
+                          .join(' ')}
+                        className="texture-uv-warning-outline"
+                        data-uv-warning=""
+                        data-uv-warning-face-id={warningPolygon.faceId}
+                      />
+                    ))}
                   {uvPreview !== null &&
                     uvPreview.textureId === activeTexture.id &&
                     uvPreview.polygons.map((previewPolygon) => (
@@ -1143,6 +1160,7 @@ export default function TextureCanvas({
               viewState={{ hiddenPartIds, lockedPartIds }}
               onCommit={onApplyUvDocument}
               onPreviewChange={setUvPreview}
+              onWarningsChange={setUvWarnings}
             />
           )}
         </>

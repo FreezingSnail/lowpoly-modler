@@ -62,6 +62,10 @@
       "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet" }
     },
     {
+      "name": "uv-layout-by-texture",
+      "query": { "kind": "uv-layout", "textureId": "sheet-cabinet" }
+    },
+    {
       "name": "intersections-all-parts",
       "query": { "kind": "intersections" }
     },
@@ -580,6 +584,11 @@
       "name": "sheet-layout-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "sheet-layout", "textureId": "sheet-cabinet", "extra": true }
+    },
+    {
+      "name": "uv-layout-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "uv-layout", "textureId": "sheet-cabinet", "extra": true }
     }
   ]
 }

@@ -17,16 +17,107 @@ import {
   SheetOpError,
   createPaintSheetDocument,
   projectUvDocument,
+  setSheetLayoutDocument,
   transformUvDocument,
   type CreatePaintSheetParams,
   type ProjectUvParams,
+  type SetSheetLayoutParams,
   type TransformUvParams,
 } from '../paint/sheetOps'
+import { analyzeUvLayout } from '../paint/uvLayoutAnalysis'
 
 export type SheetPanelRequest =
   | ({ kind: 'create' } & CreatePaintSheetParams)
   | ({ kind: 'project' } & ProjectUvParams)
   | ({ kind: 'transform' } & TransformUvParams)
+  | ({ kind: 'set-layout' } & SetSheetLayoutParams)
+
+export interface SheetWarnings {
+  textureId: string
+  outOfRangeFaceIds: string[]
+  degenerateFaceIds: string[]
+  overlapFaceIds: string[]
+  overlapPairCount: number
+  truncated: boolean
+  /** Current UV loop polygons (sheet pixels) for every flagged face. */
+  highlightPolygons: Array<{ faceId: string; points: Array<{ x: number; y: number }> }>
+}
+
+/** Warning summary for one sheet, from the shared pure analysis. */
+export function sheetWarningsFor(
+  document: ProjectDocument,
+  textureId: string | null,
+): SheetWarnings | null {
+  if (textureId === null) {
+    return null
+  }
+  const analysis = analyzeUvLayout(document, textureId)
+  if (analysis === null) {
+    return null
+  }
+  const outOfRangeFaceIds = analysis.faces
+    .filter((row) => row.outOfRange)
+    .map((row) => row.faceId)
+  const degenerateFaceIds = analysis.faces
+    .filter((row) => row.degenerate)
+    .map((row) => row.faceId)
+  const overlapFaceIds = [
+    ...new Set(
+      analysis.overlaps.flatMap((pair) => [pair.faceA.faceId, pair.faceB.faceId]),
+    ),
+  ]
+  const flagged = new Set([
+    ...outOfRangeFaceIds,
+    ...degenerateFaceIds,
+    ...overlapFaceIds,
+  ])
+  const highlightPolygons: SheetWarnings['highlightPolygons'] = []
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (!flagged.has(face.id) || face.textureId !== textureId) {
+        continue
+      }
+      highlightPolygons.push({
+        faceId: face.id,
+        points: face.uvs.map((uv) => ({ x: uv.u * analysis.width, y: uv.v * analysis.height })),
+      })
+    }
+  }
+  return {
+    textureId,
+    outOfRangeFaceIds,
+    degenerateFaceIds,
+    overlapFaceIds,
+    overlapPairCount: analysis.totals.overlapPairCount,
+    truncated: analysis.totals.truncated,
+    highlightPolygons,
+  }
+}
+
+/** Lock-button state for one sheet's layout. */
+export function sheetLockControl(
+  document: ProjectDocument,
+  textureId: string | null,
+): { locked: boolean; canToggle: boolean; reason: string | null } {
+  if (textureId === null) {
+    return { locked: false, canToggle: false, reason: 'No sheet selected' }
+  }
+  const texture = document.textures.find((candidate) => candidate.id === textureId)
+  if (texture === undefined) {
+    return { locked: false, canToggle: false, reason: 'Sheet not found' }
+  }
+  if (texture.layout?.locked === true) {
+    return { locked: true, canToggle: true, reason: null }
+  }
+  if (texture.layout === undefined || texture.layout.regions.length === 0) {
+    return {
+      locked: false,
+      canToggle: false,
+      reason: 'Name regions before locking',
+    }
+  }
+  return { locked: false, canToggle: true, reason: null }
+}
 
 export interface SheetPanelSelection {
   partId: string | null
@@ -75,6 +166,8 @@ export function applySheetRequest(
       return projectUvDocument(document, request).document
     case 'transform':
       return transformUvDocument(document, request).document
+    case 'set-layout':
+      return setSheetLayoutDocument(document, request).document
   }
 }
 

@@ -1574,6 +1574,7 @@ mod tests {
                 "#/$defs/keysQuery",
                 "#/$defs/facePaintQuery",
                 "#/$defs/sheetLayoutQuery",
+                "#/$defs/uvLayoutQuery",
                 "#/$defs/intersectionsQuery",
                 "#/$defs/sharedRigQuery",
                 "#/$defs/partTopologyQuery",
