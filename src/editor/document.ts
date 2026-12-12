@@ -242,6 +242,18 @@ export interface Mesh {
   faces: Face[]
 }
 
+/** JSON values allowed inside extras records (B3). */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue }
+
+/** Bounded source-contract record carried on nodes / the project asset. */
+export type JsonRecord = { [key: string]: JsonValue }
+
 export interface NodeRecord {
   id: string
   name: string
@@ -250,6 +262,8 @@ export interface NodeRecord {
   rotation: Quaternion
   scale: Vec3
   pivot: Vec3
+  /** Optional validated source extras (B3); absent means none. */
+  extras?: JsonRecord
 }
 
 export type GroupRecord = NodeRecord
@@ -353,6 +367,11 @@ export interface ProjectDocument {
    * without making the document invalid.
    */
   sharedRig?: SharedRigDefinition
+  /**
+   * Imported glTF `asset.extras` source contract (B3), published as GLB
+   * root `asset.extras` on export. Absent means none.
+   */
+  assetExtras?: JsonRecord
 }
 
 export interface CreateProjectOptions {
@@ -366,6 +385,7 @@ export interface CreateProjectOptions {
   textureSize?: TexturePageSize
   clips?: AnimationClip[]
   sharedRig?: SharedRigDefinition
+  assetExtras?: JsonRecord
 }
 
 export interface CreateNodeOptions {
@@ -373,6 +393,8 @@ export interface CreateNodeOptions {
   name: string
   parentGroupId?: string | null
   transform?: Transform
+  /** Optional validated extras record; deep-cloned onto the node. */
+  extras?: JsonRecord
 }
 
 export function createIdentityTransform(): Transform {
@@ -406,6 +428,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(options.sharedRig) }),
+    ...(options.assetExtras === undefined
+      ? {}
+      : { assetExtras: cloneJsonRecord(options.assetExtras) }),
   }
 }
 
@@ -421,6 +446,9 @@ export function createGroup(options: CreateNodeOptions): GroupRecord {
     rotation: transform.rotation,
     scale: transform.scale,
     pivot: transform.pivot,
+    ...(options.extras === undefined
+      ? {}
+      : { extras: cloneJsonRecord(options.extras) }),
   }
 }
 
@@ -469,6 +497,179 @@ function pushIssue(
   message: string,
 ): void {
   issues.push({ path, message })
+}
+
+/** Maximum extras nesting depth; the root record itself is depth 1. */
+export const MAX_EXTRAS_DEPTH = 8
+/** Maximum UTF-8 serialized size of one extras record (16 KiB). */
+export const MAX_EXTRAS_RECORD_BYTES = 16 * 1024
+/** Maximum UTF-8 serialized size summed over all extras records (256 KiB). */
+export const MAX_EXTRAS_PROJECT_BYTES = 256 * 1024
+
+const UNSAFE_EXTRAS_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function walkExtrasValue(
+  value: unknown,
+  path: string,
+  depth: number,
+  seen: Set<object>,
+  issues: ValidationIssue[],
+): void {
+  // Depth counts container nesting only (root record = 1); scalars are leaves.
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      pushIssue(issues, path, 'extras number must be finite')
+    }
+    return
+  }
+  if (depth > MAX_EXTRAS_DEPTH) {
+    pushIssue(issues, path, `extras depth exceeds ${MAX_EXTRAS_DEPTH}`)
+    return
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      pushIssue(issues, path, 'extras must not contain circular references')
+      return
+    }
+    seen.add(value)
+    value.forEach((entry, index) => {
+      walkExtrasValue(entry, `${path}[${index}]`, depth + 1, seen, issues)
+    })
+    seen.delete(value)
+    return
+  }
+  if (isPlainRecord(value)) {
+    if (seen.has(value)) {
+      pushIssue(issues, path, 'extras must not contain circular references')
+      return
+    }
+    seen.add(value)
+    for (const key of Object.keys(value)) {
+      if (UNSAFE_EXTRAS_KEYS.has(key)) {
+        pushIssue(issues, `${path}.${key}`, `unsafe extras key "${key}"`)
+      }
+      walkExtrasValue(value[key], `${path}.${key}`, depth + 1, seen, issues)
+    }
+    seen.delete(value)
+    return
+  }
+  pushIssue(issues, path, 'extras values must be JSON values')
+}
+
+/** UTF-8 byte length of a value's JSON serialization; null when unserializable. */
+export function extrasByteLength(value: unknown): number | null {
+  try {
+    const text = JSON.stringify(value)
+    if (text === undefined) {
+      return null
+    }
+    return new TextEncoder().encode(text).length
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Validate one extras record (B3): plain-object root, bounded depth,
+ * JSON values only, finite numbers, no unsafe keys, no cycles, and at
+ * most {@link MAX_EXTRAS_RECORD_BYTES} serialized UTF-8 bytes.
+ */
+export function validateExtrasRecord(
+  value: unknown,
+  path: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  if (!isPlainRecord(value)) {
+    pushIssue(issues, path, 'expected an extras object record')
+    return issues
+  }
+  walkExtrasValue(value, path, 1, new Set(), issues)
+  if (issues.length === 0) {
+    const bytes = extrasByteLength(value)
+    if (bytes === null || bytes > MAX_EXTRAS_RECORD_BYTES) {
+      pushIssue(
+        issues,
+        path,
+        `extras record exceeds ${MAX_EXTRAS_RECORD_BYTES} serialized bytes (16 KiB)`,
+      )
+    }
+  }
+  return issues
+}
+
+/**
+ * Validate every extras record of a document-shaped value (asset +
+ * groups + parts) including the project-wide serialized-size budget.
+ */
+export function validateProjectExtras(value: {
+  assetExtras?: unknown
+  groups?: readonly { extras?: unknown }[]
+  parts?: readonly { extras?: unknown }[]
+}): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  let totalBytes = 0
+  const check = (record: unknown, path: string): void => {
+    if (record === undefined) {
+      return
+    }
+    issues.push(...validateExtrasRecord(record, path))
+    const bytes = extrasByteLength(record)
+    if (bytes !== null) {
+      totalBytes += bytes
+    }
+  }
+  check(value.assetExtras, 'assetExtras')
+  const extrasOf = (node: unknown): unknown =>
+    typeof node === 'object' && node !== null
+      ? (node as { extras?: unknown }).extras
+      : undefined
+  ;(value.groups ?? []).forEach((group, index) => {
+    check(extrasOf(group), `groups[${index}].extras`)
+  })
+  ;(value.parts ?? []).forEach((part, index) => {
+    check(extrasOf(part), `parts[${index}].extras`)
+  })
+  if (totalBytes > MAX_EXTRAS_PROJECT_BYTES) {
+    pushIssue(
+      issues,
+      'extras',
+      `project extras exceed ${MAX_EXTRAS_PROJECT_BYTES} serialized bytes (256 KiB)`,
+    )
+  }
+  return issues
+}
+
+/** Deep-clone a validated extras record (JSON values only). */
+export function cloneJsonRecord(record: JsonRecord): JsonRecord {
+  const cloneValue = (value: JsonValue): JsonValue => {
+    if (Array.isArray(value)) {
+      return value.map(cloneValue)
+    }
+    if (value !== null && typeof value === 'object') {
+      const out: JsonRecord = {}
+      for (const key of Object.keys(value)) {
+        out[key] = cloneValue((value as JsonRecord)[key] as JsonValue)
+      }
+      return out
+    }
+    return value
+  }
+  return cloneValue(record) as JsonRecord
 }
 
 function readArray(
@@ -961,6 +1162,14 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       validateRgba(material.color, `${path}.color`, issues)
     })
   }
+
+  issues.push(
+    ...validateProjectExtras({
+      assetExtras: value.assetExtras,
+      groups: groups as { extras?: unknown }[],
+      parts: parts as { extras?: unknown }[],
+    }),
+  )
 
   const nodeIds = new Set<string>()
   const groupIds = new Set<string>()

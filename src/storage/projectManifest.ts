@@ -11,8 +11,12 @@ import {
   DEFAULT_TEXTURE_PAGE_SIZE,
   ProjectDocumentValidationError,
   authoredFaceFlags,
+  cloneJsonRecord,
   hasAuthoredFaceFlags,
+  validateExtrasRecord,
   validateProjectDocument,
+  validateProjectExtras,
+  type JsonRecord,
   type Face,
   type GroupRecord,
   type ImportedImageMetadata,
@@ -53,14 +57,16 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * both, which loaders normalize to an empty list and null assignments. The
  * writer keeps the existing version selection otherwise, so untagged
  * projects stay byte-compatible and older readers reject versions 4, 5 and
- * 6 explicitly instead of silently dropping those settings.
+ * 6 explicitly instead of silently dropping those settings. Version 7 adds
+ * bounded validated extras (`assetExtras` plus per-node `extras`); older
+ * versions omit both and reject the fields explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 6
+export const PROJECT_FORMAT_VERSION = 7
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -105,6 +111,11 @@ export interface ProjectManifest {
    * load with an empty list and null assignments.
    */
   materials?: MaterialRecord[]
+  /**
+   * Imported glTF `asset.extras` source contract. Only version 7 manifests
+   * written by this codec carry it; older versions reject the field.
+   */
+  assetExtras?: JsonRecord
 }
 
 export class ProjectManifestValidationError extends Error {
@@ -247,6 +258,7 @@ function validateNodeShape(
   value: unknown,
   path: string,
   issues: ValidationIssue[],
+  formatVersion?: ProjectFormatVersion,
 ): void {
   if (!isRecord(value)) {
     pushIssue(issues, path, 'expected a node object')
@@ -269,6 +281,17 @@ function validateNodeShape(
   validateQuaternionShape(value.rotation, `${path}.rotation`, issues)
   validateVec3Shape(value.scale, `${path}.scale`, issues)
   validateVec3Shape(value.pivot, `${path}.pivot`, issues)
+
+  if (value.extras !== undefined) {
+    if (formatVersion !== undefined && formatVersion < 7) {
+      pushIssue(
+        issues,
+        `${path}.extras`,
+        `extras require formatVersion 7, received ${formatVersion}`,
+      )
+    }
+    issues.push(...validateExtrasRecord(value.extras, `${path}.extras`))
+  }
 }
 
 function validateFaceShape(
@@ -599,6 +622,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 3 ||
     formatVersion === 4 ||
     formatVersion === 5 ||
+    formatVersion === 6 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -655,7 +679,12 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
   const nodeIds = new Set<string>()
 
   groups.forEach((group, index) => {
-    validateNodeShape(group, `groups[${index}]`, issues)
+    validateNodeShape(
+      group,
+      `groups[${index}]`,
+      issues,
+      knownFormatVersion ? formatVersion : undefined,
+    )
     if (isRecord(group) && isNonEmptyString(group.id)) {
       nodeIds.add(group.id)
     }
@@ -663,7 +692,12 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
 
   parts.forEach((part, index) => {
     const path = `parts[${index}]`
-    validateNodeShape(part, path, issues)
+    validateNodeShape(
+      part,
+      path,
+      issues,
+      knownFormatVersion ? formatVersion : undefined,
+    )
     if (isRecord(part)) {
       validateMeshShape(
         part.mesh,
@@ -703,6 +737,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 3 ||
     formatVersion === 4 ||
     formatVersion === 5 ||
+    formatVersion === 6 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -765,6 +800,26 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     })
   }
 
+  if (value.assetExtras !== undefined) {
+    if (knownFormatVersion && formatVersion < 7) {
+      pushIssue(
+        issues,
+        'assetExtras',
+        `asset extras require formatVersion 7, received ${formatVersion}`,
+      )
+    }
+    issues.push(...validateExtrasRecord(value.assetExtras, 'assetExtras'))
+  }
+
+  // Project-wide serialized extras budget across asset + node records.
+  issues.push(
+    ...validateProjectExtras({
+      assetExtras: value.assetExtras,
+      groups: groups as { extras?: unknown }[],
+      parts: parts as { extras?: unknown }[],
+    }).filter((issue) => issue.message.includes('256')),
+  )
+
   return issues
 }
 
@@ -790,6 +845,9 @@ function cloneNode(node: NodeRecord): NodeRecord {
     },
     scale: cloneVec3(node.scale),
     pivot: cloneVec3(node.pivot),
+    ...(node.extras === undefined
+      ? {}
+      : { extras: cloneJsonRecord(node.extras) }),
   }
 }
 
@@ -859,8 +917,15 @@ export function serializeProjectManifest(
       part.mesh.faces.some((face) => face.materialId != null),
     )
 
-  const formatVersion: ProjectFormatVersion = hasMaterials
-    ? 6
+  const hasExtras =
+    document.assetExtras !== undefined ||
+    document.groups.some((group) => group.extras !== undefined) ||
+    document.parts.some((part) => part.extras !== undefined)
+
+  const formatVersion: ProjectFormatVersion = hasExtras
+    ? 7
+    : hasMaterials
+      ? 6
     : document.sharedRig !== undefined
       ? 5
       : hasAuthoredFaceFlags(document)
@@ -935,7 +1000,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6
+    ...(formatVersion === 6 || formatVersion === 7
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -943,6 +1008,9 @@ export function serializeProjectManifest(
             color: [...material.color] as Rgba,
           })),
         }
+      : {}),
+    ...(formatVersion === 7 && document.assetExtras !== undefined
+      ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
   }
 }
@@ -1038,6 +1106,9 @@ export function parseProjectManifest(
     ...(manifest.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(manifest.sharedRig) }),
+    ...(manifest.assetExtras === undefined
+      ? {}
+      : { assetExtras: cloneJsonRecord(manifest.assetExtras) }),
   }
 
   const documentIssues = validateProjectDocument(document)

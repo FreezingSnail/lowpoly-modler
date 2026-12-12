@@ -55,7 +55,7 @@ import type {
   Uv,
   Vec3,
 } from './document'
-import { authoredFaceFlags, isImportedTexture } from './document'
+import { authoredFaceFlags, cloneJsonRecord, isImportedTexture } from './document'
 import type { DocumentEdit } from './session'
 import {
   allocateUv,
@@ -806,6 +806,9 @@ function copyPartStructure(
     rotation: { ...source.rotation },
     scale: { ...source.scale },
     pivot: { ...initialPivot },
+    ...(source.extras === undefined
+      ? {}
+      : { extras: cloneJsonRecord(source.extras) }),
     mesh: { vertices: [], faces: [] },
   }
 
@@ -1094,6 +1097,9 @@ export function mirrorGroup(
     rotation: reflectRotation(source.rotation, axis),
     scale: { ...source.scale },
     pivot: reflectVec3(source.pivot, axis),
+    ...(source.extras === undefined
+      ? {}
+      : { extras: cloneJsonRecord(source.extras) }),
   }))
 
   const atlasTextureIds = new Set(
@@ -1136,6 +1142,9 @@ export function mirrorGroup(
       rotation: reflectRotation(source.rotation, axis),
       scale: { ...source.scale },
       pivot: reflectVec3(source.pivot, axis),
+      ...(source.extras === undefined
+        ? {}
+        : { extras: cloneJsonRecord(source.extras) }),
       mesh: { vertices: [], faces: [] },
     }
 

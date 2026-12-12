@@ -13,12 +13,14 @@
  * result returns, whether the import succeeded or failed.
  */
 
-import type {
-  GroupRecord,
-  MaterialRecord,
-  PartRecord,
-  ProjectDocument,
-  TextureRecord,
+import {
+  cloneJsonRecord,
+  type GroupRecord,
+  type JsonRecord,
+  type MaterialRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type TextureRecord,
 } from '../editor/document'
 import type {
   GltfImportFile,
@@ -51,6 +53,8 @@ export interface ImportedModel {
   textures: readonly TextureRecord[]
   /** Named-material records from the source (B2); appended atomically with parts. */
   materials: readonly MaterialRecord[]
+  /** Source `asset.extras` contract (B3), merged per top-level key on append. */
+  assetExtras?: JsonRecord
   warnings: readonly GltfImportWarning[]
   sceneStats: GltfSceneConversionStats
   materialStats: GltfMaterialImportStats
@@ -196,6 +200,9 @@ export async function importModelFiles(
         parts: materials.parts,
         textures: materials.textures,
         materials: materials.materials,
+        ...(converted.scene.assetExtras === undefined
+          ? {}
+          : { assetExtras: converted.scene.assetExtras }),
         warnings: materials.warnings,
         sceneStats: converted.scene.stats,
         materialStats: materials.stats,
@@ -206,17 +213,31 @@ export async function importModelFiles(
   }
 }
 
-/** Append a candidate import as one new snapshot without mutating `document`. */
+/**
+ * Append a candidate import as one new snapshot without mutating
+ * `document`. Asset extras merge per top-level key, later import wins;
+ * merged values are deep-cloned so neither side shares references.
+ */
 export function appendImportedModel(
   document: ProjectDocument,
   model: ImportedModel,
 ): ProjectDocument {
+  const mergedAssetExtras =
+    document.assetExtras === undefined && model.assetExtras === undefined
+      ? undefined
+      : {
+          ...cloneJsonRecord(document.assetExtras ?? {}),
+          ...cloneJsonRecord(model.assetExtras ?? {}),
+        }
   return {
     ...document,
     groups: [...document.groups, ...model.groups],
     parts: [...document.parts, ...model.parts],
     textures: [...document.textures, ...model.textures],
     materials: [...(document.materials ?? []), ...(model.materials ?? [])],
+    ...(mergedAssetExtras === undefined
+      ? {}
+      : { assetExtras: mergedAssetExtras }),
   }
 }
 

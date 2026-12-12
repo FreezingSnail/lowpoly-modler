@@ -21,13 +21,15 @@
 
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
-import type {
-  GroupRecord,
-  PartRecord,
-  ProjectDocument,
-  Quaternion,
-  TextureRecord,
-  Vec3,
+import {
+  cloneJsonRecord,
+  type GroupRecord,
+  type JsonRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type Quaternion,
+  type TextureRecord,
+  type Vec3,
 } from '../editor/document'
 import {
   createNodeLocalMatrix,
@@ -486,6 +488,10 @@ function createPartMesh(
 
   const mesh = new THREE.Mesh(derived.geometry, materials)
   mesh.name = options.name ?? part.name
+  // B3: GLTFExporter serializes object.userData verbatim as node extras.
+  if (part.extras !== undefined) {
+    mesh.userData = cloneJsonRecord(part.extras)
+  }
 
   if (options.pivotOffset === undefined) {
     mesh.matrixAutoUpdate = false
@@ -513,6 +519,9 @@ function createGroupObject(group: GroupRecord): THREE.Group {
   object.name = group.name
   object.matrixAutoUpdate = false
   object.matrix.copy(createNodeLocalMatrix(group))
+  if (group.extras !== undefined) {
+    object.userData = cloneJsonRecord(group.extras)
+  }
   return object
 }
 
@@ -623,10 +632,66 @@ export function createExportScene(document: ProjectDocument): ExportScene {
   }
 }
 
+/**
+ * Inject `asset.extras` into a serialized GLB (B3 seam): GLTFExporter has
+ * no asset-extras option (scene userData lands on `scenes[0].extras`), so
+ * the JSON chunk is rewritten with the cloned contract record merged
+ * under `asset.extras`. BIN chunk bytes are preserved verbatim.
+ */
+export function injectGlbAssetExtras(
+  buffer: ArrayBuffer,
+  extras: JsonRecord,
+): ArrayBuffer {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  if (
+    bytes.byteLength < 20 ||
+    view.getUint32(0, true) !== 0x46546c67 ||
+    view.getUint32(4, true) !== 2
+  ) {
+    throw new Error('GLB asset extras injection expects a binary glTF 2.0 buffer')
+  }
+  const jsonLength = view.getUint32(12, true)
+  if (view.getUint32(16, true) !== 0x4e4f534a) {
+    throw new Error('GLB asset extras injection expects a JSON first chunk')
+  }
+  const json = JSON.parse(
+    new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)).replace(/\0+$/u, ''),
+  ) as Record<string, unknown>
+  const asset = (json.asset ?? {}) as Record<string, unknown>
+  json.asset = { ...asset, extras: cloneJsonRecord(extras) }
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(json))
+  const paddedLength = Math.ceil(jsonBytes.byteLength / 4) * 4
+  const binOffset = 20 + jsonLength
+  const binBytes =
+    bytes.byteLength > binOffset + 8
+      ? bytes.subarray(binOffset + 8, binOffset + 8 + view.getUint32(binOffset, true))
+      : new Uint8Array(0)
+  const binPaddedLength = binBytes.byteLength > 0 ? Math.ceil(binBytes.byteLength / 4) * 4 : 0
+
+  const out = new Uint8Array(12 + 8 + paddedLength + (binBytes.byteLength > 0 ? 8 + binPaddedLength : 0))
+  const outView = new DataView(out.buffer)
+  outView.setUint32(0, 0x46546c67, true)
+  outView.setUint32(4, 2, true)
+  outView.setUint32(8, out.byteLength, true)
+  outView.setUint32(12, paddedLength, true)
+  outView.setUint32(16, 0x4e4f534a, true)
+  out.set(jsonBytes, 20)
+  out.fill(0x20, 20 + jsonBytes.byteLength, 20 + paddedLength)
+  if (binBytes.byteLength > 0) {
+    const binHeader = 20 + paddedLength
+    outView.setUint32(binHeader, binPaddedLength, true)
+    outView.setUint32(binHeader + 4, 0x004e4942, true)
+    out.set(binBytes, binHeader + 8)
+  }
+  return out.buffer as ArrayBuffer
+}
+
 async function serializeBuiltScene(
   built: ExportScene,
   animations: readonly THREE.AnimationClip[] = [],
-  sceneOptions: { trs?: boolean } = {},
+  sceneOptions: { trs?: boolean; assetExtras?: JsonRecord } = {},
 ): Promise<ArrayBuffer> {
   try {
     const options: Record<string, unknown> = { binary: true }
@@ -647,7 +712,9 @@ async function serializeBuiltScene(
     if (!(result instanceof ArrayBuffer)) {
       throw new Error('GLB export did not produce a binary ArrayBuffer')
     }
-    return result
+    return sceneOptions.assetExtras === undefined
+      ? result
+      : injectGlbAssetExtras(result, sceneOptions.assetExtras)
   } finally {
     built.dispose()
   }
@@ -698,9 +765,14 @@ export async function exportProjectGlb(
       const built = createSharedRigExportScene(document, [], {
         includeMeshes: true,
       })
-      return serializeBuiltScene(built, [], { trs: true })
+      return serializeBuiltScene(built, [], {
+        trs: true,
+        assetExtras: document.assetExtras,
+      })
     }
-    return serializeBuiltScene(createExportScene(document))
+    return serializeBuiltScene(createExportScene(document), [], {
+      assetExtras: document.assetExtras,
+    })
   }
 
   // model-with-animations
@@ -717,13 +789,18 @@ export async function exportProjectGlb(
     const built = createSharedRigExportScene(document, clips, {
       includeMeshes: true,
     })
-    return serializeBuiltScene(built, built.animations, { trs: true })
+    return serializeBuiltScene(built, built.animations, {
+      trs: true,
+      assetExtras: document.assetExtras,
+    })
   }
   if (clips.length > 0) {
     return exportProjectGlbAnimated(document, clips)
   }
 
-  return serializeBuiltScene(createExportScene(document))
+  return serializeBuiltScene(createExportScene(document), [], {
+    assetExtras: document.assetExtras,
+  })
 }
 
 /** Model-only wrapper: rest model, no clips, stable shared paths if declared. */
@@ -1006,6 +1083,9 @@ export function createAnimatedExportScene(
     const names = outputNames.get(group.id)!
     const carrier = new THREE.Group()
     configureCarrier(carrier, group, names.carrier)
+    if (group.extras !== undefined) {
+      carrier.userData = cloneJsonRecord(group.extras)
+    }
 
     const body = new THREE.Group()
     body.name = names.body
@@ -1157,6 +1237,10 @@ export function createSharedRigExportScene(
   for (const control of definition.controls) {
     const carrier = new THREE.Group()
     configureCarrier(carrier, control.rest, sharedRigPivotName(control))
+    const controlGroup = document.groups.find((g) => g.id === control.groupId)
+    if (controlGroup?.extras !== undefined) {
+      carrier.userData = cloneJsonRecord(controlGroup.extras)
+    }
 
     const body = new THREE.Group()
     body.name = sharedRigContentsName(control)
@@ -1208,6 +1292,9 @@ export function createSharedRigExportScene(
       const names = outputNames.get(group.id)!
       const carrier = new THREE.Group()
       configureCarrier(carrier, group, names.carrier)
+    if (group.extras !== undefined) {
+      carrier.userData = cloneJsonRecord(group.extras)
+    }
 
       const body = new THREE.Group()
       body.name = names.body
@@ -1297,5 +1384,6 @@ export async function exportProjectGlbAnimated(
   const built = createAnimatedExportScene(document, clips)
   return serializeBuiltScene(built, built.animations, {
     trs: document.sharedRig !== undefined,
+    assetExtras: document.assetExtras,
   })
 }

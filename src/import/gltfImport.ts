@@ -219,6 +219,10 @@ export interface GltfSourceMetadata {
   materials: readonly GltfSourceMaterialMetadata[]
   images: readonly GltfSourceImageMetadata[]
   buffers: readonly GltfSourceBufferMetadata[]
+  /** Raw `asset.extras` value when present (unvalidated; scene conversion validates). */
+  assetExtras?: unknown
+  /** Raw per-node `extras` values by source node index (unvalidated). */
+  nodeExtras?: ReadonlyMap<number, unknown>
 }
 
 /**
@@ -2203,6 +2207,17 @@ function createSourceMetadata(
   images: readonly GltfSourceImageMetadata[],
 ): GltfSourceMetadata {
   const sceneIndex = asNonNegativeInteger(json.scene)
+  const nodeExtras = new Map<number, unknown>()
+  asArray(json.nodes).forEach((node, index) => {
+    if (
+      typeof node === 'object' &&
+      node !== null &&
+      'extras' in node &&
+      (node as { extras?: unknown }).extras !== undefined
+    ) {
+      nodeExtras.set(index, (node as { extras?: unknown }).extras)
+    }
+  })
   return {
     fileName,
     format,
@@ -2218,6 +2233,13 @@ function createSourceMetadata(
     materials: readMaterials(json, images),
     images,
     buffers,
+    ...(typeof json.asset === 'object' &&
+    json.asset !== null &&
+    'extras' in json.asset &&
+    (json.asset as { extras?: unknown }).extras !== undefined
+      ? { assetExtras: (json.asset as { extras?: unknown }).extras }
+      : {}),
+    ...(nodeExtras.size > 0 ? { nodeExtras } : {}),
   }
 }
 
