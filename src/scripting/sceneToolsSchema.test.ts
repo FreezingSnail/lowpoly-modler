@@ -467,10 +467,26 @@ describe('MCP scene tool schema', () => {
         .includeLibraryEligibility,
     ).toMatchObject({ type: 'boolean' })
     expect(object(definitions.keysQuery).required).toEqual(['kind', 'clipId'])
-    expect(object(definitions.facePaintQuery).required).toEqual([
-      'kind',
-      'faceId',
+    expect(object(definitions.facePaintQuery).required).toEqual(['kind'])
+    expect(object(definitions.facePaintQuery).additionalProperties).toBe(false)
+    expect(object(definitions.facePaintQuery).anyOf).toEqual([
+      { required: ['faceId'] },
+      { required: ['faceRef'] },
     ])
+    const facePaintRef = object(
+      object(object(definitions.facePaintQuery).properties).faceRef,
+    )
+    expect(facePaintRef.additionalProperties).toBe(false)
+    expect(facePaintRef.required).toEqual(['partId', 'name'])
+    expect(object(object(facePaintRef.properties).partId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(facePaintRef.properties).name)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+      pattern: '\\S',
+    })
     expect(object(definitions.intersectionsQuery).required).toEqual(['kind'])
     const sharedRigQuery = object(definitions.sharedRigQuery)
     expect(sharedRigQuery.required).toEqual(['kind'])
@@ -1717,7 +1733,10 @@ describe('MCP scene tool schema', () => {
     const registry = modelingExamples as unknown as {
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBeGreaterThanOrEqual(8)
+    expect(registry.examples.length).toBe(9)
+    expect(registry.examples.map((example) => example.name)).toContain(
+      'paint-cylinder-side',
+    )
     const names = registry.examples.map((example) => example.name)
     expect(new Set(names).size).toBe(names.length)
     const covered = new Set<string>()

@@ -112,11 +112,31 @@
           "facePaintQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "faceId"],
+            "required": ["kind"],
             "properties": {
               "kind": { "const": "face-paint" },
-              "faceId": { "$ref": "#/$defs/referenceId" }
-            }
+              "faceId": { "$ref": "#/$defs/referenceId" },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["partId", "name"],
+                "properties": {
+                  "partId": { "$ref": "#/$defs/referenceId" },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              }
+            },
+            "anyOf": [
+              { "required": ["faceId"] },
+              { "required": ["faceRef"] }
+            ]
           },
           "sheetLayoutQuery": {
             "type": "object",

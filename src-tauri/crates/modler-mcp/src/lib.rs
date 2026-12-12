@@ -3213,6 +3213,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["kind", "nodeId"]
         );
+        let face_paint_query = &defs["facePaintQuery"];
+        assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
+        assert_eq!(face_paint_query["additionalProperties"], false);
+        assert_eq!(
+            face_paint_query["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            face_paint_query["anyOf"],
+            json!([{ "required": ["faceId"] }, { "required": ["faceRef"] }])
+        );
+        let face_ref = &face_paint_query["properties"]["faceRef"];
+        assert_eq!(face_ref["additionalProperties"], false);
+        assert_eq!(
+            face_ref["required"].as_array().unwrap(),
+            &vec![json!("partId"), json!("name")]
+        );
+        assert_eq!(
+            face_ref["properties"]["partId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(face_ref["properties"]["name"]["type"], "string");
+        assert_eq!(face_ref["properties"]["name"]["minLength"], json!(1));
+        assert_eq!(face_ref["properties"]["name"]["maxLength"], json!(128));
+        assert_eq!(face_ref["properties"]["name"]["pattern"], "\\S");
         let simplify_preview = &defs["simplifyPreviewQuery"];
         assert_eq!(
             simplify_preview["properties"]["kind"]["const"],
@@ -6058,7 +6083,15 @@ mod tests {
             .iter()
             .find(|recipe| recipe["kind"] == "face-paint")
             .unwrap();
-        assert_eq!(face_paint["required"], json!(["faceId"]));
+        assert_eq!(face_paint["required"], json!([]));
+        assert!(
+            face_paint["fields"]["faceRef"].is_object(),
+            "face-paint recipe derives faceRef from the catalog variant"
+        );
+        assert_eq!(
+            face_paint["fields"]["faceRef"]["required"],
+            json!(["partId", "name"])
+        );
         let example = &face_paint["example"];
         assert_eq!(
             example["query"],
@@ -6123,12 +6156,13 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert!(examples.len() >= 8, "registry covers the required families");
+        assert_eq!(examples.len(), 9, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"rotate-child-group"));
+        assert!(names.contains(&"paint-cylinder-side"));
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
