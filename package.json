@@ -23,6 +23,7 @@
     "mcp:schema:generate": "node scripts/generate-edit-batch-schema.mjs",
     "mcp:schema:check": "node scripts/generate-edit-batch-schema.mjs --check",
     "godot:roundtrip": "node scripts/godot-roundtrip/main.mjs",
+    "stage:model": "node scripts/stage-model/main.mjs",
     "desktop:test:build": "node scripts/desktop-test-build.mjs",
     "desktop:test": "npm run desktop:test:success && npm run desktop:test:cancel && npm run desktop:test:fail && npm run desktop:test:invalid",
     "desktop:test:success": "LOWPOLY_WDIO_FILE_MODE=success wdio run wdio.tauri.conf.mjs",
