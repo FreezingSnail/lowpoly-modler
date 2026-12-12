@@ -26,6 +26,8 @@ use serde_json::{json, Map, Value};
 
 pub use modler_scene_ipc::codes;
 
+pub mod diagnose;
+
 mod socket;
 
 pub use socket::SocketTransport;
@@ -56,6 +58,21 @@ pub const RENDER_SCENE: &str = "render_scene";
 pub const EXPORT_SCENE: &str = "export_scene";
 pub const SAVE_PROJECT: &str = "save_project";
 pub const SNAPSHOT_PROJECT: &str = "snapshot_project";
+
+/// All stable tool names exposed by this release, in catalog order.
+/// Single source for capability comparisons (see [`diagnose`]).
+pub const EXPECTED_TOOL_NAMES: [&str; 6] = [
+    INSPECT_SCENE,
+    APPLY_EDITS,
+    RENDER_SCENE,
+    EXPORT_SCENE,
+    SAVE_PROJECT,
+    SNAPSHOT_PROJECT,
+];
+
+/// MCP protocol version this helper negotiates, as pinned by the stdio
+/// tests. Diagnostics request this version during `initialize`.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// One transport-level failure forwarded to the MCP host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
