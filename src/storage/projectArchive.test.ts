@@ -395,11 +395,11 @@ describe('decodeProjectArchive', () => {
     )
 
     const unsupported = createArchive(document, (entries, manifest) => {
-      manifest.formatVersion = 11 as unknown as ProjectManifest['formatVersion']
+      manifest.formatVersion = 12 as unknown as ProjectManifest['formatVersion']
       entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
     })
     const versionError = expectArchiveError(unsupported, 'invalid-manifest')
-    expect(versionError.message).toContain('unsupported formatVersion 11')
+    expect(versionError.message).toContain('unsupported formatVersion 12')
   })
 
   it('rejects a missing referenced PNG', () => {

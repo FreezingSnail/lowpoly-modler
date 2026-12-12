@@ -258,6 +258,8 @@ const FRAGMENT_SHADER = /* glsl */ `
 uniform vec3 uColor;
 uniform vec3 uEmissive;
 uniform vec3 uMapTint;
+uniform int uAlphaMode;
+uniform float uAlphaCutoff;
 uniform float uOpacity;
 uniform float uDitherEnabled;
 uniform vec2 uTextureSize;
@@ -343,7 +345,14 @@ void main() {
   vec4 diffuseColor = vec4(uColor * texel.rgb, uOpacity * texel.a);
   float factor = mix(1.0, litFactor, step(0.5, uDitherEnabled));
 
-  gl_FragColor = vec4(diffuseColor.rgb * factor + uEmissive, diffuseColor.a);
+  float effAlpha = diffuseColor.a;
+  if (uAlphaMode == 1) {
+    effAlpha = 1.0;
+  } else if (uAlphaMode == 2 && effAlpha < uAlphaCutoff) {
+    discard;
+  }
+
+  gl_FragColor = vec4(diffuseColor.rgb * factor + uEmissive, effAlpha);
 
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -358,6 +367,12 @@ export interface DitheredLightingMaterialOptions {
   emissive?: THREE.Color
   /** Linear map tint multiplied into the sampled map once (M3); defaults to identity. */
   mapTint?: THREE.Color
+  /** Explicit alpha mode (M4): 0 unspecified (legacy), 1 OPAQUE, 2 MASK, 3 BLEND. */
+  alphaMode?: 0 | 1 | 2 | 3
+  /** MASK cutoff (M4); used only when alphaMode is 2. */
+  alphaCutoff?: number
+  /** Depth-write flag (M4 BLEND passes false); defaults to three's true. */
+  depthWrite?: boolean
   opacity: number
   transparent: boolean
   texture: THREE.Texture | null
@@ -385,6 +400,8 @@ export function createDitheredLightingMaterial(
     uColor: { value: options.color },
     uEmissive: { value: options.emissive ?? new THREE.Color(0, 0, 0) },
     uMapTint: { value: options.mapTint ?? new THREE.Color(1, 1, 1) },
+    uAlphaMode: { value: options.alphaMode ?? 0 },
+    uAlphaCutoff: { value: options.alphaCutoff ?? 0.5 },
     uOpacity: { value: options.opacity },
     uLightDirection: {
       value: new THREE.Vector3(...DITHER_LIGHT_DIRECTION).normalize(),
@@ -412,6 +429,7 @@ export function createDitheredLightingMaterial(
     fragmentShader: FRAGMENT_SHADER,
     defines,
     transparent: options.transparent,
+    ...(options.depthWrite === undefined ? {} : { depthWrite: options.depthWrite }),
   })
 
   // Keep the familiar Material fields in sync for callers that inspect them.

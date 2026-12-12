@@ -29,10 +29,13 @@ import type {
 } from '../editor/document'
 import {
   isEffectivelyTwoSided,
+  resolveAlphaCutoff,
+  resolveAlphaMode,
   resolveEmissive,
   resolveFaceAppearanceColor,
   resolveMapTint,
   resolveUnlit,
+  type AlphaMode,
 } from '../editor/document'
 import { triangulateFace } from '../editor/faceGeometry'
 import { computeFaceNormals } from '../editor/faceShading'
@@ -107,6 +110,10 @@ export interface DerivedMaterialInfo {
   emissive: [number, number, number] | null
   /** Resolved linear map tint (M3, textured faces only), or null at identity. */
   mapTint: [number, number, number] | null
+  /** Resolved explicit alpha mode (M4), or null when unspecified/legacy. */
+  alphaMode: AlphaMode | null
+  /** Resolved MASK cutoff (M4); undefined unless mode is MASK. */
+  alphaCutoff: number | undefined
   /**
    * Resolved authored-material binding of the face that first defined
    * this info (B1): the face's `materialId` when it resolves against
@@ -179,6 +186,8 @@ function materialKeyForFace(
   unlit: boolean,
   emissive: [number, number, number] | null,
   mapTint: [number, number, number] | null,
+  alphaMode: AlphaMode | null,
+  alphaCutoff: number | undefined,
 ): string {
   const base =
     face.textureId === null
@@ -194,6 +203,12 @@ function materialKeyForFace(
     // Values in the key: distinct tints on one image stay distinct
     // surfaces even when anonymous (binding does not split textured).
     key = `${key}:tint${mapTint.join(',')}`
+  }
+  if (alphaMode !== null) {
+    key =
+      alphaMode === 'MASK'
+        ? `${key}:alphaMASK${alphaCutoff ?? 0.5}`
+        : `${key}:alpha${alphaMode}`
   }
   return key
 }
@@ -260,6 +275,8 @@ export function derivePartGeometry(
     // M3: tint applies on the textured path only (solid precedence unchanged).
     const mapTint =
       face.textureId === null ? null : resolveMapTint(materialDocument, face)
+    const alphaMode = resolveAlphaMode(materialDocument, face)
+    const alphaCutoff = resolveAlphaCutoff(materialDocument, face)
     const materialKey = materialKeyForFace(
       face,
       part.mesh,
@@ -267,6 +284,8 @@ export function derivePartGeometry(
       unlit,
       emissive,
       mapTint,
+      alphaMode,
+      alphaCutoff,
     )
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
@@ -278,6 +297,8 @@ export function derivePartGeometry(
         unlit,
         emissive,
         mapTint,
+        alphaMode,
+        alphaCutoff,
         materialId: resolveBoundMaterialId(face, materialDocument.materials),
       })
     }

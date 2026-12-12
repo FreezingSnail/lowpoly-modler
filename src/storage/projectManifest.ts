@@ -64,14 +64,16 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * both and reject the fields explicitly. Version 9 adds emissive triples
  * (record/face `emissive`, non-black only); older versions omit and reject.
  * Version 10 adds linear map tints (record/face `mapTint`, non-identity
- * only); older versions omit and reject.
+ * only); older versions omit and reject. Version 11 adds explicit alpha
+ * mode/cutoff (record/face `alphaMode`/`alphaCutoff`); older versions
+ * omit and reject.
  */
-export const PROJECT_FORMAT_VERSION = 10
+export const PROJECT_FORMAT_VERSION = 11
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -213,6 +215,44 @@ function validateQuaternionShape(
   for (const axis of ['x', 'y', 'z', 'w'] as const) {
     if (!isFiniteNumber(value[axis])) {
       pushIssue(issues, `${path}.${axis}`, 'expected a finite number')
+    }
+  }
+}
+
+function validateAlphaShape(
+  value: { alphaMode?: unknown; alphaCutoff?: unknown },
+  path: string,
+  issues: ValidationIssue[],
+  formatVersion?: ProjectFormatVersion,
+): void {
+  if (value.alphaMode !== undefined) {
+    if (!['OPAQUE', 'MASK', 'BLEND'].includes(value.alphaMode as string)) {
+      pushIssue(issues, `${path}.alphaMode`, 'expected OPAQUE, MASK or BLEND')
+    } else if (formatVersion !== undefined && formatVersion < 11) {
+      pushIssue(
+        issues,
+        `${path}.alphaMode`,
+        `alpha modes require formatVersion 11, received ${formatVersion}`,
+      )
+    }
+  }
+  if (value.alphaCutoff !== undefined) {
+    if (
+      typeof value.alphaCutoff !== 'number' ||
+      !Number.isFinite(value.alphaCutoff) ||
+      value.alphaCutoff < 0
+    ) {
+      pushIssue(
+        issues,
+        `${path}.alphaCutoff`,
+        'expected a finite nonnegative alpha cutoff',
+      )
+    } else if (formatVersion !== undefined && formatVersion < 11) {
+      pushIssue(
+        issues,
+        `${path}.alphaCutoff`,
+        `alpha cutoffs require formatVersion 11, received ${formatVersion}`,
+      )
     }
   }
 }
@@ -392,6 +432,7 @@ function validateFaceShape(
   if (value.mapTint !== undefined) {
     validateEmissiveShape(value.mapTint, `${path}.mapTint`, issues, formatVersion, 'mapTint', 10)
   }
+  validateAlphaShape(value, path, issues, formatVersion)
 
   if (value.unlit !== undefined) {
     if (value.unlit !== true) {
@@ -689,6 +730,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 7 ||
     formatVersion === 8 ||
     formatVersion === 9 ||
+    formatVersion === 10 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -807,6 +849,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 7 ||
     formatVersion === 8 ||
     formatVersion === 9 ||
+    formatVersion === 10 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -884,6 +927,12 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           10,
         )
       }
+      validateAlphaShape(
+        material,
+        path,
+        issues,
+        knownFormatVersion ? formatVersion : undefined,
+      )
       if (material.unlit !== undefined) {
         if (typeof material.unlit !== 'boolean') {
           pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
@@ -964,6 +1013,8 @@ function cloneFace(face: Face): Face {
     !(face.mapTint[0] === 1 && face.mapTint[1] === 1 && face.mapTint[2] === 1)
       ? { mapTint: [...face.mapTint] as [number, number, number] }
       : {}),
+    ...(face.alphaMode === undefined ? {} : { alphaMode: face.alphaMode }),
+    ...(face.alphaCutoff === undefined ? {} : { alphaCutoff: face.alphaCutoff }),
     // Assignments persist only when set; absence reads back as null.
     ...(face.materialId != null ? { materialId: face.materialId } : {}),
   }
@@ -1051,9 +1102,21 @@ export function serializeProjectManifest(
       part.mesh.faces.some((face) => nonIdentity(face.mapTint)),
     )
 
-  const formatVersion: ProjectFormatVersion = hasMapTint
-    ? 10
-    : hasEmissive
+  const hasAlpha =
+    (document.materials ?? []).some(
+      (material) => material.alphaMode !== undefined || material.alphaCutoff !== undefined,
+    ) ||
+    document.parts.some((part) =>
+      part.mesh.faces.some(
+        (face) => face.alphaMode !== undefined || face.alphaCutoff !== undefined,
+      ),
+    )
+
+  const formatVersion: ProjectFormatVersion = hasAlpha
+    ? 11
+    : hasMapTint
+      ? 10
+      : hasEmissive
       ? 9
       : hasUnlit
       ? 8
@@ -1135,13 +1198,15 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
             name: material.name,
             color: [...material.color] as Rgba,
             ...(material.unlit === true ? { unlit: true } : {}),
+            ...(material.alphaMode === undefined ? {} : { alphaMode: material.alphaMode }),
+            ...(material.alphaCutoff === undefined ? {} : { alphaCutoff: material.alphaCutoff }),
             ...(material.emissive !== undefined &&
             !(material.emissive[0] === 0 && material.emissive[1] === 0 && material.emissive[2] === 0)
               ? { emissive: [...material.emissive] as [number, number, number] }
@@ -1153,7 +1218,7 @@ export function serializeProjectManifest(
           })),
         }
       : {}),
-    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10) && document.assetExtras !== undefined
+    ...((formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11) && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
   }
@@ -1245,6 +1310,8 @@ export function parseProjectManifest(
       ...(material.mapTint === undefined
         ? {}
         : { mapTint: [...material.mapTint] as [number, number, number] }),
+      ...(material.alphaMode === undefined ? {} : { alphaMode: material.alphaMode }),
+      ...(material.alphaCutoff === undefined ? {} : { alphaCutoff: material.alphaCutoff }),
     })),
     textures,
     textureSize: {

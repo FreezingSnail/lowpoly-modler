@@ -17,6 +17,8 @@ import type {
   TextureRecord,
 } from '../editor/document'
 import {
+  resolveAlphaCutoff,
+  resolveAlphaMode,
   resolveEmissive,
   resolveFaceAppearanceColor,
   resolveMapTint,
@@ -122,6 +124,7 @@ function computePartRenderKey(
         `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
         `em:${resolveEmissive(materialDocument, face)?.join(',') ?? '-'}` +
         `mt:${face.textureId === null ? '-' : resolveMapTint(materialDocument, face)?.join(',') ?? '-'}` +
+        `am:${resolveAlphaMode(materialDocument, face) ?? ''}:${resolveAlphaCutoff(materialDocument, face) ?? ''}` +
         `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
     )
   }
@@ -304,8 +307,9 @@ function createMaterial(
   // M1: unlit surfaces render flat (no dither bands/light direction).
   // M3: textured unlit surfaces tint via basic material colour (three
   // multiplies map × colour); components are linear verbatim.
+  // M4: explicit modes map to native basic flags; unspecified = legacy.
   if (info.unlit) {
-    return new THREE.MeshBasicMaterial({
+    const basic = new THREE.MeshBasicMaterial({
       name: info.key,
       color:
         texture !== null && info.mapTint !== null
@@ -315,7 +319,29 @@ function createMaterial(
       transparent: alpha < 1,
       opacity: alpha,
     })
+    if (info.alphaMode === 'MASK') {
+      basic.alphaTest = info.alphaCutoff ?? 0.5
+      basic.transparent = false
+      basic.depthWrite = true
+    } else if (info.alphaMode === 'BLEND') {
+      basic.transparent = true
+      basic.depthWrite = false
+    } else if (info.alphaMode === 'OPAQUE') {
+      basic.transparent = false
+      basic.alphaTest = 0
+      basic.opacity = 1
+    }
+    return basic
   }
+
+  const litAlpha =
+    info.alphaMode === 'MASK'
+      ? { alphaMode: 2 as const, alphaCutoff: info.alphaCutoff ?? 0.5, transparent: false, depthWrite: true }
+      : info.alphaMode === 'BLEND'
+        ? { alphaMode: 3 as const, alphaCutoff: undefined, transparent: true, depthWrite: false }
+        : info.alphaMode === 'OPAQUE'
+          ? { alphaMode: 1 as const, alphaCutoff: undefined, transparent: false, depthWrite: undefined }
+          : { alphaMode: 0 as const, alphaCutoff: undefined, transparent: alpha < 1, depthWrite: undefined }
 
   return createDitheredLightingMaterial({
     name: info.key,
@@ -329,8 +355,11 @@ function createMaterial(
       info.mapTint === null
         ? undefined
         : new THREE.Color(info.mapTint[0], info.mapTint[1], info.mapTint[2]),
+    alphaMode: litAlpha.alphaMode,
+    alphaCutoff: litAlpha.alphaCutoff,
     opacity: alpha,
-    transparent: alpha < 1,
+    transparent: litAlpha.transparent,
+    depthWrite: litAlpha.depthWrite,
     texture,
     lighting,
     vertexSnap,

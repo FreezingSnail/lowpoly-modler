@@ -67,6 +67,12 @@ loaded.dispose()
 - Images are reused within one import by source image; tints ride the
   named-material record or the face, never the pixels. Generated texture
   ids use the same fresh `idPrefix`, so separate imports are independent.
+- Explicit `alphaMode` (`OPAQUE`/`MASK`/`BLEND`) and MASK `alphaCutoff`
+  are preserved (M4): named materials carry them on the record,
+  anonymous materials on their faces. Invalid mode/cutoff values warn
+  and degrade to unspecified/default (0.5 for MASK); cutoffs on
+  non-MASK materials warn and are ignored. Unspecified sources keep
+  the legacy alpha behaviour exactly.
 - The result reports material simplifications, including image
   primitives that have no UV attribute.
 
