@@ -479,6 +479,7 @@ describe('createExportMaterialCache', () => {
     twoSided: false,
     materialId: null,
     ...overrides,
+    unlit: overrides.unlit ?? false,
   })
   const noTexture = (): null => null
 

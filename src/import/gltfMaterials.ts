@@ -658,6 +658,7 @@ export async function importGltfMaterials(
       id: `${prefix}-material-${sourceIndex}`,
       name: sourceMaterial.authoredName,
       color: linearFactorToRgba(materialFactor(appearance)),
+      ...(sourceMaterial.unlit === true ? { unlit: true } : {}),
     })
   }
   const materialIdFor = (appearance: GltfFaceAppearance): string | undefined =>
@@ -683,6 +684,11 @@ export async function importGltfMaterials(
       const boundMaterialId = materialIdFor(appearance)
       const bindingFields = {
         ...(boundMaterialId !== undefined ? { materialId: boundMaterialId } : {}),
+        // M1 dual carrier: anonymous unlit faces carry the flag on the face;
+        // bound faces ride the record instead.
+        ...(boundMaterialId === undefined && appearance.sourceMaterial?.unlit === true
+          ? { unlit: true as const }
+          : {}),
         ...(appearance.sourceMaterial?.doubleSided === true || face.twoSided === true
           ? { twoSided: true as const }
           : {}),

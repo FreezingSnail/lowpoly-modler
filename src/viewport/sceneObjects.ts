@@ -16,7 +16,7 @@ import type {
   ProjectDocument,
   TextureRecord,
 } from '../editor/document'
-import { resolveFaceAppearanceColor } from '../editor/document'
+import { resolveFaceAppearanceColor, resolveUnlit } from '../editor/document'
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
@@ -114,6 +114,7 @@ function computePartRenderKey(
       `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
         `t:${face.textureId}s:${face.slot}uv:${uvs}` +
         `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
+        `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
         `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
     )
   }
@@ -280,7 +281,7 @@ function createMaterial(
   textureFor: (textureId: string) => THREE.Texture | null,
   lighting: DitheredLightingState,
   vertexSnap: VertexSnapState,
-): THREE.ShaderMaterial {
+): THREE.Material {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
   const color =
@@ -292,6 +293,17 @@ function createMaterial(
           THREE.SRGBColorSpace,
         )
       : new THREE.Color(1, 1, 1)
+
+  // M1: unlit surfaces render flat (no dither bands/light direction).
+  if (info.unlit) {
+    return new THREE.MeshBasicMaterial({
+      name: info.key,
+      color,
+      map: texture,
+      transparent: alpha < 1,
+      opacity: alpha,
+    })
+  }
 
   return createDitheredLightingMaterial({
     name: info.key,
