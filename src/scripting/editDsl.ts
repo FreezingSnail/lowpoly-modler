@@ -85,6 +85,13 @@
  *   palette by `floor((u+phase)/period)`. Both apply exact
  *   `recolor-faces` per-face semantics atomically (one flat colour per
  *   face; a per-texel in-slot ramp is not produced).
+ * - `create-material`, `update-material` and `delete-material` manage
+ *   named reusable materials, and `assign-material` / `detach-material`
+ *   set or clear their assignment on every face matched by the shared
+ *   bounded `FaceSelector`. Appearance precedence: mapped texture first,
+ *   then the assigned material colour on solid faces, then `baseColor`
+ *   (a dangling assignment resolves as unassigned). Painting a solid
+ *   assigned face clears its assignment; painting a mapped one keeps it.
  *
  * This slice defines and validates the full v1 wire contract. Animation and
  * paint execution land in later slices; until then the live API rejects those
@@ -123,7 +130,11 @@ import {
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   CREATE_ARC_DECLARATION,
+  ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
+  CREATE_MATERIAL_DECLARATION,
+  DELETE_MATERIAL_DECLARATION,
+  DETACH_MATERIAL_DECLARATION,
   FACE_ORIENTATION_SIGN_VALUES,
   MAX_FACE_SELECTOR_IDS,
   MAX_GRADIENT_STOPS,
@@ -201,6 +212,7 @@ import {
   TRANSFORM_PART_DECLARATION,
   TRANSFORM_PARTS_DECLARATION,
   UPDATE_CLIP_DECLARATION,
+  UPDATE_MATERIAL_DECLARATION,
   WELD_PARTS_DECLARATION,
 } from './editBatchDeclarations'
 
@@ -1419,6 +1431,75 @@ export interface PaintStripesCommand {
   phase?: number
 }
 
+/**
+ * Create one named reusable material at a caller-supplied stable id.
+ *
+ * Faces assigned to the material resolve their solid appearance from its
+ * `color`, so a later `update-material` recolours every assigned solid
+ * face at once. A duplicate material id rejects with `duplicate-material`.
+ */
+export interface CreateMaterialCommand {
+  type: 'create-material'
+  /** New stable material id, unique among the project's materials. */
+  materialId: string
+  /** Nonblank display name of at most 120 Unicode code points. */
+  name: string
+  /** Integer sRGB material colour with alpha, each channel 0-255. */
+  color: Rgba
+}
+
+/**
+ * Rename and/or recolour one named material. At least one of `name` or
+ * `color` is required; an identical update is a no-op. Unknown material
+ * ids reject with `unknown-material`.
+ */
+export interface UpdateMaterialCommand {
+  type: 'update-material'
+  /** Exact stored id of an existing material. */
+  materialId: string
+  /** Replacement nonblank display name of at most 120 code points. */
+  name?: string
+  /** Replacement integer sRGB material colour. */
+  color?: Rgba
+}
+
+/**
+ * Remove one named material. Rejects with `material-in-use` while any
+ * face still references it (detach those faces first) and with
+ * `unknown-material` for an unknown id.
+ */
+export interface DeleteMaterialCommand {
+  type: 'delete-material'
+  /** Exact stored id of an existing material. */
+  materialId: string
+}
+
+/**
+ * Assign one named material to every face matched by the shared bounded
+ * selector (solid or mapped), atomically and under the same cap, lock and
+ * resolution rules as `recolor-faces`. Appearance precedence then is:
+ * mapped texture highest, assigned material colour on solid faces, then
+ * each face's own `baseColor`.
+ */
+export interface AssignMaterialCommand {
+  type: 'assign-material'
+  /** Bounded selector naming the faces to assign. */
+  selector: FaceSelector
+  /** Exact stored id of an existing material. */
+  materialId: string
+}
+
+/**
+ * Clear the named-material assignment on every face matched by the shared
+ * bounded selector, under the same cap, lock and resolution rules as
+ * `assign-material`. Faces without an assignment are unchanged.
+ */
+export interface DetachMaterialCommand {
+  type: 'detach-material'
+  /** Bounded selector naming the faces to detach. */
+  selector: FaceSelector
+}
+
 export interface LinearArrayCommand {
   type: 'linear-array'
   /** Exact stored id of an existing part (or one created earlier in the batch). */
@@ -1485,6 +1566,11 @@ export type EditCommand =
   | RecolorFacesCommand
   | PaintGradientCommand
   | PaintStripesCommand
+  | CreateMaterialCommand
+  | UpdateMaterialCommand
+  | DeleteMaterialCommand
+  | AssignMaterialCommand
+  | DetachMaterialCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -1520,6 +1606,8 @@ export interface EditBatchAffectedIds {
   clipIds?: string[]
   /** Texture ids changed by a paint command, omitted when none changed. */
   textureIds?: string[]
+  /** Material ids created, updated or deleted, omitted when none changed. */
+  materialIds?: string[]
   /**
    * Vertex ids edited or newly allocated by the discrete modeling commands,
    * in first-effective-command order. Omitted for legacy commands and for
@@ -1644,6 +1732,8 @@ export interface SceneInspectionFace {
   partId: string
   baseColor: Rgba
   textureId: string | null
+  /** Assigned named material id, or null when unassigned. */
+  materialId: string | null
   /**
    * True when the face has a texture mapping ready for fill or draw; false for
    * a solid face that needs `make-face-paintable` first.
@@ -1806,6 +1896,8 @@ export interface SceneSummaryTotals {
   /** Faces with a texture mapping ready for fill or draw, as in full inspection. */
   paintableFaceCount: number
   clipCount: number
+  /** Named materials declared in the project. */
+  materialCount: number
 }
 
 /**
@@ -1863,6 +1955,7 @@ export type FaceInspectionField =
   | 'baseColor'
   | 'textureId'
   | 'paintable'
+  | 'materialId'
 
 /** Every allowlisted face-row field, in full-inspection row order. */
 export const FACE_INSPECTION_FIELDS: readonly FaceInspectionField[] = [
@@ -1871,6 +1964,7 @@ export const FACE_INSPECTION_FIELDS: readonly FaceInspectionField[] = [
   'baseColor',
   'textureId',
   'paintable',
+  'materialId',
 ]
 
 /**
@@ -1948,6 +2042,8 @@ export interface SceneInspectionFaceRow {
   baseColor?: Rgba
   textureId?: string | null
   paintable?: boolean
+  /** Assigned named material id (null when unassigned); present only when requested. */
+  materialId?: string | null
 }
 
 /** Result of a scoped parts inspection query. */
@@ -2426,6 +2522,10 @@ export type EditDslIssueCode =
   | 'invalid-paint-region'
   | 'duplicate-clip'
   | 'unknown-clip'
+  | 'duplicate-material'
+  | 'unknown-material'
+  | 'material-in-use'
+  | 'invalid-material-update'
   | 'unknown-node'
   | 'frame-out-of-range'
   | 'missing-key'
@@ -2635,6 +2735,21 @@ const PAINT_GRADIENT_FIELDS = PAINT_GRADIENT_DECLARATION.fields.map(
   (field) => field.name,
 )
 const PAINT_STRIPES_FIELDS = PAINT_STRIPES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_MATERIAL_FIELDS = CREATE_MATERIAL_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const UPDATE_MATERIAL_FIELDS = UPDATE_MATERIAL_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_MATERIAL_FIELDS = DELETE_MATERIAL_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ASSIGN_MATERIAL_FIELDS = ASSIGN_MATERIAL_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DETACH_MATERIAL_FIELDS = DETACH_MATERIAL_DECLARATION.fields.map(
   (field) => field.name,
 )
 const GRADIENT_STOP_FIELDS = ['offset', 'color'] as const
@@ -6410,6 +6525,130 @@ function validatePaintStripes(
   }
 }
 
+function validateCreateMaterial(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_MATERIAL_FIELDS, path, commandIndex, issues)
+
+  if (!('materialId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.materialId`,
+        commandIndex,
+        'materialId',
+        'missing materialId',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.materialId,
+      `${path}.materialId`,
+      commandIndex,
+      'materialId',
+      issues,
+    )
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if (!('color' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.color`, commandIndex, 'color', 'missing color'),
+    )
+  } else {
+    validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+}
+
+function validateUpdateMaterial(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, UPDATE_MATERIAL_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'materialId', issues)
+
+  let hasField = false
+  if ('name' in command) {
+    hasField = true
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('color' in command) {
+    hasField = true
+    validateColor(command.color, `${path}.color`, commandIndex, issues)
+  }
+  if (!hasField) {
+    issues.push(
+      issue(
+        'invalid-material-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one of name or color',
+      ),
+    )
+  }
+}
+
+function validateDeleteMaterial(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_MATERIAL_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'materialId', issues)
+}
+
+function validateAssignMaterial(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ASSIGN_MATERIAL_FIELDS, path, commandIndex, issues)
+
+  if (!('selector' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.selector`, commandIndex, 'selector', 'missing selector'),
+    )
+  } else {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  }
+
+  validateRequiredReferenceId(command, path, commandIndex, 'materialId', issues)
+}
+
+function validateDetachMaterial(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DETACH_MATERIAL_FIELDS, path, commandIndex, issues)
+
+  if (!('selector' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.selector`, commandIndex, 'selector', 'missing selector'),
+    )
+  } else {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  }
+}
+
 function validateCommand(
   value: unknown,
   index: number,
@@ -6558,6 +6797,21 @@ function validateCommand(
       return
     case 'paint-stripes':
       validatePaintStripes(value, path, index, issues)
+      return
+    case 'create-material':
+      validateCreateMaterial(value, path, index, issues)
+      return
+    case 'update-material':
+      validateUpdateMaterial(value, path, index, issues)
+      return
+    case 'delete-material':
+      validateDeleteMaterial(value, path, index, issues)
+      return
+    case 'assign-material':
+      validateAssignMaterial(value, path, index, issues)
+      return
+    case 'detach-material':
+      validateDetachMaterial(value, path, index, issues)
       return
     default:
       issues.push(

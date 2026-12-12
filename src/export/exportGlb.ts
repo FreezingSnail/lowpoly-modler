@@ -217,6 +217,8 @@ interface CreatePartMeshOptions {
    * mesh body.
    */
   pivotOffset?: Vec3
+  /** Named materials for shared appearance resolution; omit for baseColor only. */
+  materials?: readonly import('../editor/document').MaterialRecord[]
 }
 
 function createPartMesh(
@@ -228,7 +230,7 @@ function createPartMesh(
   },
   options: CreatePartMeshOptions = {},
 ): THREE.Mesh {
-  const derived = derivePartGeometry(part)
+  const derived = derivePartGeometry(part, options.materials)
   // The geometric-normal attribute is a viewport-only dither/plane input;
   // GLB carries just the lighting corner normals in `normal`.
   derived.geometry.deleteAttribute('geometricNormal')
@@ -335,7 +337,9 @@ export function createExportScene(document: ProjectDocument): ExportScene {
   for (const part of document.parts) {
     partObjects.set(
       part.id,
-      createPartMesh(part, textureFor, resources),
+      createPartMesh(part, textureFor, resources, {
+        materials: document.materials,
+      }),
     )
   }
 
@@ -785,6 +789,7 @@ export function createAnimatedExportScene(
     const body = createPartMesh(part, textureFor, resources, {
       name: names.body,
       pivotOffset: part.pivot,
+      materials: document.materials,
     })
     carrier.add(body)
 
@@ -984,6 +989,7 @@ export function createSharedRigExportScene(
       const body = createPartMesh(part, textureFor, resources, {
         name: names.body,
         pivotOffset: part.pivot,
+        materials: document.materials,
       })
       carrier.add(body)
 

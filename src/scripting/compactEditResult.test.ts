@@ -232,6 +232,7 @@ describe('compact edit-batch result', () => {
       faceCount: before.faceCount + 12,
       paintableFaceCount: before.paintableFaceCount,
       clipCount: 1,
+      materialCount: 0,
     })
   })
 
@@ -566,6 +567,7 @@ describe('compact edit-batch result', () => {
       faceCount: 72,
       paintableFaceCount: 0,
       clipCount: 0,
+      materialCount: 0,
     })
 
     // Chain the returned revision straight into the next edit.
@@ -593,6 +595,7 @@ describe('compact edit-batch result', () => {
         faceCount: 72,
         paintableFaceCount: 0,
         clipCount: 0,
+        materialCount: 0,
       },
     })
     expect(summary(api).revision).toBe(2)

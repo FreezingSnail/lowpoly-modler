@@ -452,7 +452,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all forty commands with canonical kinds and limits', () => {
+  it('documents all forty-five commands with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -494,6 +494,11 @@ describe('MCP scene tool schema', () => {
       'recolorFaces',
       'paintGradient',
       'paintStripes',
+      'createMaterial',
+      'updateMaterial',
+      'deleteMaterial',
+      'assignMaterial',
+      'detachMaterial',
     ])
 
     const definitions = schemaDefinitions()
@@ -1192,6 +1197,7 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'assign-material',
       'bevel-edge',
       'capture-shared-rig',
       'clear-shared-rig',
@@ -1199,10 +1205,13 @@ describe('MCP scene tool schema', () => {
       'create-arc',
       'create-clip',
       'create-group',
+      'create-material',
       'cut-face',
       'delete-clip',
       'delete-key',
+      'delete-material',
       'delete-part',
+      'detach-material',
       'draw-face-shape',
       'duplicate-part',
       'fill-face',
@@ -1230,6 +1239,7 @@ describe('MCP scene tool schema', () => {
       'transform-part',
       'transform-parts',
       'update-clip',
+      'update-material',
     ])
   })
 

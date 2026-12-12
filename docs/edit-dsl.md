@@ -1537,6 +1537,63 @@ The stripe for a face is
 face — including the `u = 1` endpoint — takes `colors[0]` (the one
 documented exception to the floor advance at the range endpoint).
 
+### Named materials: `create-material`, `update-material`, `delete-material`, `assign-material`, `detach-material`
+
+A named material is one stable palette entry (`{id, name, color}`) shared
+by every face assigned to it. Assign the material once across many
+assemblies, then change its colour in one `update-material` and every
+assigned solid face follows — no repainting. Assignments persist in
+native archives (format version 6; older documents load with no
+materials and unassigned faces) and resolve for both the editor viewport
+and GLB export through the single shared resolver
+`resolveFaceAppearanceColor(document, face)`.
+
+```json
+{ "type": "create-material", "materialId": "mat-crimson", "name": "Crimson", "color": [190, 20, 80, 255] }
+{ "type": "assign-material", "selector": { "partId": "part-sign" }, "materialId": "mat-crimson" }
+{ "type": "update-material", "materialId": "mat-crimson", "color": [210, 40, 90, 255] }
+{ "type": "detach-material", "selector": { "partId": "part-sign" } }
+{ "type": "delete-material", "materialId": "mat-crimson" }
+```
+
+| Command | Contract |
+| --- | --- |
+| `create-material` | Required caller-stable `materialId`, nonblank `name` (≤120 code points) and RGBA `color`. A duplicate id is `duplicate-material`. |
+| `update-material` | Existing `materialId` plus at least one of `name`/`color` (`invalid-material-update` when neither). Unknown is `unknown-material`. An identical update is a no-op. |
+| `delete-material` | Existing `materialId`; unknown is `unknown-material`. Rejects with `material-in-use` while any face references it — detach first. |
+| `assign-material` | Required `FaceSelector` (exactly as `recolor-faces`) plus an existing `materialId` (`unknown-material`). Sets the assignment on every matched solid or mapped face, atomically, under the same 4,096-face cap (`face-selector-too-large`), lock (`part-locked`) and resolution rules. Empty matches are no-ops. |
+| `detach-material` | Required `FaceSelector`, with the same cap/lock/resolution rules. Clears assignments on matched faces; unassigned faces are unchanged. |
+
+**Appearance precedence** (the shared resolver):
+
+| Rank | Source | Rule |
+| --- | --- | --- |
+| 1 | Mapped texture | Highest. An assignment is invisible on a mapped face; the texture renders (and exports) exactly as before. |
+| 2 | Assigned material colour | On solid (unmapped) faces, overrides the face `baseColor`. |
+| 3 | `baseColor` | Fallback. A dangling `materialId` (no such material) is treated as unassigned and also resolves here. |
+
+**Paint interaction.** Painting is a local override: `recolor-faces`,
+`paint-gradient` and `paint-stripes` on a material-assigned **solid**
+face clear its `materialId` (the painted colour becomes its `baseColor`).
+The same commands — and single-face `fill-face` — on a mapped assigned
+face paint texels through the existing cores and **keep** the assignment
+(texture precedence makes it invisible, but it is still there if the face
+is ever unmapped). `set-part` `baseColor` does **not** clear
+assignments: it rewrites the fallback `baseColor` underneath, and the
+material colour still wins on assigned solid faces.
+
+**Duplicates.** `duplicate-part`, the array/scatter copies and
+`mirror-group` copies carry `materialId` **by reference**: the copy
+shares the same named material (one update recolours original and
+copies), while every texture/atlas region stays independent as before.
+Painting a solid face of a copy detaches only that copy face.
+
+**Inspection.** Face rows carry `materialId` (`string | null`) — in full
+inspection and as an allowlisted field (`'materialId'`) for scoped faces
+queries. Summary and compact-result totals carry `materialCount`.
+Assignment changes appear in the changes journal as modified faces.
+Create/update/delete record the material id in `affected.materialIds`.
+
 ### `make-face-paintable`
 
 Allocate the shared atlas slot for one globally unique face using its owning
@@ -1900,6 +1957,14 @@ and legacy command codes above.
 - `unknown-vertex` on `selector` when a `paint-gradient`/`paint-stripes`
   matched face has no corners or references a missing vertex (no
   centroid).
+- `duplicate-material` on `materialId` when `create-material` reuses an
+  existing material id; `unknown-material` on `materialId` when
+  `update-material` / `delete-material` / `assign-material` name a
+  missing material; `material-in-use` on `materialId` when
+  `delete-material` targets a material still assigned to faces;
+  `invalid-material-update` on `type` when `update-material` supplies
+  neither `name` nor `color`. The `assign-material` / `detach-material`
+  selector codes (resolution, cap, locks) are exactly `recolor-faces`.
 
 ### Modeling planning codes
 

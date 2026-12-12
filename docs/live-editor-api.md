@@ -1071,6 +1071,30 @@ flat colour per face — faceted, never a per-texel in-slot ramp — and
 any failure before or during planning discards the whole candidate,
 so there is no partial paint.
 
+Named materials plan through the same `applyPlannedCommand` path:
+`applyCreateMaterial` (duplicate id → `duplicate-material`),
+`applyUpdateMaterial` (unknown → `unknown-material`; identical update is
+a no-op), `applyDeleteMaterial` (still referenced → `material-in-use`),
+and the shared `applyAssignOrDetachMaterial` core behind
+`assign-material` / `detach-material`, which resolves the selector with
+`resolveSelectorCapped`, preflights every matched part's lock, then sets
+or clears `materialId` on the matched faces. The bulk-paint core
+detaches solid faces it paints (a local override) and keeps assignments
+on mapped faces it fills; `set-part` leaves assignments untouched.
+Appearance resolution is the single exported pure helper
+`resolveFaceAppearanceColor(document, face)` in `src/editor/document.ts`
+(mapped texture wins — the resolver returns `baseColor` for mapped
+faces — then assigned material colour on solid faces, then `baseColor`;
+dangling assignments fall back), wired through `derivePartGeometry`
+into the editor viewport (`createPartObject` / scene sync, with the
+render key including the resolved colour so a material-colour update
+rebuilds affected materials) and both GLB export paths. Face
+inspection rows carry `materialId`, summary/compact totals carry
+`materialCount`, and material create/update/delete record
+`affected.materialIds`. Archive format version 6 adds `materials` and
+per-face `materialId`; older manifests load normalized (empty list,
+null assignments) and only material-bearing documents write v6.
+
 `draw-face-shape` rasterizes a line, one-texel rectangle outline, filled
 rectangle or filled ellipse with the same mapped-face and texture checks as
 fill. Image-space endpoints must be nonnegative safe-integer texels inside the

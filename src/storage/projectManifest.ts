@@ -16,6 +16,7 @@ import {
   type Face,
   type GroupRecord,
   type ImportedImageMetadata,
+  type MaterialRecord,
   type Mesh,
   type NodeRecord,
   type PartRecord,
@@ -47,17 +48,19 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * poses. Version 4 adds optional authored face settings (`smoothShading`,
  * `twoSided`); it carries the same clip and texture fields as version 3.
  * Version 5 adds the optional Shared Rig declaration; it carries the same
- * clip, texture and face fields as version 4. The writer keeps the existing
- * version selection otherwise, so untagged projects stay byte-compatible
- * and older readers reject versions 4 and 5 explicitly instead of silently
- * dropping those settings.
+ * clip, texture and face fields as version 4. Version 6 adds named materials
+ * (`materials` plus per-face `materialId` assignments); older versions omit
+ * both, which loaders normalize to an empty list and null assignments. The
+ * writer keeps the existing version selection otherwise, so untagged
+ * projects stay byte-compatible and older readers reject versions 4, 5 and
+ * 6 explicitly instead of silently dropping those settings.
  */
-export const PROJECT_FORMAT_VERSION = 5
+export const PROJECT_FORMAT_VERSION = 6
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -96,6 +99,12 @@ export interface ProjectManifest {
    * this codec carry it; older versions reject the field explicitly.
    */
   sharedRig?: SharedRigDefinition
+  /**
+   * Named reusable materials. Only version 6 manifests written by this
+   * codec carry it (and per-face `materialId` assignments); older versions
+   * load with an empty list and null assignments.
+   */
+  materials?: MaterialRecord[]
 }
 
 export class ProjectManifestValidationError extends Error {
@@ -293,6 +302,26 @@ function validateFaceShape(
   })
 
   validateRgbaShape(value.baseColor, `${path}.baseColor`, issues)
+
+  if (value.materialId !== undefined) {
+    if (value.materialId !== null && !isNonEmptyString(value.materialId)) {
+      pushIssue(
+        issues,
+        `${path}.materialId`,
+        'expected a material id or null',
+      )
+    } else if (
+      value.materialId !== null &&
+      formatVersion !== undefined &&
+      formatVersion < 6
+    ) {
+      pushIssue(
+        issues,
+        `${path}.materialId`,
+        `material assignments require formatVersion 6, received ${formatVersion}`,
+      )
+    }
+  }
 
   for (const flag of ['smoothShading', 'twoSided'] as const) {
     if (value[flag] === undefined) {
@@ -569,6 +598,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 2 ||
     formatVersion === 3 ||
     formatVersion === 4 ||
+    formatVersion === 5 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -672,6 +702,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 2 ||
     formatVersion === 3 ||
     formatVersion === 4 ||
+    formatVersion === 5 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -694,6 +725,44 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
       )
     }
     issues.push(...validateSharedRigDefinition(value.sharedRig))
+  }
+
+  if (value.materials !== undefined) {
+    if (knownFormatVersion && formatVersion < 6) {
+      pushIssue(
+        issues,
+        'materials',
+        `named materials require formatVersion 6, received ${formatVersion}`,
+      )
+    }
+    const materials = readArray(value.materials, 'materials', issues)
+    const materialIds = new Set<string>()
+    materials.forEach((material, index) => {
+      const path = `materials[${index}]`
+      if (!isRecord(material)) {
+        pushIssue(issues, path, 'expected a material object')
+        return
+      }
+      if (isNonEmptyString(material.id)) {
+        if (materialIds.has(material.id)) {
+          pushIssue(
+            issues,
+            `${path}.id`,
+            `duplicate material id "${material.id}"`,
+          )
+        }
+        materialIds.add(material.id)
+      } else {
+        pushIssue(issues, `${path}.id`, 'expected a non-empty string id')
+      }
+      validateString(
+        material.name,
+        `${path}.name`,
+        'expected a non-empty name',
+        issues,
+      )
+      validateRgbaShape(material.color, `${path}.color`, issues)
+    })
   }
 
   return issues
@@ -730,6 +799,8 @@ function cloneFace(face: Face): Face {
     vertexIds: [...face.vertexIds],
     baseColor: [...face.baseColor] as Rgba,
     ...authoredFaceFlags(face),
+    // Assignments persist only when set; absence reads back as null.
+    ...(face.materialId != null ? { materialId: face.materialId } : {}),
   }
 
   if (face.textureId === null) {
@@ -782,8 +853,15 @@ export function serializeProjectManifest(
     ),
   )
 
-  const formatVersion: ProjectFormatVersion =
-    document.sharedRig !== undefined
+  const hasMaterials =
+    (document.materials?.length ?? 0) > 0 ||
+    document.parts.some((part) =>
+      part.mesh.faces.some((face) => face.materialId != null),
+    )
+
+  const formatVersion: ProjectFormatVersion = hasMaterials
+    ? 6
+    : document.sharedRig !== undefined
       ? 5
       : hasAuthoredFaceFlags(document)
         ? 4
@@ -857,6 +935,15 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
+    ...(formatVersion === 6
+      ? {
+          materials: (document.materials ?? []).map((material) => ({
+            id: material.id,
+            name: material.name,
+            color: [...material.color] as Rgba,
+          })),
+        }
+      : {}),
   }
 }
 
@@ -935,6 +1022,11 @@ export function parseProjectManifest(
     version: manifest.project.version,
     groups: manifest.groups.map(cloneNode),
     parts: manifest.parts.map(clonePart),
+    materials: (manifest.materials ?? []).map((material) => ({
+      id: material.id,
+      name: material.name,
+      color: [...material.color] as Rgba,
+    })),
     textures,
     textureSize: {
       ...(manifest.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),

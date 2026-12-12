@@ -20,13 +20,17 @@
 import * as THREE from 'three'
 import type {
   Face,
+  MaterialRecord,
   Mesh,
   PartRecord,
   Rgba,
   Uv,
   Vec3,
 } from '../editor/document'
-import { isEffectivelyTwoSided } from '../editor/document'
+import {
+  isEffectivelyTwoSided,
+  resolveFaceAppearanceColor,
+} from '../editor/document'
 import { triangulateFace } from '../editor/faceGeometry'
 import { computeFaceNormals } from '../editor/faceShading'
 
@@ -131,10 +135,10 @@ function toVec3(value: THREE.Vector3): Vec3 {
   return { x: value.x, y: value.y, z: value.z }
 }
 
-function materialKeyForFace(face: Face, mesh: Mesh): string {
+function materialKeyForFace(face: Face, mesh: Mesh, appearanceColor: Rgba): string {
   const base =
     face.textureId === null
-      ? `solid:${face.baseColor.join(',')}`
+      ? `solid:${appearanceColor.join(',')}`
       : `texture:${face.textureId}`
   return isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
 }
@@ -150,7 +154,14 @@ export function isTwoSidedFace(mesh: Mesh, face: Face): boolean {
  * normals for the viewport and GLB; `geometricNormal` repeats the parent
  * face's geometric normal per corner for the solid-dither plane.
  */
-export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
+export function derivePartGeometry(
+  part: PartRecord,
+  materials?: readonly MaterialRecord[],
+): DerivedPartGeometry {
+  // Shared appearance precedence (mapped texture > assigned material >
+  // baseColor) via resolveFaceAppearanceColor; omitting materials resolves
+  // every assignment as dangling, i.e. plain baseColor.
+  const materialDocument = { materials: materials ? [...materials] : [] }
   const positionsById = new Map(
     part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
   )
@@ -188,11 +199,12 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
     }
 
     const twoSided = isEffectivelyTwoSided(face, part.mesh)
-    const materialKey = materialKeyForFace(face, part.mesh)
+    const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
+    const materialKey = materialKeyForFace(face, part.mesh, appearanceColor)
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
         key: materialKey,
-        baseColor: face.baseColor,
+        baseColor: appearanceColor,
         textureId: face.textureId,
         slot: face.slot,
         twoSided,
@@ -253,7 +265,7 @@ export function derivePartGeometry(part: PartRecord): DerivedPartGeometry {
         start,
         count: triangles.length - start,
         materialKey,
-        baseColor: face.baseColor,
+        baseColor: appearanceColor,
         textureId: face.textureId,
         slot: face.slot,
         twoSided,

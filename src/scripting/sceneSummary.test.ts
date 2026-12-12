@@ -217,6 +217,7 @@ describe('scene summary inspection', () => {
         faceCount: 0,
         paintableFaceCount: 0,
         clipCount: 0,
+        materialCount: 0,
       },
       groups: [],
       nextCursor: null,
@@ -239,6 +240,7 @@ describe('scene summary inspection', () => {
       faceCount: full.faceCount,
       paintableFaceCount: full.paintableFaceCount,
       clipCount: 2,
+      materialCount: 0,
     })
     expect(result.selection).toEqual({
       partCount: 2,
@@ -293,6 +295,7 @@ describe('scene summary inspection', () => {
       faceCount: target,
       paintableFaceCount: full.paintableFaceCount,
       clipCount: 0,
+      materialCount: 0,
     })
     expect(result.groups).toHaveLength(full.groupCount)
     const structured = utf8Bytes(result)
@@ -470,8 +473,8 @@ describe('scene summary inspection', () => {
  * measured against this implementation. Update only with the implementation.
  */
 const MEASURED = {
-  empty: { structured: 209, envelope: 558 },
-  nested: { structured: 538, envelope: 1260 },
-  '4k': { structured: 542, envelope: 1270 },
-  '12k': { structured: 549, envelope: 1284 },
+  empty: { structured: 227, envelope: 596 },
+  nested: { structured: 556, envelope: 1298 },
+  '4k': { structured: 560, envelope: 1308 },
+  '12k': { structured: 567, envelope: 1322 },
 } as const

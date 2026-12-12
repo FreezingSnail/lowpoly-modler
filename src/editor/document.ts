@@ -61,12 +61,30 @@ export interface MeshVertex {
   position: Vec3
 }
 
+/**
+ * One named, reusable project material: a stable id plus a display name and
+ * one solid RGBA colour. Faces assigned to the material resolve their solid
+ * appearance from it (see {@link resolveFaceAppearanceColor}), so updating
+ * the material recolours every assigned face without repainting.
+ */
+export interface MaterialRecord {
+  id: string
+  name: string
+  color: Rgba
+}
+
 interface FaceBase {
   id: string
   /** Ordered corner vertex ids. The first corner is the loop start. */
   vertexIds: string[]
   /** Solid colour shown where no texture is mapped. */
   baseColor: Rgba
+  /**
+   * Named material assignment by stable id, or null/absent for none. Absence
+   * means null for documents written before materials existed. A dangling id
+   * (no such material in the document) is defined to behave as unassigned.
+   */
+  materialId?: string | null
   /**
    * Authored smooth-shading opt-in. Only `true` is ever stored; omission
    * means the face lights with its single geometric normal (flat). Corner
@@ -115,6 +133,50 @@ export function authoredFaceFlags(face: Face): AuthoredFaceFlags {
     ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
     ...(face.twoSided === true ? { twoSided: true as const } : {}),
   }
+}
+
+/** The named materials of a document; absence means an empty list. */
+export function documentMaterials(
+  document: Pick<ProjectDocument, 'materials'>,
+): readonly MaterialRecord[] {
+  return document.materials ?? []
+}
+
+/** A face's named material assignment; absence means null (unassigned). */
+export function faceMaterialId(face: Pick<Face, 'materialId'>): string | null {
+  return face.materialId ?? null
+}
+
+/**
+ * The one shared appearance resolver for a face's solid colour.
+ *
+ * Precedence:
+ * 1. Mapped texture (`textureId` + slot) highest — a material assignment is
+ *    invisible on a mapped face; this resolver returns the face `baseColor`
+ *    (which renderers/exporters only use for alpha once a texture is bound).
+ * 2. An assigned, resolvable named material overrides the solid `baseColor`.
+ * 3. `baseColor` fallback. A dangling `materialId` (no such material) is
+ *    treated as unassigned and also falls back to `baseColor`.
+ *
+ * Wired into the editor viewport derivation and the GLB export derivation
+ * (`meshGeometry.ts`), which both consume the resolved colour.
+ */
+export function resolveFaceAppearanceColor(
+  document: Pick<ProjectDocument, 'materials'>,
+  face: Face,
+): Rgba {
+  if (face.textureId === null) {
+    const materialId = face.materialId ?? null
+    if (materialId !== null) {
+      const material = documentMaterials(document).find(
+        (candidate) => candidate.id === materialId,
+      )
+      if (material !== undefined) {
+        return [...material.color] as Rgba
+      }
+    }
+  }
+  return face.baseColor
 }
 
 /** Whether any face in the document carries an authored face setting. */
@@ -270,6 +332,13 @@ export interface ProjectDocument {
   parts: PartRecord[]
   textures: TextureRecord[]
   /**
+   * Named reusable materials. Always present (possibly empty) in documents
+   * written by current save paths; omitted only in older in-memory documents,
+   * where absence means an empty list. The archive loader normalizes older
+   * documents to an explicit empty list.
+   */
+  materials?: MaterialRecord[]
+  /**
    * Project-level size for new shared atlas pages. Omitted in older projects
    * and when the default 256 x 265 size is selected.
    */
@@ -293,6 +362,7 @@ export interface CreateProjectOptions {
   groups?: GroupRecord[]
   parts?: PartRecord[]
   textures?: TextureRecord[]
+  materials?: MaterialRecord[]
   textureSize?: TexturePageSize
   clips?: AnimationClip[]
   sharedRig?: SharedRigDefinition
@@ -322,6 +392,13 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     groups: options.groups ? [...options.groups] : [],
     parts: options.parts ? [...options.parts] : [],
     textures: options.textures ? [...options.textures] : [],
+    materials: options.materials
+      ? options.materials.map((material) => ({
+          id: material.id,
+          name: material.name,
+          color: [...material.color] as Rgba,
+        }))
+      : [],
     textureSize: {
       ...(options.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
     },
@@ -657,6 +734,18 @@ function validateMesh(
 
     validateRgba(face.baseColor, `${facePath}.baseColor`, issues)
 
+    if (
+      face.materialId !== undefined &&
+      face.materialId !== null &&
+      !isNonEmptyString(face.materialId)
+    ) {
+      pushIssue(
+        issues,
+        `${facePath}.materialId`,
+        'expected a material id or null',
+      )
+    }
+
     if (face.smoothShading !== undefined && face.smoothShading !== true) {
       pushIssue(
         issues,
@@ -842,6 +931,36 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
   const groups = readArray(value.groups, 'groups', issues)
   const parts = readArray(value.parts, 'parts', issues)
   const textures = readArray(value.textures, 'textures', issues)
+
+  // Materials are optional in older documents (absence means []); when
+  // present every record needs a unique stable id, a non-empty name and a
+  // valid colour. Face references are deliberately NOT required to resolve:
+  // a dangling materialId is defined to fall back to baseColor.
+  if (value.materials !== undefined) {
+    const materials = readArray(value.materials, 'materials', issues)
+    const materialIds = new Set<string>()
+    materials.forEach((material, index) => {
+      const path = `materials[${index}]`
+      if (!isRecord(material)) {
+        pushIssue(issues, path, 'expected a material object')
+        return
+      }
+      if (validateId(material.id, `${path}.id`, issues)) {
+        if (materialIds.has(material.id)) {
+          pushIssue(
+            issues,
+            `${path}.id`,
+            `duplicate material id "${material.id}"`,
+          )
+        }
+        materialIds.add(material.id)
+      }
+      if (!isNonEmptyString(material.name)) {
+        pushIssue(issues, `${path}.name`, 'expected a non-empty name')
+      }
+      validateRgba(material.color, `${path}.color`, issues)
+    })
+  }
 
   const nodeIds = new Set<string>()
   const groupIds = new Set<string>()

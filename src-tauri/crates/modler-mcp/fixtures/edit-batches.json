@@ -691,6 +691,40 @@
           }
         ]
       }
+    },
+    {
+      "name": "named-materials-create-assign-update-detach-delete",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Share one material colour across the assemblies",
+        "commands": [
+          {
+            "type": "create-material",
+            "materialId": "mat-crimson",
+            "name": "Crimson",
+            "color": [190, 20, 80, 255]
+          },
+          {
+            "type": "assign-material",
+            "selector": { "partId": "part-sign" },
+            "materialId": "mat-crimson"
+          },
+          {
+            "type": "update-material",
+            "materialId": "mat-crimson",
+            "color": [210, 40, 90, 255]
+          },
+          {
+            "type": "detach-material",
+            "selector": { "partId": "part-sign" }
+          },
+          {
+            "type": "delete-material",
+            "materialId": "mat-crimson"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1867,6 +1901,50 @@
             "direction": { "x": 1, "y": 0, "z": 0 },
             "colors": [[255, 0, 0, 255]],
             "period": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "assign-material-missing-material-id",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "assign-material",
+            "selector": { "partId": "part-a" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "create-material-invalid-color",
+      "expectedCodes": ["invalid-color"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-material",
+            "materialId": "mat-broken",
+            "name": "Broken",
+            "color": [255, 0, 300, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "update-material-without-name-or-color",
+      "expectedCodes": ["invalid-material-update"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "update-material",
+            "materialId": "mat-crimson"
           }
         ]
       }

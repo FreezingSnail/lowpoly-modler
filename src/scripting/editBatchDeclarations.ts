@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 40 commands (migrated in
+ * command-field metadata of all 45 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1496,8 +1496,86 @@ export const PAINT_STRIPES_DECLARATION: EditCommandDeclaration = {
     'Paints repeating stripes over the selected faces in one atomic command, in the same per-part part-local parameter space as paint-gradient (centroid projected on the normalized direction, normalized per part to u in [0,1], zero extent u=0.5). stripeIndex=floor((u+phase)/period) mod colors.length; exact period multiples take the higher stripe; the degenerate period=1/phase=0 single band keeps the closed u=1 endpoint in colors[0]. Applied with exact recolor-faces per-face semantics (solid baseColor, mapped flat slot fill clipped to the UV polygon, no allocation). Bounded (4096 matched faces) and preflighted: any failure rejects the whole batch with no partial paint. Empty/already-that-colour matches are no-ops. One undo step.',
 }
 
+/** `create-material`: new stable material id, display name and solid colour. */
+export const CREATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
+  type: 'create-material',
+  schemaName: 'createMaterial',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-material' },
+    { name: 'materialId', required: true, kind: 'stableId' },
+    { name: 'name', required: true, kind: 'clipName' },
+    { name: 'color', required: true, kind: 'color' },
+  ],
+  description:
+    'Creates one named reusable material with a caller-supplied stable id. Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material.',
+}
+
+/** `update-material`: existing material plus at least one of name or color. */
+export const UPDATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
+  type: 'update-material',
+  schemaName: 'updateMaterial',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'update-material' },
+    { name: 'materialId', required: true, kind: 'referenceId' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'color', required: false, kind: 'color' },
+  ],
+  atLeastOneOf: [['name'], ['color']],
+  description:
+    'Renames and/or recolours one named material. The new colour immediately resolves on every solid face assigned to it (mapped faces keep showing their texture). An unknown material id rejects with unknown-material; an identical update is a no-op.',
+}
+
+/** `delete-material`: remove one material; referenced materials reject. */
+export const DELETE_MATERIAL_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-material',
+  schemaName: 'deleteMaterial',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-material' },
+    { name: 'materialId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one named material. Rejects with material-in-use while any face still references it (detach those faces first) and with unknown-material for an unknown id.',
+}
+
+/** `assign-material`: bounded face selector plus an existing material id. */
+export const ASSIGN_MATERIAL_DECLARATION: EditCommandDeclaration = {
+  type: 'assign-material',
+  schemaName: 'assignMaterial',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'assign-material' },
+    {
+      name: 'selector',
+      required: true,
+      kind: 'faceSelector',
+      description:
+        'Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation).',
+    },
+    { name: 'materialId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Assigns one named material to every selected face (solid or mapped) in one atomic command. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown material (unknown-material), unknown faces/scopes and any locked matched part (part-locked) reject the whole batch untouched. An empty match is a successful no-op. Mapped faces keep showing their texture (texture precedence); painting a solid assigned face later detaches it. One undo step.',
+}
+
+/** `detach-material`: clear material assignments on a bounded face selector. */
+export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
+  type: 'detach-material',
+  schemaName: 'detachMaterial',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'detach-material' },
+    {
+      name: 'selector',
+      required: true,
+      kind: 'faceSelector',
+      description:
+        'Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation).',
+    },
+  ],
+  description:
+    'Clears the named-material assignment on every selected face in one atomic command; faces without an assignment are unchanged. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown faces/scopes and any locked matched part (part-locked) reject the whole batch untouched. An empty match is a successful no-op. Detached solid faces resolve to their own baseColor again. One undo step.',
+}
+
 /**
- * All 40 command declarations in published `oneOf` order (the order the
+ * All 45 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1510,7 +1588,8 @@ export const PAINT_STRIPES_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.10 lathe-profile command, then the
  * lowpoly-modler-1p3.11 sweep-profile command, then the
  * lowpoly-modler-1p3.12 bounded-selector recolor-faces command, then the
- * lowpoly-modler-1p3.13 bulk paint-gradient and paint-stripes commands).
+ * lowpoly-modler-1p3.13 bulk paint-gradient and paint-stripes commands, then
+ * the lowpoly-modler-1p3.14 named-material commands).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1554,6 +1633,11 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   RECOLOR_FACES_DECLARATION,
   PAINT_GRADIENT_DECLARATION,
   PAINT_STRIPES_DECLARATION,
+  CREATE_MATERIAL_DECLARATION,
+  UPDATE_MATERIAL_DECLARATION,
+  DELETE_MATERIAL_DECLARATION,
+  ASSIGN_MATERIAL_DECLARATION,
+  DETACH_MATERIAL_DECLARATION,
 ]
 
 /**
@@ -1745,6 +1829,26 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'paint-stripes',
     rule: 'selector and direction behave exactly as paint-gradient (invalid-face-selector/missing-field/invalid-id shapes; unknown-face/unknown-group/unknown-part/unknown-vertex resolution failures; face-selector-too-large; part-locked on selector; invalid-gradient-direction on a zero/non-finite-norm direction). colors is a list of 2..32 RGBA colours: shape/count problems reject with invalid-stripe-palette on colors; a bad entry rejects with invalid-color on colors[i]. period is required, finite and in (0,1] (invalid-stripe-period on period for 0, negative, over-1, non-finite or non-number values; missing is missing-field). phase, when present, must be finite and in [0,1) defaulting to 0 (invalid-stripe-phase on phase). stripeIndex = floor((u+phase)/period) mod colors.length, where u is the paint-gradient per-part part-local parameter; a u+phase landing exactly on a multiple of period takes the higher stripe (floor semantics); period 1 with phase 0 is the degenerate single band spanning the whole closed u range, so every face including u=1 selects colors[0] (the one documented exception to the floor advance at the range endpoint). Application, preflight/no-partial-paint, no-op (empty/already-that-colour) and affected-id rules are exactly paint-gradient/recolor-faces via the shared bulk paint core; one undo step.',
+  },
+  {
+    command: 'create-material',
+    rule: 'materialId must be a fresh stable id (invalid-id) unused among materials (duplicate-material on materialId); name is a nonblank display name of at most 120 code points (invalid-name) and color a strict RGBA tuple (invalid-color).',
+  },
+  {
+    command: 'update-material',
+    rule: 'materialId must name an existing material in the working document (unknown-material on materialId); at least one of name/color is required (invalid-material-update on type). An update identical to the stored name+color is a no-op recording no affected ids.',
+  },
+  {
+    command: 'delete-material',
+    rule: 'materialId must name an existing material (unknown-material) with no face referencing it; any referencing face rejects with material-in-use on materialId — detach first.',
+  },
+  {
+    command: 'assign-material',
+    rule: 'materialId must name an existing material in the working document (unknown-material on materialId, checked before any face is touched). The selector behaves exactly as recolor-faces (invalid-face-selector/missing-field/invalid-id shapes; unknown-face/unknown-group/unknown-part at resolution; face-selector-too-large above MAX_RECOLORED_FACES_PER_COMMAND matched faces; part-locked on selector for any matched face on a locked part). Every matched face (solid or mapped) gets materialId set; faces already carrying it are unchanged and record no affected ids. An empty match is a successful no-op. Appearance precedence: mapped texture highest, then assigned material colour on solid faces, then baseColor; a dangling assignment resolves as unassigned. Painting a solid assigned face (recolor-faces/paint-gradient/paint-stripes) clears its assignment; painting a mapped assigned face keeps it.',
+  },
+  {
+    command: 'detach-material',
+    rule: 'The selector behaves exactly as assign-material (resolution failures, cap, part-locked on selector). Matched faces with an assignment get materialId cleared to null; faces without one are unchanged and record no affected ids. An empty match is a successful no-op.',
   },
 ]
 

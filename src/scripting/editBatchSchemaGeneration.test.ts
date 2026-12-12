@@ -52,6 +52,11 @@ import {
   RECOLOR_FACES_DECLARATION,
   PAINT_GRADIENT_DECLARATION,
   PAINT_STRIPES_DECLARATION,
+  ASSIGN_MATERIAL_DECLARATION,
+  CREATE_MATERIAL_DECLARATION,
+  DELETE_MATERIAL_DECLARATION,
+  DETACH_MATERIAL_DECLARATION,
+  UPDATE_MATERIAL_DECLARATION,
   MAX_FACE_SELECTOR_IDS,
   MAX_GRADIENT_STOPS,
   MAX_STRIPE_COLORS,
@@ -218,7 +223,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 40 defs', () => {
+  it('is the full published apply schema, envelope and all 45 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -242,7 +247,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 40 command defs, in declaration order after the shared set.
+    // 11 shared defs + 45 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -301,6 +306,11 @@ describe('generated MCP apply_edits schema', () => {
       'recolor-faces',
       'paint-gradient',
       'paint-stripes',
+      'create-material',
+      'update-material',
+      'delete-material',
+      'assign-material',
+      'detach-material',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -328,6 +338,30 @@ describe('generated MCP apply_edits schema', () => {
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RECOLOR_FACES_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(PAINT_GRADIENT_DECLARATION)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(PAINT_STRIPES_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_MATERIAL_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(UPDATE_MATERIAL_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(DELETE_MATERIAL_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(ASSIGN_MATERIAL_DECLARATION)
+    expect(EDIT_COMMAND_DECLARATIONS).toContain(DETACH_MATERIAL_DECLARATION)
+    const createMaterialSchema = object(
+      generatedDefs().createMaterial,
+      'createMaterial',
+    )
+    expect(createMaterialSchema.required).toEqual(['type', 'materialId', 'name', 'color'])
+    expect(object(object(createMaterialSchema.properties).materialId).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(createMaterialSchema.properties).color).$ref).toBe(
+      '#/$defs/color',
+    )
+    const assignMaterialSchema = object(
+      generatedDefs().assignMaterial,
+      'assignMaterial',
+    )
+    expect(assignMaterialSchema.required).toEqual(['type', 'selector', 'materialId'])
+    expect(object(object(assignMaterialSchema.properties).materialId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
     const recolorSchema = object(generatedDefs().recolorFaces, 'recolorFaces')
     expect(recolorSchema.required).toEqual(['type', 'selector', 'color'])
     expect(object(object(recolorSchema.properties).type).const).toBe('recolor-faces')
@@ -818,11 +852,36 @@ describe('generated MCP apply_edits schema', () => {
           period: 0.25,
           phase: 0.125,
         },
+        {
+          type: 'create-material',
+          materialId: 'mat-demo',
+          name: 'Demo Red',
+          color: [200, 30, 90, 255],
+        },
+        {
+          type: 'assign-material',
+          selector: { groupId: 'g-demo', includeDescendants: true },
+          materialId: 'mat-demo',
+        },
+        {
+          type: 'update-material',
+          materialId: 'mat-demo',
+          name: 'Demo Crimson',
+          color: [190, 20, 80, 255],
+        },
+        {
+          type: 'detach-material',
+          selector: { partId: 'part-ring' },
+        },
+        {
+          type: 'delete-material',
+          materialId: 'mat-demo',
+        },
       ],
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 40
+    // The generated catalog describes the same batch: the demo covers all 45
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -794,6 +794,36 @@ one undo step with the usual compact/journal reconciliation.
 }
 ```
 
+### Named materials
+
+`create-material` defines one reusable palette entry at a caller-stable
+`materialId`; `assign-material` sets it on every face matched by the
+same bounded `FaceSelector` (solid or mapped) and `detach-material`
+clears assignments again. `update-material` (≥1 of `name`/`color`)
+recolours every assigned solid face at once; `delete-material` rejects
+with `material-in-use` while any face references it and
+`unknown-material` for unknown ids (`duplicate-material` on create).
+Appearance precedence is one shared resolver: mapped texture highest
+(assignments are invisible there), then the assigned material colour on
+solid faces, then the face `baseColor` (a dangling assignment resolves
+as unassigned). Painting a solid assigned face
+(`recolor-faces`/`paint-gradient`/`paint-stripes`) detaches it;
+painting a mapped assigned face keeps the assignment. `set-part`
+`baseColor` never clears assignments. Copies (`duplicate-part`,
+arrays, `mirror-group`) share the material by reference while textures
+stay independent. Materials persist in native archives (format v6;
+older documents load with none assigned), appear as `materialId` on
+face inspection rows and `materialCount` in summary totals, and
+resolve in GLB exports. Assign/detach share the selector caps, locks
+and atomicity rules of `recolor-faces`.
+
+```json
+{ "type": "create-material", "materialId": "mat-crimson", "name": "Crimson", "color": [190, 20, 80, 255] }
+{ "type": "assign-material", "selector": { "partId": "part-sign" }, "materialId": "mat-crimson" }
+{ "type": "update-material", "materialId": "mat-crimson", "color": [210, 40, 90, 255] }
+{ "type": "detach-material", "selector": { "partId": "part-sign" } }
+```
+
 ### Full and detail reads
 
 Start with the compact summary to connect and plan work without loading face

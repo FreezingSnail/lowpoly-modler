@@ -275,6 +275,11 @@ function copyUvs(uvs: readonly Uv[]): Uv[] {
   return uvs.map((uv) => ({ u: uv.u, v: uv.v }))
 }
 
+/** Named-material assignment carried by reference into a copy, when set. */
+function materialAssignment(face: Face): { materialId?: string } {
+  return face.materialId != null ? { materialId: face.materialId } : {}
+}
+
 function mappedFaceWith(
   face: MappedFace,
   vertexIds: string[],
@@ -286,6 +291,7 @@ function mappedFaceWith(
     vertexIds,
     baseColor: copyRgba(face.baseColor),
     ...authoredFaceFlags(face),
+    ...materialAssignment(face),
     textureId,
     slot: face.slot,
     uvs,
@@ -303,6 +309,7 @@ function copyFaceForDuplicate(
       vertexIds,
       baseColor: copyRgba(face.baseColor),
       ...authoredFaceFlags(face),
+      ...materialAssignment(face),
       textureId: null,
       slot: null,
       uvs: null,
@@ -329,6 +336,7 @@ function copyFaceForMirror(
       vertexIds,
       baseColor: copyRgba(face.baseColor),
       ...authoredFaceFlags(face),
+      ...materialAssignment(face),
       textureId: null,
       slot: null,
       uvs: null,
@@ -593,6 +601,7 @@ function copyMesh(options: CopyMeshOptions): CopyMeshResult {
             : mappedVertexIds.reverse(),
         baseColor: copyRgba(face.baseColor),
         ...authoredFaceFlags(face),
+        ...materialAssignment(face),
         textureId: null,
         slot: null,
         uvs: null,

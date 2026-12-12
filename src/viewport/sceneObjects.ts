@@ -10,11 +10,13 @@
 
 import * as THREE from 'three'
 import type {
+  MaterialRecord,
   Mesh,
   PartRecord,
   ProjectDocument,
   TextureRecord,
 } from '../editor/document'
+import { resolveFaceAppearanceColor } from '../editor/document'
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
@@ -72,17 +74,30 @@ const renderKeyByMesh = new WeakMap<Mesh, string>()
  * single-face double-sided rule is covered). Part-record transforms, names
  * and parents are deliberately excluded — those are matrix/metadata-only.
  */
-export function partRenderKey(part: Pick<PartRecord, 'mesh'>): string {
-  const cached = renderKeyByMesh.get(part.mesh)
-  if (cached !== undefined) {
-    return cached
+export function partRenderKey(
+  part: Pick<PartRecord, 'mesh'>,
+  materials?: readonly MaterialRecord[],
+): string {
+  // The mesh-identity cache is only sound without a materials argument:
+  // a material colour update changes resolved appearance without touching
+  // any mesh object, so it must bypass the cache and fingerprint colours.
+  if (materials === undefined) {
+    const cached = renderKeyByMesh.get(part.mesh)
+    if (cached !== undefined) {
+      return cached
+    }
+    const key = computePartRenderKey(part, materials)
+    renderKeyByMesh.set(part.mesh, key)
+    return key
   }
-  const key = computePartRenderKey(part)
-  renderKeyByMesh.set(part.mesh, key)
-  return key
+  return computePartRenderKey(part, materials)
 }
 
-function computePartRenderKey(part: Pick<PartRecord, 'mesh'>): string {
+function computePartRenderKey(
+  part: Pick<PartRecord, 'mesh'>,
+  materials?: readonly MaterialRecord[],
+): string {
+  const materialDocument = { materials: materials ? [...materials] : [] }
   const { vertices, faces } = part.mesh
   const chunks: string[] = []
   for (const vertex of vertices) {
@@ -98,7 +113,8 @@ function computePartRenderKey(part: Pick<PartRecord, 'mesh'>): string {
     chunks.push(
       `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
         `t:${face.textureId}s:${face.slot}uv:${uvs}` +
-        `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}`,
+        `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
+        `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
     )
   }
   return chunks.join(';')
@@ -293,7 +309,7 @@ export function createPartObject(
   part: PartRecord,
   options: CreatePartObjectOptions = {},
 ): PartObject {
-  const derived = derivePartGeometry(part)
+  const derived = derivePartGeometry(part, options.document?.materials)
   const textureFor = options.textureFor ?? (() => null)
   const lighting = options.lighting ?? createDitheredLightingState()
   const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
@@ -343,7 +359,7 @@ export function createPartObject(
     derived,
     materials,
     transformKey: worldMatrix.elements.join(','),
-    renderKey: partRenderKey(part),
+    renderKey: partRenderKey(part, options.document?.materials),
     dispose(): void {
       if (disposed) {
         return
@@ -440,7 +456,7 @@ export class DocumentScene {
       if (
         !texturesChanged &&
         existing !== undefined &&
-        existing.renderKey === partRenderKey(part)
+        existing.renderKey === partRenderKey(part, document.materials)
       ) {
         // Transform/rename/pivot/reparent only: reuse geometry, materials
         // and textures, refresh current metadata + world matrix in place.
@@ -451,6 +467,7 @@ export class DocumentScene {
       }
 
       const next = createPartObject(part, {
+        document,
         worldMatrix,
         textureFor: (textureId) => this.textures.get(textureId),
         lighting: this.lighting,

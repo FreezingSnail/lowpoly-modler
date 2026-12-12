@@ -349,6 +349,7 @@ interface MutableAffected {
   groupIds: Set<string>
   clipIds: Set<string>
   textureIds: Set<string>
+  materialIds: Set<string>
   vertexIds: Set<string>
   sharedRigChanged: boolean
   /**
@@ -407,6 +408,11 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'recolor-faces',
   'paint-gradient',
   'paint-stripes',
+  'create-material',
+  'update-material',
+  'delete-material',
+  'assign-material',
+  'detach-material',
 ])
 
 function issue(
@@ -649,6 +655,7 @@ function inspectionFace(
     partId,
     baseColor: cloneRgba(face.baseColor),
     textureId: face.textureId,
+    materialId: face.materialId ?? null,
     paintable: face.textureId !== null && textureIds.has(face.textureId),
   }
 }
@@ -740,6 +747,7 @@ function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
     faceCount,
     paintableFaceCount,
     clipCount: document.clips.length,
+    materialCount: document.materials?.length ?? 0,
   }
 }
 
@@ -1412,6 +1420,9 @@ function scopedFaceRow(
   if (fields.has('baseColor')) {
     row.baseColor = cloneRgba(face.baseColor)
   }
+  if (fields.has('materialId')) {
+    row.materialId = face.materialId ?? null
+  }
   const wantsTextureId = fields.has('textureId')
   const wantsPaintable = fields.has('paintable')
   if (wantsTextureId || wantsPaintable) {
@@ -1526,17 +1537,31 @@ function inspectFaces(
   }
 }
 
-type AffectedKind = 'part' | 'face' | 'group' | 'clip' | 'texture' | 'vertex'
+type AffectedKind =
+  | 'part'
+  | 'face'
+  | 'group'
+  | 'clip'
+  | 'texture'
+  | 'material'
+  | 'vertex'
 
 const AFFECTED_SET_BY_KIND: Record<
   AffectedKind,
-  'partIds' | 'faceIds' | 'groupIds' | 'clipIds' | 'textureIds' | 'vertexIds'
+  | 'partIds'
+  | 'faceIds'
+  | 'groupIds'
+  | 'clipIds'
+  | 'textureIds'
+  | 'materialIds'
+  | 'vertexIds'
 > = {
   part: 'partIds',
   face: 'faceIds',
   group: 'groupIds',
   clip: 'clipIds',
   texture: 'textureIds',
+  material: 'materialIds',
   vertex: 'vertexIds',
 }
 
@@ -1562,6 +1587,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.textureIds.length > 0) {
     result.textureIds = affected.textureIds
+  }
+  if (affected.materialIds.length > 0) {
+    result.materialIds = affected.materialIds
   }
   if (affected.vertexIds.length > 0) {
     result.vertexIds = affected.vertexIds
@@ -5059,11 +5087,20 @@ function applyBulkPaint(
   }
 
   // Solid faces grouped by part so each part's face list is rebuilt once.
+  // Painting a solid face is a local override: it clears any named-material
+  // assignment (even when the painted colour equals the stored baseColor,
+  // because the material colour may differ from both), while mapped faces
+  // keep their assignment — their texture outranks the material.
   const solidByPart = new Map<number, Map<number, Rgba>>()
   for (const target of targets) {
     const { match } = target
     const face = current.parts[match.partIndex].mesh.faces[match.faceIndex]
-    if (face.textureId !== null || rgbaEqual(face.baseColor, target.color)) continue
+    if (
+      face.textureId !== null ||
+      (rgbaEqual(face.baseColor, target.color) && face.materialId == null)
+    ) {
+      continue
+    }
     const byFace = solidByPart.get(match.partIndex) ?? new Map<number, Rgba>()
     byFace.set(match.faceIndex, target.color)
     solidByPart.set(match.partIndex, byFace)
@@ -5082,7 +5119,11 @@ function applyBulkPaint(
               const color = byFace.get(faceIndex)
               if (color === undefined) return face
               changedFaceIds.add(face.id)
-              return { ...face, baseColor: cloneRgba(color) }
+              return {
+                ...face,
+                baseColor: cloneRgba(color),
+                ...(face.materialId != null ? { materialId: null } : {}),
+              }
             }),
           },
         }
@@ -5307,6 +5348,241 @@ function applyPaintStripes(
         : Math.floor((us[targetIndex] + phase) / command.period) % command.colors.length
       return { match, color: cloneRgba(command.colors[stripeIndex]) }
     }),
+    index,
+    viewState,
+    affected,
+  )
+}
+
+/** Named materials of the working document; absence means an empty list. */
+function workingMaterials(working: ProjectDocument) {
+  return working.materials ?? []
+}
+
+function requireMaterial(
+  working: ProjectDocument,
+  materialId: string,
+  commandPath: string,
+  index: number,
+): NonNullable<ProjectDocument['materials']>[number] {
+  const material = workingMaterials(working).find(
+    (candidate) => candidate.id === materialId,
+  )
+  if (material === undefined) {
+    fail(
+      issue(
+        'unknown-material',
+        `${commandPath}.materialId`,
+        index,
+        'materialId',
+        `unknown material "${materialId}"`,
+      ),
+    )
+  }
+  return material
+}
+
+/**
+ * `create-material`: append one named material at a caller-supplied stable
+ * id. A duplicate id rejects with `duplicate-material`; nothing is created.
+ */
+function applyCreateMaterial(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-material' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (workingMaterials(working).some((m) => m.id === command.materialId)) {
+    fail(
+      issue(
+        'duplicate-material',
+        `${commandPath}.materialId`,
+        index,
+        'materialId',
+        `material "${command.materialId}" already exists`,
+      ),
+    )
+  }
+  recordAffected(affected, 'material', command.materialId)
+  return {
+    ...working,
+    materials: [
+      ...workingMaterials(working),
+      {
+        id: command.materialId,
+        name: command.name,
+        color: cloneRgba(command.color),
+      },
+    ],
+  }
+}
+
+/**
+ * `update-material`: rename and/or recolour one material. Every solid face
+ * assigned to it resolves the new colour through the shared appearance
+ * resolver, so no face record changes. An identical update is a no-op.
+ */
+function applyUpdateMaterial(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'update-material' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const material = requireMaterial(working, command.materialId, commandPath, index)
+  const name = command.name ?? material.name
+  const color =
+    command.color === undefined ? material.color : cloneRgba(command.color)
+  if (name === material.name && rgbaEqual(color, material.color)) {
+    return working
+  }
+  recordAffected(affected, 'material', material.id)
+  return {
+    ...working,
+    materials: workingMaterials(working).map((candidate) =>
+      candidate.id === material.id ? { id: material.id, name, color } : candidate,
+    ),
+  }
+}
+
+/**
+ * `delete-material`: remove one material. Rejects with `material-in-use`
+ * while any face still references it — detach those faces first.
+ */
+function applyDeleteMaterial(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-material' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  requireMaterial(working, command.materialId, commandPath, index)
+  const referencing = working.parts.some((part) =>
+    part.mesh.faces.some((face) => face.materialId === command.materialId),
+  )
+  if (referencing) {
+    fail(
+      issue(
+        'material-in-use',
+        `${commandPath}.materialId`,
+        index,
+        'materialId',
+        `material "${command.materialId}" is still assigned to faces; detach them first`,
+      ),
+    )
+  }
+  recordAffected(affected, 'material', command.materialId)
+  return {
+    ...working,
+    materials: workingMaterials(working).filter(
+      (candidate) => candidate.id !== command.materialId,
+    ),
+  }
+}
+
+/**
+ * Shared assign/detach core: resolve the selector under the shared cap,
+ * preflight every matched part's lock before rebuilding anything, then set
+ * (assign) or clear (detach) `materialId` on the matched faces. Faces
+ * already in the target state are untouched and record no affected ids, so
+ * an empty match is a no-op. Affected face ids record in match order.
+ */
+function applyAssignOrDetachMaterial(
+  working: ProjectDocument,
+  selector: FaceSelector,
+  materialId: string | null,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const resolved = resolveSelectorCapped(working, selector, commandPath, index)
+
+  for (const match of resolved) {
+    requireUnlocked(
+      faceLockedBlock(working, match.faceId, viewState),
+      commandPath,
+      index,
+      'selector',
+    )
+  }
+
+  const changedFaceIds = new Set<string>()
+  const byPart = new Map<number, Set<number>>()
+  for (const match of resolved) {
+    const face = working.parts[match.partIndex].mesh.faces[match.faceIndex]
+    if ((face.materialId ?? null) === materialId) continue
+    const indices = byPart.get(match.partIndex) ?? new Set<number>()
+    indices.add(match.faceIndex)
+    byPart.set(match.partIndex, indices)
+    changedFaceIds.add(match.faceId)
+  }
+  if (changedFaceIds.size === 0) {
+    return working
+  }
+
+  for (const match of resolved) {
+    if (changedFaceIds.has(match.faceId)) {
+      recordAffected(affected, 'face', match.faceId)
+    }
+  }
+
+  return {
+    ...working,
+    parts: working.parts.map((part, partIndex) => {
+      const indices = byPart.get(partIndex)
+      if (indices === undefined) return part
+      return {
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face, faceIndex) =>
+            indices.has(faceIndex) ? { ...face, materialId } : face,
+          ),
+        },
+      }
+    }),
+  }
+}
+
+/**
+ * `assign-material`: set the named material on every selector-matched face
+ * (solid or mapped). The material must exist (checked before resolution,
+ * so an unknown id rejects untouched); caps and locks behave exactly as
+ * `recolor-faces`. See the appearance precedence on
+ * `resolveFaceAppearanceColor`.
+ */
+function applyAssignMaterial(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'assign-material' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  requireMaterial(working, command.materialId, `commands[${index}]`, index)
+  return applyAssignOrDetachMaterial(
+    working,
+    command.selector,
+    command.materialId,
+    index,
+    viewState,
+    affected,
+  )
+}
+
+/** `detach-material`: clear assignments on every selector-matched face. */
+function applyDetachMaterial(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'detach-material' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  return applyAssignOrDetachMaterial(
+    working,
+    command.selector,
+    null,
     index,
     viewState,
     affected,
@@ -7244,6 +7520,16 @@ function applyPlannedCommand(
       return applyPaintGradient(working, command, index, viewState, affected)
     case 'paint-stripes':
       return applyPaintStripes(working, command, index, viewState, affected)
+    case 'create-material':
+      return applyCreateMaterial(working, command, index, affected)
+    case 'update-material':
+      return applyUpdateMaterial(working, command, index, affected)
+    case 'delete-material':
+      return applyDeleteMaterial(working, command, index, affected)
+    case 'assign-material':
+      return applyAssignMaterial(working, command, index, viewState, affected)
+    case 'detach-material':
+      return applyDetachMaterial(working, command, index, viewState, affected)
   }
 }
 
@@ -7344,6 +7630,7 @@ function newMutableAffected(): MutableAffected {
     groupIds: new Set<string>(),
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
+    materialIds: new Set<string>(),
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -7367,6 +7654,7 @@ function finishPlannedBatch(
       groupIds: [...affected.groupIds],
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
+      materialIds: [...affected.materialIds],
       vertexIds: [...affected.vertexIds],
       sharedRigChanged: affected.sharedRigChanged,
     },

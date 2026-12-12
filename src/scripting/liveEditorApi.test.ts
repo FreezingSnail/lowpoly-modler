@@ -654,6 +654,7 @@ describe('live editor api inspection', () => {
         partId: 'part-wall',
         baseColor: [180, 170, 150, 255],
         textureId: 'texture-sign',
+        materialId: null,
         paintable: true,
       },
       {
@@ -661,6 +662,7 @@ describe('live editor api inspection', () => {
         partId: 'part-sign',
         baseColor: [240, 210, 80, 255],
         textureId: null,
+        materialId: null,
         paintable: false,
       },
     ])

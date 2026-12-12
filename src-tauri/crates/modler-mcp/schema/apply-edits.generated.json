@@ -40,7 +40,12 @@
     "sweep-profile",
     "recolor-faces",
     "paint-gradient",
-    "paint-stripes"
+    "paint-stripes",
+    "create-material",
+    "update-material",
+    "delete-material",
+    "assign-material",
+    "detach-material"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -199,6 +204,21 @@
             },
             {
               "$ref": "#/$defs/paintStripes"
+            },
+            {
+              "$ref": "#/$defs/createMaterial"
+            },
+            {
+              "$ref": "#/$defs/updateMaterial"
+            },
+            {
+              "$ref": "#/$defs/deleteMaterial"
+            },
+            {
+              "$ref": "#/$defs/assignMaterial"
+            },
+            {
+              "$ref": "#/$defs/detachMaterial"
             }
           ]
         }
@@ -2165,6 +2185,247 @@
           }
         },
         "description": "Paints repeating stripes over the selected faces in one atomic command, in the same per-part part-local parameter space as paint-gradient (centroid projected on the normalized direction, normalized per part to u in [0,1], zero extent u=0.5). stripeIndex=floor((u+phase)/period) mod colors.length; exact period multiples take the higher stripe; the degenerate period=1/phase=0 single band keeps the closed u=1 endpoint in colors[0]. Applied with exact recolor-faces per-face semantics (solid baseColor, mapped flat slot fill clipped to the UV polygon, no allocation). Bounded (4096 matched faces) and preflighted: any failure rejects the whole batch with no partial paint. Empty/already-that-colour matches are no-ops. One undo step."
+      },
+      "createMaterial": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "materialId",
+          "name",
+          "color"
+        ],
+        "properties": {
+          "type": {
+            "const": "create-material"
+          },
+          "materialId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "description": "Creates one named reusable material with a caller-supplied stable id. Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material."
+      },
+      "updateMaterial": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "materialId"
+        ],
+        "properties": {
+          "type": {
+            "const": "update-material"
+          },
+          "materialId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "name"
+            ]
+          },
+          {
+            "required": [
+              "color"
+            ]
+          }
+        ],
+        "description": "Renames and/or recolours one named material. The new colour immediately resolves on every solid face assigned to it (mapped faces keep showing their texture). An unknown material id rejects with unknown-material; an identical update is a no-op."
+      },
+      "deleteMaterial": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "materialId"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-material"
+          },
+          "materialId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Removes one named material. Rejects with material-in-use while any face still references it (detach those faces first) and with unknown-material for an unknown id."
+      },
+      "assignMaterial": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "selector",
+          "materialId"
+        ],
+        "properties": {
+          "type": {
+            "const": "assign-material"
+          },
+          "selector": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "includeDescendants": {
+                "type": "boolean"
+              },
+              "faceIndexRange": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
+              },
+              "orientation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "axis",
+                  "sign"
+                ],
+                "properties": {
+                  "axis": {
+                    "enum": [
+                      "x",
+                      "y",
+                      "z"
+                    ]
+                  },
+                  "sign": {
+                    "enum": [
+                      "positive",
+                      "negative"
+                    ]
+                  }
+                }
+              }
+            },
+            "description": "Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation)."
+          },
+          "materialId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Assigns one named material to every selected face (solid or mapped) in one atomic command. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown material (unknown-material), unknown faces/scopes and any locked matched part (part-locked) reject the whole batch untouched. An empty match is a successful no-op. Mapped faces keep showing their texture (texture precedence); painting a solid assigned face later detaches it. One undo step."
+      },
+      "detachMaterial": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "selector"
+        ],
+        "properties": {
+          "type": {
+            "const": "detach-material"
+          },
+          "selector": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "includeDescendants": {
+                "type": "boolean"
+              },
+              "faceIndexRange": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
+              },
+              "orientation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "axis",
+                  "sign"
+                ],
+                "properties": {
+                  "axis": {
+                    "enum": [
+                      "x",
+                      "y",
+                      "z"
+                    ]
+                  },
+                  "sign": {
+                    "enum": [
+                      "positive",
+                      "negative"
+                    ]
+                  }
+                }
+              }
+            },
+            "description": "Bounded face selection, exactly as recolor-faces: explicit faceIds XOR scope/filter fields (groupId/partId, includeDescendants, faceIndexRange, orientation)."
+          }
+        },
+        "description": "Clears the named-material assignment on every selected face in one atomic command; faces without an assignment are unchanged. Bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown faces/scopes and any locked matched part (part-locked) reject the whole batch untouched. An empty match is a successful no-op. Detached solid faces resolve to their own baseColor again. One undo step."
       }
     }
   }
