@@ -94,6 +94,12 @@ pub struct SceneRequestEvent {
     /// Optional revision-pinned GLB export request forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export: Option<Map<String, Value>>,
+    /// Optional revision-pinned native save request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save: Option<Map<String, Value>>,
+    /// Optional revision-pinned native snapshot request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -957,6 +963,8 @@ impl SceneManager {
             query,
             None,
             None,
+            None,
+            None,
             expires_at,
         )
     }
@@ -973,6 +981,8 @@ impl SceneManager {
         query: Option<Map<String, Value>>,
         render: Option<Map<String, Value>>,
         export: Option<Map<String, Value>>,
+        save: Option<Map<String, Value>>,
+        snapshot: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
@@ -993,6 +1003,12 @@ impl SceneManager {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "inspect_scene does not accept an export request.",
+                ))
+            }
+            RequestAction::Inspect if save.is_some() || snapshot.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "inspect_scene does not accept a save or snapshot request.",
                 ))
             }
             RequestAction::Apply if batch.is_none() => {
@@ -1019,16 +1035,28 @@ impl SceneManager {
                     "apply_edits does not accept an export request.",
                 ))
             }
+            RequestAction::Apply if save.is_some() || snapshot.is_some() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "apply_edits does not accept a save or snapshot request.",
+                ))
+            }
             RequestAction::Render if render.is_none() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "render_scene requires a render request.",
                 ))
             }
-            RequestAction::Render if batch.is_some() || query.is_some() || export.is_some() => {
+            RequestAction::Render
+                if batch.is_some()
+                    || query.is_some()
+                    || export.is_some()
+                    || save.is_some()
+                    || snapshot.is_some() =>
+            {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "render_scene does not accept a batch, inspection query or export request.",
+                    "render_scene does not accept a batch, inspection query, export, save or snapshot request.",
                 ))
             }
             RequestAction::Export if export.is_none() => {
@@ -1037,10 +1065,52 @@ impl SceneManager {
                     "export_scene requires an export request.",
                 ))
             }
-            RequestAction::Export if batch.is_some() || query.is_some() || render.is_some() => {
+            RequestAction::Export
+                if batch.is_some()
+                    || query.is_some()
+                    || render.is_some()
+                    || save.is_some()
+                    || snapshot.is_some() =>
+            {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "export_scene does not accept a batch, inspection query or render request.",
+                    "export_scene does not accept a batch, inspection query, render, save or snapshot request.",
+                ))
+            }
+            RequestAction::SaveProject if save.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "save_project requires a save request.",
+                ))
+            }
+            RequestAction::SaveProject
+                if batch.is_some()
+                    || query.is_some()
+                    || render.is_some()
+                    || export.is_some()
+                    || snapshot.is_some() =>
+            {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "save_project does not accept a batch, inspection query, render, export or snapshot request.",
+                ))
+            }
+            RequestAction::SnapshotProject if snapshot.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "snapshot_project requires a snapshot request.",
+                ))
+            }
+            RequestAction::SnapshotProject
+                if batch.is_some()
+                    || query.is_some()
+                    || render.is_some()
+                    || export.is_some()
+                    || save.is_some() =>
+            {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "snapshot_project does not accept a batch, inspection query, render, export or save request.",
                 ))
             }
             _ => {}
@@ -1111,6 +1181,8 @@ impl SceneManager {
                 query,
                 render,
                 export,
+                save,
+                snapshot,
                 expires_at: expires_at.max(now_millis()),
             },
         };

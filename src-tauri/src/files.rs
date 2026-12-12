@@ -2,6 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -28,6 +29,43 @@ fn keep_extension(mut path: PathBuf, extension: &str) -> PathBuf {
         path.set_extension(extension);
     }
     path
+}
+
+/// The active authorized MCP save destination: the project file the user
+/// opened or last saved through a native dialog in this app process. The
+/// path never leaves Rust — the webview and MCP callers only learn whether
+/// one exists and whether a write to it succeeded. A fresh New project
+/// clears it (see `clear_active_project_file`) so an MCP save can never
+/// overwrite the previously opened file.
+static ACTIVE_PROJECT_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn active_project_path() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    ACTIVE_PROJECT_PATH
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn remember_active_project_path(path: PathBuf) {
+    *active_project_path() = Some(path);
+}
+
+fn clear_active_project_path() {
+    *active_project_path() = None;
+}
+
+fn current_active_project_path() -> Option<PathBuf> {
+    active_project_path().clone()
+}
+
+/// Write `bytes` to the active authorized destination, if any. `Ok(None)`
+/// means no destination was ever authorized (or it was cleared by New);
+/// the atomic staged write otherwise replaces the destination.
+fn save_active_project(bytes: &[u8]) -> Result<Option<String>, String> {
+    match current_active_project_path() {
+        None => Ok(None),
+        Some(path) => write_project_atomically(&path, bytes).map(Some),
+    }
 }
 
 fn read_project(path: &Path) -> Result<PickedProjectFile, String> {
@@ -157,7 +195,9 @@ fn open_via_native_dialog(app: tauri::AppHandle) -> Result<Option<PickedProjectF
     let path = file_path
         .into_path()
         .map_err(|error| format!("Could not use the selected project path: {error}"))?;
-    read_project(&path).map(Some)
+    let picked = read_project(&path)?;
+    remember_active_project_path(path);
+    Ok(Some(picked))
 }
 
 /// Pick and read one `.lowpoly` project. The dialog and read happen in the
@@ -195,7 +235,12 @@ async fn save_file(
                 SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
-            return write_saved_file(extension, &wdio_path(variable)?, &bytes).map(Some);
+            let path = wdio_path(variable)?;
+            let saved = write_saved_file(extension, &path, &bytes);
+            if saved.is_ok() && extension == PROJECT_EXTENSION {
+                remember_active_project_path(path);
+            }
+            return saved.map(Some);
         }
         _ => {}
     }
@@ -215,7 +260,11 @@ async fn save_file(
         .into_path()
         .map_err(|error| format!("Could not use the selected save path: {error}"))?;
     let path = keep_extension(path, extension);
-    write_saved_file(extension, &path, &bytes).map(Some)
+    let saved = write_saved_file(extension, &path, &bytes);
+    if saved.is_ok() && extension == PROJECT_EXTENSION {
+        remember_active_project_path(path);
+    }
+    saved.map(Some)
 }
 
 #[tauri::command]
@@ -233,6 +282,38 @@ pub async fn save_project_file(
         bytes,
     )
     .await
+}
+
+/// Whether an authorized active project destination exists. The path
+/// itself is never returned to the webview or any MCP caller.
+#[tauri::command]
+pub fn has_active_project_file() -> bool {
+    current_active_project_path().is_some()
+}
+
+/// Forget the active project destination (a fresh New project). Later
+/// dialog saves re-authorize a destination.
+#[tauri::command]
+pub fn clear_active_project_file() {
+    clear_active_project_path();
+}
+
+/// Write project bytes to the active authorized destination without a
+/// dialog. `Ok(None)` reports that no destination exists; the caller maps
+/// that to the `unsaved` outcome and must not fall back to a dialog.
+#[tauri::command]
+pub async fn save_active_project_file(bytes: Vec<u8>) -> Result<Option<String>, String> {
+    #[cfg(feature = "wdio-webdriver")]
+    if wdio_mode() == "success" {
+        if let Ok(path) = wdio_path("LOWPOLY_WDIO_SAVE_PATH") {
+            let saved = write_saved_file(PROJECT_EXTENSION, &path, &bytes);
+            if saved.is_ok() {
+                remember_active_project_path(path);
+            }
+            return saved.map(Some);
+        }
+    }
+    save_active_project(&bytes)
 }
 
 #[tauri::command]
@@ -434,5 +515,27 @@ mod tests {
         );
         assert!(!path.exists());
         assert!(dir.entries().is_empty());
+    }
+
+    #[test]
+    fn active_project_destination_saves_atomically_and_clears() {
+        let dir = TestDir::new("active destination");
+        let path = dir.0.join("model.lowpoly");
+
+        clear_active_project_path();
+        assert!(current_active_project_path().is_none());
+        assert_eq!(save_active_project(b"new archive").unwrap(), None);
+
+        remember_active_project_path(path.clone());
+        assert_eq!(current_active_project_path(), Some(path.clone()));
+        assert_eq!(
+            save_active_project(b"new archive").unwrap(),
+            Some("model.lowpoly".to_string())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new archive");
+
+        clear_active_project_path();
+        assert_eq!(save_active_project(b"later archive").unwrap(), None);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new archive");
     }
 }

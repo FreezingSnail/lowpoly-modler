@@ -87,6 +87,10 @@ pub enum RequestAction {
     Apply,
     Render,
     Export,
+    #[serde(rename = "saveProject")]
+    SaveProject,
+    #[serde(rename = "snapshotProject")]
+    SnapshotProject,
 }
 
 /// One optional request payload.
@@ -180,7 +184,8 @@ where
 
 /// One scene request. `batch` is opaque canonical JSON owned by the editor,
 /// `query` is the optional opaque inspection selector, `render` carries the
-/// pinned PNG render request and `export` carries the pinned GLB export request.
+/// pinned PNG render request, `export` carries the pinned GLB export request,
+/// and `save`/`snapshot` carry the pinned native project save/snapshot requests.
 /// Each omits from serialization when absent; an explicit `null` is preserved so
 /// the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,6 +217,18 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub export: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub save: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub snapshot: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -420,6 +437,8 @@ mod tests {
             query: None,
             render: None,
             export: None,
+            save: None,
+            snapshot: None,
         })
     }
 
@@ -436,6 +455,36 @@ mod tests {
             query: None,
             render: Some(RequestPayload::Object(render)),
             export: None,
+            save: None,
+            snapshot: None,
+        })
+    }
+
+    fn request_with_save() -> Envelope {
+        let save = Map::from_iter([("baseRevision".to_owned(), Value::from(7))]);
+        Envelope::Request(RequestFrame {
+            id: "request-save".to_owned(),
+            action: RequestAction::SaveProject,
+            batch: None,
+            query: None,
+            render: None,
+            export: None,
+            save: Some(RequestPayload::Object(save)),
+            snapshot: None,
+        })
+    }
+
+    fn request_with_snapshot() -> Envelope {
+        let snapshot = Map::from_iter([("baseRevision".to_owned(), Value::from(7))]);
+        Envelope::Request(RequestFrame {
+            id: "request-snapshot".to_owned(),
+            action: RequestAction::SnapshotProject,
+            batch: None,
+            query: None,
+            render: None,
+            export: None,
+            save: None,
+            snapshot: Some(RequestPayload::Object(snapshot)),
         })
     }
 
@@ -448,6 +497,8 @@ mod tests {
             query: None,
             render: None,
             export: Some(RequestPayload::Object(export)),
+            save: None,
+            snapshot: None,
         })
     }
 
@@ -464,6 +515,8 @@ mod tests {
             request_with_batch(),
             request_with_render(),
             request_with_export(),
+            request_with_save(),
+            request_with_snapshot(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),
@@ -551,6 +604,17 @@ mod tests {
         assert!(omitted_json.get("query").is_none());
         assert!(omitted_json.get("render").is_none());
         assert!(omitted_json.get("export").is_none());
+        assert!(omitted_json.get("save").is_none());
+        assert!(omitted_json.get("snapshot").is_none());
+
+        // The save/snapshot actions use the camelCase wire names the
+        // TypeScript dispatcher matches on.
+        let save_json = serde_json::to_value(&request_with_save()).unwrap();
+        assert_eq!(save_json["action"], "saveProject");
+        assert_eq!(save_json["save"]["baseRevision"], 7);
+        let snapshot_json = serde_json::to_value(&request_with_snapshot()).unwrap();
+        assert_eq!(snapshot_json["action"], "snapshotProject");
+        assert_eq!(snapshot_json["snapshot"]["baseRevision"], 7);
 
         let null_json = serde_json::to_value(&explicit_null).unwrap();
         assert_eq!(null_json["batch"], Value::Null);

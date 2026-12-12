@@ -138,14 +138,45 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly four scene tools', () => {
+  it('publishes the released server and exactly six scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
       'apply_edits',
       'render_scene',
       'export_scene',
+      'save_project',
+      'snapshot_project',
     ])
+  })
+
+  it('publishes bounded save_project and snapshot_project contracts with no path input', () => {
+    const saved = tool('save_project')
+    expect(saved.annotations.readOnlyHint).toBe(false)
+    expect(saved.annotations.destructiveHint).toBe(false)
+    expect(saved.annotations.idempotentHint).toBe(true)
+    expect(saved.inputSchema.type).toBe('object')
+    expect(saved.inputSchema.required).toEqual(['baseRevision'])
+    expect(saved.inputSchema.additionalProperties).toBe(false)
+    expect(Object.keys(object(saved.inputSchema.properties))).toEqual(['baseRevision'])
+    expect(object(object(saved.inputSchema.properties).baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(saved.description).toContain('unsupported-host')
+    expect(saved.description).toContain('no filesystem path')
+
+    const snapshot = tool('snapshot_project')
+    expect(snapshot.annotations.readOnlyHint).toBe(true)
+    expect(snapshot.annotations.destructiveHint).toBe(false)
+    expect(snapshot.inputSchema.required).toEqual(['baseRevision'])
+    expect(snapshot.inputSchema.additionalProperties).toBe(false)
+    expect(Object.keys(object(snapshot.inputSchema.properties))).toEqual([
+      'baseRevision',
+    ])
+    expect(snapshot.description).toContain('application/zip')
+    expect(snapshot.description).toContain('never changes the revision, dirty baseline')
   })
 
   it('publishes a bounded read-only export_scene contract', () => {

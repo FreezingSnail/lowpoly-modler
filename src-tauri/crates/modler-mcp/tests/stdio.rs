@@ -218,12 +218,16 @@ fn detached_server_initializes_and_lists_tools() {
             "inspect_scene",
             "apply_edits",
             "render_scene",
-            "export_scene"
+            "export_scene",
+            "save_project",
+            "snapshot_project"
         ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[1]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[4]["annotations"]["readOnlyHint"], false);
+    assert_eq!(tools[5]["annotations"]["readOnlyHint"], true);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()

@@ -293,6 +293,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     query,
                     render,
                     export,
+                    save,
+                    snapshot,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -303,7 +305,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         );
                         continue;
                     }
-                    let (batch, query, render, export, full_inspect) = match action {
+                    let (batch, query, render, export, save, snapshot, full_inspect) = match action {
                         RequestAction::Inspect => {
                             if batch.is_some() {
                                 send_error(
@@ -332,6 +334,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 );
                                 continue;
                             }
+                            if save.is_some() || snapshot.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept a save or snapshot request.",
+                                );
+                                continue;
+                            }
                             let query = match query {
                                 None => None,
                                 Some(RequestPayload::Object(query)) => Some(query),
@@ -346,7 +357,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 }
                             };
                             let full_inspect = query.is_none();
-                            (None, query, None, None, full_inspect)
+                            (None, query, None, None, None, None, full_inspect)
                         }
                         RequestAction::Apply => {
                             if query.is_some() {
@@ -376,6 +387,15 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 );
                                 continue;
                             }
+                            if save.is_some() || snapshot.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept a save or snapshot request.",
+                                );
+                                continue;
+                            }
                             let batch = match batch {
                                 Some(RequestPayload::Object(batch)) => batch,
                                 _ => {
@@ -388,15 +408,20 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (Some(batch), None, None, None, false)
+                            (Some(batch), None, None, None, None, None, false)
                         }
                         RequestAction::Render => {
-                            if batch.is_some() || query.is_some() || export.is_some() {
+                            if batch.is_some()
+                                || query.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                            {
                                 send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "render_scene does not accept a batch, inspection query or export request.",
+                                    "render_scene does not accept a batch, inspection query, export, save or snapshot request.",
                                 );
                                 continue;
                             }
@@ -412,15 +437,20 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (None, None, Some(render), None, false)
+                            (None, None, Some(render), None, None, None, false)
                         }
                         RequestAction::Export => {
-                            if batch.is_some() || query.is_some() || render.is_some() {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                            {
                                 send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
-                                    "export_scene does not accept a batch, inspection query or render request.",
+                                    "export_scene does not accept a batch, inspection query, render, save or snapshot request.",
                                 );
                                 continue;
                             }
@@ -436,10 +466,68 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     continue;
                                 }
                             };
-                            (None, None, None, Some(export), false)
+                            (None, None, None, Some(export), None, None, false)
+                        }
+                        RequestAction::SaveProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || snapshot.is_some()
+                            {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "save_project does not accept a batch, inspection query, render, export or snapshot request.",
+                                );
+                                continue;
+                            }
+                            let save = match save {
+                                Some(RequestPayload::Object(save)) => save,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "save_project requires a save request.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            (None, None, None, None, Some(save), None, false)
+                        }
+                        RequestAction::SnapshotProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                            {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "snapshot_project does not accept a batch, inspection query, render, export or save request.",
+                                );
+                                continue;
+                            }
+                            let snapshot = match snapshot {
+                                Some(RequestPayload::Object(snapshot)) => snapshot,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "snapshot_project requires a snapshot request.",
+                                    );
+                                    continue;
+                                }
+                            };
+                            (None, None, None, None, None, Some(snapshot), false)
                         }
                     };
-                    (id, action, batch, query, render, export, full_inspect)
+                    (id, action, batch, query, render, export, save, snapshot, full_inspect)
                 }
                 Envelope::Hello(_) => {
                     send_error(
@@ -461,7 +549,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
             };
 
-            let (request_id, action, batch, query, render, export, full_inspect) = request;
+            let (request_id, action, batch, query, render, export, save, snapshot, full_inspect) =
+                request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
             let receiver = match manager.dispatch_render(
                 &attachment_id,
@@ -471,6 +560,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 query,
                 render,
                 export,
+                save,
+                snapshot,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -681,6 +772,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -838,6 +931,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -935,6 +1030,8 @@ mod tests {
                 query: None,
                 render: Some(RequestPayload::Object(render.clone())),
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1000,6 +1097,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: Some(RequestPayload::Object(export.clone())),
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1074,6 +1173,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1154,6 +1255,8 @@ mod tests {
                     query: None,
                     render: None,
                     export: None,
+                    save: None,
+                    snapshot: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1186,6 +1289,8 @@ mod tests {
                     query,
                     render: None,
                     export: None,
+                    save: None,
+                    snapshot: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1217,6 +1322,8 @@ mod tests {
                 query: Some(RequestPayload::Object(query.clone())),
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1256,6 +1363,8 @@ mod tests {
                 query: Some(RequestPayload::Null),
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1299,6 +1408,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1320,6 +1431,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1357,6 +1470,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1394,6 +1509,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1414,6 +1531,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1451,6 +1570,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1548,6 +1669,8 @@ mod tests {
                 query: None,
                 render: None,
                 export: None,
+                save: None,
+                snapshot: None,
             }),
             MAX_REQUEST_BYTES,
         )

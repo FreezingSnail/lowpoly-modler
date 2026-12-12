@@ -255,12 +255,91 @@ import {
   type SceneExportResult,
 } from './sceneExport'
 import { inspectIntersections } from './sceneIntersections'
+import { encodeProjectArchive } from '../storage/projectArchive'
+import { projectFileName } from '../ui/projectFile'
 
 /** Property name where the live API is published on a host object. */
 export const LIVE_EDITOR_API_PROPERTY = 'lowpolyEditorApi' as const
 
 /** Selection as reported by the human editor. */
 export type LiveEditorSelection = SceneInspectionSelection
+
+/** Outcome kinds `saveProject` can report without exposing any file path. */
+export type SaveProjectOutcomeKind =
+  | 'saved'
+  | 'unsaved'
+  | 'canceled'
+  | 'busy'
+  | 'stale'
+  | 'failed'
+  | 'unsupported-host'
+
+const SAVE_PROJECT_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'saved',
+  'unsaved',
+  'canceled',
+  'busy',
+  'stale',
+  'failed',
+  'unsupported-host',
+])
+
+/** Committed snapshot identity pinned at `saveProject` entry. */
+export interface SaveActiveProjectPin {
+  document: ProjectDocument
+  revision: number
+  generation: string
+}
+
+/**
+ * Host-hook answer for one pinned save. The host owns the destination and
+ * the saved baseline (the desktop app writes through the project lifecycle
+ * to its active authorized destination); this layer never sees a path.
+ * `error` text is never forwarded — a failed outcome reports a fixed,
+ * path-free message instead.
+ */
+export interface SaveHostOutcome {
+  outcome: SaveProjectOutcomeKind
+  savedRevision?: number
+  dirty?: boolean
+  error?: string
+}
+
+/** Host-owned saved baseline, read fresh for every save outcome. */
+export interface SaveBaselineState {
+  savedRevision?: number
+  dirty: boolean
+}
+
+export type SaveProjectResult =
+  | {
+      ok: true
+      outcome: SaveProjectOutcomeKind
+      /** Current session revision when the outcome was decided. */
+      revision: number
+      generation: string
+      dirty: boolean
+      savedRevision?: number
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
+export type SnapshotProjectResult =
+  | {
+      ok: true
+      revision: number
+      generation: string
+      filename: string
+      mediaType: 'application/zip'
+      byteLength: number
+      /** Base64 `.lowpoly` archive (project.json + texture PNGs). */
+      bytes: string
+    }
+  | {
+      ok: false
+      code: 'invalid-arguments' | 'stale-revision' | 'snapshot-failed'
+      message: string
+    }
 
 /** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
 export interface LiveEditorWeldOptions {
@@ -319,6 +398,21 @@ export interface LiveEditorApiOptions {
     position: { x: number; y: number; z: number }
     target: { x: number; y: number; z: number }
   }) => void
+  /**
+   * Host save hook for `saveProject`: writes the pinned committed snapshot
+   * to the host's active authorized destination (no dialog) and advances
+   * the host saved baseline through the project lifecycle. Omitted means
+   * `saveProject` reports `unsupported-host`. The hook never receives or
+   * returns a filesystem path.
+   */
+  saveActiveProject?: (pinned: SaveActiveProjectPin) => Promise<SaveHostOutcome>
+  /**
+   * Host saved-baseline reader (dirty identity + baseline revision) used
+   * to report `dirty`/`savedRevision` on every save outcome. The desktop
+   * app wires this to its project lifecycle; omitted falls back to the
+   * hook outcome and pinned-document identity.
+   */
+  getSaveBaseline?: () => SaveBaselineState | null | undefined
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -362,6 +456,25 @@ export interface LiveEditorApi {
    * or Undo history.
    */
   exportScene(value: unknown): Promise<SceneExportResult>
+  /**
+   * Save the pinned committed snapshot to the host's active authorized
+   * destination via `options.saveActiveProject`, reporting a cleared
+   * outcome (`saved`, `unsaved`, `canceled`, `busy`, `stale`, `failed` or
+   * `unsupported-host`) with the current revision, baseline revision and
+   * dirty flag — never a path. A concurrent save returns `busy`
+   * immediately and is never queued. An edit committed during the write
+   * stays dirty at the pinned `savedRevision`; a project replacement
+   * during the write reports `stale` and leaves the new baseline alone.
+   */
+  saveProject(value: unknown): Promise<SaveProjectResult>
+  /**
+   * Serialize the pinned committed document as a standalone native
+   * `.lowpoly` snapshot (base64 bytes + suggested filename). Read-only:
+   * never writes, never moves the dirty baseline, revision, selection or
+   * history, and works for never-saved projects. May run concurrently
+   * with an in-flight save; it reads only its pinned immutable document.
+   */
+  snapshotProject(value: unknown): Promise<SnapshotProjectResult>
   /**
    * Validate, plan and apply one batch as a single undo step. The synchronous
    * path cannot run the cancellable Weld worker, so a batch containing
@@ -9873,6 +9986,10 @@ export function createLiveEditorApi(
     target: { x: number; y: number; z: number }
   } | null = null
 
+  // One MCP save in flight per API instance. A concurrent saveProject
+  // reports `busy` immediately instead of queueing behind the write.
+  let saveInFlight = false
+
   // --- Changes journal -----------------------------------------------------
   // Bounded per-instance journal of committed document steps, fed by the
   // session subscription rather than by execute/executeAsync alone, so UI
@@ -10010,6 +10127,47 @@ export function createLiveEditorApi(
     session.subscribe(() => {
       recordCommittedChange()
     })
+  }
+
+  /** Parse exactly `{baseRevision}` (safe non-negative integer), else null. */
+  const parsePinnedBaseRevision = (value: unknown): number | null => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return null
+    }
+    const keys = Object.keys(value)
+    if (keys.length !== 1 || keys[0] !== 'baseRevision') {
+      return null
+    }
+    const baseRevision = (value as { baseRevision: unknown }).baseRevision
+    return typeof baseRevision === 'number' &&
+      Number.isSafeInteger(baseRevision) &&
+      baseRevision >= 0
+      ? baseRevision
+      : null
+  }
+
+  const currentGenerationToken = (document: ProjectDocument): string =>
+    generationTokenFor(
+      document.id,
+      sessionGenerationOf(),
+      hostGenerationOf(),
+      journal.replacementCount,
+    )
+
+  const readSaveBaseline = (): SaveBaselineState | null => {
+    try {
+      return options.getSaveBaseline?.() ?? null
+    } catch {
+      return null
+    }
+  }
+
+  const bytesToBase64 = (bytes: Uint8Array): string => {
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    }
+    return btoa(binary)
   }
 
   const zeroChangesTotals = (): ChangesInspectionTotals => ({
@@ -10541,6 +10699,141 @@ export function createLiveEditorApi(
           code: 'export-failed',
           message: 'The exporter could not produce a GLB.',
         }
+      }
+    },
+
+    async saveProject(value: unknown): Promise<SaveProjectResult> {
+      const baseRevision = parsePinnedBaseRevision(value)
+      if (baseRevision === null) {
+        return {
+          ok: false,
+          code: 'invalid-arguments',
+          message: 'save_project arguments are invalid.',
+        }
+      }
+      // Pin identity before any await: snapshot reference, revision and
+      // generation token all describe the document the host will write.
+      const revision = session.revision
+      const document = session.committedDocument
+      const generation = currentGenerationToken(document)
+      if (baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      if (saveInFlight) {
+        const baseline = readSaveBaseline()
+        return {
+          ok: true,
+          outcome: 'busy',
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty: baseline?.dirty ?? session.committedDocument !== document,
+          ...(baseline?.savedRevision !== undefined
+            ? { savedRevision: baseline.savedRevision }
+            : {}),
+        }
+      }
+      if (options.saveActiveProject === undefined) {
+        const baseline = readSaveBaseline()
+        return {
+          ok: true,
+          outcome: 'unsupported-host',
+          revision,
+          generation,
+          dirty: baseline?.dirty ?? session.committedDocument !== document,
+          ...(baseline?.savedRevision !== undefined
+            ? { savedRevision: baseline.savedRevision }
+            : {}),
+        }
+      }
+
+      saveInFlight = true
+      try {
+        let host: SaveHostOutcome
+        try {
+          host = await options.saveActiveProject({ document, revision, generation })
+        } catch {
+          host = { outcome: 'failed' }
+        }
+        const hostOutcome =
+          host !== null &&
+          typeof host === 'object' &&
+          typeof host.outcome === 'string' &&
+          SAVE_PROJECT_OUTCOME_KINDS.has(host.outcome)
+            ? host.outcome
+            : 'failed'
+        // A replacement during the write supersedes whatever the host
+        // reported for the pinned project; the new baseline is untouched.
+        const stillCurrent =
+          generation === currentGenerationToken(session.committedDocument)
+        const outcome: SaveProjectOutcomeKind = stillCurrent ? hostOutcome : 'stale'
+        const baseline = readSaveBaseline()
+        const savedRevision =
+          outcome === 'stale'
+            ? undefined
+            : outcome === 'saved'
+              ? (host.savedRevision ?? revision)
+              : (baseline?.savedRevision ?? host.savedRevision)
+        const dirty =
+          baseline?.dirty ??
+          host.dirty ??
+          session.committedDocument !== document
+        return {
+          ok: true,
+          outcome,
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty,
+          ...(savedRevision !== undefined ? { savedRevision } : {}),
+          // Host error text is never forwarded: it may embed file paths.
+          ...(outcome === 'failed'
+            ? { error: 'The project could not be written.' }
+            : {}),
+        }
+      } finally {
+        saveInFlight = false
+      }
+    },
+
+    async snapshotProject(value: unknown): Promise<SnapshotProjectResult> {
+      const baseRevision = parsePinnedBaseRevision(value)
+      if (baseRevision === null) {
+        return {
+          ok: false,
+          code: 'invalid-arguments',
+          message: 'snapshot_project arguments are invalid.',
+        }
+      }
+      const revision = session.revision
+      const document = session.committedDocument
+      if (baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      let bytes: Uint8Array
+      try {
+        bytes = encodeProjectArchive(document)
+      } catch {
+        return {
+          ok: false,
+          code: 'snapshot-failed',
+          message: 'The project could not be encoded as a native snapshot.',
+        }
+      }
+      return {
+        ok: true,
+        revision,
+        generation: currentGenerationToken(document),
+        filename: projectFileName(document.name),
+        mediaType: 'application/zip',
+        byteLength: bytes.length,
+        bytes: bytesToBase64(bytes),
       }
     },
 

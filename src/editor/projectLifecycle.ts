@@ -116,6 +116,14 @@ export interface PendingProjectSave {
   readonly generation: number
   /** The committed snapshot captured at save start. */
   readonly document: ProjectDocument
+  /** The session revision at which `document` was committed. */
+  readonly revision: number
+}
+
+/** A caller-pinned snapshot for {@link ProjectLifecycle.saveProject}. */
+export interface PinnedProjectSave {
+  readonly document: ProjectDocument
+  readonly revision: number
 }
 
 /**
@@ -188,6 +196,8 @@ export class ProjectLifecycle {
    * The session document at construction is the initial clean baseline.
    */
   private savedDocumentValue: ProjectDocument
+  /** Session revision of {@link savedDocumentValue} for this generation. */
+  private savedRevisionValue: number
   private pendingSaveValue: PendingProjectSave | null = null
   private saveCounter = 0
   private pendingConfirmationValue: DirtyReplacementConfirmation | null = null
@@ -198,6 +208,7 @@ export class ProjectLifecycle {
     private adapters: ProjectReplacementAdapters = {},
   ) {
     this.savedDocumentValue = session.committedDocument
+    this.savedRevisionValue = session.revision
   }
 
   /** Identity of the currently open project instance. */
@@ -235,6 +246,15 @@ export class ProjectLifecycle {
   }
 
   /**
+   * Session revision of {@link savedDocument}: the revision a successful
+   * save or load last baselined. An edit committed during a pending save
+   * advances the session revision past this value and stays dirty.
+   */
+  get savedRevision(): number {
+    return this.savedRevisionValue
+  }
+
+  /**
    * Whether the current committed snapshot differs from the saved snapshot.
    * Identity, not revision or content: Undo back to the saved snapshot
    * object is clean, Redo away from it is dirty again, and an active
@@ -269,7 +289,10 @@ export class ProjectLifecycle {
    * touches nothing in the new project. A second call while one is pending
    * reports `already-pending` and never invokes its writer.
    */
-  async saveProject(write: ProjectSaveWriter): Promise<ProjectSaveOutcome> {
+  async saveProject(
+    write: ProjectSaveWriter,
+    pinned?: PinnedProjectSave,
+  ): Promise<ProjectSaveOutcome> {
     const generation = this.generationCounter
     const inFlight = this.pendingSaveValue
     if (inFlight !== null) {
@@ -285,7 +308,12 @@ export class ProjectLifecycle {
     const pending: PendingProjectSave = {
       id: this.saveCounter,
       generation,
-      document: this.session.committedDocument,
+      // A pinned save (the MCP host hook) writes exactly the caller's
+      // captured snapshot and revision; the default captures the committed
+      // snapshot now. Either way the baseline can only advance to the
+      // captured pair, never to a newer edit or a replacement project.
+      document: pinned?.document ?? this.session.committedDocument,
+      revision: pinned?.revision ?? this.session.revision,
     }
     this.pendingSaveValue = pending
 
@@ -320,6 +348,7 @@ export class ProjectLifecycle {
     }
 
     this.savedDocumentValue = pending.document
+    this.savedRevisionValue = pending.revision
     return {
       status: 'saved',
       filename,
@@ -547,6 +576,7 @@ export class ProjectLifecycle {
     // Publishing last guarantees subscribers see the new document together
     // with the new generation, and with project-scoped state already reset.
     this.session.replaceDocument(prepared.document)
+    this.savedRevisionValue = this.session.revision
 
     return {
       status: 'replaced',

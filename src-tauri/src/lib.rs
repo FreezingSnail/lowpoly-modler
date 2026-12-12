@@ -61,6 +61,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             files::open_project_file,
             files::save_project_file,
+            files::save_active_project_file,
+            files::has_active_project_file,
+            files::clear_active_project_file,
             files::save_glb_file,
             files::save_sprites_file,
             mcp_setup::mcp_setup_command,

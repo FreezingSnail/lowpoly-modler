@@ -736,10 +736,50 @@ The desktop `App` wires both to the viewport rig (`ViewportCamera` in
 `src/viewport/cameraControls.ts`, exposed through `ViewportHandle`).
 `frameNodes` angles are editor-camera yaw (unlike the render heading), and
 bounds are rest-pose only. Neither method touches the document, revision,
-Undo history, selection or playhead. Scope note: the scene-socket/MCP
-protocol is fixed-action (`inspect`/`apply`/`render`/`export`), so these view
+Undo history, selection or playhead. Scope note: these view
 actions are **not** exposed over the socket or as MCP tools; they are local
 to hosts that install the live editor API with camera hooks.
+
+## Native save and snapshot
+
+Two methods persist the pinned committed document without ever exposing a
+filesystem path:
+
+- `saveProject({baseRevision})` pins the committed document, revision and
+  generation token at entry (a mismatched `baseRevision` is
+  `stale-revision`; anything but exactly `{baseRevision}` is
+  `invalid-arguments`) and delegates the write to the optional host hook
+  `saveActiveProject(pinned)` in `LiveEditorApiOptions`. The hook owns the
+  destination and baseline — the desktop `App` wires it to the project
+  lifecycle's one pending save (pinned document + revision) writing through
+  the native active-destination command, with no dialog — and answers a
+  `SaveHostOutcome` (`saved`, `unsaved`, `canceled`, `busy`, `stale`,
+  `failed`, `unsupported-host`). Without the hook the outcome is
+  `unsupported-host`. A second concurrent call returns `busy` immediately
+  and is never queued. The result is
+  `{ok:true,outcome,revision,generation,dirty,savedRevision?,error?}` with
+  the *current* revision; `dirty`/`savedRevision` come fresh from the
+  optional `getSaveBaseline()` host hook (desktop: the lifecycle
+  `isDirty`/`savedRevision`). Because the lifecycle baseline advances only
+  to the pinned snapshot, an edit committed during the write reports
+  `saved` with `dirty:true` at the pinned `savedRevision`, and a project
+  replacement during the write reports `stale` (overriding the hook) with
+  the new project's baseline untouched. Host error text is never forwarded:
+  `failed` carries the fixed message `The project could not be written.`
+- `snapshotProject({baseRevision})` serializes the pinned committed
+  document with `encodeProjectArchive` (textures, paint, clips, keys and
+  materials included) and returns
+  `{ok:true,revision,generation,filename,mediaType:'application/zip',byteLength,bytes}`
+  with base64 bytes and the editor's sanitized `.lowpoly` filename. It
+  writes nothing, moves no baseline/revision/selection/history, works on
+  never-saved projects, and may run concurrently with an in-flight save
+  (pure serialize of the pinned immutable document, so no busy guard).
+  Failures are `{ok:false,code,message}` with `stale-revision`,
+  `invalid-arguments` or `snapshot-failed`.
+
+Both are exposed over the scene socket/MCP transport as the `saveProject`
+and `snapshotProject` actions behind `save_project`/`snapshot_project`
+(see [desktop-mcp.md](./desktop-mcp.md)).
 
 ## Revision semantics
 

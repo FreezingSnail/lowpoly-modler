@@ -135,7 +135,10 @@ fn spawn_renderer(
                         .clone(),
                     }
                 }
-                RequestAction::Render | RequestAction::Export => continue,
+                RequestAction::Render
+                | RequestAction::Export
+                | RequestAction::SaveProject
+                | RequestAction::SnapshotProject => continue,
             };
             let _ = manager.reply(
                 "main",

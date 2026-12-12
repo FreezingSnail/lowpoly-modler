@@ -35,7 +35,7 @@ export interface SceneRequestEvent {
   requestId: string
   attachmentId: string
   grantId: string
-  action: 'inspect' | 'apply' | 'render' | 'export'
+  action: 'inspect' | 'apply' | 'render' | 'export' | 'saveProject' | 'snapshotProject'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -43,6 +43,10 @@ export interface SceneRequestEvent {
   render?: Record<string, unknown>
   /** Revision-pinned GLB export request forwarded unchanged. */
   export?: Record<string, unknown>
+  /** Revision-pinned native save request forwarded unchanged. */
+  save?: Record<string, unknown>
+  /** Revision-pinned native snapshot request forwarded unchanged. */
+  snapshot?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -372,6 +376,35 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(exported),
         }
+      } else if (request.action === 'saveProject') {
+        if (request.save === undefined) {
+          replyAttention(request, 'The save request has no arguments.')
+          return
+        }
+        const saved = await api.saveProject(request.save)
+        // A grant or project generation can end while the native write is
+        // pending. The Rust router already failed that dispatch, so
+        // discard the result instead of sending a late outcome.
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(saved),
+        }
+      } else if (request.action === 'snapshotProject') {
+        if (request.snapshot === undefined) {
+          replyAttention(request, 'The snapshot request has no arguments.')
+          return
+        }
+        const snapshot = await api.snapshotProject(request.snapshot)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(snapshot),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -421,6 +454,18 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'export-failed',
           message: 'The exporter could not produce a GLB.',
+        }
+      } else if (request.action === 'saveProject') {
+        result = {
+          kind: 'error',
+          code: 'save-failed',
+          message: 'The renderer could not save the project.',
+        }
+      } else if (request.action === 'snapshotProject') {
+        result = {
+          kind: 'error',
+          code: 'snapshot-failed',
+          message: 'The renderer could not create a snapshot.',
         }
       } else {
         result = {

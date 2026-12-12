@@ -329,6 +329,12 @@ describe('bridge request handling', () => {
       exportScene: async () => {
         throw new Error('not used')
       },
+      saveProject: async () => {
+        throw new Error('not used')
+      },
+      snapshotProject: async () => {
+        throw new Error('not used')
+      },
       executeAsync: async () => {
         throw new Error('not used')
       },
@@ -371,6 +377,12 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       exportScene: async () => {
+        throw new Error('not used')
+      },
+      saveProject: async () => {
+        throw new Error('not used')
+      },
+      snapshotProject: async () => {
         throw new Error('not used')
       },
       executeAsync: async () => {

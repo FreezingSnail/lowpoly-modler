@@ -89,6 +89,23 @@ function setup(options: { generation?: () => number } = {}) {
     byteLength: 4,
     glb: 'Z2xURg==',
   }))
+  const saveProject = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'saved',
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    dirty: false,
+    savedRevision: 7,
+  }))
+  const snapshotProject = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    filename: 'Project.lowpoly',
+    mediaType: 'application/zip',
+    byteLength: 4,
+    bytes: 'UEsDBA==',
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -96,6 +113,8 @@ function setup(options: { generation?: () => number } = {}) {
     executeAsync,
     renderScene,
     exportScene,
+    saveProject,
+    snapshotProject,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -110,7 +129,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, emit, calls }
 }
 
 function requestEvent(
@@ -694,6 +713,69 @@ describe('desktop scene client', () => {
       kind: 'error',
       code: 'export-failed',
       message: 'The exporter could not produce a GLB.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('routes a pinned save request and returns its outcome verbatim', async () => {
+    const { client, saveProject, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const save = { baseRevision: 7 }
+    emit(requestEvent({ action: 'saveProject', save }))
+    await flush()
+
+    expect(saveProject).toHaveBeenCalledTimes(1)
+    expect(saveProject).toHaveBeenCalledWith(save)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'saved',
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        dirty: false,
+        savedRevision: 7,
+      },
+    })
+  })
+
+  it('routes a pinned snapshot request and returns its archive bytes', async () => {
+    const { client, snapshotProject, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const snapshot = { baseRevision: 7 }
+    emit(requestEvent({ action: 'snapshotProject', snapshot }))
+    await flush()
+
+    expect(snapshotProject).toHaveBeenCalledTimes(1)
+    expect(snapshotProject).toHaveBeenCalledWith(snapshot)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        filename: 'Project.lowpoly',
+        mediaType: 'application/zip',
+        byteLength: 4,
+        bytes: 'UEsDBA==',
+      },
+    })
+  })
+
+  it('maps an unexpected save throw without leaking internals', async () => {
+    const { client, saveProject, emit, calls } = setup()
+    saveProject.mockRejectedValueOnce(new Error('write /secret/path failed'))
+    await client.subscribeScene('Project')
+    emit(requestEvent({ action: 'saveProject', save: { baseRevision: 7 } }))
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'save-failed',
+      message: 'The renderer could not save the project.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })

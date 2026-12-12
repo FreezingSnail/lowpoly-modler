@@ -525,6 +525,48 @@ describe('saved snapshot and dirty state', () => {
     expect(lifecycle.pendingSave).toBeNull()
   })
 
+  it('tracks the saved baseline revision across saves and replacements', async () => {
+    const { session, lifecycle } = setup()
+    expect(lifecycle.savedRevision).toBe(session.revision)
+
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const outcome = await lifecycle.saveProject(async () => 'Sample.lowpoly')
+    expect(outcome.status).toBe('saved')
+    expect(lifecycle.savedRevision).toBe(session.revision)
+
+    const dirtyRevision = session.revision
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(lifecycle.savedRevision).toBe(dirtyRevision)
+    expect(lifecycle.isDirty).toBe(true)
+  })
+
+  it('saves exactly a caller-pinned snapshot and revision', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const pinnedDocument = session.document
+    const pinnedRevision = session.revision
+
+    const gate = deferred<string | null>()
+    let written: ProjectDocument | null = null
+    const pending = lifecycle.saveProject(
+      (document) => {
+        written = document
+        return gate.promise
+      },
+      { document: pinnedDocument, revision: pinnedRevision },
+    )
+    expect(written).toBe(pinnedDocument)
+    expect(lifecycle.pendingSave?.revision).toBe(pinnedRevision)
+
+    // A newer edit during the pinned write stays dirty at the pinned revision.
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    gate.resolve('Sample.lowpoly')
+    const outcome = await pending
+    expect(outcome.status).toBe('saved')
+    expect(lifecycle.savedRevision).toBe(pinnedRevision)
+    expect(lifecycle.isDirty).toBe(true)
+  })
+
   it('marks only the captured snapshot saved when an edit commits during Save', async () => {
     const { session, lifecycle } = setup()
     session.apply((document) => translatePartX(document, 'part-sign', 1))

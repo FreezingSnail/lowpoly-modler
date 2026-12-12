@@ -365,6 +365,8 @@ impl SocketTransport {
         query: Option<Map<String, Value>>,
         render: Option<Map<String, Value>>,
         export: Option<Map<String, Value>>,
+        save: Option<Map<String, Value>>,
+        snapshot: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
         if action == RequestAction::Apply && state.unknown_outcome {
             return Err(SceneTransportError::new(
@@ -385,6 +387,8 @@ impl SocketTransport {
             query: query.map(RequestPayload::Object),
             render: render.map(RequestPayload::Object),
             export: export.map(RequestPayload::Object),
+            save: save.map(RequestPayload::Object),
+            snapshot: snapshot.map(RequestPayload::Object),
         });
 
         let mut connection = state.connection.take().expect("connected above");
@@ -526,7 +530,16 @@ impl SceneTransport for SocketTransport {
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::Inspect, None, query, None, None)
+            self.call(
+                &mut state,
+                RequestAction::Inspect,
+                None,
+                query,
+                None,
+                None,
+                None,
+                None,
+            )
         })
     }
 
@@ -549,6 +562,8 @@ impl SceneTransport for SocketTransport {
                 &mut state,
                 RequestAction::Apply,
                 Some(batch),
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -578,6 +593,8 @@ impl SceneTransport for SocketTransport {
                 None,
                 Some(render),
                 None,
+                None,
+                None,
             )
         })
     }
@@ -604,6 +621,70 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(export),
+                None,
+                None,
+            )
+        })
+    }
+
+    fn save_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let save = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP save request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(
+                &mut state,
+                RequestAction::SaveProject,
+                None,
+                None,
+                None,
+                None,
+                Some(save),
+                None,
+            )
+        })
+    }
+
+    fn snapshot_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let snapshot = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP snapshot request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            self.call(
+                &mut state,
+                RequestAction::SnapshotProject,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(snapshot),
             )
         })
     }
@@ -944,6 +1025,8 @@ mod tests {
             }
             RequestAction::Render => panic!("unexpected render request"),
             RequestAction::Export => panic!("unexpected export request"),
+            RequestAction::SaveProject => panic!("unexpected save request"),
+            RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1012,6 +1095,8 @@ mod tests {
             }
             RequestAction::Render => panic!("unexpected render request"),
             RequestAction::Export => panic!("unexpected export request"),
+            RequestAction::SaveProject => panic!("unexpected save request"),
+            RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1101,6 +1186,8 @@ mod tests {
             }
             RequestAction::Render => panic!("unexpected render request"),
             RequestAction::Export => panic!("unexpected export request"),
+            RequestAction::SaveProject => panic!("unexpected save request"),
+            RequestAction::SnapshotProject => panic!("unexpected snapshot request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1270,6 +1357,109 @@ mod tests {
         assert_eq!(result["revision"], 7);
         assert_eq!(result["filename"], "Export fixture.glb");
         assert_eq!(result["glb"], "Z2xURg==");
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap()["baseRevision"], 7);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn save_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::SaveProject);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            assert!(request.render.is_none());
+            assert!(request.export.is_none());
+            assert!(request.snapshot.is_none());
+            if let Some(RequestPayload::Object(save)) = request.save {
+                *seen_by_server.lock().unwrap() = Some(save);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("outcome".to_owned(), Value::String("saved".to_owned())),
+                        ("revision".to_owned(), Value::from(7)),
+                        (
+                            "generation".to_owned(),
+                            Value::String("project#1.1.session.0".to_owned()),
+                        ),
+                        ("dirty".to_owned(), Value::Bool(false)),
+                        ("savedRevision".to_owned(), Value::from(7)),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .save_project(serde_json::json!({ "baseRevision": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(result["outcome"], "saved");
+        assert_eq!(result["savedRevision"], 7);
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap()["baseRevision"], 7);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_is_forwarded_on_the_pinned_action() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::SnapshotProject);
+            assert!(request.batch.is_none());
+            assert!(request.query.is_none());
+            assert!(request.render.is_none());
+            assert!(request.export.is_none());
+            assert!(request.save.is_none());
+            if let Some(RequestPayload::Object(snapshot)) = request.snapshot {
+                *seen_by_server.lock().unwrap() = Some(snapshot);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("revision".to_owned(), Value::from(7)),
+                        (
+                            "generation".to_owned(),
+                            Value::String("project#1.1.session.0".to_owned()),
+                        ),
+                        (
+                            "filename".to_owned(),
+                            Value::String("Snapshot fixture.lowpoly".to_owned()),
+                        ),
+                        (
+                            "mediaType".to_owned(),
+                            Value::String("application/zip".to_owned()),
+                        ),
+                        ("byteLength".to_owned(), Value::from(4)),
+                        ("bytes".to_owned(), Value::String("UEsDBA==".to_owned())),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .snapshot_project(serde_json::json!({ "baseRevision": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(result["filename"], "Snapshot fixture.lowpoly");
+        assert_eq!(result["bytes"], "UEsDBA==");
         assert_eq!(seen.lock().unwrap().as_ref().unwrap()["baseRevision"], 7);
         server.join().unwrap();
     }

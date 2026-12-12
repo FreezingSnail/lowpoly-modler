@@ -141,6 +141,8 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
@@ -162,6 +164,8 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             Some(render.clone()),
             None,
+            None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -177,6 +181,8 @@ fn render_dispatch_requires_a_render_payload_and_forwards_it() {
             None,
             None,
             Some(Map::new()),
+            None,
+            None,
             None,
             now_millis() + 1_000,
         )
@@ -200,6 +206,8 @@ fn export_dispatch_requires_an_export_payload_and_forwards_it() {
             None,
             None,
             Some(export.clone()),
+            None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap();
@@ -216,10 +224,88 @@ fn export_dispatch_requires_an_export_payload_and_forwards_it() {
             None,
             None,
             None,
+            None,
+            None,
             now_millis() + 1_000,
         )
         .unwrap_err();
     assert_eq!(missing.code, codes::INCOMPATIBLE);
+}
+
+#[test]
+fn save_and_snapshot_dispatch_require_their_payloads_and_forward_them() {
+    let manager = manager();
+    let (snapshot_state, sink) = register(&manager, "main", 3);
+    let attachment = attach(&manager, Arc::new(RecordingControl::default()));
+    let payload = || Map::from_iter([("baseRevision".to_owned(), Value::from(3))]);
+
+    let missing_save = manager
+        .dispatch_render(
+            &attachment,
+            "save-missing",
+            RequestAction::SaveProject,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            now_millis() + 1_000,
+        )
+        .unwrap_err();
+    assert_eq!(missing_save.code, codes::INCOMPATIBLE);
+
+    let _receiver = manager
+        .dispatch_render(
+            &attachment,
+            "save-1",
+            RequestAction::SaveProject,
+            None,
+            None,
+            None,
+            None,
+            Some(payload()),
+            None,
+            now_millis() + 1_000,
+        )
+        .unwrap();
+    let request = sink.requests().pop().unwrap();
+    assert_eq!(request.action, RequestAction::SaveProject);
+    assert_eq!(request.save, Some(payload()));
+    assert!(request.snapshot.is_none());
+
+    // Replying clears the attachment's in-flight slot, so the snapshot
+    // forwards on its own payload field with the same attachment.
+    manager
+        .reply(
+            "main",
+            &snapshot_state.registration_id,
+            3,
+            &attachment,
+            "save-1",
+            SceneReplyPayload::Result {
+                data: Map::new(),
+            },
+        )
+        .unwrap();
+    let _receiver = manager
+        .dispatch_render(
+            &attachment,
+            "snapshot-1",
+            RequestAction::SnapshotProject,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(payload()),
+            now_millis() + 1_000,
+        )
+        .unwrap();
+    let request = sink.requests().pop().unwrap();
+    assert_eq!(request.action, RequestAction::SnapshotProject);
+    assert_eq!(request.snapshot, Some(payload()));
+    assert!(request.save.is_none());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes four scene tools:
+stdio MCP helper. The helper exposes six scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -10,6 +10,12 @@ stdio MCP helper. The helper exposes four scene tools:
   clip frame, pinned to an inspected revision.
 - `export_scene` — one read-only GLB of the committed model, pinned to an
   inspected revision, in bundled, model-only or animation-library mode.
+- `save_project` — write the pinned committed document to the active
+  project's authorized destination (no dialog, no path returned), with a
+  cleared outcome and dirty-baseline report.
+- `snapshot_project` — one standalone native `.lowpoly` archive blob of the
+  pinned committed document, without writing a file or moving the dirty
+  baseline.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -141,10 +147,12 @@ printf '%s\n' \
 | "<command[0]>"
 ```
 
-The response names `inspect_scene`, `apply_edits`, `render_scene` and
-`export_scene`; diagnostics go to stderr. With `codemode: false` the session
+The response names `inspect_scene`, `apply_edits`, `render_scene`,
+`export_scene`, `save_project` and `snapshot_project`; diagnostics go to
+stderr. With `codemode: false` the session
 exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
-`lowpoly_modler_render_scene` and `lowpoly_modler_export_scene`. With no app
+`lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
+`lowpoly_modler_save_project` and `lowpoly_modler_snapshot_project`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
@@ -166,7 +174,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all four tools. An absent helper path stays
+reload`, then reconnects with all six tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -216,7 +224,8 @@ The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
 the standard ACP `session/new` `mcpServers` field, so the embedded session and
 the standalone setup above expose the same `inspect_scene`, `apply_edits`,
-`render_scene` and `export_scene` implementations.
+`render_scene`, `export_scene`, `save_project` and `snapshot_project`
+implementations.
 
 1. Open or create a project. The panel shows the selected harness executable.
 2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open
@@ -1399,6 +1408,80 @@ without duplicating a large payload in structured content. The embedded asset is
 bounded to 8 MiB before base64 encoding; a larger asset returns
 `scene-too-large` instead of a truncated file. A stale revision, empty scene or
 exporter failure also returns a stable structured error.
+
+### Save the active project
+
+`save_project` writes the committed document pinned by `baseRevision` to the
+active project's authorized destination — the file it was opened from or last
+saved to through the native save dialog — atomically, with no dialog. There
+is no path, filename or destination argument, and **no path (not even a
+basename) is ever returned**: the destination lives only in the desktop app,
+and a failed write reports a fixed path-free message. A project that has
+never been opened from or saved to such a destination reports `unsaved`;
+save it once through the editor (which shows the dialog and authorizes the
+destination). Starting a New project forgets the old destination, so an MCP
+save can never overwrite the previously opened file.
+
+```json
+{ "baseRevision": 3 }
+```
+
+The call pins generation, revision and the committed document at entry, then
+reports one cleared outcome in structured content:
+
+| Outcome | Meaning | Baseline afterwards |
+| --- | --- | --- |
+| `saved` | The pinned snapshot was written atomically. | Advances only to the pinned revision: clean when nothing changed during the write, still dirty (`savedRevision` < `revision`) when a newer edit committed meanwhile. |
+| `unsaved` | No active authorized destination exists. | Untouched. |
+| `canceled` | The host save was canceled before writing (never inferred from an error). | Untouched. |
+| `busy` | A save is already in flight on this editor; returned immediately, never queued. | Untouched by this call. |
+| `stale` | The project was replaced while the write was pending; the pinned bytes were discarded. | The replacement project's own baseline is untouched. |
+| `failed` | The write failed (path-free `error` message). Retry with a fresh revision. | Untouched. |
+| `unsupported-host` | This editor host exposes no in-place save hook (browser host). | Untouched. |
+
+A successful outcome returns
+`{ok:true,outcome,revision,generation,dirty,savedRevision?,error?}` where
+`revision` is the *current* revision when the outcome was decided — read it
+again for the next edit instead of assuming the pinned one. Invalid
+arguments or a stale `baseRevision` return the stable
+`{ok:false,code,message}` errors (`invalid-arguments`, `stale-revision`) as
+tool errors before anything is written.
+
+### Snapshot the project as a native archive
+
+`snapshot_project` serializes the pinned committed document as a standalone
+native `.lowpoly` archive (the same bytes the editor opens: project manifest
+plus texture PNGs, with painted geometry, hierarchy, clips, keys and
+materials intact) and returns it as one MCP embedded blob resource with media
+type `application/zip` — never a file write. It is pure and read-only: it
+does not change the revision, dirty baseline, selection or Undo history, works
+on never-saved projects, and may run while a save is in flight (each call
+reads only its own pinned document).
+
+```json
+{ "baseRevision": 3 }
+```
+
+```json
+{
+  "ok": true,
+  "revision": 3,
+  "generation": "…",
+  "filename": "Example project.lowpoly",
+  "mediaType": "application/zip",
+  "byteLength": 18432
+}
+```
+
+The suggested filename is derived from the committed project name with the
+same sanitization as the editor save dialog. A stale revision, invalid
+arguments or an encoding failure return `{ok:false,code,message}`
+(`stale-revision`, `invalid-arguments`, `snapshot-failed`) as a tool error.
+
+Recovery demo: save an opened project, edit, take a snapshot, edit again —
+the snapshot reopens to the snapshot-time document, the live document keeps
+the newer edit and stays dirty at the earlier `savedRevision`, and a second
+`save_project` at the current revision returns it to clean.
 
 Pages contain at most 64 rows. A cursor is exactly
 `{ "revision": n, "offset": m }` with safe integers and a positive offset.

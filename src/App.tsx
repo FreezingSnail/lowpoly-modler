@@ -234,8 +234,11 @@ import TransformFields from './ui/TransformFields'
 import TextureCanvas from './ui/TextureCanvas'
 import { exportProjectGlbFile } from './ui/exportFile'
 import {
+  clearActiveProjectFileDesktop,
   exportProjectGlbFileDesktop,
+  hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
@@ -764,6 +767,42 @@ export default function App() {
         // component owns the camera rig behind this ref.
         getCameraState: () => viewportRef.current?.getCameraState() ?? null,
         setCameraState: (state) => viewportRef.current?.setCameraState(state),
+        // MCP save_project: write the pinned snapshot to the active
+        // authorized destination (opened or last dialog-saved file, owned
+        // Rust-side) with no dialog, through the lifecycle's one pending
+        // save so edits during the write stay dirty and a replacement
+        // reports stale. The browser host has no in-place destination.
+        saveActiveProject: async (pinned) => {
+          if (!desktopRuntime) {
+            return { outcome: 'unsupported-host' }
+          }
+          if (!(await hasActiveProjectFileDesktop())) {
+            return { outcome: 'unsaved' }
+          }
+          const outcome = await projectLifecycle.saveProject(
+            async (document) => {
+              const saved = await saveActiveProjectFileDesktop(document)
+              return saved?.filename ?? null
+            },
+            { document: pinned.document, revision: pinned.revision },
+          )
+          switch (outcome.status) {
+            case 'saved':
+              return { outcome: 'saved' }
+            case 'cancelled':
+              return { outcome: 'canceled' }
+            case 'already-pending':
+              return { outcome: 'busy' }
+            case 'stale':
+              return { outcome: 'stale' }
+            case 'failed':
+              return { outcome: 'failed' }
+          }
+        },
+        getSaveBaseline: () => ({
+          savedRevision: projectLifecycle.savedRevision,
+          dirty: projectLifecycle.isDirty,
+        }),
       }),
     [session],
   )
@@ -3966,6 +4005,12 @@ export default function App() {
   ): boolean => {
     try {
       const outcome = projectLifecycle.commitPreparedReplacement(prepared)
+      if (kind === 'new' && desktopRuntime) {
+        // A fresh project must never MCP-save over the previously opened
+        // file: forget its destination (best-effort; a later dialog save
+        // re-authorizes one).
+        void clearActiveProjectFileDesktop().catch(() => undefined)
+      }
       setStatus(
         kind === 'open'
           ? `Opened ${outcome.filename} · fresh edit history`

@@ -72,6 +72,47 @@ export async function saveProjectFileDesktop(
 }
 
 /**
+ * Encode the project and write it to the active authorized destination
+ * (the file opened or last dialog-saved in this process) without showing
+ * a dialog. Returns `null` when no destination exists; the filename is
+ * the destination's display name only — the path never reaches the
+ * webview. Write failures propagate with their messages intact.
+ */
+export async function saveActiveProjectFileDesktop(
+  project: ProjectDocument,
+): Promise<EncodedProjectFile | null> {
+  const encoded = encodeProjectFile(project)
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_active_project_file', {
+      bytes: Array.from(encoded.bytes),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not save project file')
+  }
+
+  return savedName === null ? null : { ...encoded, filename: savedName }
+}
+
+/** Whether an authorized active project destination exists (path-free). */
+export async function hasActiveProjectFileDesktop(): Promise<boolean> {
+  try {
+    return await invoke<boolean>('has_active_project_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not check the active project file')
+  }
+}
+
+/** Forget the active project destination (a fresh New project). */
+export async function clearActiveProjectFileDesktop(): Promise<void> {
+  try {
+    await invoke('clear_active_project_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not clear the active project file')
+  }
+}
+
+/**
  * Export GLB bytes and let the native save dialog write them.
  *
  * `options` selects one of the three GLB shapes (bundled default, model

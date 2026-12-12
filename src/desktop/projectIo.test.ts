@@ -5,8 +5,11 @@ import {
   ProjectArchiveError,
 } from '../storage/projectArchive'
 import {
+  clearActiveProjectFileDesktop,
   exportProjectGlbFileDesktop,
+  hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './projectIo'
@@ -98,6 +101,48 @@ describe('saveProjectFileDesktop', () => {
     invokeMock.mockRejectedValue('Could not write the selected file: denied')
 
     await expect(saveProjectFileDesktop(project)).rejects.toThrow(
+      'Could not write the selected file: denied',
+    )
+  })
+})
+
+describe('active project destination', () => {
+  it('writes to the active destination without a dialog command', async () => {
+    invokeMock.mockResolvedValue('Crate project.lowpoly')
+
+    const saved = await saveActiveProjectFileDesktop(project)
+
+    expect(saved?.filename).toBe('Crate project.lowpoly')
+    expect(saved?.bytes.byteLength).toBeGreaterThan(0)
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_active_project_file',
+      expect.objectContaining({
+        bytes: expect.any(Array),
+      }),
+    )
+    expect(invokeMock.mock.calls.some((call) => call[0] === 'save_project_file')).toBe(false)
+  })
+
+  it('reports no destination as null', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(saveActiveProjectFileDesktop(project)).resolves.toBeNull()
+  })
+
+  it('checks and clears the destination by command name only', async () => {
+    invokeMock.mockResolvedValue(true)
+    await expect(hasActiveProjectFileDesktop()).resolves.toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('has_active_project_file')
+
+    invokeMock.mockResolvedValue(undefined)
+    await expect(clearActiveProjectFileDesktop()).resolves.toBeUndefined()
+    expect(invokeMock).toHaveBeenCalledWith('clear_active_project_file')
+  })
+
+  it('propagates a native active-write failure', async () => {
+    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+
+    await expect(saveActiveProjectFileDesktop(project)).rejects.toThrow(
       'Could not write the selected file: denied',
     )
   })

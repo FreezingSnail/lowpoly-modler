@@ -54,6 +54,8 @@ pub const INSPECT_SCENE: &str = "inspect_scene";
 pub const APPLY_EDITS: &str = "apply_edits";
 pub const RENDER_SCENE: &str = "render_scene";
 pub const EXPORT_SCENE: &str = "export_scene";
+pub const SAVE_PROJECT: &str = "save_project";
+pub const SNAPSHOT_PROJECT: &str = "snapshot_project";
 
 /// One transport-level failure forwarded to the MCP host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -95,8 +97,12 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// canonical `EditBatchResult` object. `render` receives the unmodified
 /// `render_scene` arguments and returns one canonical render result carrying
 /// base64 PNG data. `export` receives the unmodified `export_scene` arguments
-/// and returns one canonical export result carrying base64 GLB data. The
-/// transport never validates or rewrites those payloads.
+/// and returns one canonical export result carrying base64 GLB data.
+/// `save_project` receives the unmodified `save_project` arguments and returns
+/// its structured outcome verbatim; `snapshot_project` receives the unmodified
+/// `snapshot_project` arguments and returns one canonical snapshot result
+/// carrying base64 native-archive data. The transport never validates or
+/// rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
     fn inspect(
         &self,
@@ -105,6 +111,14 @@ pub trait SceneTransport: Send + Sync + 'static {
     fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn render(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn export(&self, request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn save_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn snapshot_project(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
 }
 
 /// Transport used while no desktop app is attached.
@@ -150,6 +164,30 @@ impl SceneTransport for DetachedTransport {
             ))
         })
     }
+
+    fn save_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
+
+    fn snapshot_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,6 +199,10 @@ struct FixtureFile {
     render: Option<FixtureStep>,
     #[serde(default)]
     export: Option<FixtureStep>,
+    #[serde(default)]
+    save_project: Option<FixtureStep>,
+    #[serde(default)]
+    snapshot_project: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,6 +256,8 @@ pub struct FixtureTransport {
     apply: FixtureBehavior,
     render: Option<FixtureBehavior>,
     export: Option<FixtureBehavior>,
+    save_project: Option<FixtureBehavior>,
+    snapshot_project: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -236,6 +280,14 @@ impl FixtureTransport {
                 .transpose()?,
             export: fixture
                 .export
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            save_project: fixture
+                .save_project
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            snapshot_project: fixture
+                .snapshot_project
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -278,6 +330,36 @@ impl SceneTransport for FixtureTransport {
                 None => Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
                     "The fixture transport has no export response.",
+                )),
+            }
+        })
+    }
+
+    fn save_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.save_project {
+                Some(save_project) => save_project.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no save response.",
+                )),
+            }
+        })
+    }
+
+    fn snapshot_project(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.snapshot_project {
+                Some(snapshot_project) => snapshot_project.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no snapshot response.",
                 )),
             }
         })
@@ -371,6 +453,8 @@ impl SceneServer {
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
             RENDER_SCENE => Ok(self.render_value(arguments).await.into()),
             EXPORT_SCENE => Ok(self.export_value(arguments).await.into()),
+            SAVE_PROJECT => Ok(self.save_value(arguments).await.into()),
+            SNAPSHOT_PROJECT => Ok(self.snapshot_value(arguments).await.into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -412,6 +496,50 @@ impl SceneServer {
             Ok(value) => export_result(value),
             Err(error) => transport_error_result(error),
         }
+    }
+
+    async fn save_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = pinned_revision_request(&arguments, SAVE_PROJECT) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.save_project(request).await {
+            Ok(value) => save_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn snapshot_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = pinned_revision_request(&arguments, SNAPSHOT_PROJECT) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.snapshot_project(request).await {
+            Ok(value) => snapshot_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+}
+
+/// Validate the outer `save_project`/`snapshot_project` arguments before any
+/// transport call: exactly `{ baseRevision }` with a JavaScript-safe
+/// non-negative integer. The revision pin itself is decided by the editor.
+fn pinned_revision_request(
+    arguments: &Map<String, Value>,
+    tool: &'static str,
+) -> Result<(), String> {
+    let valid = arguments.len() == 1
+        && matches!(
+            arguments.get("baseRevision"),
+            Some(Value::Number(number))
+                if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+        );
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "{tool} accepts exactly {{ baseRevision }} with a non-negative safe-integer revision"
+        ))
     }
 }
 
@@ -512,9 +640,8 @@ fn render_result(value: Value) -> CallToolResult {
     result
 }
 
-/// Turn one exported GLB into a stable resource URI without leaking a local
-/// path. The structured result still carries the exact suggested filename.
-fn export_resource_uri(filename: &str) -> String {
+/// Filename slug for stable resource URIs, without leaking a local path.
+fn filename_slug(filename: &str) -> String {
     let mut slug = String::with_capacity(filename.len());
     for character in filename.chars() {
         if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
@@ -523,11 +650,28 @@ fn export_resource_uri(filename: &str) -> String {
             slug.push('-');
         }
     }
-    let slug = slug.trim_matches('-');
+    slug.trim_matches('-').to_owned()
+}
+
+/// Turn one exported GLB into a stable resource URI without leaking a local
+/// path. The structured result still carries the exact suggested filename.
+fn export_resource_uri(filename: &str) -> String {
+    let slug = filename_slug(filename);
     if slug.is_empty() {
         "modler://export/scene.glb".to_owned()
     } else {
         format!("modler://export/{slug}")
+    }
+}
+
+/// Turn one native snapshot into a stable resource URI without leaking a
+/// local path. The structured result still carries the suggested filename.
+fn snapshot_resource_uri(filename: &str) -> String {
+    let slug = filename_slug(filename);
+    if slug.is_empty() {
+        "modler://snapshot/project.lowpoly".to_owned()
+    } else {
+        format!("modler://snapshot/{slug}")
     }
 }
 
@@ -578,6 +722,84 @@ fn export_result(value: Value) -> CallToolResult {
     result
 }
 
+/// Shape one native save outcome. Editor failures (`ok:false`, e.g. a stale
+/// revision) pass through as tool errors; clear host outcomes pass through
+/// verbatim as structured content with no path anywhere in the result.
+fn save_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+    let outcome = value.get("outcome").and_then(Value::as_str);
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let dirty = value.get("dirty").and_then(Value::as_bool);
+    let outcome_valid = matches!(
+        outcome,
+        Some(
+            "saved" | "unsaved" | "canceled" | "busy" | "stale" | "failed" | "unsupported-host"
+        )
+    );
+    if !outcome_valid || revision.is_none() || generation.is_none() || dirty.is_none() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected save result.",
+        );
+    }
+    tool_result(value, false)
+}
+
+/// Shape one native snapshot as an MCP embedded blob resource plus structured
+/// metadata, mirroring `export_scene`. The base64 archive stays out of
+/// structuredContent so hosts receive it exactly once.
+fn snapshot_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let filename = value.get("filename").and_then(Value::as_str);
+    let media_type = value.get("mediaType").and_then(Value::as_str);
+    let byte_length = value.get("byteLength").and_then(Value::as_u64);
+    let bytes = value.get("bytes").and_then(Value::as_str);
+    let (Some(revision), Some(filename), Some(media_type), Some(byte_length), Some(bytes)) =
+        (revision, filename, media_type, byte_length, bytes)
+    else {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected snapshot result.",
+        );
+    };
+    if media_type != "application/zip" || filename.trim().is_empty() || bytes.is_empty() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected snapshot result.",
+        );
+    }
+
+    let mut structured = json!({
+        "ok": true,
+        "revision": revision,
+        "filename": filename,
+        "mediaType": media_type,
+        "byteLength": byte_length,
+    });
+    if let Some(generation) = generation {
+        structured["generation"] = Value::String(generation.to_owned());
+    }
+    let mut result = CallToolResult::structured(structured);
+    result.content = vec![ContentBlock::resource(
+        ResourceContents::BlobResourceContents {
+            uri: snapshot_resource_uri(filename),
+            mime_type: Some(media_type.to_owned()),
+            blob: bytes.to_owned(),
+            meta: None,
+        },
+    )];
+    result.is_error = Some(false);
+    result
+}
+
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -607,7 +829,12 @@ impl ServerHandler for SceneServer {
                  returns one revision-pinned PNG of the committed rest pose, or \
                  samples committed clips when frame is supplied (frame alone samples every clip with per-clip clamping); targetPartIds/targetGroupIds, padding, zoom and named views frame a close-up. \
                  export_scene returns one revision-pinned GLB blob in model-with-animations (default), \
-                 model-only or animation-library mode (library mode takes stored clipIds). Open one project window to connect \
+                 model-only or animation-library mode (library mode takes stored clipIds). \
+                 save_project writes the pinned committed document to the active project's \
+                 authorized destination (no dialog, no path returned) with a cleared outcome \
+                 (saved, unsaved, canceled, busy, stale, failed or unsupported-host) and the \
+                 dirty baseline; snapshot_project returns a standalone native .lowpoly blob \
+                 for the pinned revision without changing the dirty baseline. Open one project window to connect \
                  automatically as the same local user.",
             )
     }
@@ -673,6 +900,8 @@ mod tests {
         query: Mutex<Option<Option<Value>>>,
         render: Mutex<Option<Value>>,
         export: Mutex<Option<Value>>,
+        save: Mutex<Option<Value>>,
+        snapshot: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -732,16 +961,58 @@ mod tests {
                 }))
             })
         }
+
+        fn save_project(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.save.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "outcome": "saved",
+                    "revision": 7,
+                    "generation": "project#1.1.session.0",
+                    "dirty": false,
+                    "savedRevision": 7,
+                }))
+            })
+        }
+
+        fn snapshot_project(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.snapshot.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "revision": 7,
+                    "generation": "project#1.1.session.0",
+                    "filename": "Snapshot fixture.lowpoly",
+                    "mediaType": "application/zip",
+                    "byteLength": 4,
+                    "bytes": "UEsDBA==",
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_four_scene_tools() {
+    fn catalog_exposes_exactly_the_six_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
         assert_eq!(
             names,
-            [INSPECT_SCENE, APPLY_EDITS, RENDER_SCENE, EXPORT_SCENE]
+            [
+                INSPECT_SCENE,
+                APPLY_EDITS,
+                RENDER_SCENE,
+                EXPORT_SCENE,
+                SAVE_PROJECT,
+                SNAPSHOT_PROJECT
+            ]
         );
     }
 
@@ -750,7 +1021,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -1889,6 +2160,151 @@ mod tests {
         );
         assert_eq!(result.is_error, Some(false));
         assert!(matches!(&result.content[0], ContentBlock::Resource(_)));
+    }
+
+    #[tokio::test]
+    async fn save_forwards_validated_arguments_and_passes_the_outcome_verbatim() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([("baseRevision".to_owned(), json!(9))]);
+
+        let result = server.save_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.save.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result),
+            &json!({
+                "ok": true,
+                "outcome": "saved",
+                "revision": 7,
+                "generation": "project#1.1.session.0",
+                "dirty": false,
+                "savedRevision": 7,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn save_rejects_invalid_arguments_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::new(),
+            Map::from_iter([("baseRevision".to_owned(), json!(-1))]),
+            Map::from_iter([("baseRevision".to_owned(), json!(1.5))]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(0)),
+                ("path".to_owned(), json!("/tmp/model.lowpoly")),
+            ]),
+        ] {
+            let result = server.save_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.save.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn save_failures_pass_through_and_malformed_outcomes_are_incompatible() {
+        let stale = save_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene and retry with the current revision.",
+        }));
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+
+        let malformed = save_result(json!({ "ok": true, "revision": 7 }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    fn snapshot_result_fixture() -> Value {
+        json!({
+            "ok": true,
+            "revision": 7,
+            "generation": "project#1.1.session.0",
+            "filename": "Snapshot fixture.lowpoly",
+            "mediaType": "application/zip",
+            "byteLength": 4,
+            "bytes": "UEsDBA==",
+        })
+    }
+
+    #[test]
+    fn snapshot_result_returns_blob_resource_and_structured_metadata() {
+        let result = snapshot_result(snapshot_result_fixture());
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            structured(&result),
+            &json!({
+                "ok": true,
+                "revision": 7,
+                "generation": "project#1.1.session.0",
+                "filename": "Snapshot fixture.lowpoly",
+                "mediaType": "application/zip",
+                "byteLength": 4,
+            }),
+            "the base64 archive must not be duplicated in structuredContent"
+        );
+        assert!(structured(&result).get("bytes").is_none());
+        match &result.content[0] {
+            ContentBlock::Resource(resource) => match &resource.resource {
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => {
+                    assert_eq!(uri, "modler://snapshot/Snapshot-fixture.lowpoly");
+                    assert_eq!(mime_type.as_deref(), Some("application/zip"));
+                    assert_eq!(blob, "UEsDBA==");
+                }
+                other => panic!("expected blob resource, got {other:?}"),
+            },
+            other => panic!("expected resource content, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn failed_or_malformed_snapshot_is_a_stable_tool_error() {
+        let failed = snapshot_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene and retry with the current revision.",
+        }));
+        assert_eq!(failed.is_error, Some(true));
+        assert_eq!(structured(&failed)["code"], "stale-revision");
+
+        let mut wrong_type = snapshot_result_fixture();
+        wrong_type["mediaType"] = json!("model/gltf-binary");
+        let wrong = snapshot_result(wrong_type);
+        assert_eq!(wrong.is_error, Some(true));
+        assert_eq!(structured(&wrong)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[tokio::test]
+    async fn snapshot_forwards_validated_arguments_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([("baseRevision".to_owned(), json!(9))]);
+
+        let result = server.snapshot_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.snapshot.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert!(matches!(&result.content[0], ContentBlock::Resource(_)));
+
+        let rejected = server.snapshot_value(Map::new()).await;
+        assert_eq!(structured(&rejected)["code"], "invalid-arguments");
     }
 
     #[test]

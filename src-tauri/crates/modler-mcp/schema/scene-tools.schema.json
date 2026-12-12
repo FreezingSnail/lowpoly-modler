@@ -3149,6 +3149,60 @@
           }
         }
       }
+    },
+    {
+      "name": "save_project",
+      "title": "Save the active native project",
+      "description": "Save the committed project currently open in Modler to its active authorized destination (the file it was opened from or last saved to through the native dialog), with no dialog and no filesystem path accepted or returned. Pin baseRevision to the revision from inspect_scene; the editor pins generation, revision and the committed document at entry, so an edit committed during the write stays dirty at the returned savedRevision, a project replacement during the write reports stale and leaves the new project's baseline untouched, and a concurrent save reports busy immediately instead of queueing. Saving a clean project rewrites the same committed snapshot. Returns structuredContent {ok:true,outcome,revision,generation,dirty,savedRevision?,error?} where outcome is one of saved, unsaved (no active destination; save through the editor first), canceled, busy, stale, failed (error is a fixed path-free message) or unsupported-host. A stale baseRevision or invalid arguments return {ok:false,code,message} with code stale-revision or invalid-arguments, and this call is a tool error in that case. No raw path or filename of the destination is ever exposed.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/save-project.json",
+        "title": "SaveProjectInput",
+        "description": "save_project accepts exactly {baseRevision} with a non-negative JavaScript-safe integer revision. It accepts no filename, path or destination; the active authorized destination is owned by the desktop app.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    },
+    {
+      "name": "snapshot_project",
+      "title": "Snapshot the project as a native archive",
+      "description": "Read-only snapshot of the committed project currently open in Modler as a standalone native .lowpoly archive (project.json plus texture PNGs, reopenable in the editor with painted geometry, hierarchy, clips, keys and materials intact). Pin baseRevision to the revision from inspect_scene. Returns the archive as an MCP embedded blob resource with media type application/zip, plus structuredContent {ok:true,revision,generation,filename,mediaType,byteLength}; the suggested filename is derived from the committed project name and no filesystem destination is accepted. Snapshotting never writes a file and never changes the revision, dirty baseline, selection or Undo history, and it works on never-saved projects. A snapshot may run concurrently with an in-flight save; each reads only its own pinned revision. A stale baseRevision or invalid arguments return {ok:false,code,message} with code stale-revision, invalid-arguments or snapshot-failed, and this call is a tool error in that case; an encoded response above the scene IPC limit returns scene-too-large.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/snapshot-project.json",
+        "title": "SnapshotProjectInput",
+        "description": "snapshot_project accepts exactly {baseRevision} with a non-negative JavaScript-safe integer revision. It accepts no filename or filesystem destination. The suggested .lowpoly name is derived from the committed project name.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      }
     }
   ]
 }
