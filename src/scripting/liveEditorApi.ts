@@ -1754,7 +1754,28 @@ function inspectFacePaint(
   revision: number,
   query: Extract<SceneInspectionQuery, { kind: 'face-paint' }>,
 ): FacePaintInspectionResult {
-  const located = locateFace(document, query.faceId)
+  let faceId = query.faceId
+  if (query.faceRef !== undefined) {
+    const { partId, name } = query.faceRef
+    const lookup = lookupFaceRef(document, query.faceRef)
+    if (lookup.status === 'missing-part') {
+      failInspection(
+        'unknown-part',
+        lookup.isGroup ? `"${partId}" is a group, not a part` : `unknown part "${partId}"`,
+      )
+    }
+    if (lookup.status === 'missing-face') {
+      failInspection('unknown-face', `part "${partId}" has no face named "${name}"`)
+    }
+    if (lookup.status === 'ambiguous') {
+      failInspection(
+        'unknown-face',
+        `ambiguous face name "${name}" on part "${partId}" matches ${lookup.count} faces`,
+      )
+    }
+    faceId = lookup.faceId
+  }
+  const located = locateFace(document, faceId!)
   if (located === null) {
     failInspection('unknown-face', 'unknown face')
   }
@@ -7189,13 +7210,43 @@ interface ResolvedFaceTarget {
   readonly field: string
 }
 
+/** Outcome of resolving one semantic face reference (shared N02/N03). */
+type FaceRefLookup =
+  | { readonly status: 'ok'; readonly faceId: string }
+  | { readonly status: 'missing-part'; readonly isGroup: boolean }
+  | { readonly status: 'missing-face' }
+  | { readonly status: 'ambiguous'; readonly count: number }
+
 /**
- * Resolve a command's mutually exclusive face target (N02) against the
- * working document. `faceRef` resolves by exact primitive suffix
- * membership (`primitiveFaceIdForName`) on the named part's current mesh:
- * unknown parts, wrong-kind groups, missing suffixes (unsupported for
- * that part kind or edited away) and ambiguous duplicates all reject
- * before anything is painted, with the whole batch rolled back.
+ * Resolve a semantic face reference by exact primitive suffix membership
+ * (`primitiveFaceIdForName`) on the named part's current mesh. Shared by
+ * the edit commands (N02/N03) and the face-paint inspection lookup; the
+ * callers map failures onto their own error surfaces.
+ */
+function lookupFaceRef(document: ProjectDocument, faceRef: FaceRef): FaceRefLookup {
+  const part = document.parts.find((candidate) => candidate.id === faceRef.partId)
+  if (part === undefined) {
+    return {
+      status: 'missing-part',
+      isGroup: document.groups.some((candidate) => candidate.id === faceRef.partId),
+    }
+  }
+  const faceId = primitiveFaceIdForName(faceRef.partId, faceRef.name)
+  const matches = part.mesh.faces.filter((face) => face.id === faceId)
+  if (matches.length === 0) {
+    return { status: 'missing-face' }
+  }
+  if (matches.length > 1) {
+    return { status: 'ambiguous', count: matches.length }
+  }
+  return { status: 'ok', faceId }
+}
+
+/**
+ * Resolve a command's mutually exclusive face target (N02/N03) against the
+ * working document. Unknown parts, wrong-kind groups, missing suffixes
+ * (unsupported for that part kind or edited away) and ambiguous duplicates
+ * all reject before anything is painted, with the whole batch rolled back.
  */
 function resolveFaceTarget(
   working: ProjectDocument,
@@ -7211,22 +7262,19 @@ function resolveFaceTarget(
     }
   }
   const { partId, name } = command.faceRef
-  const part = working.parts.find((candidate) => candidate.id === partId)
-  if (part === undefined) {
-    const isGroup = working.groups.some((candidate) => candidate.id === partId)
+  const lookup = lookupFaceRef(working, command.faceRef)
+  if (lookup.status === 'missing-part') {
     fail(
       issue(
         'unknown-part',
         `${commandPath}.faceRef.partId`,
         index,
         'faceRef.partId',
-        isGroup ? `"${partId}" is a group, not a part` : `unknown part "${partId}"`,
+        lookup.isGroup ? `"${partId}" is a group, not a part` : `unknown part "${partId}"`,
       ),
     )
   }
-  const faceId = primitiveFaceIdForName(partId, name)
-  const matches = part!.mesh.faces.filter((face) => face.id === faceId)
-  if (matches.length === 0) {
+  if (lookup.status === 'missing-face') {
     fail(
       issue(
         'unknown-face',
@@ -7237,19 +7285,19 @@ function resolveFaceTarget(
       ),
     )
   }
-  if (matches.length > 1) {
+  if (lookup.status === 'ambiguous') {
     fail(
       issue(
         'unknown-face',
         `${commandPath}.faceRef.name`,
         index,
         'faceRef.name',
-        `ambiguous face name "${name}" on part "${partId}" matches ${matches.length} faces`,
+        `ambiguous face name "${name}" on part "${partId}" matches ${lookup.count} faces`,
       ),
     )
   }
   return {
-    faceId,
+    faceId: lookup.faceId,
     path: `${commandPath}.faceRef.name`,
     field: 'faceRef.name',
   }
@@ -8219,17 +8267,19 @@ function applyDrawFaceShape(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const target = resolveFaceTarget(working, command, commandPath, index)
   const { face, textureIndex } = requireMappedFaceTexture(
     working,
-    command.faceId,
+    target.faceId,
     commandPath,
     index,
+    { path: target.path, field: target.field },
   )
   requireUnlocked(
     faceLockedBlock(working, face.id, viewState),
     commandPath,
     index,
-    'faceId',
+    target.field,
   )
   const texture = working.textures[textureIndex]
 

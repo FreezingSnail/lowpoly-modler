@@ -530,6 +530,19 @@ export const TRANSFORM_PART_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
+ * Shared `faceRef` field declaration for the mutually exclusive face
+ * target on `fill-face` / `make-face-paintable` (N02) and
+ * `draw-face-shape` (N03).
+ */
+const FACE_REF_FIELD: EditFieldDeclaration = {
+  name: 'faceRef',
+  required: false,
+  kind: 'faceRef',
+  description:
+    'Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time.',
+}
+
+/**
  * `draw-face-shape`: one command expressed as two coordinate-space variants.
  * `fields` is the union field list in canonical order; each variant pins the
  * endpoint schema and the `space` value (image-space is the default, so its
@@ -540,7 +553,8 @@ export const DRAW_FACE_SHAPE_DECLARATION: EditCommandDeclaration = {
   schemaName: 'drawFaceShape',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'draw-face-shape' },
-    { name: 'faceId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
     {
       name: 'kind',
       required: true,
@@ -573,6 +587,7 @@ export const DRAW_FACE_SHAPE_DECLARATION: EditCommandDeclaration = {
       pointKind: 'facePoint',
     },
   ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
 }
 
 /** Optional `parentGroupId` means the scene root; null means the same. */
@@ -722,18 +737,6 @@ export const DUPLICATE_PART_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Copies one part with fresh ids, independent textures and a fresh atlas region, or mirrors it across a parent-origin axis plane. The copy starts without animation tracks and newPartId is usable by later commands.',
-}
-
-/**
- * Shared `faceRef` field declaration for the mutually exclusive face
- * target on `fill-face` / `make-face-paintable` (N02).
- */
-const FACE_REF_FIELD: EditFieldDeclaration = {
-  name: 'faceRef',
-  required: false,
-  kind: 'faceRef',
-  description:
-    'Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time.',
 }
 
 /** `fill-face`: one face target (`faceId` xor `faceRef`) and a solid RGBA colour. */
@@ -2686,7 +2689,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'draw-face-shape',
-    rule: 'faceId must name an existing paintable face; filled shapes clip to the face UV coverage and paint window at apply time; locked owning parts reject with part-locked.',
+    rule: 'Exactly one face target: faceId naming an existing paintable face, or faceRef {partId, name} resolving by exact primitive suffix membership on that part at command time (unknown-part / unknown-face; both forms reject with invalid-face-reference). Filled shapes clip to the face UV coverage and paint window at apply time; locked owning parts reject with part-locked.',
   },
   {
     command: 'set-group-pivot',
@@ -3509,13 +3512,19 @@ function buildVariantCommandSchema(
     if (variant.spaceRequired) {
       required.push('space')
     }
-    return {
+    const schema: Record<string, unknown> = {
       type: 'object',
       additionalProperties: false,
       required,
       description: variant.description,
       properties,
     }
+    if (declaration.atLeastOneOf) {
+      schema.anyOf = declaration.atLeastOneOf.map((group) => ({
+        required: [...group],
+      }))
+    }
+    return schema
   })
   return { oneOf: variants }
 }

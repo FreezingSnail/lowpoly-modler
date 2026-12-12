@@ -4377,6 +4377,181 @@ describe('live editor api faceRef (N02)', () => {
   })
 })
 
+describe('live editor api faceRef draw + inspect (N03)', () => {
+  const STRIPE: Rgba = [220, 120, 20, 255]
+
+  function recipeBatch() {
+    return [
+      {
+        type: 'add-part',
+        partId: 'drum-main',
+        primitive: 'cylinder',
+        position: { x: 0, y: 0.5, z: 0 },
+        name: 'Drum',
+      },
+      {
+        type: 'make-face-paintable',
+        faceRef: { partId: 'drum-main', name: 'side-0' },
+      },
+      {
+        type: 'draw-face-shape',
+        faceRef: { partId: 'drum-main', name: 'side-0' },
+        kind: 'filled-rectangle',
+        space: 'face',
+        start: { x: 0, y: 0 },
+        end: { x: 1, y: 0.25 },
+        color: STRIPE,
+      },
+    ]
+  }
+
+  function paintedCylinder() {
+    const start = createProject({ id: 'project-faceref-draw', name: 'FaceRef draw' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({ dslVersion: 1, baseRevision: 0, commands: recipeBatch() })
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    return { start, session, api }
+  }
+
+  it('recipe: one batch creates a cylinder, allocates side-0 and paints a stripe without generated ids', () => {
+    const { session, api } = paintedCylinder()
+
+    const drum = findPart(session.document, 'drum-main')
+    const side = drum.mesh.faces.find((face) => face.id === 'drum-main-face-side-0')!
+    expect(side.textureId).not.toBeNull()
+    expect(side.uvs).not.toBeNull()
+    let stripeTexels = 0
+    for (const texture of session.document.textures) {
+      for (let i = 0; i < texture.pixels.length; i += 4) {
+        if (
+          texture.pixels[i] === STRIPE[0]
+          && texture.pixels[i + 1] === STRIPE[1]
+          && texture.pixels[i + 2] === STRIPE[2]
+          && texture.pixels[i + 3] === STRIPE[3]
+        ) {
+          stripeTexels += 1
+        }
+      }
+    }
+    expect(stripeTexels).toBeGreaterThan(0)
+
+    // Inspect it back by faceRef and by the resolved stored faceId.
+    const byRef = api.inspectDetails({
+      kind: 'face-paint',
+      faceRef: { partId: 'drum-main', name: 'side-0' },
+    }) as { kind: string; faceId: string; partId: string; texture: unknown; paintBounds: unknown }
+    expect(byRef).toMatchObject({
+      kind: 'face-paint',
+      faceId: 'drum-main-face-side-0',
+      partId: 'drum-main',
+    })
+    expect(byRef.texture).not.toBeNull()
+    expect(byRef.paintBounds).not.toBeNull()
+    const byId = api.inspectDetails({ kind: 'face-paint', faceId: 'drum-main-face-side-0' })
+    expect(byId).toEqual(byRef)
+  })
+
+  it('rejects an absent side after a topology change, atomically', () => {
+    const { session, api } = paintedCylinder()
+    const before = session.document
+
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        { type: 'delete-part', partId: 'drum-main' },
+        {
+          type: 'add-part',
+          partId: 'drum-main',
+          primitive: 'box',
+          position: { x: 0, y: 0.5, z: 0 },
+        },
+        {
+          type: 'draw-face-shape',
+          faceRef: { partId: 'drum-main', name: 'side-0' },
+          kind: 'filled-rectangle',
+          space: 'face',
+          start: { x: 0, y: 0 },
+          end: { x: 1, y: 0.25 },
+          color: STRIPE,
+        },
+      ],
+    })
+
+    expect(result.ok ? [] : result.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'unknown-face',
+        path: 'commands[2].faceRef.name',
+        commandIndex: 2,
+        field: 'faceRef.name',
+      }),
+    )
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(1)
+    // The rebuilt-box batch rolled back: the painted cylinder still reads back.
+    const stillThere = api.inspectDetails({
+      kind: 'face-paint',
+      faceRef: { partId: 'drum-main', name: 'side-0' },
+    }) as { faceId: string }
+    expect(stillThere.faceId).toBe('drum-main-face-side-0')
+  })
+
+  it('rejects both-forms draw and invalid face-paint lookups without mutation', () => {
+    const { session, api } = paintedCylinder()
+    const before = session.document
+
+    const both = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'draw-face-shape',
+        faceId: 'drum-main-face-side-0',
+        faceRef: { partId: 'drum-main', name: 'side-0' },
+        kind: 'line',
+        space: 'face',
+        start: { x: 0, y: 0 },
+        end: { x: 1, y: 1 },
+        color: STRIPE,
+      }],
+    })
+    expect(both.ok ? [] : both.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'invalid-face-reference',
+        path: 'commands[0].faceRef',
+      }),
+    )
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(1)
+
+    const inspectionError = (query: unknown): string => {
+      try {
+        api.inspectDetails(query)
+      } catch (error) {
+        expect(error).toBeInstanceOf(InspectionError)
+        return (error as InspectionError).code
+      }
+      throw new Error('expected inspection to fail')
+    }
+    expect(inspectionError({
+      kind: 'face-paint',
+      faceId: 'drum-main-face-side-0',
+      faceRef: { partId: 'drum-main', name: 'side-0' },
+    })).toBe('invalid-arguments')
+    expect(inspectionError({ kind: 'face-paint' })).toBe('invalid-arguments')
+    expect(inspectionError({
+      kind: 'face-paint',
+      faceRef: { partId: 'part-missing', name: 'side-0' },
+    })).toBe('unknown-part')
+    expect(inspectionError({
+      kind: 'face-paint',
+      faceRef: { partId: 'drum-main', name: 'side-99' },
+    })).toBe('unknown-face')
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(1)
+  })
+})
+
 const DRAW: Rgba = [90, 80, 70, 255]
 const IDENTITY_POSE = { x: 0, y: 0, z: 0, w: 1 }
 

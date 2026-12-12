@@ -1062,8 +1062,10 @@ export interface MakeFacePaintableCommand {
  */
 export interface DrawFaceShapeCommand {
   type: 'draw-face-shape'
-  /** Exact stored id of a globally unique face. */
-  faceId: string
+  /** Exact stored id of a globally unique face. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic primitive face reference, mutually exclusive with `faceId` (N02/N03). */
+  faceRef?: FaceRef
   /** Line, one-texel outline or filled shape. */
   kind: DrawFaceShapeKind
   start: EditPoint
@@ -3503,10 +3505,17 @@ export interface UvLayoutInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
-/** Resolve the texture and paint bounds for one face. */
+/**
+ * Resolve the texture and paint bounds for one face. Exactly one target:
+ * a stored `faceId`, or a semantic `faceRef` resolved against the
+ * committed document (N03).
+ */
 export interface FacePaintInspectionQuery {
   kind: 'face-paint'
-  faceId: string
+  /** Exact stored id of a globally unique face. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic primitive face reference, mutually exclusive with `faceId` (N03). */
+  faceRef?: FaceRef
 }
 
 /** Which topology row family a part-topology query returns. */
@@ -6779,7 +6788,9 @@ function validateDrawFaceShape(
 ): void {
   validateKnownFields(command, DRAW_FACE_SHAPE_FIELDS, path, commandIndex, issues)
 
-  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
 
   if (!('kind' in command)) {
     issues.push(
@@ -11252,7 +11263,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'face-paint': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'faceId'].includes(field)) {
+        if (!['kind', 'faceId', 'faceRef'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -11262,12 +11273,73 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           )
         }
       }
-      if (!('faceId' in value)) {
+      const hasFaceId = 'faceId' in value
+      const hasFaceRef = 'faceRef' in value
+      if (hasFaceId && hasFaceRef) {
+        issues.push(
+          inspectionQueryIssue(
+            'faceRef',
+            'faceRef',
+            'faceId and faceRef are mutually exclusive; supply exactly one',
+          ),
+        )
+      } else if (!hasFaceId && !hasFaceRef) {
         issues.push(
           inspectionQueryIssue('faceId', 'faceId', 'missing faceId'),
         )
-      } else {
+      } else if (hasFaceId) {
         validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      } else if (!isRecord(value.faceRef)) {
+        issues.push(
+          inspectionQueryIssue(
+            'faceRef',
+            'faceRef',
+            'expected a { partId, name } face reference record',
+          ),
+        )
+      } else {
+        const faceRef = value.faceRef
+        for (const field of Object.keys(faceRef)) {
+          if (field !== 'partId' && field !== 'name') {
+            issues.push(
+              inspectionQueryIssue(
+                `faceRef.${field}`,
+                field,
+                `unknown faceRef field "${field}"`,
+              ),
+            )
+          }
+        }
+        if (!('partId' in faceRef)) {
+          issues.push(
+            inspectionQueryIssue('faceRef.partId', 'faceRef.partId', 'missing faceRef partId'),
+          )
+        } else {
+          validateInspectionReference(
+            faceRef.partId,
+            'faceRef.partId',
+            'faceRef.partId',
+            issues,
+          )
+        }
+        if (!('name' in faceRef)) {
+          issues.push(
+            inspectionQueryIssue('faceRef.name', 'faceRef.name', 'missing faceRef name'),
+          )
+        } else if (
+          typeof faceRef.name !== 'string'
+          || faceRef.name.trim().length === 0
+          || faceRef.name.length > MAX_STABLE_ID_LENGTH
+          || /\s/.test(faceRef.name)
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'faceRef.name',
+              'faceRef.name',
+              'expected a nonblank primitive face suffix without whitespace',
+            ),
+          )
+        }
       }
       return issues
     }
