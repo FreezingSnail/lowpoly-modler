@@ -22,13 +22,20 @@ import type {
 import { glbFileName } from './exportFile'
 import {
   GLB_EXPORT_CHOICES,
+  assetCheckRootOptions,
   buildGlbExportPlan,
   canExportGlb,
   defaultGlbLibrarySelection,
   glbExportRequest,
+  summarizeAssetCheck,
   toggleGlbLibraryClip,
   type GlbExportPlan,
 } from './glbExportDialogModel'
+import {
+  AssetCheckError,
+  analyzeAsset,
+  type AssetCheckLimits,
+} from '../scripting/assetCheck'
 
 /** Everything frozen when the dialog opens. */
 export interface GlbExportDialogSnapshot {
@@ -80,6 +87,63 @@ export default function GlbExportDialog({
 
   const canExport = canExportGlb(plan, mode, selectedClipIds)
   const filename = glbFileName(snapshot.document.name, mode)
+
+  const assetRoots = useMemo(
+    () => assetCheckRootOptions(snapshot.document),
+    [snapshot.document],
+  )
+  const [assetRootId, setAssetRootId] = useState<string | null>(
+    assetRoots[0] ?? null,
+  )
+  const [assetMaxSpan, setAssetMaxSpan] = useState('')
+  const [assetMaxMeshes, setAssetMaxMeshes] = useState('')
+  const [assetMaxSurfaces, setAssetMaxSurfaces] = useState('')
+  const [assetRefreshTick, setAssetRefreshTick] = useState(0)
+  const assetReport = useMemo(() => {
+    void assetRefreshTick
+    if (assetRootId === null) {
+      return null
+    }
+    const limits: AssetCheckLimits = {}
+    const span = Number(assetMaxSpan)
+    if (assetMaxSpan.trim() !== '' && Number.isFinite(span) && span > 0) {
+      limits.maxSpanM = span
+    }
+    const meshes = Number(assetMaxMeshes)
+    if (
+      assetMaxMeshes.trim() !== '' &&
+      Number.isSafeInteger(meshes) &&
+      meshes >= 0
+    ) {
+      limits.maxMeshes = meshes
+    }
+    const surfaces = Number(assetMaxSurfaces)
+    if (
+      assetMaxSurfaces.trim() !== '' &&
+      Number.isSafeInteger(surfaces) &&
+      surfaces >= 0
+    ) {
+      limits.maxSurfaces = surfaces
+    }
+    try {
+      return analyzeAsset(snapshot.document, assetRootId, limits)
+    } catch (error) {
+      return {
+        error:
+          error instanceof AssetCheckError || error instanceof Error
+            ? error.message
+            : 'Asset check failed',
+      } as const
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    snapshot.document,
+    assetRootId,
+    assetMaxSpan,
+    assetMaxMeshes,
+    assetMaxSurfaces,
+    assetRefreshTick,
+  ])
 
   // Native modal dialog, matching the turntable dialog: background clicks
   // and focus are blocked while open, and Escape routes through Cancel.
@@ -267,6 +331,78 @@ export default function GlbExportDialog({
                   controls.
                 </p>
               )}
+          </fieldset>
+        )}
+
+        {assetRoots.length > 0 && (
+          <fieldset className="glb-export-asset-check" data-asset-check="">
+            <legend>Asset check</legend>
+            <label>
+              Root
+              <select
+                data-asset-check-root=""
+                value={assetRootId ?? ''}
+                onChange={(event) => setAssetRootId(event.target.value)}
+              >
+                {assetRoots.map((rootId) => (
+                  <option key={rootId} value={rootId}>
+                    {rootId}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Max span (m)
+              <input
+                data-asset-check-max-span=""
+                inputMode="decimal"
+                value={assetMaxSpan}
+                onChange={(event) => setAssetMaxSpan(event.target.value)}
+              />
+            </label>
+            <label>
+              Max meshes
+              <input
+                data-asset-check-max-meshes=""
+                inputMode="numeric"
+                value={assetMaxMeshes}
+                onChange={(event) => setAssetMaxMeshes(event.target.value)}
+              />
+            </label>
+            <label>
+              Max surfaces
+              <input
+                data-asset-check-max-surfaces=""
+                inputMode="numeric"
+                value={assetMaxSurfaces}
+                onChange={(event) => setAssetMaxSurfaces(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              data-asset-check-refresh=""
+              onClick={() => setAssetRefreshTick((tick) => tick + 1)}
+            >
+              Refresh check
+            </button>
+            {assetReport !== null && 'error' in assetReport && (
+              <p
+                className="glb-export-message glb-export-message--error"
+                data-asset-check-error=""
+                role="alert"
+              >
+                {assetReport.error}
+              </p>
+            )}
+            {assetReport !== null && !('error' in assetReport) && (
+              <ul className="glb-export-asset-check-items" data-asset-check-items="">
+                {summarizeAssetCheck(assetReport).map((line) => (
+                  <li key={line} data-asset-check-item="">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+            )}
           </fieldset>
         )}
 

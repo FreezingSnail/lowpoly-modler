@@ -1586,6 +1586,7 @@ mod tests {
                 "#/$defs/primitiveSegmentsPreviewQuery",
                 "#/$defs/exportBudgetQuery",
                 "#/$defs/nodeMetadataQuery",
+                "#/$defs/assetCheckQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -1604,6 +1605,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("compact summary"));
+        let asset_check = &defs["assetCheckQuery"];
+        assert_eq!(asset_check["properties"]["kind"]["const"], "asset-check");
+        assert_eq!(asset_check["additionalProperties"], false);
+        assert_eq!(
+            asset_check["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("rootGroupId")]
+        );
+        assert_eq!(
+            asset_check["properties"]["rootGroupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            asset_check["properties"]["limits"]["additionalProperties"],
+            false
+        );
         let shared_rig = &defs["sharedRigQuery"];
         assert_eq!(shared_rig["properties"]["kind"]["const"], "shared-rig");
         assert_eq!(shared_rig["additionalProperties"], false);

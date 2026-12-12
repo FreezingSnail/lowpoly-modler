@@ -3418,6 +3418,20 @@ export interface SheetLayoutInspectionQuery {
   textureId: string
 }
 
+/** Caller-supplied limits for the asset-check query. */
+export interface AssetCheckLimitsInput {
+  maxSpanM?: number
+  maxMeshes?: number
+  maxSurfaces?: number
+}
+
+/** Read-only placement/fit/export validation of one asset root. */
+export interface AssetCheckInspectionQuery {
+  kind: 'asset-check'
+  rootGroupId: string
+  limits?: AssetCheckLimitsInput
+}
+
 /** Analyze one texture's UV layout: flags, texel density, overlaps. */
 export interface UvLayoutInspectionQuery {
   kind: 'uv-layout'
@@ -3484,6 +3498,7 @@ export type SceneInspectionQuery =
   | FacePaintInspectionQuery
   | SheetLayoutInspectionQuery
   | UvLayoutInspectionQuery
+  | AssetCheckInspectionQuery
   | IntersectionsInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
@@ -3557,6 +3572,33 @@ export interface UvLayoutInspectionResult {
   faces: UvLayoutFaceRow[]
   overlaps: UvLayoutOverlapPair[]
   nextCursor: SceneInspectionCursor | null
+}
+
+/** One check row of an asset-check result. */
+export interface AssetCheckItem {
+  id: string
+  status: 'pass' | 'fail' | 'skipped'
+  message: string
+  nodeIds: string[]
+  totalCount: number
+}
+
+/** One bounded diagnostic of an asset-check result. */
+export interface AssetCheckDiagnostic {
+  code: string
+  message: string
+  nodeIds?: string[]
+}
+
+/** Result of an asset-check inspection query. */
+export interface AssetCheckInspectionResult {
+  kind: 'asset-check'
+  revision: ProjectRevision
+  rootGroupId: string
+  assetId: string | null
+  pass: boolean
+  checks: AssetCheckItem[]
+  diagnostics: AssetCheckDiagnostic[]
 }
 
 /** Result of a face-paint inspection query. */
@@ -3721,6 +3763,7 @@ export type SceneInspectionQueryResult =
   | FacePaintInspectionResult
   | SheetLayoutInspectionResult
   | UvLayoutInspectionResult
+  | AssetCheckInspectionResult
   | IntersectionsInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
@@ -10733,6 +10776,76 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.faceId, 'faceId', 'faceId', issues)
+      }
+      return issues
+    }
+    case 'asset-check': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'rootGroupId', 'limits'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('rootGroupId' in value)) {
+        issues.push(
+          inspectionQueryIssue('rootGroupId', 'rootGroupId', 'missing rootGroupId'),
+        )
+      } else {
+        validateInspectionReference(value.rootGroupId, 'rootGroupId', 'rootGroupId', issues)
+      }
+      if ('limits' in value) {
+        const limits = value.limits
+        if (!isRecord(limits)) {
+          issues.push(
+            inspectionQueryIssue('limits', 'limits', 'expected a limits object'),
+          )
+        } else {
+          for (const field of Object.keys(limits)) {
+            if (!['maxSpanM', 'maxMeshes', 'maxSurfaces'].includes(field)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `limits.${field}`,
+                  'limits',
+                  `unknown limits field "${field}"`,
+                ),
+              )
+            }
+          }
+          if (
+            'maxSpanM' in limits &&
+            (typeof limits.maxSpanM !== 'number' ||
+              !Number.isFinite(limits.maxSpanM) ||
+              limits.maxSpanM <= 0)
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                'limits.maxSpanM',
+                'limits',
+                'expected limits.maxSpanM to be a finite number > 0',
+              ),
+            )
+          }
+          for (const field of ['maxMeshes', 'maxSurfaces'] as const) {
+            if (
+              field in limits &&
+              (!Number.isSafeInteger(limits[field]) ||
+                (limits[field] as number) < 0)
+            ) {
+              issues.push(
+                inspectionQueryIssue(
+                  `limits.${field}`,
+                  'limits',
+                  `expected limits.${field} to be a nonnegative integer`,
+                ),
+              )
+            }
+          }
+        }
       }
       return issues
     }

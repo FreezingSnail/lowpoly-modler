@@ -1324,6 +1324,23 @@ payload, pass exactly one other `query` object:
 { "query": { "kind": "uv-layout", "textureId": "sheet-cabinet" } }
 ```
 
+```json
+{ "query": { "kind": "asset-check", "rootGroupId": "root-splitter", "limits": { "maxSpanM": 1.8 } } }
+```
+
+An asset-check result reports `pass` (true unless any check fails),
+the root profile's `assetId` (or null), bounded `checks`
+(`ground-contacts`, `named-descendants`, `unique-sockets`,
+`span-range`, `footprint`, `export-limits`, each with status
+pass/fail/skipped, a message, capped offending `nodeIds` and a
+`totalCount`) and bounded `diagnostics`. Ground contacts must sit
+within 1mm of the horizontal world plane through the root profile's
+origin; without a valid profile that check is `skipped` with an
+`absent-metadata` diagnostic, not a failure. Span/mesh/surface
+checks are skipped unless the matching limit is supplied. The
+query never edits the document; the GLB export dialog shows the
+same report for a selected root.
+
 A uv-layout page returns the sheet's dimensions, layout/digest, totals
 (out-of-range, degenerate, overlap pairs found/checked, truncated),
 one bounded first page of face rows (out-of-range and degenerate

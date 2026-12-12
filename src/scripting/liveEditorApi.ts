@@ -30,6 +30,7 @@ import type {
   FacePaintInspectionResult,
   SheetLayoutInspectionResult,
   UvLayoutInspectionResult,
+  AssetCheckInspectionResult,
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
@@ -261,6 +262,7 @@ import {
   transformUvDocument,
 } from '../paint/sheetOps'
 import { analyzeUvLayout } from '../paint/uvLayoutAnalysis'
+import { AssetCheckError, analyzeAsset } from './assetCheck'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
@@ -1615,6 +1617,31 @@ function inspectUvLayout(
       nextOffset < analysis.faces.length
         ? { revision, offset: nextOffset }
         : null,
+  }
+}
+
+function inspectAssetCheck(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'asset-check' }>,
+): AssetCheckInspectionResult {
+  let result: ReturnType<typeof analyzeAsset>
+  try {
+    result = analyzeAsset(document, query.rootGroupId, query.limits ?? {})
+  } catch (error) {
+    if (error instanceof AssetCheckError) {
+      failInspection(error.code, error.message)
+    }
+    throw error
+  }
+  return {
+    kind: 'asset-check',
+    revision,
+    rootGroupId: result.rootGroupId,
+    assetId: result.assetId,
+    pass: result.pass,
+    checks: result.checks,
+    diagnostics: result.diagnostics,
   }
 }
 
@@ -12334,6 +12361,8 @@ export function createLiveEditorApi(
           return inspectSheetLayoutType(document, revision, query)
         case 'uv-layout':
           return inspectUvLayout(document, revision, query)
+        case 'asset-check':
+          return inspectAssetCheck(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
         case 'shared-rig':

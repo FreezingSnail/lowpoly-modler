@@ -66,6 +66,14 @@
       "query": { "kind": "uv-layout", "textureId": "sheet-cabinet" }
     },
     {
+      "name": "asset-check-splitter",
+      "query": {
+        "kind": "asset-check",
+        "rootGroupId": "root-splitter",
+        "limits": { "maxSpanM": 1.8, "maxMeshes": 64, "maxSurfaces": 256 }
+      }
+    },
+    {
       "name": "intersections-all-parts",
       "query": { "kind": "intersections" }
     },
@@ -589,6 +597,20 @@
       "name": "uv-layout-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "uv-layout", "textureId": "sheet-cabinet", "extra": true }
+    },
+    {
+      "name": "asset-check-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "asset-check", "rootGroupId": "root-splitter", "extra": true }
+    },
+    {
+      "name": "asset-check-bad-limits",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "asset-check",
+        "rootGroupId": "root-splitter",
+        "limits": { "maxSpanM": -1 }
+      }
     }
   ]
 }

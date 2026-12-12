@@ -23,6 +23,7 @@ import {
   type GlbExportMode,
   type SharedRigClipEligibility,
 } from '../export/sharedRigExport'
+import { assetProfileOf, type AssetCheckResult } from '../scripting/assetCheck'
 
 /** One radio choice in the export dialog, in display order. */
 export interface GlbExportChoice {
@@ -239,4 +240,30 @@ export function glbExportRequest(
       .map((row) => row.clipId)
       .filter((clipId) => selected.has(clipId)),
   }
+}
+
+/**
+ * Asset-check root options: top-level groups carrying a valid asset
+ * profile, falling back to every top-level group when none is
+ * profiled (checks needing the profile then report skipped).
+ */
+export function assetCheckRootOptions(document: ProjectDocument): string[] {
+  const topLevel = document.groups.filter(
+    (group) => group.parentGroupId === null,
+  )
+  const profiled = topLevel.filter(
+    (group) => assetProfileOf(group) !== null,
+  )
+  return (profiled.length > 0 ? profiled : topLevel).map(
+    (group) => group.id,
+  )
+}
+
+/** One concise report line per check, for the export dialog. */
+export function summarizeAssetCheck(result: AssetCheckResult): string[] {
+  return result.checks.map(
+    (check) =>
+      `${check.id} ${check.status.toUpperCase()} — ${check.message}` +
+      (check.nodeIds.length > 0 ? ` [${check.nodeIds.join(', ')}]` : ''),
+  )
 }

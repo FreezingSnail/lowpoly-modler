@@ -36,7 +36,8 @@
               { "$ref": "#/$defs/simplifyPreviewQuery" },
               { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
               { "$ref": "#/$defs/exportBudgetQuery" },
-              { "$ref": "#/$defs/nodeMetadataQuery" }
+              { "$ref": "#/$defs/nodeMetadataQuery" },
+              { "$ref": "#/$defs/assetCheckQuery" }
             ]
           }
         },
@@ -132,6 +133,25 @@
               "kind": { "const": "uv-layout" },
               "textureId": { "$ref": "#/$defs/referenceId" },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "assetCheckQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "rootGroupId"],
+            "description": "Read-only placement/fit/export validation of one asset root group: ground-contact sockets within 1mm of the declared horizontal plane through the profile origin, named descendants, unique socket names, optional span and mesh/surface limits, and finite positive XZ footprint. Checks needing the asset profile report skipped with an absent-metadata diagnostic when absent. Never edits.",
+            "properties": {
+              "kind": { "const": "asset-check" },
+              "rootGroupId": { "$ref": "#/$defs/referenceId" },
+              "limits": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxSpanM": { "type": "number", "exclusiveMinimum": 0 },
+                  "maxMeshes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "maxSurfaces": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                }
+              }
             }
           },
           "intersectionsQuery": {

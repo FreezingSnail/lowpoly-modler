@@ -1695,6 +1695,27 @@ so `fill-face` paints the whole-sheet polygon. GLB export names
 imported images after their source name with nearest sampler filtering
 (the exporter propagates texture names onto image definitions).
 
+The `asset-check` inspection query and the GLB export dialog report
+share one pure checker, `analyzeAsset(document, rootGroupId, limits?)`
+in `assetCheck.ts` (never mutates, never auto-repairs): ground-contact
+sockets must lie within 1mm (`ASSET_GROUND_TOLERANCE`) of the
+horizontal world plane through the root profile origin's world
+position; descendants must be named; socket names must be unique;
+socket `spanM` values must not exceed the caller-supplied
+`maxSpanM` (equality passes); the subtree world AABB must be finite
+with positive XZ extents (an empty subtree fails); and, only when
+limits are supplied, scoped `countModelExport` on
+`scopeDocumentToGroup(root)` must stay within `maxMeshes` /
+`maxSurfaces`. Checks needing the profile report `skipped` with an
+`absent-metadata` diagnostic when the root has no valid
+`extras.assetProfile` — absent metadata is never a failure. Each
+check carries capped `nodeIds` (64) plus `totalCount`; diagnostics
+cap at 64. Unknown roots reject `unknown-group`, part ids
+`unknown-part`. The dialog (`GlbExportDialog`) offers profiled
+top-level roots (falling back to all top-level groups), optional
+limit inputs and a Refresh recompute on the snapshot; normal GLB
+export availability is unaffected.
+
 The `uv-layout` inspection query and the Paint panel warnings share
 one pure analysis, `analyzeUvLayout(document, textureId)` in
 `uvLayoutAnalysis.ts` (never mutates, never reads pixels): per
