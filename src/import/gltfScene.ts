@@ -28,9 +28,12 @@ import type {
   Texture,
 } from 'three'
 import {
+  cloneJsonRecord,
   createGroup,
   createPart,
+  validateExtrasRecord,
   type GroupRecord,
+  type JsonRecord,
   type PartRecord,
   type Quaternion,
   type Rgba,
@@ -95,6 +98,8 @@ export interface ConvertedGltfScene {
   rootGroupId: string
   groups: readonly GroupRecord[]
   parts: readonly PartRecord[]
+  /** Validated glTF `asset.extras` source contract, when present (B3). */
+  assetExtras?: JsonRecord
   appearances: readonly GltfFaceAppearance[]
   warnings: readonly GltfImportWarning[]
   stats: GltfSceneConversionStats
@@ -813,6 +818,40 @@ function textureFor(material: Material | null): Texture | null {
   return texture ?? null
 }
 
+function extrasIssueCode(message: string): GltfImportIssue['code'] {
+  return message.includes('depth') || message.includes('bytes')
+    ? 'limit-exceeded'
+    : 'invalid-resource'
+}
+
+/**
+ * Validated extras for the semantic node behind `object` (B3), looked up
+ * by source node index. Invalid extras become conversion errors (the
+ * import is rejected atomically). Returns a deep clone when valid.
+ */
+function extrasForObject(
+  context: ConversionContext,
+  object: Object3D,
+): JsonRecord | undefined {
+  const sourceIndex = context.associations.get(object)?.nodes
+  if (sourceIndex === undefined) {
+    return undefined
+  }
+  const raw = context.metadata.nodeExtras?.get(sourceIndex)
+  if (raw === undefined) {
+    return undefined
+  }
+  const issues = validateExtrasRecord(raw, `nodes[${sourceIndex}].extras`)
+  for (const issue of issues) {
+    context.errors.push({
+      code: extrasIssueCode(issue.message),
+      message: `Invalid extras at ${issue.path}: ${issue.message}`,
+      path: issue.path,
+    })
+  }
+  return issues.length === 0 ? cloneJsonRecord(raw as JsonRecord) : undefined
+}
+
 function createPartRecord(
   context: ConversionContext,
   options: {
@@ -822,6 +861,7 @@ function createPartRecord(
     transform: ReturnType<typeof transformOf>
     primitives: readonly Mesh[]
     path?: string
+    extras?: JsonRecord
   },
 ): PartRecord {
   const part = createPart({
@@ -829,6 +869,7 @@ function createPartRecord(
     name: options.name,
     parentGroupId: options.parentGroupId,
     transform: options.transform,
+    ...(options.extras === undefined ? {} : { extras: options.extras }),
     mesh: { vertices: [], faces: [] },
   })
   context.parts.push(part)
@@ -982,6 +1023,7 @@ function convertNode(
         transform: transformOf(object),
         primitives,
         path,
+        extras: extrasForObject(context, object),
       })
       return
     }
@@ -995,6 +1037,7 @@ function convertNode(
       name,
       parentGroupId,
       transform: transformOf(object),
+      extras: extrasForObject(context, object),
     })
     context.groups.push(group)
     context.stats.groupCount += 1
@@ -1034,6 +1077,7 @@ function convertNode(
     name: displayName(object.name, fallbackName),
     parentGroupId,
     transform: transformOf(object),
+    extras: extrasForObject(context, object),
   })
   context.groups.push(group)
   context.stats.groupCount += 1
@@ -1079,6 +1123,23 @@ export function convertGltfScene(
     nextNode: 0,
     nextPart: 0,
     idPrefix: prefix,
+  }
+
+  // B3: validate the asset contract before any node conversion mutates
+  // candidate state; invalid extras reject the whole import.
+  let assetExtras: JsonRecord | undefined
+  if (source.metadata.assetExtras !== undefined) {
+    const issues = validateExtrasRecord(source.metadata.assetExtras, 'asset.extras')
+    for (const validationIssue of issues) {
+      context.errors.push({
+        code: extrasIssueCode(validationIssue.message),
+        message: `Invalid extras at ${validationIssue.path}: ${validationIssue.message}`,
+        path: validationIssue.path,
+      })
+    }
+    if (issues.length === 0) {
+      assetExtras = cloneJsonRecord(source.metadata.assetExtras as JsonRecord)
+    }
   }
 
   if ((source.animations?.length ?? 0) > 0) {
@@ -1128,6 +1189,7 @@ export function convertGltfScene(
       rootGroupId: root.id,
       groups: context.groups,
       parts: context.parts,
+      ...(assetExtras === undefined ? {} : { assetExtras }),
       appearances: context.appearances,
       warnings: context.warnings,
       stats: context.stats,
