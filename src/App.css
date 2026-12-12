@@ -852,6 +852,50 @@
   stroke-width: 2.5;
 }
 
+.texture-uv-preview-outline {
+  fill: rgba(87, 255, 170, 0.14);
+  stroke: #57ffaa;
+  stroke-width: 2;
+  stroke-dasharray: 6 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.sheet-uv-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  border-top: 1px solid var(--border, #444);
+  font-size: 0.8rem;
+}
+
+.sheet-uv-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.sheet-uv-section h4 {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.sheet-uv-section input,
+.sheet-uv-section select {
+  max-width: 5.5rem;
+}
+
+.sheet-uv-reason {
+  opacity: 0.75;
+}
+
+.sheet-uv-error {
+  color: var(--danger, #ff7a7a);
+}
+
 .texture-canvas-panel[data-texture-inspect='true'] .texture-canvas-image {
   cursor: pointer;
 }
