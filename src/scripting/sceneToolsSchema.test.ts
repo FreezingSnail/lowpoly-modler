@@ -350,6 +350,7 @@ describe('MCP scene tool schema', () => {
       'view',
       'projection',
       'fovDegrees',
+      'cameraMode',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -401,8 +402,13 @@ describe('MCP scene tool schema', () => {
       type: 'string',
       enum: ['front', 'back', 'left', 'right', 'three-quarter', 'top'],
     })
+    expect(object(properties.cameraMode)).toMatchObject({
+      type: 'string',
+      enum: ['physical'],
+    })
     expect(render.description).toContain('targetPartIds')
     expect(render.description).toContain('unknown-part')
+    expect(render.description).toContain('cameraMode')
   })
 
   it('publishes inspect_scene as empty or exactly one query object', () => {

@@ -2234,6 +2234,28 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive physical-camera metadata passes through verbatim when
+    // the editor supplied it (R02 cameraMode=physical; rasterProjection
+    // since R01): a present camera must be an object and a present
+    // rasterProjection a string, mirroring the framing guard above.
+    let camera = value.get("camera").cloned();
+    if let Some(camera) = &camera {
+        if !camera.is_object() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    let raster_projection = value.get("rasterProjection").cloned();
+    if let Some(raster_projection) = &raster_projection {
+        if !raster_projection.is_string() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     let mut structured = json!({
         "ok": true,
         "revision": revision,
@@ -2242,6 +2264,12 @@ fn render_result(value: Value) -> CallToolResult {
     });
     if let Some(framing) = framing {
         structured["framing"] = framing;
+    }
+    if let Some(raster_projection) = raster_projection {
+        structured["rasterProjection"] = raster_projection;
+    }
+    if let Some(camera) = camera {
+        structured["camera"] = camera;
     }
     let mut result = CallToolResult::structured(structured);
     result.content = vec![ContentBlock::image(png, "image/png")];
@@ -2914,6 +2942,18 @@ mod tests {
             render["inputSchema"]["properties"]["targetPartIds"]["items"]["pattern"],
             "\\S"
         );
+        assert_eq!(
+            render["inputSchema"]["properties"]["cameraMode"]["type"],
+            "string"
+        );
+        assert_eq!(
+            render["inputSchema"]["properties"]["cameraMode"]["enum"],
+            json!(["physical"])
+        );
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("cameraMode"));
         assert!(render["description"]
             .as_str()
             .unwrap()
@@ -4377,6 +4417,44 @@ mod tests {
             "height": 24,
             "png": "iVBORw0KGgo=",
             "framing": 3,
+        }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_passes_camera_and_raster_projection_through() {
+        let camera = json!({
+            "mode": "physical",
+            "fovDegrees": 45,
+            "aspect": 1.5,
+            "position": { "x": 0, "y": 1, "z": 10 },
+            "target": { "x": 0, "y": 0, "z": 0 },
+            "up": { "x": 0, "y": 1, "z": 0 },
+            "distance": 10,
+            "near": 1,
+            "far": 30,
+        });
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "rasterProjection": "perspective",
+            "camera": camera,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["rasterProjection"], "perspective");
+        assert_eq!(structured(&result)["camera"], camera);
+
+        let malformed = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "camera": 3,
         }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
