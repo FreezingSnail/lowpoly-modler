@@ -6424,6 +6424,9 @@ export default function App() {
               onPaintEnd={handlePaintEnd}
               onPaintCancel={handlePaintCancel}
               onActiveTextureChange={setAsepriteTextureId}
+              uvSelectionFaceIds={selectedFaceIds}
+              uvSelectionPartIds={selectedPartIds}
+              onApplyUvDocument={(next) => session.apply(() => next)}
             />
           )}
         </section>

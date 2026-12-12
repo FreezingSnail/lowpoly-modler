@@ -28,6 +28,9 @@ import {
 import type { EyedropSample } from '../paint/eyedropper'
 import type { ShapeDrawRequest, ShapeKind } from '../paint/shapes'
 import type { StrokeSample } from '../paint/stroke'
+import SheetUvPanel, {
+  type SheetUvPreviewPolygon,
+} from './SheetUvPanel'
 import {
   clampTextureZoom,
   displayPointToImagePoint,
@@ -96,6 +99,12 @@ export interface TextureCanvasProps {
   onPaintCancel: () => void
   /** Report the visible 2D texture page so Paint can target it explicitly. */
   onActiveTextureChange?: (textureId: string | null) => void
+  /** Multi-face selection for the sheet/UV panel (defaults to the singular face). */
+  uvSelectionFaceIds?: readonly string[]
+  /** Part selection for the sheet/UV panel (defaults to the active part). */
+  uvSelectionPartIds?: readonly string[]
+  /** Commit a sheet/UV panel document as one undo step. */
+  onApplyUvDocument?: (next: ProjectDocument) => boolean
 }
 
 export default function TextureCanvas({
@@ -118,6 +127,9 @@ export default function TextureCanvas({
   onPaintEnd,
   onPaintCancel,
   onActiveTextureChange,
+  uvSelectionFaceIds,
+  uvSelectionPartIds,
+  onApplyUvDocument,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -144,6 +156,10 @@ export default function TextureCanvas({
   const cleanupRef = useRef<(() => void) | null>(null)
   const paintingRef = useRef<number | null>(null)
   const [shapePreview, setShapePreview] = useState<ShapePreview | null>(null)
+  const [uvPreview, setUvPreview] = useState<{
+    textureId: string
+    polygons: SheetUvPreviewPolygon[]
+  } | null>(null)
   const [shapeCursor, setShapeCursor] = useState<{
     x: number
     y: number
@@ -994,6 +1010,19 @@ export default function TextureCanvas({
                       data-face-outline=""
                     />
                   )}
+                  {uvPreview !== null &&
+                    uvPreview.textureId === activeTexture.id &&
+                    uvPreview.polygons.map((previewPolygon) => (
+                      <polygon
+                        key={previewPolygon.faceId}
+                        points={previewPolygon.points
+                          .map((point) => `${point.x},${point.y}`)
+                          .join(' ')}
+                        className="texture-uv-preview-outline"
+                        data-uv-preview=""
+                        data-uv-preview-face-id={previewPolygon.faceId}
+                      />
+                    ))}
                 </svg>
               )}
               {shapePreviewVisible && (
@@ -1100,6 +1129,22 @@ export default function TextureCanvas({
                                 : 'Nearest-neighbour · click a mapped slot to paint'}
             </span>
           </div>
+          {onApplyUvDocument !== undefined && (
+            <SheetUvPanel
+              document={document}
+              partId={partId}
+              partIds={
+                uvSelectionPartIds ?? (partId !== null ? [partId] : [])
+              }
+              faceIds={
+                uvSelectionFaceIds ??
+                (selectedFaceId !== null ? [selectedFaceId] : [])
+              }
+              viewState={{ hiddenPartIds, lockedPartIds }}
+              onCommit={onApplyUvDocument}
+              onPreviewChange={setUvPreview}
+            />
+          )}
         </>
       )}
     </section>

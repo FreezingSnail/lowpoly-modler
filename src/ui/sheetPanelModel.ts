@@ -1,0 +1,293 @@
+/**
+ * Pure model behind the Paint-mode sheet/UV panel: selection
+ * availability, reversible previews and commits for
+ * `create-paint-sheet`, `project-uv` and `transform-uv`. Every
+ * operation delegates to the shared pure ops in `../paint/sheetOps`
+ * (the same code the MCP planner wraps), so GUI and scripted results
+ * agree exactly. Lock/visibility gating mirrors the planner: a locked
+ * or hidden part disables every section (the planner still rechecks
+ * on commit).
+ */
+
+import type { ProjectDocument, TextureRecord } from '../editor/document'
+import { isPartHidden, type PartViewState } from '../editor/editability'
+import { partLockedBlock } from '../editor/editPolicy'
+import { isProjectAtlasTexture } from '../paint/allocateUv'
+import {
+  SheetOpError,
+  createPaintSheetDocument,
+  projectUvDocument,
+  transformUvDocument,
+  type CreatePaintSheetParams,
+  type ProjectUvParams,
+  type TransformUvParams,
+} from '../paint/sheetOps'
+
+export type SheetPanelRequest =
+  | ({ kind: 'create' } & CreatePaintSheetParams)
+  | ({ kind: 'project' } & ProjectUvParams)
+  | ({ kind: 'transform' } & TransformUvParams)
+
+export interface SheetPanelSelection {
+  partId: string | null
+  partIds: readonly string[]
+  faceIds: readonly string[]
+}
+
+export interface SheetPanelAvailability {
+  partId: string | null
+  createEnabled: boolean
+  createReason: string | null
+  projectEnabled: boolean
+  projectReason: string | null
+  transformEnabled: boolean
+  transformReason: string | null
+  /** The one imported sheet every mapped selected face shares, if any. */
+  sheetTextureId: string | null
+  /** Non-atlas textures available as project targets, in document order. */
+  targetTextureIds: string[]
+}
+
+export interface SheetPreviewPolygon {
+  faceId: string
+  points: Array<{ x: number; y: number }>
+}
+
+export type SheetPreview =
+  | {
+      ok: true
+      kind: 'project' | 'transform'
+      textureId: string
+      polygons: SheetPreviewPolygon[]
+      document: ProjectDocument
+    }
+  | { ok: false; kind: 'project' | 'transform'; error: string }
+
+/** Apply one panel request through the shared pure ops. Throws SheetOpError. */
+export function applySheetRequest(
+  document: ProjectDocument,
+  request: SheetPanelRequest,
+): ProjectDocument {
+  switch (request.kind) {
+    case 'create':
+      return createPaintSheetDocument(document, request).document
+    case 'project':
+      return projectUvDocument(document, request).document
+    case 'transform':
+      return transformUvDocument(document, request).document
+  }
+}
+
+/**
+ * Compute a reversible preview for project/transform requests: runs the
+ * pure op on the committed document (never mutates it) and reads the
+ * resulting UV loops back as canvas pixel polygons on the target sheet.
+ */
+export function computeSheetPreview(
+  document: ProjectDocument,
+  request: Extract<SheetPanelRequest, { kind: 'project' | 'transform' }>,
+): SheetPreview {
+  try {
+    const next = applySheetRequest(document, request)
+    const textureId =
+      request.kind === 'project'
+        ? request.textureId
+        : (next.parts
+            .find((part) => part.id === request.partId)
+            ?.mesh.faces.find((face) => face.id === request.faceIds[0])
+            ?.textureId ?? null)
+    if (textureId === null) {
+      return { ok: false, kind: request.kind, error: 'Preview has no target sheet' }
+    }
+    const texture = next.textures.find((candidate) => candidate.id === textureId)
+    if (texture === undefined) {
+      return { ok: false, kind: request.kind, error: 'Preview target sheet is missing' }
+    }
+    const part = next.parts.find((candidate) => candidate.id === request.partId)
+    const polygons: SheetPreviewPolygon[] = []
+    for (const faceId of request.faceIds) {
+      const face = part?.mesh.faces.find((candidate) => candidate.id === faceId)
+      if (face === undefined || face.textureId === null) continue
+      polygons.push({
+        faceId,
+        points: face.uvs.map((uv) => ({
+          x: uv.u * texture.width,
+          y: uv.v * texture.height,
+        })),
+      })
+    }
+    return { ok: true, kind: request.kind, textureId, polygons, document: next }
+  } catch (error) {
+    return {
+      ok: false,
+      kind: request.kind,
+      error: error instanceof SheetOpError ? error.message : 'Preview failed',
+    }
+  }
+}
+
+function isArbitraryOn(
+  face: { textureId: string | null },
+  texture: TextureRecord | undefined,
+): boolean {
+  return (
+    face.textureId !== null &&
+    texture !== undefined &&
+    texture.kind === 'imported' &&
+    !isProjectAtlasTexture(texture)
+  )
+}
+
+/** Deterministic free texture id derived from a sheet name. */
+export function uniqueSheetTextureId(
+  document: ProjectDocument,
+  name: string,
+): string {
+  const slug =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'sheet'
+  const base = `sheet-${slug}`
+  const taken = new Set(document.textures.map((texture) => texture.id))
+  let candidate = base
+  let suffix = 2
+  while (taken.has(candidate)) {
+    candidate = `${base}-${suffix}`
+    suffix += 1
+  }
+  return candidate
+}
+
+/**
+ * Which panel sections are enabled for the current selection. Create
+ * needs exactly one solid face; project needs solid-or-same-sheet
+ * faces (and a target sheet); transform needs same-sheet arbitrary
+ * faces only. Locked/hidden parts and multi-part selections disable
+ * everything with an inline reason.
+ */
+export function sheetPanelAvailability(
+  document: ProjectDocument,
+  selection: SheetPanelSelection,
+  viewState: PartViewState,
+): SheetPanelAvailability {
+  const targetTextureIds = document.textures
+    .filter(
+      (texture) =>
+        texture.kind === 'imported' && !isProjectAtlasTexture(texture),
+    )
+    .map((texture) => texture.id)
+
+  const disabled = (
+    reason: string,
+  ): SheetPanelAvailability => ({
+    partId: selection.partId,
+    createEnabled: false,
+    createReason: reason,
+    projectEnabled: false,
+    projectReason: reason,
+    transformEnabled: false,
+    transformReason: reason,
+    sheetTextureId: null,
+    targetTextureIds,
+  })
+
+  if (selection.partId === null || selection.partIds.length !== 1) {
+    return disabled('Select faces on one part')
+  }
+  const part = document.parts.find(
+    (candidate) => candidate.id === selection.partId,
+  )
+  if (part === undefined) {
+    return disabled('Select faces on one part')
+  }
+  const lockBlock = partLockedBlock(document, part.id, viewState)
+  if (lockBlock !== null) {
+    return disabled(lockBlock.message)
+  }
+  if (isPartHidden(part.id, viewState)) {
+    return disabled(`part "${part.id}" is hidden`)
+  }
+
+  const faces = selection.faceIds
+    .map((faceId) => part.mesh.faces.find((face) => face.id === faceId))
+    .filter((face) => face !== undefined)
+  if (faces.length !== selection.faceIds.length) {
+    return disabled('Selection spans multiple parts')
+  }
+
+  const textureOf = (textureId: string | null): TextureRecord | undefined =>
+    textureId === null
+      ? undefined
+      : document.textures.find((candidate) => candidate.id === textureId)
+
+  const mappedSheets = new Set<string>()
+  let hasSolid = false
+  let hasAtlasMapped = false
+  for (const face of faces) {
+    if (face.textureId === null) {
+      hasSolid = true
+      continue
+    }
+    const texture = textureOf(face.textureId)
+    if (texture !== undefined && isArbitraryOn(face, texture)) {
+      mappedSheets.add(texture.id)
+    } else {
+      hasAtlasMapped = true
+    }
+  }
+  const sheetTextureId =
+    mappedSheets.size === 1 ? [...mappedSheets][0] : null
+
+  // Create: exactly one solid face.
+  const onlyFace = faces.length === 1 ? faces[0] : undefined
+  const createEnabled = onlyFace !== undefined && onlyFace.textureId === null
+  const createReason = createEnabled
+    ? null
+    : faces.length === 0
+      ? 'Select a face'
+      : faces.length > 1
+        ? 'Select exactly one face'
+        : 'Face is already mapped'
+
+  // Project: solid or same-sheet arbitrary faces, with a target sheet.
+  let projectReason: string | null = null
+  if (faces.length === 0) {
+    projectReason = 'Select at least one face'
+  } else if (hasAtlasMapped) {
+    projectReason = 'Selection mixes atlas faces'
+  } else if (mappedSheets.size > 1) {
+    projectReason = 'Selection spans multiple sheets'
+  } else if (sheetTextureId === null && targetTextureIds.length === 0) {
+    projectReason = 'No paint sheet yet — create one first'
+  }
+  const projectEnabled = projectReason === null
+
+  // Transform: same-sheet arbitrary faces only.
+  let transformReason: string | null = null
+  if (faces.length === 0) {
+    transformReason = 'Select at least one face'
+  } else if (hasAtlasMapped) {
+    transformReason = 'Atlas faces cannot be transformed'
+  } else if (mappedSheets.size > 1) {
+    transformReason = 'Selection spans multiple sheets'
+  } else if (hasSolid) {
+    transformReason = 'Faces must already be on a sheet'
+  } else if (sheetTextureId === null) {
+    transformReason = 'Faces must already be on a sheet'
+  }
+  const transformEnabled = transformReason === null
+
+  return {
+    partId: part.id,
+    createEnabled,
+    createReason,
+    projectEnabled,
+    projectReason,
+    transformEnabled,
+    transformReason,
+    sheetTextureId,
+    targetTextureIds,
+  }
+}
