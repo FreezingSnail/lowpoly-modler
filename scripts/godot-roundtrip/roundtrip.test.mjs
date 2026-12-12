@@ -2,18 +2,21 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { compareReports, sortedUniqueSwatches } from './compare.mjs'
+import { compareReports, evaluateExpectations, sortedUniqueSwatches } from './compare.mjs'
 import {
   discoverGodot,
   EXIT_CODES,
   gltfCompanionNames,
   parseArgs,
+  validateExpectation,
 } from './planner.mjs'
 import { parseEngineVersion, parseGodotReport } from './runner.mjs'
 import {
   installDomStubs,
   runRoundtrip,
   syntheticChairDocument,
+  syntheticExpectation,
+  syntheticVehicleDocument,
 } from './pipeline.ts'
 
 /**
@@ -251,6 +254,157 @@ describe('runRoundtrip (fake runner)', () => {
   })
 })
 
+describe('expectation validation + drift engine (B4)', () => {
+  const observedVehicle = () => ({
+    nodes: [
+      { name: 'Synthetic vehicle', path: '/Synthetic vehicle', position: [0, 0, 0], extras: null },
+      { name: 'Body', path: '/Synthetic vehicle/Body', position: [0, 0.7, 0], extras: null },
+      { name: 'AxleFL', path: '/Synthetic vehicle/AxleFL', position: [-1.2, 0, 0.9], extras: { steering: true } },
+      { name: 'AxleFR', path: '/Synthetic vehicle/AxleFR', position: [1.2, 0, 0.9], extras: { steering: true } },
+      { name: 'AxleRL', path: '/Synthetic vehicle/AxleRL', position: [-1.2, 0, -0.9], extras: null },
+      { name: 'AxleRR', path: '/Synthetic vehicle/AxleRR', position: [1.2, 0, -0.9], extras: null },
+      { name: 'WheelFL', path: '/Synthetic vehicle/AxleFL/WheelFL', position: [-1.2, 0.35, 0.9], extras: null },
+    ],
+    surfaces: [
+      { material: 'Roadliner_BodyPaint' },
+      { material: 'solid:200,200,200,255' },
+      { material: 'solid:200,200,200,255' },
+      { material: 'solid:200,200,200,255' },
+      { material: 'solid:200,200,200,255' },
+    ],
+  })
+
+  it('synthetic expectation matches the synthetic observed model', () => {
+    expect(evaluateExpectations(syntheticExpectation(), observedVehicle())).toEqual([])
+  })
+
+  it('detects a removed axle (missing-node)', () => {
+    const observed = observedVehicle()
+    observed.nodes = observed.nodes.filter((n) => n.name !== 'AxleRR')
+    const failures = evaluateExpectations(syntheticExpectation(), observed)
+    expect(failures).toEqual([
+      expect.objectContaining({ kind: 'missing-node', path: 'AxleRR' }),
+    ])
+  })
+
+  it('detects duplicate axle names (ambiguous-name and @variant)', () => {
+    const observed = observedVehicle()
+    observed.nodes.push({ ...observed.nodes.find((n) => n.name === 'AxleFL') })
+    const failures = evaluateExpectations(syntheticExpectation(), observed)
+    expect(failures.some((f) => f.kind === 'ambiguous-name' && f.path === 'AxleFL')).toBe(true)
+
+    const variant = observedVehicle()
+    variant.nodes.push({
+      name: 'AxleFL@2',
+      path: '/Synthetic vehicle/AxleFL@2',
+      position: [-1.2, 0, 0.9],
+      extras: { steering: true },
+    })
+    const variantFailures = evaluateExpectations(syntheticExpectation(), variant)
+    expect(variantFailures.some((f) => f.kind === 'duplicate-name' && f.path === 'AxleFL')).toBe(true)
+  })
+
+  it('detects wrong pivot position with deltas', () => {
+    const observed = observedVehicle()
+    observed.nodes.find((n) => n.name === 'AxleFL').position = [-1.0, 0, 0.9]
+    const failures = evaluateExpectations(syntheticExpectation(), observed)
+    expect(failures).toEqual([
+      expect.objectContaining({ kind: 'position-mismatch', path: 'AxleFL' }),
+    ])
+    expect(failures[0].message).toContain('delta')
+  })
+
+  it('detects renamed body material (0 surfaces) and split body (2 surfaces)', () => {
+    const renamed = observedVehicle()
+    renamed.surfaces[0] = { material: 'RenamedPaint' }
+    const renamedFailures = evaluateExpectations(syntheticExpectation(), renamed)
+    expect(renamedFailures.some((f) => f.kind === 'material-surfaces' && f.path === 'materials[Roadliner_BodyPaint]')).toBe(true)
+
+    const split = observedVehicle()
+    split.surfaces.push({ material: 'Roadliner_BodyPaint' })
+    const splitFailures = evaluateExpectations(syntheticExpectation(), split)
+    expect(splitFailures.some((f) => f.kind === 'material-surfaces')).toBe(true)
+  })
+
+  it('detects a dropped steering flag (extras-mismatch with key path)', () => {
+    const observed = observedVehicle()
+    observed.nodes.find((n) => n.name === 'AxleFL').extras = {}
+    const failures = evaluateExpectations(syntheticExpectation(), observed)
+    expect(failures).toEqual([
+      expect.objectContaining({ kind: 'extras-mismatch', path: 'AxleFL.extras.steering' }),
+    ])
+  })
+
+  it('validates expectation shape with bounded counts and rejects malformed', () => {
+    expect(validateExpectation(syntheticExpectation())).toEqual([])
+    expect(validateExpectation({ nodes: [{ name: 'A' }], materials: [] })).toEqual([])
+    expect(validateExpectation(null).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: [{ position: [0, 0, 0] }] }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: [{ name: 'A', position: [0, 0] }] }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: [{ name: 'A', position: [0, 0, Number.NaN] }] }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: [{ name: 'A', extras: { ['__proto__']: 1 } }] }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: [], materials: [{ name: 'M', surfaces: -1 }] }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ nodes: Array.from({ length: 513 }, () => ({ name: 'N' })) }).length).toBeGreaterThan(0)
+    expect(validateExpectation({ bogus: true }).length).toBeGreaterThan(0)
+  })
+
+  it('runRoundtrip with --expect passes on matching fake report and fails on drift', async () => {
+    const fakeReport = {
+      ...CHAIR_GODOT_REPORT,
+      meshes: 5,
+      surfaces: 5,
+      triangles: 60,
+      swatches: ['#9a6d48', '#28282c'],
+      nodes: observedVehicle().nodes,
+      surfaceMaterials: observedVehicle().surfaces.map((s) => s.material),
+    }
+    const passing = makeFakeRunner({ report: fakeReport })
+    const dir = makeTempDir()
+    const expectPath = join(dir, 'expect.json')
+    writeFileSync(expectPath, JSON.stringify(syntheticExpectation()))
+    const passOutcome = await runRoundtrip(
+      { input: null, out: null, keep: false, expect: expectPath, documentOverride: syntheticVehicleDocument() },
+      { godotBin: '/fake/godot', runCommand: passing.runCommand },
+    )
+    expect(passOutcome.exitCode).toBe(0)
+    expect(passOutcome.report.expectations).toEqual({ pass: true, failures: [] })
+
+    const drifted = makeFakeRunner({
+      report: {
+        ...fakeReport,
+        nodes: observedVehicle().nodes.filter((n) => n.name !== 'AxleRR'),
+      },
+    })
+    const failOutcome = await runRoundtrip(
+      { input: null, out: null, keep: false, expect: expectPath, documentOverride: syntheticVehicleDocument() },
+      { godotBin: '/fake/godot', runCommand: drifted.runCommand },
+    )
+    expect(failOutcome.exitCode).toBe(1)
+    expect(failOutcome.report.expectations.pass).toBe(false)
+    expect(failOutcome.report.expectations.failures[0].kind).toBe('missing-node')
+  })
+
+  it('malformed expectation file exits 2 before any runner call', async () => {
+    const dir = makeTempDir()
+    const expectPath = join(dir, 'bad.json')
+    writeFileSync(expectPath, '{"nodes": [{"position": [0,0,0]}]}')
+    const { runCommand, calls } = makeFakeRunner()
+    const outcome = await runRoundtrip(
+      { input: null, out: null, keep: false, expect: expectPath },
+      { godotBin: '/fake/godot', runCommand },
+    )
+    expect(outcome.exitCode).toBe(2)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('legacy invocation without --expect has no expectations section', async () => {
+    const { runCommand } = makeFakeRunner()
+    const outcome = await runRoundtrip(NO_KEEP, { godotBin: '/fake/godot', runCommand })
+    expect(outcome.exitCode).toBe(0)
+    expect(outcome.report).not.toHaveProperty('expectations')
+  })
+})
+
 describe.skipIf(process.env.LOWPOLY_GODOT_ROUNDTRIP_E2E !== '1')(
   'real Godot round-trip (opt-in)',
   () => {
@@ -276,6 +430,75 @@ describe.skipIf(process.env.LOWPOLY_GODOT_ROUNDTRIP_E2E !== '1')(
       expect(outcome.report.godot.swatches).toContain('#9a6d48')
       expect(outcome.report.verdict).toEqual({ pass: true, failures: [] })
       expect(outcome.exitCode).toBe(0)
+    }, 300_000)
+
+    it('synthetic vehicle + shipped expectation passes in real Godot', async () => {
+      const { spawnSync } = await import('node:child_process')
+      const godotBin = discoverGodot({
+        envBin: process.env.GODOT_BIN ?? null,
+        platform: process.platform,
+        pathExists: existsSync,
+        commandExists: (command) =>
+          spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { encoding: 'utf8' }).status === 0,
+      })
+      expect(godotBin).not.toBeNull()
+      const { createSystemRunner } = await import('./runner.mjs')
+      const { readFileSync } = await import('node:fs')
+      const { fileURLToPath } = await import('node:url')
+      const shipped = JSON.parse(
+        readFileSync(fileURLToPath(new URL('./examples/synthetic-expectation.json', import.meta.url)), 'utf8'),
+      )
+      expect(shipped).toEqual(syntheticExpectation())
+      const outcome = await runRoundtrip(
+        {
+          input: null,
+          out: null,
+          keep: false,
+          expect: fileURLToPath(new URL('./examples/synthetic-expectation.json', import.meta.url)),
+          documentOverride: syntheticVehicleDocument(),
+        },
+        { godotBin, runCommand: createSystemRunner() },
+      )
+      expect(outcome.error).toBeUndefined()
+      expect(outcome.report.expectations).toEqual({ pass: true, failures: [] })
+      expect(outcome.exitCode).toBe(0)
+      const painted = outcome.report.godot.surfaceMaterials.filter(
+        (name) => name === 'Roadliner_BodyPaint',
+      )
+      expect(painted).toHaveLength(1)
+      const steeringAxles = outcome.report.godot.nodes.filter(
+        (n) => n.extras?.steering === true,
+      )
+      expect(steeringAxles.map((n) => n.name).sort()).toEqual(['AxleFL', 'AxleFR'])
+    }, 300_000)
+
+    it('renamed body material drifts in real Godot (exit 1)', async () => {
+      const { spawnSync } = await import('node:child_process')
+      const godotBin = discoverGodot({
+        envBin: process.env.GODOT_BIN ?? null,
+        platform: process.platform,
+        pathExists: existsSync,
+        commandExists: (command) =>
+          spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { encoding: 'utf8' }).status === 0,
+      })
+      const { createSystemRunner } = await import('./runner.mjs')
+      const { fileURLToPath } = await import('node:url')
+      const mutated = syntheticVehicleDocument()
+      mutated.materials = mutated.materials?.map((m) => ({ ...m, name: 'RenamedPaint' }))
+      const outcome = await runRoundtrip(
+        {
+          input: null,
+          out: null,
+          keep: false,
+          expect: fileURLToPath(new URL('./examples/synthetic-expectation.json', import.meta.url)),
+          documentOverride: mutated,
+        },
+        { godotBin, runCommand: createSystemRunner() },
+      )
+      expect(outcome.exitCode).toBe(1)
+      expect(outcome.report.expectations.failures).toEqual([
+        expect.objectContaining({ kind: 'material-surfaces', path: 'materials[Roadliner_BodyPaint]' }),
+      ])
     }, 300_000)
   },
 )

@@ -31,6 +31,54 @@ deleted afterwards on success and failure, unless `--keep` is passed
 (the kept path prints to stderr only; the JSON report never contains
 absolute paths).
 
+## Expectations (`--expect`, B4)
+
+`--expect <path.json>` checks semantic bindings against the observed
+Godot scene and adds an `expectations: { pass, failures: [{kind, path,
+message}] }` section to the report (exit 1 on any drift; validated
+before Godot runs, malformed files exit 2). Without `--expect` the
+report shape and behaviour are unchanged. Schema (bounded: ≤512 nodes,
+≤256 materials):
+
+```json
+{
+  "nodes": [
+    { "name": "AxleFL", "position": [-1.2, 0, 0.9], "extras": { "steering": true } }
+  ],
+  "materials": [
+    { "name": "Roadliner_BodyPaint", "surfaces": 1 }
+  ]
+}
+```
+
+Matching rules (whole-tree search, wrappers ignored):
+
+- **Nodes** match by exact declared semantic name. Zero matches →
+  `missing-node`; more than one exact match → `ambiguous-name`;
+  Godot-uniquified `Name@2` variants present → `duplicate-name`.
+  Modler import wrappers (generated import root, mesh+children group
+  wrappers) and rig carriers (`<binding>_Pivot`/`_Contents` under
+  `<namespace>_Rig`) are ordinary observed nodes — expected names
+  refer to semantic part/group names and match wherever they sit.
+- **Extras** must deep-equal the observed node extras (first differing
+  key path reported as `extras-mismatch`).
+- **Position** (when declared) compares rest world position with
+  1e-4 per-component tolerance (`position-mismatch` with deltas).
+- **Materials** count surfaces across the whole scene whose material
+  name equals the expectation (`material-surfaces` on any count
+  mismatch — renamed ⇒ 0, split ⇒ 2).
+
+Godot behaviour (verified empirically, Godot 4.7.2): glTF node
+`extras` survive import as metadata under the literal key `"extras"`
+(`node.get_meta("extras")`); glTF material names survive as
+`resource_name`; node names survive verbatim (Godot uniquifies
+same-parent duplicates with `@N` suffixes at instantiation, which the
+matcher detects). `asset.extras` is not reachable inside Godot and is
+not part of expectations. A ready-made expectation for the synthetic
+vehicle fixture ships at `examples/synthetic-expectation.json`
+(Body + 4 axles, 2 steering flags, exactly one
+`Roadliner_BodyPaint` surface).
+
 ## Godot discovery
 
 `--godot <path>` > `$GODOT_BIN` > `/Applications/Godot.app/Contents/MacOS/Godot`

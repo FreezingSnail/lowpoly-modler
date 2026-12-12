@@ -280,6 +280,37 @@ count. Semantics are pinned by `exportBudget.test.ts` against decoded
 model-only GLBs. Read-only: revision, document, selection and undo
 history are unchanged, and no face rows are returned.
 
+### extras
+
+Documents may carry bounded JSON source-contract extras (B3), preserved
+from imported glTF and inert in the editor (no rendering, grouping or
+inspection behaviour reads them yet):
+
+- `assetExtras` on the document: the imported glTF `asset.extras`
+  record, published on model exports as GLB root `asset.extras`.
+- `extras` on each part/group record: the corresponding glTF
+  `nodes[].extras` record. Generated wrapper/body children carry none.
+
+Limits (validated at document, manifest and import boundaries):
+plain-object records only; nesting depth ≤ 8 (root = 1, containers
+count, scalars are leaves); ≤ 16 KiB serialized UTF-8 per record;
+≤ 256 KiB summed over the project. Unsafe keys (`__proto__`,
+`constructor`, `prototype`) at any depth, non-finite numbers,
+non-JSON values and circular references are rejected. Absence means
+none — extras-free documents are unchanged.
+
+Archives: extras fields emit formatVersion 7 only when present
+(mirroring the conditional version 6 materials rule); version 1–6
+files load with extras absent, and extras fields in a <7 file are
+rejected. On GLB export, node extras emit exactly once on the
+semantic node (part body mesh in animated/rig paths, pivot carrier
+for rig control groups) and `assetExtras` publish at the GLB root.
+The meshless animation-library export carries no asset/node extras.
+
+Semantics are pinned by `src/editor/extras.test.ts`,
+`src/storage/projectExtras.test.ts` and
+`src/import/importExtras.test.ts`.
+
 ### simplify-preview
 
 ```json

@@ -90,3 +90,117 @@ export function compareReports({ source, godot, syntheticChair = false }) {
 
   return failures
 }
+
+// --- B4 expectation drift ---
+
+export const EXPECTATION_POSITION_TOLERANCE = 1e-4
+
+function firstExtrasDiff(expected, actual, path) {
+  if (expected === actual) return null
+  if (
+    expected === null || actual === null ||
+    typeof expected !== 'object' || typeof actual !== 'object'
+  ) {
+    return path
+  }
+  if (Array.isArray(expected) || Array.isArray(actual)) {
+    if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) {
+      return path
+    }
+    for (let i = 0; i < expected.length; i += 1) {
+      const diff = firstExtrasDiff(expected[i], actual[i], `${path}[${i}]`)
+      if (diff !== null) return diff
+    }
+    return null
+  }
+  for (const key of Object.keys(expected)) {
+    if (!(key in actual)) return `${path}.${key}`
+    const diff = firstExtrasDiff(expected[key], actual[key], `${path}.${key}`)
+    if (diff !== null) return diff
+  }
+  for (const key of Object.keys(actual)) {
+    if (!(key in expected)) return `${path}.${key}`
+  }
+  return null
+}
+
+/**
+ * Evaluate an expectation against the observed Godot model.
+ * observed: { nodes: [{name, path, position, extras}], surfaces: [{material}] }
+ * Matching is by exact semantic name over the whole tree; Godot
+ * uniquified `Name@2` duplicates also fail as duplicate-name drift.
+ * Returns structured failures [{kind, path, message}].
+ */
+export function evaluateExpectations(expectation, observed) {
+  const failures = []
+  const nodes = observed?.nodes ?? []
+  const surfaces = observed?.surfaces ?? []
+
+  for (const expected of expectation?.nodes ?? []) {
+    const matches = nodes.filter((node) => node.name === expected.name)
+    const variants = nodes.filter(
+      (node) => typeof node.name === 'string' && node.name.startsWith(`${expected.name}@`),
+    )
+    if (matches.length === 0) {
+      failures.push({
+        kind: 'missing-node',
+        path: expected.name,
+        message: `expected node "${expected.name}" not found in Godot scene`,
+      })
+      continue
+    }
+    if (matches.length > 1) {
+      failures.push({
+        kind: 'ambiguous-name',
+        path: expected.name,
+        message: `expected node "${expected.name}" matched ${matches.length} observed nodes`,
+      })
+      continue
+    }
+    if (variants.length > 0) {
+      failures.push({
+        kind: 'duplicate-name',
+        path: expected.name,
+        message: `expected node "${expected.name}" has ${variants.length} uniquified duplicate(s): ${variants.map((v) => v.name).join(', ')}`,
+      })
+    }
+    const node = matches[0]
+    if (expected.extras !== undefined) {
+      const diff = firstExtrasDiff(expected.extras, node.extras ?? null, `${expected.name}.extras`)
+      if (diff !== null) {
+        failures.push({
+          kind: 'extras-mismatch',
+          path: diff,
+          message: `node "${expected.name}" extras drift at ${diff}: expected ${JSON.stringify(expected.extras)} got ${JSON.stringify(node.extras ?? null)}`,
+        })
+      }
+    }
+    if (expected.position !== undefined) {
+      const actual = node.position
+      const deltas = expected.position.map((value, axis) => {
+        const actualValue = Array.isArray(actual) ? actual[axis] : Number.NaN
+        return typeof actualValue === 'number' ? actualValue - value : Number.NaN
+      })
+      if (deltas.some((d) => !Number.isFinite(d) || Math.abs(d) > EXPECTATION_POSITION_TOLERANCE)) {
+        failures.push({
+          kind: 'position-mismatch',
+          path: expected.name,
+          message: `node "${expected.name}" world position mismatch: expected ${JSON.stringify(expected.position)} got ${JSON.stringify(actual ?? null)} delta ${JSON.stringify(deltas)}`,
+        })
+      }
+    }
+  }
+
+  for (const expected of expectation?.materials ?? []) {
+    const count = surfaces.filter((surface) => surface.material === expected.name).length
+    if (count !== expected.surfaces) {
+      failures.push({
+        kind: 'material-surfaces',
+        path: `materials[${expected.name}]`,
+        message: `material "${expected.name}" surfaces expected ${expected.surfaces}, got ${count}`,
+      })
+    }
+  }
+
+  return failures
+}
