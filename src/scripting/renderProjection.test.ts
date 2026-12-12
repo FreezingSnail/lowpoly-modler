@@ -461,6 +461,173 @@ describe('internal perspective camera (R14)', () => {
   })
 })
 
+describe('physical cameraMode (R02)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function depthDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-physical-depth',
+      name: 'Physical depth',
+      parts: [
+        boxPart('part-near', { x: -1.5, y: 0, z: -4 }),
+        boxPart('part-far', { x: 1.5, y: 0, z: -8 }),
+      ],
+    })
+  }
+
+  it('parses cameraMode=physical and rejects bad modes and ortho conflicts', () => {
+    expect(parseSceneRenderRequest({ baseRevision: 0 })).not.toHaveProperty('cameraMode')
+    expect(parseSceneRenderRequest({
+      baseRevision: 0, cameraMode: 'physical', fovDegrees: 60,
+    })).toMatchObject({ cameraMode: 'physical', fovDegrees: 60 })
+    for (const value of [
+      { baseRevision: 0, cameraMode: 'isometric' },
+      { baseRevision: 0, cameraMode: 3 },
+      { baseRevision: 0, cameraMode: 'physical', projection: 'orthographic' },
+    ]) {
+      try {
+        parseSceneRenderRequest(value)
+        expect.unreachable(`expected rejection for ${JSON.stringify(value)}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+      }
+    }
+  })
+
+  it('physical mode: depth-dependent pixel widths and bounds agree with camera metadata', async () => {
+    stubCanvas()
+    const doc = depthDocument()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64,
+        yawDegrees: 0, tiltDegrees: 0, cameraMode: 'physical', fovDegrees: 60,
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.rasterProjection).toBe('perspective')
+    expect(result.camera).toBeDefined()
+    const metadata = result.camera!
+    expect(metadata).toMatchObject({ mode: 'physical', fovDegrees: 60, aspect: 1 })
+
+    const camera = capture.renderer.camera as THREE.PerspectiveCamera
+    expect(camera).toBeInstanceOf(THREE.PerspectiveCamera)
+    expect(camera.fov).toBe(metadata.fovDegrees)
+    expect(camera.aspect).toBeCloseTo(metadata.aspect, 12)
+    expect(camera.near).toBe(metadata.near)
+    expect(camera.far).toBe(metadata.far)
+    expect(camera.position.x).toBeCloseTo(metadata.position.x, 9)
+    expect(camera.position.y).toBeCloseTo(metadata.position.y, 9)
+    expect(camera.position.z).toBeCloseTo(metadata.position.z, 9)
+    expect(result.framing.projection).toBe('perspective')
+    expect(result.framing.distance).toBeCloseTo(metadata.distance, 9)
+    expect(result.framing.near).toBe(metadata.near)
+    expect(result.framing.far).toBe(metadata.far)
+    if (result.framing.projection === 'perspective') {
+      expect(result.framing.fovDegrees).toBe(60)
+    }
+    camera.updateMatrixWorld(true)
+
+    // Every cube corner projects inside the frustum (aspect-safe fit) and
+    // between the clip planes, per the returned metadata.
+    const centers = [
+      { x: -1.5, y: 0, z: -4 },
+      { x: 1.5, y: 0, z: -8 },
+    ]
+    for (const center of centers) {
+      for (const dx of [-0.5, 0.5]) {
+        for (const dy of [-0.5, 0.5]) {
+          for (const dz of [-0.5, 0.5]) {
+            const projected = new THREE.Vector3(
+              center.x + dx, center.y + dy, center.z + dz,
+            ).project(camera)
+            expect(Math.abs(projected.x)).toBeLessThanOrEqual(1 + 1e-9)
+            expect(Math.abs(projected.y)).toBeLessThanOrEqual(1 + 1e-9)
+            expect(projected.z).toBeGreaterThanOrEqual(-1)
+            expect(projected.z).toBeLessThanOrEqual(1)
+          }
+        }
+      }
+    }
+
+    // Equal cubes at different depths project to different widths; the
+    // ratio measured through the captured camera equals the ratio of the
+    // metadata camera depths to the cube centres.
+    const widthAt = (center: typeof centers[number]): number => {
+      const left = new THREE.Vector3(center.x - 0.5, center.y, center.z).project(camera)
+      const right = new THREE.Vector3(center.x + 0.5, center.y, center.z).project(camera)
+      return right.x - left.x
+    }
+    const depthOf = (center: typeof centers[number]): number => {
+      const toCenter = new THREE.Vector3(center.x, center.y, center.z).sub(camera.position)
+      const forward = new THREE.Vector3()
+      camera.getWorldDirection(forward)
+      return toCenter.dot(forward)
+    }
+    const nearWidth = widthAt(centers[0])
+    const farWidth = widthAt(centers[1])
+    expect(nearWidth).toBeGreaterThan(farWidth * 1.5)
+    expect(nearWidth / farWidth).toBeCloseTo(depthOf(centers[1]) / depthOf(centers[0]), 6)
+  })
+
+  it('physical yaw orbits the camera from +Z toward +X (left preset puts camera on +X)', async () => {
+    stubCanvas()
+    const doc = depthDocument()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64, view: 'left', cameraMode: 'physical',
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.camera === undefined) return
+    expect(result.camera.position.x).toBeGreaterThan(result.camera.target.x)
+    expect(result.camera.position.z).toBeCloseTo(result.camera.target.z, 6)
+    const camera = capture.renderer.camera as THREE.PerspectiveCamera
+    expect(camera.position.x).toBeCloseTo(result.camera.position.x, 9)
+  })
+
+  it('omitted cameraMode preserves the legacy orthographic frame byte-identically', async () => {
+    stubCanvas()
+    const doc = depthDocument()
+    const legacyCapture = capturingFactory()
+    const legacy = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64, yawDegrees: 0, tiltDegrees: 0,
+      }),
+      { rendererFactory: legacyCapture.factory },
+    )
+    const orthoCapture = capturingFactory()
+    const ortho = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 64, yawDegrees: 0, tiltDegrees: 0,
+        projection: 'orthographic',
+      }),
+      { rendererFactory: orthoCapture.factory },
+    )
+    expect(legacy.ok && ortho.ok).toBe(true)
+    if (!legacy.ok || !ortho.ok) return
+    expect(legacy.rasterProjection).toBe('orthographic')
+    expect(legacy.camera).toBeUndefined()
+    expect(legacyCapture.renderer.camera).toBeInstanceOf(THREE.OrthographicCamera)
+    expect(legacy.png).toBe(ortho.png)
+  })
+})
+
 describe('legacy raster metadata (R01)', () => {
   it('legacy omitted settings pinned; PNG byte-identical across fit modes', async () => {
     stubCanvas()

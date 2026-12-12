@@ -62,6 +62,33 @@ export const SCENE_RENDER_MAX_FOV_DEGREES = 180
 /** Requested camera projection; absent means the legacy perspective fit. */
 export type SceneRenderProjection = 'perspective' | 'orthographic'
 
+/**
+ * Explicit camera mode (R02). `'physical'` renders through a real
+ * perspective camera fitted aspect-safely to the framing bounds; absent
+ * keeps the legacy orthographic turntable raster.
+ */
+export type SceneRenderCameraMode = 'physical'
+
+/**
+ * Effective physical camera actually used (R02 result metadata, present
+ * only in physical mode): fixed world pose, distance to the framing
+ * centre, and clip planes. `framing` near/far/distance mirror these.
+ */
+export interface SceneRenderPhysicalCamera {
+  mode: 'physical'
+  /** Effective vertical FOV in degrees (explicit `fovDegrees` or the 45° default). */
+  fovDegrees: number
+  /** Width/height ratio the fit used. */
+  aspect: number
+  position: Vec3
+  target: Vec3
+  up: Vec3
+  /** Camera-to-target distance from the aspect-safe bounding-sphere fit. */
+  distance: number
+  near: number
+  far: number
+}
+
 export type SceneRenderViewName =
   | 'front'
   | 'back'
@@ -384,6 +411,13 @@ export interface SceneRenderRequest {
   projection?: SceneRenderProjection
   /** Explicit vertical FOV (perspective only); absent = default 45. */
   fovDegrees?: number
+  /**
+   * Explicit camera mode: `'physical'` renders a real perspective camera
+   * (aspect-safe fit, effective FOV above) instead of the legacy
+   * orthographic raster. Absent = legacy behavior. Incompatible with
+   * `projection: 'orthographic'`.
+   */
+  cameraMode?: SceneRenderCameraMode
 }
 
 /** Successful render result carried over the scene IPC and MCP boundary. */
@@ -427,6 +461,12 @@ export interface SceneRenderSuccess {
    * negation; explicit `yawDegrees` is already a render heading.
    */
   renderHeadingDegrees: number
+  /**
+   * Effective physical camera (R02, additive): present only when the
+   * request supplied `cameraMode: 'physical'` and no internal camera
+   * override was given. Absent on every legacy result.
+   */
+  camera?: SceneRenderPhysicalCamera
 }
 
 export interface SceneRenderFailure {
@@ -476,6 +516,7 @@ const REQUEST_FIELDS = new Set([
   'zoom',
   'projection',
   'fovDegrees',
+  'cameraMode',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -584,6 +625,19 @@ function requireZoom(value: unknown): number {
     throw new SceneRenderError(
       'invalid-arguments',
       `render_scene.zoom must be a finite number > 0 and <= ${MAX_SCENE_RENDER_ZOOM}.`,
+    )
+  }
+  return value
+}
+
+function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value !== 'physical') {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      "render_scene.cameraMode must be 'physical' when supplied.",
     )
   }
   return value
@@ -823,6 +877,13 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'render_scene.fovDegrees is incompatible with projection orthographic.',
     )
   }
+  const cameraMode = requireCameraMode(value.cameraMode)
+  if (cameraMode === 'physical' && projection === 'orthographic') {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.cameraMode physical is incompatible with projection orthographic.',
+    )
+  }
 
   return {
     baseRevision,
@@ -847,6 +908,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(frame === undefined ? {} : { frame }),
     ...(projection === undefined ? {} : { projection }),
     ...(fovDegrees === undefined ? {} : { fovDegrees }),
+    ...(cameraMode === undefined ? {} : { cameraMode }),
   }
 }
 
@@ -911,16 +973,17 @@ export async function renderScenePng(
     }
   }
   // Structured framing describes the requested projection's fit of the
-  // framing bounds. The PNG raster itself always comes from the turntable
-  // orthographic pipeline (legacy behavior, preserved): for an
-  // orthographic request the structured framing is that pipeline's exact
-  // planTurntableFraming fit; for perspective it remains the shared
-  // perspective-helper fit (explicit fovDegrees honored there).
+  // framing bounds. Legacy PNG pixels always come from the turntable
+  // orthographic pipeline (preserved): for an orthographic request the
+  // structured framing is that pipeline's exact planTurntableFraming
+  // fit; for perspective it remains the shared perspective-helper fit
+  // (explicit fovDegrees honored there). Physical mode (R02, below)
+  // instead renders through the real perspective camera it computes.
   const framingBoundsInput = {
     min: { x: framingBounds.min.x, y: framingBounds.min.y, z: framingBounds.min.z },
     max: { x: framingBounds.max.x, y: framingBounds.max.y, z: framingBounds.max.z },
   }
-  const framing = request.projection === 'orthographic'
+  let framing = request.projection === 'orthographic'
     ? computeOrthographicFraming({
         bounds: framingBoundsInput,
         aspect: request.width / request.height,
@@ -941,6 +1004,66 @@ export async function renderScenePng(
         fovDegrees: request.fovDegrees,
       })
 
+  // Physical mode (R02): replace the legacy raster with a real perspective
+  // camera. The pose orbits the framing centre by editor yaw (-heading:
+  // +Z toward +X, negative tilt looking down), so the turntable pivot
+  // stays unrotated (angle 0) and the heading conversion happens once,
+  // here. Distance fits the padded bounding sphere inside BOTH frustum
+  // axes (cone fit), so every bounds corner projects inside the frame;
+  // clip planes bracket the sphere along the view direction.
+  let physicalCamera: SceneRenderPhysicalCamera | undefined
+  let turntableCamera: TurntablePerspectiveCameraOptions | undefined = options.camera
+  let headingDegrees = request.yawDegrees
+  let turntableAnglesDegrees: readonly number[] = [request.yawDegrees]
+  if (request.cameraMode === 'physical' && request.projection !== 'orthographic') {
+    const base = framing as CameraFraming
+    const aspect = request.width / request.height
+    const fovDegrees = request.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES
+    const verticalHalf = (fovDegrees * Math.PI) / 180 / 2
+    const horizontalHalf = Math.atan(Math.tan(verticalHalf) * aspect)
+    const fitHalfAngle = Math.min(verticalHalf, horizontalHalf)
+    const distance = base.radius / Math.sin(fitHalfAngle) / zoom
+    const editorYaw = (-request.yawDegrees * Math.PI) / 180
+    const tilt = (request.tiltDegrees * Math.PI) / 180
+    const center: Vec3 = { x: base.center[0], y: base.center[1], z: base.center[2] }
+    const position: Vec3 = {
+      x: center.x + distance * Math.cos(tilt) * Math.sin(editorYaw),
+      y: center.y - distance * Math.sin(tilt),
+      z: center.z + distance * Math.cos(tilt) * Math.cos(editorYaw),
+    }
+    const up: Vec3 = {
+      x: Math.sin(tilt) * Math.sin(editorYaw),
+      y: Math.cos(tilt),
+      z: Math.sin(tilt) * Math.cos(editorYaw),
+    }
+    const closest = distance - base.radius
+    const near = closest > 0 ? closest / 2 : distance * 0.05
+    const far = (distance + base.radius) * 2
+    physicalCamera = {
+      mode: 'physical',
+      fovDegrees,
+      aspect,
+      position,
+      target: center,
+      up,
+      distance,
+      near,
+      far,
+    }
+    framing = { ...base, position: [position.x, position.y, position.z], distance, near, far }
+    turntableCamera ??= {
+      fovDegrees,
+      aspect,
+      position,
+      target: center,
+      up,
+      near,
+      far,
+    }
+    headingDegrees = 0
+    turntableAnglesDegrees = [0]
+  }
+
   let frame: TurntableFrame
   let rasterProjection: TurntableRenderResult['rasterProjection']
   try {
@@ -949,7 +1072,7 @@ export async function renderScenePng(
         document,
         hiddenPartIds: new Set<string>(),
         poseOverrides,
-        headingDegrees: request.yawDegrees,
+        headingDegrees,
         tiltDegrees: request.tiltDegrees,
         framingBounds,
         framingScale: zoom / (1 + padding),
@@ -966,11 +1089,11 @@ export async function renderScenePng(
         },
       },
       {
-        anglesDegrees: [request.yawDegrees],
+        anglesDegrees: turntableAnglesDegrees,
         ...(options.rendererFactory === undefined
           ? {}
           : { rendererFactory: options.rendererFactory }),
-        ...(options.camera === undefined ? {} : { camera: options.camera }),
+        ...(turntableCamera === undefined ? {} : { camera: turntableCamera }),
       },
     )
     frame = result.frames[0]
@@ -1007,6 +1130,9 @@ export async function renderScenePng(
     framing,
     rasterProjection,
     renderHeadingDegrees,
+    ...(physicalCamera !== undefined && options.camera === undefined
+      ? { camera: physicalCamera }
+      : {}),
   }
 }
 
