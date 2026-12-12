@@ -64,6 +64,7 @@ pub fn run() {
             files::save_active_project_file,
             files::has_active_project_file,
             files::clear_active_project_file,
+            files::restore_active_project_file,
             files::save_glb_file,
             files::save_sprites_file,
             files::save_gif_file,

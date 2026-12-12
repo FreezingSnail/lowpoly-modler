@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes seven scene tools:
+stdio MCP helper. The helper exposes eight scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -19,6 +19,8 @@ stdio MCP helper. The helper exposes seven scene tools:
 - `new_project` — guarded replacement of the open project with a built-in
   `blank` or `prop-starter` template (dirty work requires local
   confirmation; no force flag, no path).
+- `open_project` — open a native project chosen in Modler's file picker,
+  as a pending/poll request (never a caller-supplied path).
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -137,7 +139,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with seven tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with eight tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -151,18 +153,18 @@ printf '%s\n' \
 ```
 
 The response names `inspect_scene`, `apply_edits`, `render_scene`,
-`export_scene`, `save_project`, `snapshot_project` and `new_project`;
-diagnostics go to stderr. With `codemode: false` the session
+`export_scene`, `save_project`, `snapshot_project`, `new_project` and
+`open_project`; diagnostics go to stderr. With `codemode: false` the session
 exposes them as `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
-`lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project` and
-`lowpoly_modler_new_project`. With no app
+`lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project`,
+`lowpoly_modler_new_project` and `lowpoly_modler_open_project`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the seven names above, do not assume a
+If the session shows fewer tools than the eight names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -209,7 +211,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all seven tools. An absent helper path stays
+reload`, then reconnects with all eight tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -1594,6 +1596,53 @@ revision is `stale-revision`. An offset outside the result set is
 Full and detail reads both use the committed snapshot at the returned
 revision, even while the UI previews a drag or stroke. The default
 `selection` field stays a live UI hint.
+
+### Open a locally chosen project
+
+`open_project` opens a native `.lowpoly` file the user picks in Modler's
+native dialog. It never accepts a caller-supplied path, filename or
+destination, and no path or filename ever appears in a result. Because a
+native picker is interactive and unbounded, the request is two-phase with
+exactly one live request at a time:
+
+```text
+start {baseRevision} ──► pending {requestId} ──► poll {baseRevision, requestId}
+     │                        (picker open)            │
+     ├─ busy / stale-revision /                       ├─ pending (keep polling)
+     │  confirmation-required / unsupported-host       └─ terminal (delivered once):
+     │  (immediate, no picker)                            opened | canceled | stale |
+     └─ busy {requestId} while a request is live        failed | busy |
+        or its outcome is undelivered                  confirmation-required
+```
+
+Start guards, in order: malformed arguments → `invalid-arguments`; a live
+or undelivered request → `busy` with its `requestId` (no second dialog);
+stale `baseRevision` → `stale-revision`; active edit gesture or pending
+save → `busy`; no picker hook (browser host) → `unsupported-host`; dirty
+project → `confirmation-required` immediately, with no picker and no
+mutation. A clean start launches the picker and returns
+`{outcome:'pending', requestId:'open-<n>', revision, generation}`.
+Polling accepts any `baseRevision` (the pin guards only the start);
+unknown or mismatched request ids are `invalid-arguments`. Terminal
+outcomes are delivered exactly once, then the next start is fresh:
+
+| Outcome | Meaning |
+| --- | --- |
+| `opened` | The picked project replaced the open one through the lifecycle open path: new generation and revision, fresh Undo/Redo history and selection, clean baseline at the new revision, and the picked file is the save destination (nothing is cleared). Returns the new `revision`/`generation` and `savedRevision`. |
+| `canceled` | The user canceled the picker. Nothing changed. |
+| `stale` | The project was replaced while the picker was open. Picked bytes discarded; previous destination restored. |
+| `confirmation-required` | Edits landed while the picker was open, so the project is dirty at resolve time. Picked bytes discarded, document untouched, previous save destination restored. Resolve locally (save/discard in the editor), then start again. |
+| `busy` | A gesture became active while the picker was open. Bytes discarded, destination restored. |
+| `failed` | The picked bytes were corrupt or the picker failed. Destination restored; the message is fixed and path-free. |
+
+Destination mechanics (Rust-side, invisible to MCP callers): reading a
+picked file remembers it as the active destination on a depth-1 stack over
+the previous destination. Any non-`opened` terminal outcome restores that
+previous destination, so a discarded pick can never strand later saves.
+A fresh New project clears both the destination and the stack. Demo: open
+a saved chair project, observe the new generation token, then submit an
+edit batch pinned to the pre-open revision — it returns `stale-revision`
+and the opened chair document is untouched.
 
 ### Painted hinge example
 

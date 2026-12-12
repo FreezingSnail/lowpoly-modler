@@ -1,0 +1,14 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "open_project": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "open-1"
+    }
+  }
+}

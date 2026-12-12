@@ -115,6 +115,14 @@ function setup(options: { generation?: () => number } = {}) {
     dirty: false,
     savedRevision: 8,
   }))
+  const openProject = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'pending',
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    dirty: false,
+    requestId: 'open-1',
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -125,6 +133,7 @@ function setup(options: { generation?: () => number } = {}) {
     saveProject,
     snapshotProject,
     newProject,
+    openProject,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -139,7 +148,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, emit, calls }
 }
 
 function requestEvent(
@@ -815,6 +824,60 @@ describe('desktop scene client', () => {
       kind: 'error',
       code: 'new-project-failed',
       message: 'The renderer could not create a new project.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('routes an open-project start and returns its pending outcome verbatim', async () => {
+    const { client, openProject, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const start = { baseRevision: 7 }
+    emit(requestEvent({ action: 'openProject', openProject: start }))
+    await flush()
+
+    expect(openProject).toHaveBeenCalledTimes(1)
+    expect(openProject).toHaveBeenCalledWith(start)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'pending',
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        dirty: false,
+        requestId: 'open-1',
+      },
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/')
+  })
+
+  it('routes an open-project poll unchanged', async () => {
+    const { client, openProject, emit } = setup()
+    await client.subscribeScene('Project')
+    const poll = { baseRevision: 7, requestId: 'open-1' }
+    emit(requestEvent({ action: 'openProject', openProject: poll }))
+    await flush()
+    expect(openProject).toHaveBeenCalledWith(poll)
+  })
+
+  it('maps an unexpected open-project throw without leaking internals', async () => {
+    const { client, openProject, emit, calls } = setup()
+    openProject.mockRejectedValueOnce(new Error('open /secret/path failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'openProject',
+        openProject: { baseRevision: 7 },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'open-project-failed',
+      message: 'The renderer could not open a project.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })

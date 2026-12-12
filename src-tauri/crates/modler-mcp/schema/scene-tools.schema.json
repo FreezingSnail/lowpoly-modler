@@ -3332,6 +3332,38 @@
           }
         }
       }
+    },
+    {
+      "name": "open_project",
+      "title": "Open a locally chosen native project",
+      "description": "Open a native project file chosen by the user in Modler's native file picker, as a bounded two-phase request. Never accepts a caller-supplied path, filename or destination. Start with {baseRevision} pinned to the revision from inspect_scene: a stale pin returns stale-revision, an active edit gesture or pending save returns busy, unsaved work returns confirmation-required immediately with no picker and no mutation, and a second start while one request is live or its outcome is undelivered returns busy with the active requestId. A successful start launches the picker and returns {outcome:'pending',requestId}; poll with {baseRevision, requestId} (any baseRevision is accepted on poll) until the terminal outcome is delivered exactly once: opened (the picked project replaced the open one with fresh history and selection, a clean baseline, and the picked file as the save destination; revision and generation are the new values), canceled, stale (the project was replaced while the picker was open; picked bytes discarded), confirmation-required (edits landed while the picker was open; picked bytes discarded and the previous save destination restored), failed (corrupt picked bytes; destination restored; fixed path-free message), busy or unsupported-host. Invalid arguments return {ok:false,code:'invalid-arguments',message} as a tool error. No raw path or filename is ever returned.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/open-project.json",
+        "title": "OpenProjectInput",
+        "description": "open_project accepts exactly {baseRevision} to start, or {baseRevision, requestId} to poll a minted request id. It accepts no filename, path, destination or force flag.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
     }
   ]
 }

@@ -9,6 +9,8 @@ import {
   exportProjectGlbFileDesktop,
   hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  pickProjectFileBytesDesktop,
+  restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
   saveGifFileDesktop,
   saveProjectFileDesktop,
@@ -138,6 +140,23 @@ describe('active project destination', () => {
     invokeMock.mockResolvedValue(undefined)
     await expect(clearActiveProjectFileDesktop()).resolves.toBeUndefined()
     expect(invokeMock).toHaveBeenCalledWith('clear_active_project_file')
+  })
+
+  it('picks raw project bytes without decoding, and cancel is null', async () => {
+    invokeMock.mockResolvedValue({ filename: 'chair.lowpoly', bytes: [80, 75, 3, 4] })
+    await expect(pickProjectFileBytesDesktop()).resolves.toEqual({
+      bytes: Uint8Array.from([80, 75, 3, 4]),
+    })
+    expect(invokeMock).toHaveBeenCalledWith('open_project_file')
+
+    invokeMock.mockResolvedValue(null)
+    await expect(pickProjectFileBytesDesktop()).resolves.toBeNull()
+  })
+
+  it('restores the previous destination by command name only', async () => {
+    invokeMock.mockResolvedValue(undefined)
+    await expect(restoreActiveProjectFileDesktop()).resolves.toBeUndefined()
+    expect(invokeMock).toHaveBeenCalledWith('restore_active_project_file')
   })
 
   it('propagates a native active-write failure', async () => {

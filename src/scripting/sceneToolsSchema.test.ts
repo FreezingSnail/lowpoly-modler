@@ -138,7 +138,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly seven scene tools', () => {
+  it('publishes the released server and exactly eight scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -148,7 +148,30 @@ describe('MCP scene tool schema', () => {
       'save_project',
       'snapshot_project',
       'new_project',
+      'open_project',
     ])
+  })
+
+  it('publishes a bounded async open_project contract with no path input', () => {
+    const opened = tool('open_project')
+    expect(opened.annotations.readOnlyHint).toBe(false)
+    expect(opened.annotations.destructiveHint).toBe(true)
+    expect(opened.annotations.idempotentHint).toBe(false)
+    expect(opened.inputSchema.type).toBe('object')
+    expect(opened.inputSchema.required).toEqual(['baseRevision'])
+    expect(opened.inputSchema.additionalProperties).toBe(false)
+    const properties = object(opened.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual(['baseRevision', 'requestId'])
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.requestId)).toMatchObject({ type: 'string' })
+    expect(opened.description).toContain('pending')
+    expect(opened.description).toContain('confirmation-required')
+    expect(opened.description).toContain('previous save destination restored')
+    expect(opened.description).toContain('No raw path or filename is ever returned')
   })
 
   it('publishes a guarded new_project contract with no path or force input', () => {
