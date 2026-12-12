@@ -196,6 +196,10 @@
       }
     },
     {
+      "name": "export-budget-whole-scene",
+      "query": { "kind": "export-budget" }
+    },
+    {
       "name": "simplify-preview-whole-scene",
       "query": { "kind": "simplify-preview" }
     },
@@ -239,6 +243,11 @@
     }
   ],
   "invalid": [
+    {
+      "name": "export-budget-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "export-budget", "cursor": { "revision": 7, "offset": 64 } }
+    },
     {
       "name": "primitive-segments-preview-missing-segments",
       "expectedCodes": ["invalid-arguments"],

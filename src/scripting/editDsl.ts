@@ -2423,6 +2423,15 @@ export interface GeometryInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/**
+ * Export-cost query: counts of the committed model-only GLB output,
+ * counted from the document derivation without encoding anything.
+ * Exact record: `{ kind: 'export-budget' }` only.
+ */
+export interface ExportBudgetInspectionQuery {
+  kind: 'export-budget'
+}
+
 /** Scoped geometry totals, counted over the scoped parts on every page. */
 export interface GeometryInspectionTotals {
   partCount: number
@@ -3071,6 +3080,7 @@ export type SceneInspectionQuery =
   | PartsInspectionQuery
   | FacesInspectionQuery
   | GeometryInspectionQuery
+  | ExportBudgetInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
@@ -3218,12 +3228,30 @@ export type PartTopologyInspectionResult =
   | PartTopologyEdgesInspectionResult
   | PartTopologyFacesInspectionResult
 
+/**
+ * Result of an export-budget query: decoded-GLB-equal counts for the
+ * committed model-only export. `primitives` is a surface/cost proxy,
+ * not a measured draw-call count.
+ */
+export interface ExportBudgetInspectionResult {
+  kind: 'export-budget'
+  revision: ProjectRevision
+  mode: 'model-only'
+  meshes: number
+  primitives: number
+  triangles: number
+  materials: number
+  textures: number
+  textureBytes: number
+}
+
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
   | PartsInspectionResult
   | FacesInspectionResult
   | GeometryInspectionResult
+  | ExportBudgetInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
@@ -8883,6 +8911,20 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
               'rankBy',
               'rankBy',
               'expected rankBy "triangles", "polygons" or "vertices"',
+            ),
+          )
+        }
+      }
+      return issues
+    }
+    case 'export-budget': {
+      for (const field of Object.keys(value)) {
+        if (field !== 'kind') {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
             ),
           )
         }
