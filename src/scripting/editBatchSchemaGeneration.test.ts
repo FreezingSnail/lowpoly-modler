@@ -223,7 +223,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 45 defs', () => {
+  it('is the full published apply schema, envelope and all 46 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -247,7 +247,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 11 shared defs + 45 command defs, in declaration order after the shared set.
+    // 11 shared defs + 46 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -311,6 +311,7 @@ describe('generated MCP apply_edits schema', () => {
       'delete-material',
       'assign-material',
       'detach-material',
+      'animate-rotation',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -666,6 +667,17 @@ describe('generated MCP apply_edits schema', () => {
           nodeId: 'part-sign',
           frame: 12,
         },
+        {
+          type: 'animate-rotation',
+          clipId: 'clip-wave',
+          nodeId: 'part-sign',
+          axis: 'y',
+          turns: -1.5,
+          startFrame: 0,
+          endFrame: 48,
+          phaseDegrees: 30,
+          onConflict: 'overwrite',
+        },
         { type: 'make-face-paintable', faceId: 'part-sign-face-front' },
         {
           type: 'draw-face-shape',
@@ -881,7 +893,7 @@ describe('generated MCP apply_edits schema', () => {
     }
     expect(validateEditBatch(batch)).toEqual([])
 
-    // The generated catalog describes the same batch: the demo covers all 45
+    // The generated catalog describes the same batch: the demo covers all 46
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

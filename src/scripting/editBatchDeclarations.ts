@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 45 commands (migrated in
+ * command-field metadata of all 46 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -247,6 +247,31 @@ export const MAX_SWEEP_PATH_POINTS = 64
 export const MIN_SWEEP_SECTION_POINTS = 3
 export const MAX_SWEEP_SECTION_POINTS = 32
 export const MAX_SWEEP_BEND_DEGREES = 175
+
+/**
+ * `animate-rotation` budgets (lowpoly-modler-1p3.15). The command bakes a
+ * signed procedural spin about one local axis into ordinary pose keys:
+ *
+ * - Step cap (90 degrees): quaternion interpolation takes the shortest arc,
+ *   so consecutive baked keys must stay well under 180 degrees apart or a
+ *   turn larger than half a revolution between two keys would interpolate
+ *   backwards and the spin direction would flip. 90 degrees keeps a 2x
+ *   margin under that limit while producing quarter-turn samples.
+ * - Key cap (2048 keys, endpoints included): required steps are
+ *   `ceil(|360 * turns| / MAX_ROTATION_STEP_DEGREES)`, so the generated key
+ *   count is steps + 1; a range with fewer frames than steps rejects
+ *   instead of merging samples.
+ * - Turns cap (512): an outer shape bound tied to the caps above
+ *   (512 turns would need 2048 steps / 2049 keys), so the planner's exact
+ *   key-count check is what rejects the extreme end of the accepted shape
+ *   range with `animate-rotation-key-cap`.
+ */
+export const MAX_ROTATION_STEP_DEGREES = 90
+export const MAX_ANIMATE_ROTATION_KEYS = 2048
+export const MAX_ANIMATE_ROTATION_TURNS = 512
+
+/** Conflict policies accepted by `animate-rotation`'s optional `onConflict`. */
+export const ANIMATE_ROTATION_CONFLICT_VALUES = ['reject', 'overwrite'] as const
 
 /**
  * `recolor-faces` selector caps (lowpoly-modler-1p3.12). The explicit
@@ -713,6 +738,50 @@ export const DELETE_KEY_DECLARATION: EditCommandDeclaration = {
       maximum: MAX_FRAME,
     },
   ],
+}
+
+/** `animate-rotation`: bake a signed procedural spin into ordinary pose keys. */
+export const ANIMATE_ROTATION_DECLARATION: EditCommandDeclaration = {
+  type: 'animate-rotation',
+  schemaName: 'animateRotation',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'animate-rotation' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'nodeId', required: true, kind: 'referenceId' },
+    { name: 'axis', required: true, kind: 'enum', values: EDIT_AXIS_VALUES },
+    {
+      name: 'turns',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_ANIMATE_ROTATION_TURNS,
+      maximum: MAX_ANIMATE_ROTATION_TURNS,
+      description:
+        'Signed number of full turns (may be fractional, never zero). Negative turns spin the opposite way; the baked keys preserve that direction.',
+    },
+    {
+      name: 'startFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'endFrame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_END_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'phaseDegrees', required: false, kind: 'number' },
+    {
+      name: 'onConflict',
+      required: false,
+      kind: 'enum',
+      values: ANIMATE_ROTATION_CONFLICT_VALUES,
+    },
+  ],
+  description:
+    'Bakes a signed procedural spin about one local axis into ordinary pose keys on an existing clip. The rest pose is the node\'s current local position and rotation in the working document; each key stores that rest position verbatim and rotation axisQuat(axis, phaseDegrees + 360*turns*(frame-startFrame)/(endFrame-startFrame)) * restRotation, with no scale (keys inherit the rest scale). Sampling uses at most 90 degrees between steps (MAX_ROTATION_STEP_DEGREES) so shortest-arc interpolation preserves signed full turns, always includes exact startFrame/endFrame keys, and requires one distinct frame per step (animate-rotation-range-too-short) and at most 2048 keys (animate-rotation-key-cap). Existing keys on the (clip,node) track inside [startFrame,endFrame] reject by default with animate-rotation-conflict (count and first frame in the message); onConflict "overwrite" replaces only the in-range keys. Integer turns close the loop as rotations (endpoint equals start rotation, quaternion sign may flip); fractional turns end elsewhere and loop with a jump. Like set-key, animation authoring bypasses the part lock policy. One undo step.',
 }
 
 /** `make-face-paintable`: allocates the shared atlas slot for a face. */
@@ -1575,7 +1644,7 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * All 45 command declarations in published `oneOf` order (the order the
+ * All 46 command declarations in published `oneOf` order (the order the
  * advertised catalog has always used, with the lowpoly-modler-kbu.7
  * commands appended, then the lowpoly-modler-mgu.2 discrete modeling
  * commands, then the lowpoly-modler-mgu.3 shared transform and grouping
@@ -1589,7 +1658,8 @@ export const DETACH_MATERIAL_DECLARATION: EditCommandDeclaration = {
  * lowpoly-modler-1p3.11 sweep-profile command, then the
  * lowpoly-modler-1p3.12 bounded-selector recolor-faces command, then the
  * lowpoly-modler-1p3.13 bulk paint-gradient and paint-stripes commands, then
- * the lowpoly-modler-1p3.14 named-material commands).
+ * the lowpoly-modler-1p3.14 named-material commands, then the
+ * lowpoly-modler-1p3.15 baked-spin animate-rotation command).
  * The generator emits `$defs` and the command `oneOf` in exactly this order.
  */
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -1638,6 +1708,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   DELETE_MATERIAL_DECLARATION,
   ASSIGN_MATERIAL_DECLARATION,
   DETACH_MATERIAL_DECLARATION,
+  ANIMATE_ROTATION_DECLARATION,
 ]
 
 /**
@@ -1737,6 +1808,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'delete-key',
     rule: 'clipId/nodeId must exist and a key must exist at frame.',
+  },
+  {
+    command: 'animate-rotation',
+    rule: 'clipId must name an existing clip (unknown-clip) and nodeId an existing part or group (unknown-node) in the working document, so an earlier create-clip/update-clip counts; endFrame must lie within the clip endFrame (frame-out-of-range on endFrame) and after startFrame (invalid-animate-range at shape validation). turns must be finite, non-zero and within ±512 (invalid-turns); the phase, when present, must be finite (invalid-phase); onConflict, when present, must be reject or overwrite (invalid-rotation-conflict) defaulting to reject. The rest pose is the node\'s current local position+rotation at apply time; each baked key stores the rest position verbatim and axisQuat(axis, phaseDegrees + 360*turns*(frame-start)/(end-start)) * restRotation with no scale. Sampling: requiredSteps = ceil(|360*turns| / 90); a range shorter than requiredSteps rejects with animate-rotation-range-too-short on endFrame, more than 2048 generated keys (steps+1, endpoints included) reject with animate-rotation-key-cap on turns, and exact start/end keys are always baked. Existing in-range keys on the (clip,node) track reject by default with animate-rotation-conflict on startFrame (message carries the count and first frame) and the whole batch rolls back; onConflict overwrite replaces only the in-range keys. Integer turns close the loop as rotations (endpoint equals the start rotation up to quaternion sign); fractional turns end elsewhere (loop jump). Animation authoring bypasses the part lock policy exactly like set-key.',
   },
   {
     command: 'make-face-paintable',

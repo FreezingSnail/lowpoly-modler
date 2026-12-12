@@ -69,8 +69,10 @@ import {
   MAX_CHANGES_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
+  MAX_ANIMATE_ROTATION_KEYS,
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_EXPANSION_FACES_PER_COMMAND,
+  MAX_ROTATION_STEP_DEGREES,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_INSPECTION_PAGE_ROWS,
@@ -413,6 +415,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'delete-material',
   'assign-material',
   'detach-material',
+  'animate-rotation',
 ])
 
 function issue(
@@ -6291,6 +6294,189 @@ function applyCloseLoop(
 }
 
 /**
+ * Bake a signed spin about one local axis into ordinary pose keys.
+ *
+ * The rest pose is the node's current local position and rotation in the
+ * working document (sequential batch semantics: an earlier transform in the
+ * same batch counts). Each baked key stores the rest position verbatim and
+ * `axisQuat(axis, phase + 360*turns*(frame-start)/(end-start)) *
+ * restRotation`; keys carry no scale, so the rest scale is preserved.
+ * Sampling caps the step at MAX_ROTATION_STEP_DEGREES (90) because
+ * quaternion interpolation takes the shortest arc: steps under 180 degrees
+ * keep the interpolator following the intended signed direction through
+ * full turns. Exact start/end keys are always baked, and a range with fewer
+ * frames than required steps rejects instead of merging samples. Existing
+ * in-range keys reject by default; `onConflict: 'overwrite'` replaces only
+ * the in-range slice. Integer turns close the loop as rotations (endpoint
+ * equals the start rotation up to quaternion sign); fractional turns end
+ * elsewhere. Animation authoring bypasses the part lock policy, matching
+ * `set-key` and `close-loop`.
+ */
+function applyAnimateRotation(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'animate-rotation' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.clipId`,
+        index,
+        'clipId',
+        `unknown clip "${command.clipId}"`,
+      ),
+    )
+  }
+
+  const node = findNode(working, command.nodeId)
+  if (node === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `unknown node "${command.nodeId}"`,
+      ),
+    )
+  }
+
+  if (command.endFrame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `end frame ${command.endFrame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+
+  const rangeFrames = command.endFrame - command.startFrame
+  const requiredSteps = Math.ceil(
+    Math.abs(360 * command.turns) / MAX_ROTATION_STEP_DEGREES,
+  )
+  if (requiredSteps + 1 > MAX_ANIMATE_ROTATION_KEYS) {
+    fail(
+      issue(
+        'animate-rotation-key-cap',
+        `${commandPath}.turns`,
+        index,
+        'turns',
+        `animate-rotation would generate ${requiredSteps + 1} keys, exceeding the cap of ${MAX_ANIMATE_ROTATION_KEYS}`,
+      ),
+    )
+  }
+  if (rangeFrames < requiredSteps) {
+    fail(
+      issue(
+        'animate-rotation-range-too-short',
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `frame range ${command.startFrame}..${command.endFrame} offers ${rangeFrames} steps but ${requiredSteps} steps are required to sample at most ${MAX_ROTATION_STEP_DEGREES} degrees per step`,
+      ),
+    )
+  }
+
+  const track = clip.tracks.find(
+    (candidate) => candidate.nodeId === command.nodeId,
+  )
+  const inRange = (track?.keys ?? []).filter(
+    (key) => key.frame >= command.startFrame && key.frame <= command.endFrame,
+  )
+  if (inRange.length > 0 && command.onConflict !== 'overwrite') {
+    fail(
+      issue(
+        'animate-rotation-conflict',
+        `${commandPath}.startFrame`,
+        index,
+        'startFrame',
+        `node "${command.nodeId}" already has ${inRange.length} existing keys in frames ${command.startFrame}..${command.endFrame}, first at frame ${inRange[0].frame}; pass onConflict "overwrite" to replace them`,
+      ),
+    )
+  }
+
+  const axisVector =
+    command.axis === 'x'
+      ? new THREE.Vector3(1, 0, 0)
+      : command.axis === 'y'
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, 1)
+  const restQuaternion = new THREE.Quaternion(
+    node.rotation.x,
+    node.rotation.y,
+    node.rotation.z,
+    node.rotation.w,
+  )
+  const phaseDegrees = command.phaseDegrees ?? 0
+  const byFrame = new Map<number, { frame: number; position: Vec3; rotation: Quaternion }>()
+  for (let step = 0; step <= requiredSteps; step += 1) {
+    const frame =
+      command.startFrame + Math.round((step * rangeFrames) / requiredSteps)
+    const angleDegrees =
+      phaseDegrees +
+      (360 * command.turns * (frame - command.startFrame)) / rangeFrames
+    const axisQuaternion = new THREE.Quaternion().setFromAxisAngle(
+      axisVector,
+      (angleDegrees * Math.PI) / 180,
+    )
+    const composed = axisQuaternion.multiply(restQuaternion)
+    byFrame.set(frame, {
+      frame,
+      position: cloneVec3(node.position),
+      rotation: normalizeQuaternion({
+        x: composed.x,
+        y: composed.y,
+        z: composed.z,
+        w: composed.w,
+      }),
+    })
+  }
+  const samples = [...byFrame.values()].sort((a, b) => a.frame - b.frame)
+  const baseKeys =
+    command.onConflict === 'overwrite'
+      ? (track?.keys ?? []).filter(
+          (key) =>
+            key.frame < command.startFrame || key.frame > command.endFrame,
+        )
+      : (track?.keys ?? [])
+  const merged = [...baseKeys, ...samples].sort((a, b) => a.frame - b.frame)
+
+  // Re-baking the identical spin over identical keys is a no-op.
+  if (
+    track !== undefined &&
+    merged.length === track.keys.length &&
+    merged.every((key, keyIndex) =>
+      poseMatchesStoredKey(track.keys[keyIndex], key, node.scale),
+    )
+  ) {
+    return working
+  }
+
+  const tracks =
+    track === undefined
+      ? [...clip.tracks, { nodeId: command.nodeId, keys: merged }]
+      : clip.tracks.map((candidate) =>
+          candidate.nodeId === command.nodeId
+            ? { ...candidate, keys: merged }
+            : candidate,
+        )
+  recordAffected(affected, 'clip', clip.id)
+  return {
+    ...working,
+    clips: working.clips.map((candidate) =>
+      candidate.id === clip.id ? { ...clip, tracks } : candidate,
+    ),
+  }
+}
+
+/**
  * Resolve the part addressed by a discrete modeling command against the
  * working document, so earlier commands in the batch are taken into account.
  */
@@ -7478,6 +7664,8 @@ function applyPlannedCommand(
       return applyClearSharedRig(working)
     case 'close-loop':
       return applyCloseLoop(working, command, index, affected)
+    case 'animate-rotation':
+      return applyAnimateRotation(working, command, index, affected)
     case 'set-edge-length':
       return applySetEdgeLength(working, command, index, viewState, affected)
     case 'set-face-shading':

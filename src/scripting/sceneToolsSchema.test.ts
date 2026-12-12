@@ -499,6 +499,7 @@ describe('MCP scene tool schema', () => {
       'deleteMaterial',
       'assignMaterial',
       'detachMaterial',
+      'animateRotation',
     ])
 
     const definitions = schemaDefinitions()
@@ -1162,6 +1163,30 @@ describe('MCP scene tool schema', () => {
     })
     expect(paintStripes.description).toContain('floor((u+phase)/period)')
 
+    const animateRotation = object(definitions.animateRotation)
+    expect(animateRotation.required).toEqual([
+      'type',
+      'clipId',
+      'nodeId',
+      'axis',
+      'turns',
+      'startFrame',
+      'endFrame',
+    ])
+    expect(object(object(animateRotation.properties).type).const).toBe('animate-rotation')
+    expect(object(object(animateRotation.properties).axis).enum).toEqual(['x', 'y', 'z'])
+    expect(object(object(animateRotation.properties).turns)).toMatchObject({
+      type: 'number',
+      minimum: -512,
+      maximum: 512,
+    })
+    expect(object(object(animateRotation.properties).onConflict).enum).toEqual([
+      'reject',
+      'overwrite',
+    ])
+    expect(animateRotation.description).toContain('animate-rotation-conflict')
+    expect(animateRotation.description).toContain('shortest-arc')
+
     const imagePoint = object(definitions.imagePoint)
     const imageX = object(object(imagePoint.properties).x)
     expect(imageX.type).toBe('integer')
@@ -1197,6 +1222,7 @@ describe('MCP scene tool schema', () => {
     )
     expect([...commandNames].sort()).toEqual([
       'add-part',
+      'animate-rotation',
       'assign-material',
       'bevel-edge',
       'capture-shared-rig',

@@ -545,6 +545,68 @@ final key and retain the clip.
 }
 ```
 
+### `animate-rotation`
+
+Bake a signed procedural spin about one local axis into ordinary pose keys
+on an existing clip — the keys it writes are exactly `set-key` keys, so the
+timeline, the `keys` inspection query, the changes journal and GLB export
+treat them as authored animation. The rest pose is the node's current local
+position and rotation in the working document when the command applies
+(sequential batch semantics: an earlier `transform-part`/`transform-group`
+or `create-clip`/`update-clip` in the same batch counts). Each baked key
+stores the rest position verbatim and rotation
+`axisQuat(axis, phaseDegrees + 360*turns*(frame-startFrame)/(endFrame-startFrame)) * restRotation`
+(premultiply convention, as `radial-array`); keys carry no `scale`, so the
+node's rest scale is preserved.
+
+```json
+{
+  "type": "animate-rotation",
+  "clipId": "clip-spin",
+  "nodeId": "part-arc-a",
+  "axis": "y",
+  "turns": -1,
+  "startFrame": 0,
+  "endFrame": 288
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `clipId` | Existing clip (`unknown-clip`). |
+| `nodeId` | Existing part or group (`unknown-node`). |
+| `axis` | Local axis `x`, `y` or `z` (`invalid-axis`). |
+| `turns` | Signed finite turns, may be fractional, never zero, within ±512 (`invalid-turns`). Negative spins the opposite way. |
+| `startFrame` / `endFrame` | Integer range with `endFrame > startFrame` (`invalid-animate-range` on `endFrame`); `endFrame` must lie within the clip (`frame-out-of-range`). |
+| `phaseDegrees` | Optional finite starting angle offset, default `0` (`invalid-phase`). |
+| `onConflict` | Optional `reject` (default) or `overwrite` (`invalid-rotation-conflict`). |
+
+Sampling: `requiredSteps = ceil(|360*turns| / 90)` (`MAX_ROTATION_STEP_DEGREES`).
+Quaternion interpolation takes the shortest arc, so steps are capped at 90
+degrees — half the 180-degree limit at which a step could interpolate
+backwards — which preserves the *signed* direction through full turns
+(a `-1` turn passes through `-90` degrees at its quarter frame, not `+90`).
+Samples sit at `startFrame + round(k*(end-start)/requiredSteps)` for
+`k = 0..requiredSteps`, deduplicated by frame, and the exact `startFrame`
+and `endFrame` keys are always baked at their exact angles. A range with
+fewer frames than steps rejects with `animate-rotation-range-too-short` on
+`endFrame` instead of merging samples, and more than 2048 generated keys
+(endpoints included) rejects with `animate-rotation-key-cap` on `turns`.
+
+Conflicts are explicit: existing keys on the `(clipId, nodeId)` track inside
+`[startFrame, endFrame]` reject the whole batch by default with
+`animate-rotation-conflict` on `startFrame` (the message carries the count
+and the first conflicting frame). `onConflict: "overwrite"` replaces only
+the in-range keys; keys outside the range and the rest of the track are
+untouched. A missing track is created; keys stay sorted by frame.
+
+Loop closure: integer turns end at the start rotation *as a rotation*
+(quaternion absolute dot 1; an odd turn count flips the stored sign, which
+the interpolator handles). Fractional turns end elsewhere, so a looping
+clip jumps at the seam — bake whole or half turns for seamless loops. Like
+`set-key`, animation authoring bypasses the part lock policy. The command
+reports the clip in `clipIds` and is one undo step.
+
 ### `close-loop`
 
 Copy every open track's resolved frame-zero pose to the clip's end frame,
@@ -1914,7 +1976,14 @@ and legacy command codes above.
 - `unknown-clip` on `clipId`.
 - `clip-not-looping` on `clipId` for `close-loop` on a clip with loop disabled.
 - `unknown-node` on `nodeId`.
-- `frame-out-of-range` on `frame`, `fromFrame` or `toFrame`.
+- `frame-out-of-range` on `frame`, `fromFrame`, `toFrame` or
+  `animate-rotation`'s `endFrame`.
+- `animate-rotation-conflict` on `startFrame` when `animate-rotation`
+  overlaps existing in-range keys under the default `reject` policy (the
+  message carries the count and first conflicting frame);
+  `animate-rotation-range-too-short` on `endFrame` when the frame range
+  cannot hold one sample per 90-degree step; `animate-rotation-key-cap` on
+  `turns` when the bake would exceed 2048 keys.
 - `missing-key` on `frame` or `fromFrame`.
 - `key-collision` on `toFrame`.
 - `clip-truncates-keys` on `endFrame`.

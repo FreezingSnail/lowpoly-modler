@@ -387,6 +387,34 @@ authored keys rejects a pivot change with `keyed-target` on `partId`; an
 identical pivot is a no-op. `pivot-not-representable` reports a compensation
 that would become non-finite.
 
+`animate-rotation` bakes a signed spin into ordinary keys in one command —
+for example three counter-rotating arcs over 288 frames:
+
+```json
+{
+  "type": "animate-rotation",
+  "clipId": "clip-spin",
+  "nodeId": "part-arc-a",
+  "axis": "y",
+  "turns": 1,
+  "startFrame": 0,
+  "endFrame": 288
+}
+```
+
+The rest pose is the node's current local pose in the working document;
+samples are taken at most every 90 degrees so shortest-arc interpolation
+preserves signed full turns (negative `turns` spins the other way), the
+rest position is stored verbatim on every key, and no key carries a scale.
+Ranges too short for the sampling cap reject with
+`animate-rotation-range-too-short`, bakes over 2048 keys with
+`animate-rotation-key-cap`, and existing keys inside the range reject by
+default with `animate-rotation-conflict` (`onConflict: "overwrite"`
+replaces only the in-range keys). Integer turns close the loop as
+rotations; fractional turns end elsewhere. Like `set-key`, it bypasses the
+part lock policy. The baked keys are ordinary keys: the timeline, `keys`
+queries, the changes journal and GLB export all read them back unchanged.
+
 ### Discrete modeling edits
 
 `set-edge-length`, `set-face-shading`, `cut-face` and `bevel-edge` expose the

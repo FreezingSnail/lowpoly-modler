@@ -675,8 +675,10 @@ fill or draw.
 
 ### Animation commands
 
-`create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
-`delete-key` run through the same `animationEdits` helpers as the timeline.
+`create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key`,
+`delete-key` and `animate-rotation` run through the same `animationEdits`
+helpers as the timeline (the bake merges keys with `setKey`'s track shape
+and sorted-frame invariant).
 They create empty clips, retime or delete clips, and upsert, move or delete
 authored pose keys. The planner resolves clip, node and frame bounds before
 source and destination occupancy.
@@ -691,6 +693,18 @@ source and destination occupancy.
   including an omitted key matching the rest scale, is also a no-op.
 - `move-key` keeps the existing pose and rejects an occupied destination.
 - `delete-key` removes the track when it was the last key and retains the clip.
+- `animate-rotation` bakes a signed spin about a local `axis` into ordinary
+  pose keys against the node's working-document rest pose (rest position
+  verbatim on every key, premultiplied `axisQuat * restRotation`, no key
+  scale, so rest scale is preserved). Steps are capped at 90 degrees so
+  shortest-arc interpolation preserves signed full turns; a too-short range
+  is `animate-rotation-range-too-short`, a bake over 2048 keys is
+  `animate-rotation-key-cap`, and existing in-range keys reject by default
+  with `animate-rotation-conflict` unless `onConflict: "overwrite"` replaces
+  only the in-range slice. Integer turns close the loop as rotations
+  (endpoint equals the start rotation up to quaternion sign); fractional
+  turns end elsewhere. It bypasses the part lock policy exactly like
+  `set-key`, and a re-bake of the identical pose is a no-op.
 - `close-loop` runs the editor's `closeLoop` operation: for a clip whose loop
   flag is enabled in the working document (an earlier `update-clip` in the
   batch counts), each open track's resolved frame-zero pose is copied to the

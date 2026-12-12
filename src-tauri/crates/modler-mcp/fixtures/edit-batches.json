@@ -725,6 +725,45 @@
           }
         ]
       }
+    },
+    {
+      "name": "animate-rotation-counter-rotating-arcs",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "label": "Bake counter-rotating spins into ordinary keys",
+        "commands": [
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-a",
+            "axis": "y",
+            "turns": 1,
+            "startFrame": 0,
+            "endFrame": 288
+          },
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-b",
+            "axis": "y",
+            "turns": -1,
+            "startFrame": 0,
+            "endFrame": 288,
+            "phaseDegrees": 45
+          },
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-c",
+            "axis": "x",
+            "turns": 2,
+            "startFrame": 0,
+            "endFrame": 288,
+            "onConflict": "overwrite"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1945,6 +1984,63 @@
           {
             "type": "update-material",
             "materialId": "mat-crimson"
+          }
+        ]
+      }
+    },
+    {
+      "name": "animate-rotation-zero-turns",
+      "expectedCodes": ["invalid-turns"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-a",
+            "axis": "y",
+            "turns": 0,
+            "startFrame": 0,
+            "endFrame": 288
+          }
+        ]
+      }
+    },
+    {
+      "name": "animate-rotation-bad-axis",
+      "expectedCodes": ["invalid-axis"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-a",
+            "axis": "w",
+            "turns": 1,
+            "startFrame": 0,
+            "endFrame": 288
+          }
+        ]
+      }
+    },
+    {
+      "name": "animate-rotation-empty-range",
+      "expectedCodes": ["invalid-animate-range"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "animate-rotation",
+            "clipId": "clip-spin",
+            "nodeId": "part-arc-a",
+            "axis": "y",
+            "turns": 1,
+            "startFrame": 100,
+            "endFrame": 100
           }
         ]
       }

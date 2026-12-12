@@ -23,6 +23,11 @@
  *   polygon, leaving its `baseColor` and unrelated texels untouched.
  * - `create-clip`, `update-clip`, `delete-clip`, `set-key`, `move-key` and
  *   `delete-key` author rigid-part animation on existing nodes.
+ * - `animate-rotation` bakes a signed procedural spin about one local axis
+ *   into ordinary pose keys on an existing clip: sampled at most every 90
+ *   degrees so shortest-arc interpolation preserves signed full turns,
+ *   premultiplied onto the node's working-document rest rotation, with an
+ *   explicit reject/overwrite policy for overlapping keys.
  * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
  *   rasterizes a line, outline, filled rectangle or filled ellipse through the
  *   resolved face paint window.
@@ -121,6 +126,8 @@ import type {
 } from '../editor/sharedRig'
 import {
   ADD_PART_DECLARATION,
+  ANIMATE_ROTATION_CONFLICT_VALUES,
+  ANIMATE_ROTATION_DECLARATION,
   BEVEL_EDGE_DECLARATION,
   BEVEL_EDGE_SEGMENT_VALUES,
   CAPTURE_SHARED_RIG_DECLARATION,
@@ -176,11 +183,14 @@ import {
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
+  MAX_ANIMATE_ROTATION_KEYS,
+  MAX_ANIMATE_ROTATION_TURNS,
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
   MAX_GENERATED_PARTS_PER_BATCH,
   MAX_RADIAL_SWEEP_DEGREES,
+  MAX_ROTATION_STEP_DEGREES,
   MAX_RESIZE_FACTOR,
   MAX_SCATTER_ATTEMPTS_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COPY,
@@ -223,11 +233,15 @@ import {
  * importers keep one entry point.
  */
 export {
+  ANIMATE_ROTATION_CONFLICT_VALUES,
   BEVEL_EDGE_SEGMENT_VALUES,
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   EDIT_DSL_VERSION,
   FACE_ORIENTATION_SIGN_VALUES,
+  MAX_ANIMATE_ROTATION_KEYS,
+  MAX_ANIMATE_ROTATION_TURNS,
+  MAX_ROTATION_STEP_DEGREES,
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
@@ -653,6 +667,46 @@ export interface DeleteKeyCommand {
   nodeId: string
   /** Existing authored frame. */
   frame: number
+}
+
+/**
+ * Bake a signed procedural spin into ordinary pose keys.
+ *
+ * The rest pose is the node's CURRENT local position and rotation in the
+ * working document at apply time (sequential batch semantics). The key at
+ * frame `f` stores the rest position verbatim and rotation
+ * `axisQuat(axis, angleDeg) * restRotation` (premultiply, as radial-array),
+ * where `angleDeg = phaseDegrees + 360 * turns * (f - startFrame) /
+ * (endFrame - startFrame)`. Keys carry no scale, so the rest scale is
+ * preserved. Sampling caps each step at `MAX_ROTATION_STEP_DEGREES` (90) so
+ * shortest-arc interpolation follows the intended signed direction through
+ * full turns; exact start/end keys are always baked. Existing keys inside
+ * `[startFrame, endFrame]` on the (clip, node) track reject by default;
+ * `onConflict: 'overwrite'` replaces only those in-range keys. Integer
+ * turns close the loop as rotations (endpoint equals the start rotation up
+ * to quaternion sign); fractional turns end elsewhere.
+ */
+export interface AnimateRotationCommand {
+  type: 'animate-rotation'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  /** Exact stored id of an existing part or group. */
+  nodeId: string
+  /** Local axis the spin rotates about. */
+  axis: EditAxis
+  /** Signed turns over the range; may be fractional, never zero. */
+  turns: number
+  /** Nonnegative first baked frame. */
+  startFrame: number
+  /** Last baked frame, greater than startFrame and within the clip. */
+  endFrame: number
+  /** Starting angle offset in degrees; defaults to 0. */
+  phaseDegrees?: number
+  /**
+   * Policy for existing in-range keys: 'reject' (default) fails the batch,
+   * 'overwrite' replaces only the in-range keys.
+   */
+  onConflict?: 'reject' | 'overwrite'
 }
 
 /** Allocate the shared atlas slot for one face using its base colour. */
@@ -1571,6 +1625,7 @@ export type EditCommand =
   | DeleteMaterialCommand
   | AssignMaterialCommand
   | DetachMaterialCommand
+  | AnimateRotationCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -2598,6 +2653,12 @@ export type EditDslIssueCode =
   | 'invalid-stripe-palette'
   | 'invalid-stripe-period'
   | 'invalid-stripe-phase'
+  | 'invalid-turns'
+  | 'invalid-animate-range'
+  | 'invalid-rotation-conflict'
+  | 'animate-rotation-conflict'
+  | 'animate-rotation-range-too-short'
+  | 'animate-rotation-key-cap'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -2668,6 +2729,9 @@ const MOVE_KEY_FIELDS = MOVE_KEY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DELETE_KEY_FIELDS = DELETE_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ANIMATE_ROTATION_FIELDS = ANIMATE_ROTATION_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -4189,6 +4253,131 @@ function validateDeleteKey(
       'frame',
       false,
       issues,
+    )
+  }
+}
+
+function validateAnimateRotation(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ANIMATE_ROTATION_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'nodeId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+
+  if (!('turns' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.turns`, commandIndex, 'turns', 'missing turns'),
+    )
+  } else if (
+    !isFiniteNumber(command.turns) ||
+    command.turns === 0 ||
+    Math.abs(command.turns) > MAX_ANIMATE_ROTATION_TURNS
+  ) {
+    issues.push(
+      issue(
+        'invalid-turns',
+        `${path}.turns`,
+        commandIndex,
+        'turns',
+        `expected a finite non-zero turns within ±${MAX_ANIMATE_ROTATION_TURNS}`,
+      ),
+    )
+  }
+
+  let startFrame: number | null = null
+  let endFrame: number | null = null
+  for (const field of ['startFrame', 'endFrame'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validateFrameValue(
+        command[field],
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        false,
+        issues,
+      )
+      if (
+        typeof command[field] === 'number' &&
+        Number.isSafeInteger(command[field]) &&
+        (command[field] as number) >= 0
+      ) {
+        if (field === 'startFrame') startFrame = command[field] as number
+        else endFrame = command[field] as number
+      }
+    }
+  }
+  if (startFrame !== null && endFrame !== null && endFrame <= startFrame) {
+    issues.push(
+      issue(
+        'invalid-animate-range',
+        `${path}.endFrame`,
+        commandIndex,
+        'endFrame',
+        `endFrame ${endFrame} must be greater than startFrame ${startFrame}`,
+      ),
+    )
+  }
+
+  if ('phaseDegrees' in command && !isFiniteNumber(command.phaseDegrees)) {
+    issues.push(
+      issue(
+        'invalid-phase',
+        `${path}.phaseDegrees`,
+        commandIndex,
+        'phaseDegrees',
+        'expected a finite phaseDegrees',
+      ),
+    )
+  }
+
+  if (
+    'onConflict' in command &&
+    (typeof command.onConflict !== 'string' ||
+      !(ANIMATE_ROTATION_CONFLICT_VALUES as readonly string[]).includes(
+        command.onConflict,
+      ))
+  ) {
+    issues.push(
+      issue(
+        'invalid-rotation-conflict',
+        `${path}.onConflict`,
+        commandIndex,
+        'onConflict',
+        `expected one of ${ANIMATE_ROTATION_CONFLICT_VALUES.map((value) => `"${value}"`).join(', ')}`,
+      ),
     )
   }
 }
@@ -6728,6 +6917,9 @@ function validateCommand(
       return
     case 'delete-key':
       validateDeleteKey(value, path, index, issues)
+      return
+    case 'animate-rotation':
+      validateAnimateRotation(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)
