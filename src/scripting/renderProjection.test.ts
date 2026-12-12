@@ -462,6 +462,270 @@ describe('internal perspective camera (R14)', () => {
   })
 })
 
+describe('explicit fixed camera (R04)', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function spinnerDocument(): ProjectDocument {
+    return createProject({
+      id: 'project-fixed-spin',
+      name: 'Fixed spin',
+      parts: [
+        boxPart('part-base', { x: -3, y: 0.5, z: 0 }),
+        {
+          ...boxPart('part-spinner', { x: 2, y: 1, z: 0 }),
+          scale: { x: 2, y: 1, z: 1 },
+        },
+      ],
+      clips: [{
+        id: 'clip-spin',
+        name: 'Spin',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-spinner',
+          keys: [
+            {
+              frame: 0, position: { x: 2, y: 1, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 720, position: { x: 2, y: 1, z: 0 },
+              rotation: {
+                x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2,
+              },
+            },
+          ],
+        }],
+      }],
+    })
+  }
+
+  function projectedPivot(
+    result: { viewMatrix: number[]; projectionMatrix: number[] },
+    pivot: { x: number; y: number; z: number },
+  ): { x: number; y: number } {
+    const view = new THREE.Matrix4().fromArray(result.viewMatrix)
+    const projection = new THREE.Matrix4().fromArray(result.projectionMatrix)
+    const clip = new THREE.Vector4(pivot.x, pivot.y, pivot.z, 1)
+      .applyMatrix4(view)
+      .applyMatrix4(projection)
+    return { x: clip.x / clip.w, y: clip.y / clip.w }
+  }
+
+  it('perspective fixed camera: spinner pivot stays at the same screen point across frames', async () => {
+    stubCanvas()
+    const doc = spinnerDocument()
+    const frames = [0, 720].map((frame) => frame)
+    const results = []
+    for (const frame of frames) {
+      const capture = capturingFactory()
+      const result = await renderScenePng(
+        doc, 0,
+        parseSceneRenderRequest({
+          baseRevision: 0, width: 64, height: 64,
+          clipId: 'clip-spin', frame,
+          camera: {
+            position: { x: 2, y: 1, z: 10 },
+            target: { x: 2, y: 1, z: 0 },
+            projection: 'perspective',
+            fovDegrees: 40,
+          },
+        }),
+        { rendererFactory: capture.factory },
+      )
+      expect(result.ok).toBe(true)
+      if (!result.ok) throw new Error('expected fixed-camera render')
+      expect(capture.renderer.camera).toBeInstanceOf(THREE.PerspectiveCamera)
+      results.push(result)
+    }
+    const [first, last] = results
+    expect(first.rasterProjection).toBe('perspective')
+    expect(first.fixedCamera).toBeDefined()
+    expect(first.fixedCamera).toMatchObject({
+      projection: 'perspective',
+      fovDegrees: 40,
+      position: { x: 2, y: 1, z: 10 },
+      target: { x: 2, y: 1, z: 0 },
+    })
+    expect(first.fixedCamera!.near).toBeGreaterThan(0)
+    expect(first.fixedCamera!.far).toBeGreaterThan(first.fixedCamera!.near)
+    // Same fixed pose every frame: metadata and matrices identical.
+    expect(last.fixedCamera).toEqual(first.fixedCamera)
+    expect(last.viewMatrix).toEqual(first.viewMatrix)
+    expect(last.projectionMatrix).toEqual(first.projectionMatrix)
+    // Spinner pivot (its world position) lands on the same screen point...
+    const pivotScreen0 = projectedPivot(first, { x: 2, y: 1, z: 0 })
+    const pivotScreen720 = projectedPivot(last, { x: 2, y: 1, z: 0 })
+    expect(pivotScreen0.x).toBeCloseTo(0, 9)
+    expect(pivotScreen0.y).toBeCloseTo(0, 9)
+    expect(pivotScreen720.x).toBeCloseTo(pivotScreen0.x, 9)
+    expect(pivotScreen720.y).toBeCloseTo(pivotScreen0.y, 9)
+  })
+
+  it('orthographic fixed camera uses the supplied height and stays fixed across frames', async () => {
+    stubCanvas()
+    const doc = spinnerDocument()
+    const results = []
+    for (const frame of [0, 720]) {
+      const capture = capturingFactory()
+      const result = await renderScenePng(
+        doc, 0,
+        parseSceneRenderRequest({
+          baseRevision: 0, width: 64, height: 64,
+          clipId: 'clip-spin', frame,
+          camera: {
+            position: { x: 2, y: 1, z: 10 },
+            target: { x: 2, y: 1, z: 0 },
+            projection: 'orthographic',
+            orthoHeight: 4,
+          },
+        }),
+        { rendererFactory: capture.factory },
+      )
+      expect(result.ok).toBe(true)
+      if (!result.ok) throw new Error('expected fixed ortho render')
+      expect(capture.renderer.camera).toBeInstanceOf(THREE.OrthographicCamera)
+      results.push(result)
+    }
+    const [first, last] = results
+    expect(first.rasterProjection).toBe('orthographic')
+    expect(first.fixedCamera).toMatchObject({
+      projection: 'orthographic',
+      orthoHeight: 4,
+      fovDegrees: null,
+    })
+    expect(first.projectionMatrix[5]).toBeCloseTo(0.5, 12)
+    expect(first.projectionMatrix[0]).toBeCloseTo(0.5, 12)
+    expect(first.projectionMatrix[11]).toBe(0)
+    expect(last.fixedCamera).toEqual(first.fixedCamera)
+    expect(last.viewMatrix).toEqual(first.viewMatrix)
+  })
+
+  it('rejects mixed fit controls naming the offending field', () => {
+    const camera = {
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    }
+    const cases: Array<{ raw: Record<string, unknown>; message: string }> = [
+      {
+        raw: { baseRevision: 0, cameraMode: 'physical', camera },
+        message: 'cameraMode',
+      },
+      {
+        raw: { baseRevision: 0, camera: { ...camera, projection: 'perspective', fovDegrees: 40, orthoHeight: 4 } },
+        message: 'orthoHeight',
+      },
+      {
+        raw: { baseRevision: 0, camera: { ...camera, projection: 'orthographic', fovDegrees: 40 } },
+        message: 'fovDegrees',
+      },
+      {
+        raw: { baseRevision: 0, camera: { ...camera, projection: 'perspective', orthoHeight: 4 } },
+        message: 'orthoHeight',
+      },
+      { raw: { baseRevision: 0, view: 'front', camera }, message: 'view' },
+      { raw: { baseRevision: 0, yawDegrees: 10, camera }, message: 'yawDegrees' },
+      { raw: { baseRevision: 0, tiltDegrees: 10, camera }, message: 'tiltDegrees' },
+      { raw: { baseRevision: 0, padding: 1, camera }, message: 'padding' },
+      { raw: { baseRevision: 0, zoom: 2, camera }, message: 'zoom' },
+      { raw: { baseRevision: 0, projection: 'perspective', camera }, message: 'projection' },
+      { raw: { baseRevision: 0, fovDegrees: 40, camera }, message: 'fovDegrees' },
+      {
+        raw: { baseRevision: 0, targetPartIds: ['part-spinner'], camera },
+        message: 'targetPartIds',
+      },
+    ]
+    for (const { raw, message } of cases) {
+      try {
+        parseSceneRenderRequest(raw)
+        expect.unreachable(`expected rejection containing ${message}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).code).toBe('invalid-arguments')
+        expect((error as SceneRenderError).message).toContain(message)
+      }
+    }
+  })
+
+  it('rejects singular and parallel camera inputs naming the field', () => {
+    const cases: Array<{ raw: Record<string, unknown>; message: string }> = [
+      {
+        raw: { baseRevision: 0, camera: { position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 } } },
+        message: 'camera.target',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          camera: {
+            position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 1, z: 0 },
+            up: { x: 0, y: 1, z: 0 },
+          },
+        },
+        message: 'camera.up',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          camera: {
+            position: { x: 0, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 },
+            up: { x: 0, y: 0, z: 0 },
+          },
+        },
+        message: 'camera.up',
+      },
+      {
+        raw: { baseRevision: 0, camera: { position: { x: Number.NaN, y: 0, z: 0 }, target: { x: 0, y: 0, z: -1 } } },
+        message: 'camera.position',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          camera: {
+            position: { x: 0, y: 0, z: 10 }, target: { x: 0, y: 0, z: 0 },
+            projection: 'orthographic', orthoHeight: 0,
+          },
+        },
+        message: 'camera.orthoHeight',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          camera: {
+            position: { x: 0, y: 0, z: 10 }, target: { x: 0, y: 0, z: 0 },
+            projection: 'perspective', fovDegrees: 180,
+          },
+        },
+        message: 'camera.fovDegrees',
+      },
+      {
+        raw: {
+          baseRevision: 0,
+          camera: {
+            position: { x: 0, y: 0, z: 10 }, target: { x: 0, y: 0, z: 0 },
+            bogus: 1,
+          },
+        },
+        message: 'camera.bogus',
+      },
+    ]
+    for (const { raw, message } of cases) {
+      try {
+        parseSceneRenderRequest(raw)
+        expect.unreachable(`expected rejection containing ${message}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(SceneRenderError)
+        expect((error as SceneRenderError).message).toContain(message)
+      }
+    }
+  })
+})
+
 describe('unified camera angles (R03)', () => {
   function capturingFactory() {
     const renderer = new FrameRenderer()

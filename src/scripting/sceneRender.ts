@@ -19,8 +19,10 @@ import {
   sampleClipPose,
 } from '../editor/animationPose'
 import {
+  deriveSceneClipRange,
   renderTurntableFrames,
   type TurntableFrame,
+  type TurntableFixedOrthographicCameraOptions,
   type TurntablePerspectiveCameraOptions,
   type TurntableRenderResult,
 } from '../export/turntableRenderer'
@@ -420,6 +422,42 @@ export interface SceneRenderRequest {
    * once at parse, R03); in legacy mode it stays a render heading.
    */
   cameraMode?: SceneRenderCameraMode
+  /**
+   * Explicit fixed camera (R04): absolute pose + lens, fixed across
+   * frames (clip samples never recenter it). Mutually exclusive with
+   * `cameraMode`, `view`, explicit angles, fit targets, `padding`,
+   * `zoom`, and the top-level `projection`/`fovDegrees` fit controls.
+   */
+  camera?: SceneRenderFixedCameraRequest
+}
+
+/** Explicit fixed-camera request fields (R04); lens rules in the parser. */
+export interface SceneRenderFixedCameraRequest {
+  position: Vec3
+  target: Vec3
+  /** Defaults to +Y; must not be parallel to the view direction. */
+  up?: Vec3
+  /** Defaults to 'orthographic' when `orthoHeight` is given, else 'perspective'. */
+  projection?: SceneRenderProjection
+  /** Perspective lens only: vertical FOV, finite and >0 and <180. */
+  fovDegrees?: number
+  /** Orthographic lens only: full frustum height in world units, finite and >0. */
+  orthoHeight?: number
+}
+
+/** Effective explicit fixed camera actually used (R04 result metadata). */
+export interface SceneRenderFixedCamera {
+  mode: 'explicit'
+  projection: SceneRenderProjection
+  position: Vec3
+  target: Vec3
+  up: Vec3
+  aspect: number
+  distance: number
+  near: number
+  far: number
+  fovDegrees: number | null
+  orthoHeight: number | null
 }
 
 /** Successful render result carried over the scene IPC and MCP boundary. */
@@ -482,6 +520,11 @@ export interface SceneRenderSuccess {
    * override was given. Absent on every legacy result.
    */
   camera?: SceneRenderPhysicalCamera
+  /**
+   * Effective explicit fixed camera (R04, additive): present only when
+   * the request supplied `camera` (and no internal camera override did).
+   */
+  fixedCamera?: SceneRenderFixedCamera
 }
 
 export interface SceneRenderFailure {
@@ -514,6 +557,8 @@ export interface SceneRenderOptions {
    * DSL/MCP change. Omitted keeps the legacy orthographic raster.
    */
   camera?: TurntablePerspectiveCameraOptions
+  /** Internal fixed orthographic camera override (R04), passed through when supplied. */
+  fixedOrthographicCamera?: TurntableFixedOrthographicCameraOptions
 }
 
 const REQUEST_FIELDS = new Set([
@@ -532,6 +577,7 @@ const REQUEST_FIELDS = new Set([
   'projection',
   'fovDegrees',
   'cameraMode',
+  'camera',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -824,6 +870,156 @@ function clipPoseOverrides(
  * Unknown fields, a missing or unsafe revision, out-of-range sizes and
  * non-finite angles are rejected before the scene is read.
  */
+const FIXED_CAMERA_FIELDS = new Set([
+  'position',
+  'target',
+  'up',
+  'projection',
+  'fovDegrees',
+  'orthoHeight',
+])
+
+function fixedCameraError(message: string): SceneRenderError {
+  return new SceneRenderError('invalid-arguments', message)
+}
+
+function requireFixedCameraVec3(
+  camera: Record<string, unknown>,
+  field: 'position' | 'target' | 'up',
+  required: boolean,
+): Vec3 | undefined {
+  const value = camera[field]
+  if (value === undefined) {
+    if (required) {
+      throw fixedCameraError(`render_scene.camera.${field} is required.`)
+    }
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw fixedCameraError(`render_scene.camera.${field} must be a {x,y,z} vector.`)
+  }
+  const vec = value as Record<string, unknown>
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (typeof vec[axis] !== 'number' || !Number.isFinite(vec[axis])) {
+      throw fixedCameraError(`render_scene.camera.${field}.${axis} must be finite.`)
+    }
+  }
+  return { x: vec.x as number, y: vec.y as number, z: vec.z as number }
+}
+
+/**
+ * Validate an explicit fixed camera (R04), reporting the offending
+ * `camera.*` field. Singular poses (position == target), parallel or
+ * zero up vectors, and mixed lenses reject here.
+ */
+function requireFixedCamera(value: unknown): SceneRenderFixedCameraRequest | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw fixedCameraError('render_scene.camera must be an object.')
+  }
+  const camera = value as Record<string, unknown>
+  for (const key of Object.keys(camera)) {
+    if (!FIXED_CAMERA_FIELDS.has(key)) {
+      throw fixedCameraError(`render_scene.camera.${key} is not an accepted field.`)
+    }
+  }
+  const position = requireFixedCameraVec3(camera, 'position', true)!
+  const target = requireFixedCameraVec3(camera, 'target', true)!
+  const up = requireFixedCameraVec3(camera, 'up', false)
+  const viewX = target.x - position.x
+  const viewY = target.y - position.y
+  const viewZ = target.z - position.z
+  const distance = Math.hypot(viewX, viewY, viewZ)
+  if (!(distance > 1e-12)) {
+    throw fixedCameraError(
+      'render_scene.camera.target must differ from render_scene.camera.position.',
+    )
+  }
+  if (up !== undefined) {
+    const upLength = Math.hypot(up.x, up.y, up.z)
+    if (!(upLength > 1e-12)) {
+      throw fixedCameraError('render_scene.camera.up must be nonzero.')
+    }
+    const crossX = (viewY / distance) * up.z - (viewZ / distance) * up.y
+    const crossY = (viewZ / distance) * up.x - (viewX / distance) * up.z
+    const crossZ = (viewX / distance) * up.y - (viewY / distance) * up.x
+    if (Math.hypot(crossX, crossY, crossZ) / upLength <= 1e-9) {
+      throw fixedCameraError(
+        'render_scene.camera.up must not be parallel to the view direction.',
+      )
+    }
+  }
+
+  let projection: SceneRenderProjection | undefined
+  if (camera.projection !== undefined) {
+    if (camera.projection !== 'perspective' && camera.projection !== 'orthographic') {
+      throw fixedCameraError(
+        "render_scene.camera.projection must be 'perspective' or 'orthographic'.",
+      )
+    }
+    projection = camera.projection
+  }
+  let fovDegrees: number | undefined
+  if (camera.fovDegrees !== undefined) {
+    if (
+      typeof camera.fovDegrees !== 'number'
+      || !Number.isFinite(camera.fovDegrees)
+      || camera.fovDegrees <= 0
+      || camera.fovDegrees >= 180
+    ) {
+      throw fixedCameraError(
+        'render_scene.camera.fovDegrees must be finite and > 0 and < 180.',
+      )
+    }
+    fovDegrees = camera.fovDegrees
+  }
+  let orthoHeight: number | undefined
+  if (camera.orthoHeight !== undefined) {
+    if (
+      typeof camera.orthoHeight !== 'number'
+      || !Number.isFinite(camera.orthoHeight)
+      || camera.orthoHeight <= 0
+    ) {
+      throw fixedCameraError(
+        'render_scene.camera.orthoHeight must be finite and > 0.',
+      )
+    }
+    orthoHeight = camera.orthoHeight
+  }
+  if (fovDegrees !== undefined && orthoHeight !== undefined) {
+    throw fixedCameraError(
+      'render_scene.camera.fovDegrees is incompatible with render_scene.camera.orthoHeight; supply only the lens for the projection.',
+    )
+  }
+  if (fovDegrees !== undefined && projection === 'orthographic') {
+    throw fixedCameraError(
+      'render_scene.camera.fovDegrees is incompatible with render_scene.camera.projection orthographic.',
+    )
+  }
+  if (orthoHeight !== undefined && projection === 'perspective') {
+    throw fixedCameraError(
+      'render_scene.camera.orthoHeight is incompatible with render_scene.camera.projection perspective.',
+    )
+  }
+  const resolvedProjection = projection
+    ?? (orthoHeight !== undefined ? 'orthographic' : 'perspective')
+  if (resolvedProjection === 'orthographic' && orthoHeight === undefined) {
+    throw fixedCameraError(
+      'render_scene.camera.orthoHeight is required for an orthographic fixed camera.',
+    )
+  }
+  return {
+    position,
+    target,
+    ...(up === undefined ? {} : { up }),
+    ...(projection === undefined ? {} : { projection }),
+    ...(fovDegrees === undefined ? {} : { fovDegrees }),
+    ...(orthoHeight === undefined ? {} : { orthoHeight }),
+  }
+}
+
 export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
   if (!isRecord(value)) {
     throw new SceneRenderError(
@@ -906,6 +1102,30 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'render_scene.cameraMode physical is incompatible with projection orthographic.',
     )
   }
+  const camera = requireFixedCamera(value.camera)
+  if (camera !== undefined) {
+    // Explicit fixed camera (R04) replaces every fit control: each
+    // supplied fit field is rejected by name.
+    const conflicts: Array<[boolean, string]> = [
+      [cameraMode !== undefined, 'render_scene.cameraMode'],
+      [view !== undefined, 'render_scene.view'],
+      [value.yawDegrees !== undefined, 'render_scene.yawDegrees'],
+      [value.tiltDegrees !== undefined, 'render_scene.tiltDegrees'],
+      [targetPartIds !== undefined, 'render_scene.targetPartIds'],
+      [targetGroupIds !== undefined, 'render_scene.targetGroupIds'],
+      [value.padding !== undefined, 'render_scene.padding'],
+      [value.zoom !== undefined, 'render_scene.zoom'],
+      [projection !== undefined, 'render_scene.projection'],
+      [fovDegrees !== undefined, 'render_scene.fovDegrees'],
+    ]
+    for (const [present, field] of conflicts) {
+      if (present) {
+        throw fixedCameraError(
+          `render_scene.camera is incompatible with ${field}; choose fit or explicit camera.`,
+        )
+      }
+    }
+  }
 
   return {
     baseRevision,
@@ -931,6 +1151,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(projection === undefined ? {} : { projection }),
     ...(fovDegrees === undefined ? {} : { fovDegrees }),
     ...(cameraMode === undefined ? {} : { cameraMode }),
+    ...(camera === undefined ? {} : { camera }),
   }
 }
 
@@ -1086,6 +1307,67 @@ export async function renderScenePng(
     turntableAnglesDegrees = [0]
   }
 
+  // Explicit fixed camera (R04): pose supplied absolute, clip planes
+  // derived from scene depth; never refit per sampled frame. An internal
+  // camera override (options.camera / fixedOrthographicCamera) wins and
+  // suppresses the computed metadata.
+  let fixedCamera: SceneRenderFixedCamera | undefined
+  let fixedOrthographicCamera: TurntableFixedOrthographicCameraOptions | undefined =
+    options.fixedOrthographicCamera
+  if (
+    request.camera !== undefined
+    && options.camera === undefined
+    && options.fixedOrthographicCamera === undefined
+  ) {
+    const requested = request.camera
+    const projection = requested.projection
+      ?? (requested.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+    const aspect = request.width / request.height
+    const up: Vec3 = requested.up ?? { x: 0, y: 1, z: 0 }
+    // Clip derives from the REST-pose scene bounds, not the sampled
+    // frame's bounds, so the fixed camera (planes included) is identical
+    // at every sampled frame; the 0.5x/2x margins absorb pose motion.
+    const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
+      ?? framingBounds
+    const clip = deriveSceneClipRange(requested.position, requested.target, restBounds)
+    fixedCamera = {
+      mode: 'explicit',
+      projection,
+      position: { ...requested.position },
+      target: { ...requested.target },
+      up: { ...up },
+      aspect,
+      distance: clip.distance,
+      near: clip.near,
+      far: clip.far,
+      fovDegrees: projection === 'perspective'
+        ? (requested.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES)
+        : null,
+      orthoHeight: projection === 'orthographic' ? (requested.orthoHeight ?? null) : null,
+    }
+    if (projection === 'perspective') {
+      turntableCamera = {
+        fovDegrees: fixedCamera.fovDegrees!,
+        aspect,
+        position: fixedCamera.position,
+        target: fixedCamera.target,
+        up: fixedCamera.up,
+        near: clip.near,
+        far: clip.far,
+      }
+    } else {
+      fixedOrthographicCamera = {
+        height: fixedCamera.orthoHeight!,
+        aspect,
+        position: fixedCamera.position,
+        target: fixedCamera.target,
+        up: fixedCamera.up,
+        near: clip.near,
+        far: clip.far,
+      }
+    }
+  }
+
   let frame: TurntableFrame
   let rasterProjection: TurntableRenderResult['rasterProjection']
   let viewMatrix: readonly number[]
@@ -1118,6 +1400,9 @@ export async function renderScenePng(
           ? {}
           : { rendererFactory: options.rendererFactory }),
         ...(turntableCamera === undefined ? {} : { camera: turntableCamera }),
+        ...(fixedOrthographicCamera === undefined
+          ? {}
+          : { fixedOrthographicCamera }),
       },
     )
     frame = result.frames[0]
@@ -1161,6 +1446,7 @@ export async function renderScenePng(
     ...(physicalCamera !== undefined && options.camera === undefined
       ? { camera: physicalCamera }
       : {}),
+    ...(fixedCamera !== undefined ? { fixedCamera } : {}),
   }
 }
 
