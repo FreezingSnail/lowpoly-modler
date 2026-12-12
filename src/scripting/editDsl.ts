@@ -247,6 +247,9 @@ import {
   DRAW_FACE_SHAPE_KIND_VALUES,
   PAINT_PATTERN_DECLARATION,
   PAINT_PATTERN_VALUES,
+  PAINT_SLAT_AXIS_VALUES,
+  INDUSTRIAL_PANELS_DECLARATION,
+  MAX_INDUSTRIAL_PANEL_PITCH,
   MAX_PAINT_PATTERN_FACES,
   MAX_PAINT_PATTERN_GRID_AXIS,
   DUPLICATE_PART_DECLARATION,
@@ -259,6 +262,7 @@ import {
   LINEAR_ARRAY_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   MIRROR_GROUP_DECLARATION,
+  DUPLICATE_GROUP_DECLARATION,
   SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
@@ -383,6 +387,7 @@ export {
   MAX_DRAW_FACE_SHAPES,
   MAX_PAINT_PATTERN_FACES,
   MAX_PAINT_PATTERN_GRID_AXIS,
+  MAX_INDUSTRIAL_PANEL_PITCH,
   PAINT_PATTERN_VALUES,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_STEPS_PER_COMMAND,
@@ -1378,6 +1383,10 @@ export interface DrawFaceShapesCommand {
 export type PaintPatternKind = (typeof PAINT_PATTERN_VALUES)[number]
 const PAINT_PATTERN_KINDS: readonly PaintPatternKind[] = PAINT_PATTERN_VALUES
 
+/** Slat axes accepted by the vent/grille patterns (P04). */
+export type PaintSlatAxis = (typeof PAINT_SLAT_AXIS_VALUES)[number]
+const PAINT_SLAT_AXES: readonly PaintSlatAxis[] = PAINT_SLAT_AXIS_VALUES
+
 /**
  * Paint a named pattern onto mapped faces in one atomic command (P02).
  * Exactly one target mode is supplied: an explicit face (`faceId` XOR
@@ -1405,6 +1414,42 @@ export interface PaintPatternCommand {
   rows?: number
   /** Parity phase 0 or 1: which alternating cells are filled. Defaults to 0. */
   phase?: number
+  /** Slat period in texels for vent/grille, 1..1024. Defaults to 16. */
+  pitch?: number
+  /** Slat band direction for vent/grille. Defaults to horizontal. */
+  axis?: PaintSlatAxis
+  /** Vent/grille only: paint a frame along the paint bounds. Defaults to false. */
+  border?: boolean
+  /** Vent/grille only: paint the perpendicular cross grid. Defaults to true for grille, false for vent. */
+  cross?: boolean
+}
+
+/**
+ * Generate seeded industrial panel patches on mapped faces (P03).
+ * Exactly one target mode: an explicit face (`faceId` XOR `faceRef`) or
+ * a bounded `selector` resolving to at most 64 faces. The paint bounds
+ * are partitioned into a `pitch`-texel grid traversed row-major; each
+ * cell draws once from a face-specific mulberry32 stream (seeded from
+ * `seed` and the face id) and becomes a panel under `density`, taking
+ * `palette` colours cyclically in traversal order. Deterministic:
+ * equal seed and input yield equal slot bytes everywhere.
+ */
+export interface IndustrialPanelsCommand {
+  type: 'industrial-panels'
+  /** Exact stored id of a globally unique face. Mutually exclusive with faceRef/selector. */
+  faceId?: string
+  /** Semantic primitive face reference. Mutually exclusive with faceId/selector. */
+  faceRef?: FaceRef
+  /** Bounded existing face selector. Mutually exclusive with faceId/faceRef. */
+  selector?: FaceSelector
+  /** Unsigned 32-bit mulberry32 seed, 0..4294967295. */
+  seed: number
+  /** Normalized panel probability per grid cell, finite in [0, 1]. */
+  density: number
+  /** Ordered palette colours, 2..32 entries, taken cyclically per panel. */
+  palette: Rgba[]
+  /** Texel-grid pitch (panel cell size), 1..1024 texels. Defaults to 16. */
+  pitch?: number
 }
 
 /**
@@ -1981,6 +2026,31 @@ export interface MirrorGroupCommand {
   idPrefix: string
   /** Display name for the mirrored root group; defaults to `${source name} mirror`. */
   name?: string
+}
+
+/**
+ * Deep static copy of one group subtree without mirroring (I01): the
+ * mirror-group hierarchy remap with no reflection. Every copied node keeps
+ * its parent-local TRS/pivot verbatim (the copy root additionally takes the
+ * optional parent-space `offset`), ids remap as `${idPrefix}-${sourceId}`,
+ * and copied parts start without animation tracks. Locked subtrees, authored
+ * keys (`keyed-subtree`) and Shared Rig controls
+ * (`duplicate-group-rig-member`) reject; generation preflights the shared
+ * expansion budgets. The whole copy commits as one undo step.
+ */
+export interface DuplicateGroupCommand {
+  type: 'duplicate-group'
+  /** Exact stored id of an existing group (or one created earlier in the batch). */
+  groupId: string
+  /**
+   * Stable id base for remapped nodes: source id `x` becomes `${idPrefix}-x`.
+   * Every generated id must fit the 128-character stable-id limit.
+   */
+  idPrefix: string
+  /** Display name for the copied root group; defaults to `${source name} copy`. */
+  name?: string
+  /** Parent-space offset added to the copy root position only. */
+  offset?: Vec3
 }
 
 /** Parent-local axis-aligned box: an inclusive {min, max} range per axis. */
@@ -2632,6 +2702,7 @@ export type EditCommand =
   | DrawFaceShapeCommand
   | DrawFaceShapesCommand
   | PaintPatternCommand
+  | IndustrialPanelsCommand
   | SetGroupPivotCommand
   | CaptureSharedRigCommand
   | ClearSharedRigCommand
@@ -2646,6 +2717,7 @@ export type EditCommand =
   | LinearArrayCommand
   | RadialArrayCommand
   | MirrorGroupCommand
+  | DuplicateGroupCommand
   | ScatterPartsCommand
   | CreateArcCommand
   | LatheProfileCommand
@@ -4573,6 +4645,8 @@ export type EditDslIssueCode =
   | 'invalid-draw-shapes'
   | 'paint-cost-exceeded'
   | 'invalid-paint-pattern'
+  | 'invalid-density'
+  | 'invalid-palette'
   | 'invalid-coordinate-space'
   | 'invalid-pixel-coordinate'
   | 'unknown-primitive'
@@ -4659,6 +4733,7 @@ export type EditDslIssueCode =
   | 'invalid-rotation-alignment'
   | 'expansion-budget-exceeded'
   | 'mirror-group-rig-member'
+  | 'duplicate-group-rig-member'
   | 'invalid-seed'
   | 'invalid-bounds'
   | 'invalid-rotation-range'
@@ -4900,6 +4975,9 @@ const DRAW_FACE_SHAPE_ENTRY_FIELDS = ['kind', 'start', 'end', 'color', 'space']
 const PAINT_PATTERN_FIELDS = PAINT_PATTERN_DECLARATION.fields.map(
   (field) => field.name,
 )
+const INDUSTRIAL_PANELS_FIELDS = INDUSTRIAL_PANELS_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const SET_GROUP_PIVOT_FIELDS = SET_GROUP_PIVOT_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -4938,6 +5016,9 @@ const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DUPLICATE_GROUP_FIELDS = DUPLICATE_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SCATTER_PARTS_FIELDS = SCATTER_PARTS_DECLARATION.fields.map(
@@ -8805,6 +8886,215 @@ function validatePaintPattern(
       )
     }
   }
+
+  // Slat options (P04) apply to vent/grille only; grid options to
+  // window-grid only — a field supplied for the wrong pattern family
+  // rejects by name instead of being silently ignored.
+  const patternName = typeof command.pattern === 'string' ? command.pattern : undefined
+  if (patternName === 'window-grid') {
+    for (const field of ['pitch', 'axis', 'border', 'cross'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} applies to vent/grille patterns only`,
+          ),
+        )
+      }
+    }
+  } else if (patternName === 'vent' || patternName === 'grille') {
+    for (const field of ['columns', 'rows', 'phase'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} applies to window-grid patterns only`,
+          ),
+        )
+      }
+    }
+    if ('pitch' in command) {
+      const pitch = command.pitch
+      if (
+        typeof pitch !== 'number'
+        || !Number.isSafeInteger(pitch)
+        || pitch < 1
+        || pitch > MAX_INDUSTRIAL_PANEL_PITCH
+      ) {
+        issues.push(
+          issue(
+            'invalid-count',
+            `${path}.pitch`,
+            commandIndex,
+            'pitch',
+            `expected a safe integer pitch in the 1-${MAX_INDUSTRIAL_PANEL_PITCH} range`,
+          ),
+        )
+      }
+    }
+    if ('axis' in command) {
+      const axis = command.axis
+      if (
+        typeof axis !== 'string'
+        || !PAINT_SLAT_AXES.includes(axis as PaintSlatAxis)
+      ) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.axis`,
+            commandIndex,
+            'axis',
+            `expected one of ${PAINT_SLAT_AXES.join(', ')}`,
+          ),
+        )
+      }
+    }
+    for (const field of ['border', 'cross'] as const) {
+      if (field in command && typeof command[field] !== 'boolean') {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected a boolean ${field}`,
+          ),
+        )
+      }
+    }
+  }
+}
+
+function validateIndustrialPanels(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, INDUSTRIAL_PANELS_FIELDS, path, commandIndex, issues)
+
+  const hasFaceId = 'faceId' in command
+  const hasFaceRef = 'faceRef' in command
+  const hasSelector = 'selector' in command
+  if (hasSelector && (hasFaceId || hasFaceRef)) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        `${path}.selector`,
+        commandIndex,
+        'selector',
+        'selector is mutually exclusive with faceId/faceRef; supply exactly one target mode',
+      ),
+    )
+  } else if (hasSelector) {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  } else {
+    validateFaceTarget(command, path, commandIndex, issues, (value) => {
+      validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+    })
+  }
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.seed`, commandIndex, 'seed', 'missing seed'),
+    )
+  } else if (
+    typeof command.seed !== 'number'
+    || !Number.isSafeInteger(command.seed)
+    || command.seed < 0
+    || command.seed > MAX_SCATTER_SEED
+  ) {
+    issues.push(
+      issue(
+        'invalid-seed',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        `expected a safe integer seed in the 0-${MAX_SCATTER_SEED} range`,
+      ),
+    )
+  }
+
+  if (!('density' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.density`, commandIndex, 'density', 'missing density'),
+    )
+  } else if (
+    typeof command.density !== 'number'
+    || !Number.isFinite(command.density)
+    || command.density < 0
+    || command.density > 1
+  ) {
+    issues.push(
+      issue(
+        'invalid-density',
+        `${path}.density`,
+        commandIndex,
+        'density',
+        'expected a finite density in the 0-1 range',
+      ),
+    )
+  }
+
+  if (!('palette' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.palette`, commandIndex, 'palette', 'missing palette'),
+    )
+  } else if (!Array.isArray(command.palette)) {
+    issues.push(
+      issue(
+        'invalid-palette',
+        `${path}.palette`,
+        commandIndex,
+        'palette',
+        'expected an array of RGBA palette colours',
+      ),
+    )
+  } else {
+    if (
+      command.palette.length < MIN_STRIPE_COLORS
+      || command.palette.length > MAX_STRIPE_COLORS
+    ) {
+      issues.push(
+        issue(
+          'invalid-palette',
+          `${path}.palette`,
+          commandIndex,
+          'palette',
+          `expected ${MIN_STRIPE_COLORS}..${MAX_STRIPE_COLORS} palette colours, received ${command.palette.length}`,
+        ),
+      )
+    }
+    command.palette.forEach((color, entryIndex) => {
+      validateColor(color, `${path}.palette[${entryIndex}]`, commandIndex, issues, 'palette')
+    })
+  }
+
+  if ('pitch' in command) {
+    const pitch = command.pitch
+    if (
+      typeof pitch !== 'number'
+      || !Number.isSafeInteger(pitch)
+      || pitch < 1
+      || pitch > MAX_INDUSTRIAL_PANEL_PITCH
+    ) {
+      issues.push(
+        issue(
+          'invalid-count',
+          `${path}.pitch`,
+          commandIndex,
+          'pitch',
+          `expected a safe integer pitch in the 1-${MAX_INDUSTRIAL_PANEL_PITCH} range`,
+        ),
+      )
+    }
+  }
 }
 
 function validateSetGroupPivot(
@@ -10122,6 +10412,54 @@ function validateMirrorGroup(
 
   if ('name' in command) {
     validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  // Generated ids are `${idPrefix}-${sourceId}`: their length depends on the
+  // source subtree ids, so the stable-id length check happens at planning
+  // time against the working document (invalid-id on idPrefix).
+}
+
+function validateDuplicateGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DUPLICATE_GROUP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if ('offset' in command) {
+    validateStrictVec3(
+      command.offset,
+      `${path}.offset`,
+      commandIndex,
+      'offset',
+      issues,
+    )
   }
 
   // Generated ids are `${idPrefix}-${sourceId}`: their length depends on the
@@ -12594,6 +12932,9 @@ function validateCommand(
     case 'paint-pattern':
       validatePaintPattern(value, path, index, issues)
       return
+    case 'industrial-panels':
+      validateIndustrialPanels(value, path, index, issues)
+      return
     case 'set-group-pivot':
       validateSetGroupPivot(value, path, index, issues)
       return
@@ -12635,6 +12976,9 @@ function validateCommand(
       return
     case 'mirror-group':
       validateMirrorGroup(value, path, index, issues)
+      return
+    case 'duplicate-group':
+      validateDuplicateGroup(value, path, index, issues)
       return
     case 'scatter-parts':
       validateScatterParts(value, path, index, issues)

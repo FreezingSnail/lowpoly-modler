@@ -395,12 +395,18 @@ export const MAX_DRAW_FACE_SHAPES = 256
 export const MAX_DRAW_FACE_SHAPE_TEXEL_VISITS = 1_048_576
 
 /** Pattern kinds accepted by `paint-pattern` (P02 first pattern). */
-export const PAINT_PATTERN_VALUES = ['window-grid'] as const
+export const PAINT_PATTERN_VALUES = ['window-grid', 'vent', 'grille'] as const
+
+/** Slat axes accepted by the vent/grille patterns (P04). */
+export const PAINT_SLAT_AXIS_VALUES = ['horizontal', 'vertical'] as const
 
 /** Most mapped faces one `paint-pattern` command may resolve (P02). */
 export const MAX_PAINT_PATTERN_FACES = 64
 /** Largest window-grid axis (columns/rows) one pattern may declare (P02). */
 export const MAX_PAINT_PATTERN_GRID_AXIS = 64
+
+/** Largest texel pitch one `industrial-panels` command may declare (P03). */
+export const MAX_INDUSTRIAL_PANEL_PITCH = 1024
 export const MIN_STRIPE_COLORS = 2
 export const MAX_STRIPE_COLORS = 32
 
@@ -674,7 +680,7 @@ export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
       kind: 'enum',
       values: PAINT_PATTERN_VALUES,
       description:
-        'Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels).',
+        'Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels). vent: alternating slat bands (axis) of pitch-texel period over each face. grille: vent slats plus a perpendicular cross grid.',
     },
     { name: 'color', required: true, kind: 'color' },
     {
@@ -700,11 +706,106 @@ export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
       minimum: 0,
       maximum: 1,
       description:
-        'Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0.',
+        'Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0. Window-grid only.',
+    },
+    {
+      name: 'pitch',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_INDUSTRIAL_PANEL_PITCH,
+      description:
+        'Slat period in texels (vent/grille only): painted band and alternating gap each take half the period. Must be above zero. Defaults to 16.',
+    },
+    {
+      name: 'axis',
+      required: false,
+      kind: 'enum',
+      values: PAINT_SLAT_AXIS_VALUES,
+      description:
+        'Slat band direction (vent/grille only): horizontal bands stack down the face, vertical bands run across it. Defaults to horizontal.',
+    },
+    {
+      name: 'border',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Vent/grille only: also paint a frame along the face paint bounds (thickness max(1, pitch/4) texels). Defaults to false.',
+    },
+    {
+      name: 'cross',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Vent/grille only: also paint the perpendicular cross grid. Defaults to true for grille, false for vent.',
     },
   ],
   description:
-    'Paints the window-grid pattern onto the resolved mapped faces in one atomic command: panes are filled through the shared draw rasterizer clipped to each face coverage, alternating cells are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step.',
+    'Paints the selected pattern onto the resolved mapped faces in one atomic command: window-grid panes, or vent/grille alternating slat bands (with optional cross grid and border frame), are filled through the shared draw rasterizer clipped to each face coverage, alternating gaps are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step.',
+}
+
+/**
+ * `industrial-panels` (P03): seeded panel patches over the paint bounds
+ * of one explicit face (`faceId`/`faceRef`) or a bounded selector (at
+ * most 64 mapped faces, exactly one target mode as `paint-pattern`).
+ * The bounds are partitioned into a `pitch`-texel grid traversed
+ * row-major; a face-specific mulberry32 stream (the scatter stream,
+ * seeded per face from `seed`) draws once per cell and a cell becomes a
+ * panel when its draw falls under `density`, taking palette colours
+ * cyclically in traversal order. Locked/unmapped members and combined
+ * candidate visits over budget abort before any write.
+ */
+export const INDUSTRIAL_PANELS_DECLARATION: EditCommandDeclaration = {
+  type: 'industrial-panels',
+  schemaName: 'industrialPanels',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'industrial-panels' },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
+    {
+      name: 'selector',
+      required: false,
+      kind: 'faceSelector',
+      description:
+        'Bounded existing face selector, mutually exclusive with faceId/faceRef. At most 64 faces may resolve, and every resolved face must be mapped and unlocked or the command aborts untouched.',
+    },
+    {
+      name: 'seed',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+      description:
+        'Unsigned 32-bit seed for the deterministic mulberry32 scatter stream (integer ops only). Each face derives a stable face-specific sub-seed from it; equal seed and input produce equal slot bytes on every run and platform.',
+    },
+    {
+      name: 'density',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Normalized panel probability per grid cell in [0, 1]: 0 paints nothing, 1 panels every cell.',
+    },
+    {
+      name: 'palette',
+      required: true,
+      kind: 'colorList',
+      description:
+        'Ordered RGBA palette (2..32 colours). Panels in row-major traversal order take colours cyclically in palette order.',
+    },
+    {
+      name: 'pitch',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_INDUSTRIAL_PANEL_PITCH,
+      description:
+        'Texel-grid pitch: panel cells are pitch x pitch texels over the face paint bounds (edge cells clip to the bounds). Defaults to 16.',
+    },
+  ],
+  description:
+    'Generates seeded industrial panel patches on the resolved mapped faces in one atomic command: the per-face paint bounds are partitioned into a pitch-texel grid traversed row-major, each cell draws once from a face-specific mulberry32 stream seeded by `seed`, and cells under `density` are filled with palette colours in order through the shared draw rasterizer (clipped to face coverage). No slot is allocated: a locked or unmapped member, more than 64 faces, or candidate visits over the shared budget aborts before any write. Equal seed and input yield equal slot bytes; one undo step.',
 }
 
 /** Optional `parentGroupId` means the scene root; null means the same. */
@@ -1989,6 +2090,39 @@ export const MIRROR_GROUP_DECLARATION: EditCommandDeclaration = {
     'Duplicates one group subtree as an editable mirrored hierarchy (duplicate-part/mirror-part copy semantics per part: fresh part/vertex/face/texture ids, fresh atlas regions, reversed face loops with UVs paired to their corners). The mirror plane is the named axis plane through the origin of the source root group\'s parent space; the mirrored root is parented under that same parent, descendant ids are remapped as `${idPrefix}-${sourceId}`, and every descendant origin and vertex lands on the reflection of its source point in that parent space. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group mirrors to an empty mirrored group. The whole mirror is one undo step.',
 }
 
+/** `duplicate-group`: deep static copy of one group subtree without mirroring (I01). */
+export const DUPLICATE_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'duplicate-group',
+  schemaName: 'duplicateGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'duplicate-group' },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Every copied node keeps its source id behind the prefix: source id `wing` with prefix `cpy` is created as `cpy-wing`, source group `ship` as `cpy-ship`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch.',
+    },
+    {
+      name: 'name',
+      required: false,
+      kind: 'clipName',
+      description:
+        'Display name for the copied root group only. Defaults to `${source root name} copy`. Descendant groups and parts are always named `${source name} copy`.',
+    },
+    {
+      name: 'offset',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Parent-space offset added to the copy root position only (descendants keep their source parent-local transforms). Omitted keeps the copy at the source world placement.',
+    },
+  ],
+  description:
+    'Duplicates one group subtree as a deep, editable static copy (duplicate-part/mirror-group copy semantics per part: fresh part/vertex/face/texture ids and its own atlas regions, so painting or transforming either side never affects the other). Unlike mirror-group there is no reflection: every copied node keeps its source parent-local position, rotation, scale and pivot verbatim, descendant ids are remapped as `${idPrefix}-${sourceId}`, and the copy root is parented under the source root\'s parent (plus the optional parent-space `offset`), so world placement is preserved. Copied parts start without animation tracks. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group copies to an empty group. The whole copy is one undo step.',
+}
+
 /** `scatter-parts`: bounded deterministic seeded repetition of one part inside parent-local bounds. */
 export const SCATTER_PARTS_DECLARATION: EditCommandDeclaration = {
   type: 'scatter-parts',
@@ -3170,6 +3304,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_PRESENTATION_DECLARATION,
   DRAW_FACE_SHAPES_DECLARATION,
   PAINT_PATTERN_DECLARATION,
+  INDUSTRIAL_PANELS_DECLARATION,
+  DUPLICATE_GROUP_DECLARATION,
 ]
 
 /**
@@ -3525,6 +3661,14 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'paint-pattern',
     rule: 'Explicit targets only (exactly one of faceId, faceRef or selector; no slot is allocated): a selector resolving more than 64 faces, or any resolved face that is locked or unmapped, aborts the whole command before any write, and the summed candidate texel visits over budget reject paint-cost-exceeded. Alternating (parity) cells keep their texels.',
+  },
+  {
+    command: 'industrial-panels',
+    rule: 'Explicit targets only (exactly one of faceId, faceRef or selector; no slot is allocated): a selector resolving more than 64 faces, or any resolved face that is locked (part-locked) or unmapped, aborts the whole command before any write, and the summed candidate texel visits over budget reject paint-cost-exceeded at commands[i].seed. Panels are generated deterministically per face (face-specific mulberry32 sub-stream from seed, row-major pitch grid clipped to face coverage, palette colours taken cyclically in traversal order); equal seed and input produce equal bytes, and non-panel cells keep their texels.',
+  },
+  {
+    command: 'duplicate-group',
+    rule: 'The source root must be an existing group (unknown-group; a part id reports it is a part, not a group). A locked ancestor, subgroup or descendant part rejects part-locked; any authored key on a subtree part or group rejects keyed-subtree (copied parts start without animation tracks and keys are never silently dropped); any Shared Rig control in the subtree rejects duplicate-group-rig-member. Generated ids are ${idPrefix}-${sourceId} and must be unused and within the stable-id length (duplicate-id / invalid-id at idPrefix, preflighted). Subtree parts/faces/vertices are preflighted against the shared expansion budgets (expansion-budget-exceeded) before creation; nothing is created on failure.',
   },
 ]
 

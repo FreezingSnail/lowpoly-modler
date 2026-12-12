@@ -778,6 +778,12 @@
                 },
                 {
                   "$ref": "#/$defs/paintPattern"
+                },
+                {
+                  "$ref": "#/$defs/industrialPanels"
+                },
+                {
+                  "$ref": "#/$defs/duplicateGroup"
                 }
               ]
             }
@@ -5123,9 +5129,11 @@
               },
               "pattern": {
                 "enum": [
-                  "window-grid"
+                  "window-grid",
+                  "vent",
+                  "grille"
                 ],
-                "description": "Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels)."
+                "description": "Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels). vent: alternating slat bands (axis) of pitch-texel period over each face. grille: vent slats plus a perpendicular cross grid."
               },
               "color": {
                 "$ref": "#/$defs/color"
@@ -5146,10 +5154,194 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0."
+                "description": "Parity phase: 0 fills even (column+row) cells, 1 fills odd cells. Defaults to 0. Window-grid only."
+              },
+              "pitch": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1024,
+                "description": "Slat period in texels (vent/grille only): painted band and alternating gap each take half the period. Must be above zero. Defaults to 16."
+              },
+              "axis": {
+                "enum": [
+                  "horizontal",
+                  "vertical"
+                ],
+                "description": "Slat band direction (vent/grille only): horizontal bands stack down the face, vertical bands run across it. Defaults to horizontal."
+              },
+              "border": {
+                "type": "boolean",
+                "description": "Vent/grille only: also paint a frame along the face paint bounds (thickness max(1, pitch/4) texels). Defaults to false."
+              },
+              "cross": {
+                "type": "boolean",
+                "description": "Vent/grille only: also paint the perpendicular cross grid. Defaults to true for grille, false for vent."
               }
             },
-            "description": "Paints the window-grid pattern onto the resolved mapped faces in one atomic command: panes are filled through the shared draw rasterizer clipped to each face coverage, alternating cells are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step."
+            "description": "Paints the selected pattern onto the resolved mapped faces in one atomic command: window-grid panes, or vent/grille alternating slat bands (with optional cross grid and border frame), are filled through the shared draw rasterizer clipped to each face coverage, alternating gaps are preserved, and unrelated texels are untouched. Explicit paintable targets only — no slot is allocated: a locked or unmapped member, more than 64 faces, or a candidate-texel budget overrun rejects the whole command before any write. One undo step."
+          },
+          "industrialPanels": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "seed",
+              "density",
+              "palette"
+            ],
+            "properties": {
+              "type": {
+                "const": "industrial-panels"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "selector": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "faceIndexRange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "orientation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "axis",
+                      "sign"
+                    ],
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "sign": {
+                        "enum": [
+                          "positive",
+                          "negative"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded existing face selector, mutually exclusive with faceId/faceRef. At most 64 faces may resolve, and every resolved face must be mapped and unlocked or the command aborts untouched."
+              },
+              "seed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295,
+                "description": "Unsigned 32-bit seed for the deterministic mulberry32 scatter stream (integer ops only). Each face derives a stable face-specific sub-seed from it; equal seed and input produce equal slot bytes on every run and platform."
+              },
+              "density": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Normalized panel probability per grid cell in [0, 1]: 0 paints nothing, 1 panels every cell."
+              },
+              "palette": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "$ref": "#/$defs/color"
+                },
+                "description": "Ordered RGBA palette (2..32 colours). Panels in row-major traversal order take colours cyclically in palette order."
+              },
+              "pitch": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1024,
+                "description": "Texel-grid pitch: panel cells are pitch x pitch texels over the face paint bounds (edge cells clip to the bounds). Defaults to 16."
+              }
+            },
+            "description": "Generates seeded industrial panel patches on the resolved mapped faces in one atomic command: the per-face paint bounds are partitioned into a pitch-texel grid traversed row-major, each cell draws once from a face-specific mulberry32 stream seeded by `seed`, and cells under `density` are filled with palette colours in order through the shared draw rasterizer (clipped to face coverage). No slot is allocated: a locked or unmapped member, more than 64 faces, or candidate visits over the shared budget aborts before any write. Equal seed and input yield equal slot bytes; one undo step."
+          },
+          "duplicateGroup": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "groupId",
+              "idPrefix"
+            ],
+            "properties": {
+              "type": {
+                "const": "duplicate-group"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId",
+                "description": "Caller-supplied stable id base. Every copied node keeps its source id behind the prefix: source id `wing` with prefix `cpy` is created as `cpy-wing`, source group `ship` as `cpy-ship`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName",
+                "description": "Display name for the copied root group only. Defaults to `${source root name} copy`. Descendant groups and parts are always named `${source name} copy`."
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "description": "Parent-space offset added to the copy root position only (descendants keep their source parent-local transforms). Omitted keeps the copy at the source world placement."
+              }
+            },
+            "description": "Duplicates one group subtree as a deep, editable static copy (duplicate-part/mirror-group copy semantics per part: fresh part/vertex/face/texture ids and its own atlas regions, so painting or transforming either side never affects the other). Unlike mirror-group there is no reflection: every copied node keeps its source parent-local position, rotation, scale and pivot verbatim, descendant ids are remapped as `${idPrefix}-${sourceId}`, and the copy root is parented under the source root's parent (plus the optional parent-space `offset`), so world placement is preserved. Copied parts start without animation tracks. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Locked nodes, authored keys and Shared Rig membership inside the subtree reject explicitly. An empty group copies to an empty group. The whole copy is one undo step."
           }
         }
       }

@@ -1816,6 +1816,45 @@ describe('preview additive paint and keys (V07)', () => {
       .some((_, i) => i % 4 === 0 && painted[i] === 6 && painted[i + 1] === 6)
     expect(hasTexel).toBe(true)
   })
+
+  it('industrial-panels previews seeded patches only and commits via digest (P03)', async () => {
+    stubCanvas()
+    const doc = paintedDocument()
+    const session = new EditorSession(doc)
+    const pixelsBefore = Uint8Array.from(doc.textures[0].pixels)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capturingFactory().factory },
+    })
+    const batch = {
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'industrial-panels',
+        faceId: 'face-wall-front',
+        seed: 7,
+        density: 1,
+        palette: [[5, 5, 5, 255], [6, 6, 6, 255]],
+        pitch: 1,
+      }],
+    }
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: batch,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(session.document).toBe(doc)
+    expect(Array.from(doc.textures[0].pixels)).toEqual(Array.from(pixelsBefore))
+
+    const committed = api.execute({ ...batch, previewDigest: preview.previewDigest })
+    expect(committed.ok).toBe(true)
+    const painted = session.document.textures[0].pixels
+    const hasPal = (value: number) => [...painted]
+      .some((_, i) => i % 4 === 0 && painted[i] === value && painted[i + 1] === value)
+    expect(hasPal(5)).toBe(true)
+    expect(hasPal(6)).toBe(true)
+  })
 })
 
 describe('isolate subjects (V05)', () => {

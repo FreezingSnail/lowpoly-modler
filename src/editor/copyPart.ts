@@ -1037,13 +1037,15 @@ export interface MirrorGroupResult {
  * ids are validated before any record is built, and the input document is
  * never mutated, so a failure leaves the committed snapshot alone.
  */
-export function mirrorGroup(
+function remapGroupSubtree(
   document: ProjectDocument,
   groupId: string,
-  axis: MirrorAxis,
+  axis: MirrorAxis | null,
   options: MirrorGroupOptions,
+  nameSuffix: string,
+  rootOffset: Vec3 | undefined,
 ): MirrorGroupResult {
-  requireAxis(axis)
+  const label = axis === null ? 'copy' : 'mirror'
   const subtree = collectGroupSubtree(document, groupId)
   const sourceNodes: NodeRecord[] = [...subtree.groups, ...subtree.parts]
 
@@ -1053,18 +1055,18 @@ export function mirrorGroup(
     const newId = options.idBySourceId.get(node.id)
     if (newId === undefined) {
       throw new Error(
-        `Cannot mirror group "${groupId}": missing new id for node "${node.id}"`,
+        `Cannot ${label} group "${groupId}": missing new id for node "${node.id}"`,
       )
     }
     requireNonEmpty(newId, 'mirrored node id')
     if (takenNodeIds.has(newId)) {
       throw new Error(
-        `Cannot mirror group "${groupId}": id "${newId}" already exists`,
+        `Cannot ${label} group "${groupId}": id "${newId}" already exists`,
       )
     }
     if (generatedIds.has(newId)) {
       throw new Error(
-        `Cannot mirror group "${groupId}": duplicate generated id "${newId}"`,
+        `Cannot ${label} group "${groupId}": duplicate generated id "${newId}"`,
       )
     }
     generatedIds.add(newId)
@@ -1072,7 +1074,9 @@ export function mirrorGroup(
   }
   for (const part of subtree.parts) {
     requireCopyableMesh(document, part)
-    requireMirrorScale(part)
+    if (axis !== null) {
+      requireMirrorScale(part)
+    }
   }
 
   const nameFor = (node: NodeRecord): string => {
@@ -1081,26 +1085,42 @@ export function mirrorGroup(
       requireNonEmpty(supplied, 'mirrored node name')
       return supplied
     }
-    return `${node.name} mirror`
+    return `${node.name} ${nameSuffix}`
   }
   const remappedId = (sourceId: string): string =>
     options.idBySourceId.get(sourceId)!
 
-  const mirroredGroups = subtree.groups.map((source) => ({
-    id: remappedId(source.id),
-    name: nameFor(source),
-    parentGroupId:
-      source.id === groupId
-        ? source.parentGroupId
-        : remappedId(source.parentGroupId!),
-    position: reflectVec3(source.position, axis),
-    rotation: reflectRotation(source.rotation, axis),
-    scale: { ...source.scale },
-    pivot: reflectVec3(source.pivot, axis),
-    ...(source.extras === undefined
-      ? {}
-      : { extras: cloneJsonRecord(source.extras) }),
-  }))
+  const mirroredGroups = subtree.groups.map((source) => {
+    const basePosition =
+      axis === null ? { ...source.position } : reflectVec3(source.position, axis)
+    const position =
+      source.id === groupId && rootOffset !== undefined
+        ? {
+            x: basePosition.x + rootOffset.x,
+            y: basePosition.y + rootOffset.y,
+            z: basePosition.z + rootOffset.z,
+          }
+        : basePosition
+    return {
+      id: remappedId(source.id),
+      name: nameFor(source),
+      parentGroupId:
+        source.id === groupId
+          ? source.parentGroupId
+          : remappedId(source.parentGroupId!),
+      position,
+      rotation:
+        axis === null
+          ? { ...source.rotation }
+          : reflectRotation(source.rotation, axis),
+      scale: { ...source.scale },
+      pivot:
+        axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
+      ...(source.extras === undefined
+        ? {}
+        : { extras: cloneJsonRecord(source.extras) }),
+    }
+  })
 
   const atlasTextureIds = new Set(
     document.textures
@@ -1138,10 +1158,15 @@ export function mirrorGroup(
         source.parentGroupId === null
           ? null
           : remappedId(source.parentGroupId),
-      position: reflectVec3(source.position, axis),
-      rotation: reflectRotation(source.rotation, axis),
+      position:
+        axis === null ? { ...source.position } : reflectVec3(source.position, axis),
+      rotation:
+        axis === null
+          ? { ...source.rotation }
+          : reflectRotation(source.rotation, axis),
       scale: { ...source.scale },
-      pivot: reflectVec3(source.pivot, axis),
+      pivot:
+        axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
       ...(source.extras === undefined
         ? {}
         : { extras: cloneJsonRecord(source.extras) }),
@@ -1205,6 +1230,66 @@ export function mirrorGroup(
     vertexIdBySourceId,
     faceIdBySourceId,
   }
+}
+
+/**
+ * Mirror a whole group subtree. Thin wrapper over the shared hierarchy
+ * remap ({@link remapGroupSubtree}) with reflection across `axis`.
+ */
+export function mirrorGroup(
+  document: ProjectDocument,
+  groupId: string,
+  axis: MirrorAxis,
+  options: MirrorGroupOptions,
+): MirrorGroupResult {
+  requireAxis(axis)
+  return remapGroupSubtree(document, groupId, axis, options, 'mirror', undefined)
+}
+
+/** Options for {@link duplicateGroup}. */
+export interface DuplicateGroupOptions extends MirrorGroupOptions {
+  /**
+   * Parent-space offset added to the copy root's position only; every
+   * descendant keeps its source parent-local transform verbatim.
+   */
+  rootOffset?: Vec3
+}
+
+/** Result of {@link duplicateGroup} (same shape as {@link MirrorGroupResult}). */
+export type DuplicateGroupResult = MirrorGroupResult
+
+/**
+ * Duplicate a whole group subtree as an editable static copy: the same
+ * hierarchy remap as {@link mirrorGroup} without reflection. Every copied
+ * node keeps its source parent-local position, rotation, scale and pivot
+ * verbatim (the copy root additionally takes `options.rootOffset` when
+ * supplied), is parented under the remapped parent (the copy root under the
+ * source root's parent, so world placement is preserved), and every part
+ * gets fresh ids and independent paint exactly like {@link duplicatePart}.
+ * Copied parts start without animation tracks; callers that must reject
+ * keyed subtrees or Shared Rig membership do so before calling.
+ */
+export function duplicateGroup(
+  document: ProjectDocument,
+  groupId: string,
+  options: DuplicateGroupOptions,
+): DuplicateGroupResult {
+  return remapGroupSubtree(
+    document,
+    groupId,
+    null,
+    options,
+    'copy',
+    options.rootOffset,
+  )
+}
+
+/** Session-compatible edit for {@link duplicateGroup}. */
+export function duplicateGroupEdit(
+  groupId: string,
+  options: DuplicateGroupOptions,
+): DocumentEdit {
+  return (document) => duplicateGroup(document, groupId, options).document
 }
 
 /** Session-compatible edit for {@link mirrorGroup}. */

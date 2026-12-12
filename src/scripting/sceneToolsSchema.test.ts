@@ -1150,6 +1150,8 @@ describe('MCP scene tool schema', () => {
       'setPresentation',
       'drawFaceShapes',
       'paintPattern',
+      'industrialPanels',
+      'duplicateGroup',
     ])
 
     const definitions = schemaDefinitions()

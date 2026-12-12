@@ -980,3 +980,376 @@ describe('paint-pattern window-grid (P02)', () => {
     expect(session.document).toBe(start)
   })
 })
+
+describe('industrial-panels seeded patches (P03)', () => {
+  const FACE_A = 'part-a-face-front'
+  const FACE_B = 'part-b-face-front'
+  const PALETTE = [
+    [200, 30, 30, 255],
+    [30, 200, 30, 255],
+    [30, 30, 200, 255],
+  ]
+
+  function tiltedDocument(): ProjectDocument {
+    const facet = (id: string, yawDegrees: number) => {
+      const half = (yawDegrees * Math.PI) / 360
+      return createPrimitivePart({
+        id,
+        name: id,
+        kind: 'box',
+        transform: {
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) },
+          scale: { x: 2, y: 1, z: 0.5 },
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      })
+    }
+    const solid = createProject({
+      id: 'project-panels',
+      name: 'Panels',
+      parts: [facet('part-a', 30), facet('part-b', -25)],
+    })
+    return allocateUv(solid, 'part-b', [FACE_B])
+      .document
+  }
+
+  function twoFacetDocument(): ProjectDocument {
+    const one = tiltedDocument()
+    return allocateUv(one, 'part-a', [FACE_A]).document
+  }
+
+  function panelsCommand(overrides: Record<string, unknown> = {}) {
+    return {
+      type: 'industrial-panels',
+      selector: { faceIds: [FACE_A, FACE_B] },
+      seed: 42,
+      density: 0.5,
+      palette: PALETTE.map((color) => [...color]),
+      pitch: 8,
+      ...overrides,
+    }
+  }
+
+  function atlasPixels(document: ProjectDocument): number[] {
+    const face = findFace(document, FACE_A) as MappedFace
+    const texture = document.textures.find((t) => t.id === face.textureId)!
+    return Array.from(texture.pixels)
+  }
+
+  it('equal seed and input yield equal slot bytes across runs', () => {
+    const first = setup(twoFacetDocument())
+    const second = setup(twoFacetDocument())
+    expect(first.api.execute(batchOf([panelsCommand()])).ok).toBe(true)
+    expect(second.api.execute(batchOf([panelsCommand()])).ok).toBe(true)
+    expect(atlasPixels(second.session.document))
+      .toEqual(atlasPixels(first.session.document))
+  })
+
+  it('different seeds alter placement and preserve surrounding pixels', () => {
+    const start = twoFacetDocument()
+    const face = findFace(start, FACE_A) as MappedFace
+    const texture = start.textures.find((t) => t.id === face.textureId)!
+    const bounds = facePaintBounds(texture, face)!
+    const pixelsBefore = Array.from(texture.pixels)
+
+    const seeded = setup(twoFacetDocument())
+    expect(seeded.api.execute(batchOf([panelsCommand()])).ok).toBe(true)
+    const other = setup(twoFacetDocument())
+    expect(other.api.execute(batchOf([panelsCommand({ seed: 43 })])).ok).toBe(true)
+
+    const seededPixels = atlasPixels(seeded.session.document)
+    const otherPixels = atlasPixels(other.session.document)
+    expect(otherPixels).not.toEqual(seededPixels)
+
+    // Surroundings preserved: outside both faces' paint bounds (the
+    // other facet shares this atlas), every texel is unchanged, and
+    // unpainted (non-panel) cells inside the bounds keep originals.
+    const faceB = findFace(start, FACE_B) as MappedFace
+    const boundsB = facePaintBounds(texture, faceB)!
+    const insideEither = (x: number, y: number) =>
+      (x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height)
+      || (x >= boundsB.x && x < boundsB.x + boundsB.width && y >= boundsB.y && y < boundsB.y + boundsB.height)
+    let preserved = 0
+    let painted = 0
+    for (let y = 0; y < texture.height; y += 1) {
+      for (let x = 0; x < texture.width; x += 1) {
+        const offset = (y * texture.width + x) * 4
+        const before = pixelsBefore.slice(offset, offset + 4)
+        const after = seededPixels.slice(offset, offset + 4)
+        if (!insideEither(x, y)) {
+          expect(after).toEqual(before)
+        } else if (after.join(',') === before.join(',')) {
+          preserved += 1
+        } else {
+          painted += 1
+        }
+      }
+    }
+    expect(painted).toBeGreaterThan(0)
+    expect(preserved).toBeGreaterThan(0)
+  })
+
+  it('density 0 paints nothing and density 1 panels every cell', () => {
+    const empty = setup(twoFacetDocument())
+    const before = atlasPixels(empty.session.document)
+    expect(empty.api.execute(batchOf([panelsCommand({ density: 0 })])).ok).toBe(true)
+    expect(atlasPixels(empty.session.document)).toEqual(before)
+
+    const full = setup(twoFacetDocument())
+    expect(full.api.execute(batchOf([panelsCommand({ density: 1 })])).ok).toBe(true)
+    const face = findFace(full.session.document, FACE_A) as MappedFace
+    const texture = full.session.document.textures.find((t) => t.id === face.textureId)!
+    const bounds = facePaintBounds(texture, face)!
+    const columns = Math.ceil(bounds.width / 8)
+    for (let row = 0; row < Math.ceil(bounds.height / 8); row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        const x = Math.min(bounds.x + column * 8 + 2, bounds.x + bounds.width - 1)
+        const y = Math.min(bounds.y + row * 8 + 2, bounds.y + bounds.height - 1)
+        const pixel = pixelAt(texture.pixels, texture.width, x, y)
+        const inPalette = PALETTE.some((color) => color.join(',') === pixel.join(','))
+        expect(inPalette).toBe(true)
+      }
+    }
+  })
+
+  it('locked members and validation failures abort before any write', () => {
+    const locked = setup(twoFacetDocument(), ['part-b'])
+    const start = locked.session.document
+    const before = atlasPixels(start)
+    const result = locked.api.execute(batchOf([panelsCommand()]))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].selector',
+      }))
+    }
+    expect(locked.session.document).toBe(start)
+    expect(atlasPixels(locked.session.document)).toEqual(before)
+
+    const cases: Array<{ raw: unknown; code: string; path: string }> = [
+      {
+        raw: batchOf([panelsCommand({ density: 1.5 })]),
+        code: 'invalid-density',
+        path: 'commands[0].density',
+      },
+      {
+        raw: batchOf([panelsCommand({ seed: -1 })]),
+        code: 'invalid-seed',
+        path: 'commands[0].seed',
+      },
+      {
+        raw: batchOf([panelsCommand({ palette: [[1, 2, 3, 255]] })]),
+        code: 'invalid-palette',
+        path: 'commands[0].palette',
+      },
+      {
+        raw: batchOf([panelsCommand({ pitch: 0 })]),
+        code: 'invalid-count',
+        path: 'commands[0].pitch',
+      },
+    ]
+    for (const { raw, code, path } of cases) {
+      expect(validateEditBatch(raw)).toContainEqual(
+        expect.objectContaining({ code, path, commandIndex: 0 }),
+      )
+    }
+    expect(locked.session.document).toBe(start)
+  })
+
+  it('rejects candidate visits over budget before writing', () => {
+    const part = createPart({
+      id: 'part-big',
+      name: 'Big',
+      mesh: {
+        vertices: [
+          { id: 'vertex-big-0', position: { x: -1, y: 0, z: 0 } },
+          { id: 'vertex-big-1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'vertex-big-2', position: { x: 1, y: 2, z: 0 } },
+          { id: 'vertex-big-3', position: { x: -1, y: 2, z: 0 } },
+        ],
+        faces: [{
+          id: 'face-big-front',
+          vertexIds: ['vertex-big-0', 'vertex-big-1', 'vertex-big-2', 'vertex-big-3'],
+          baseColor: [10, 10, 10, 255],
+          textureId: 'texture-big',
+          slot: 0,
+          uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
+        }],
+      },
+    })
+    const doc = createProject({
+      id: 'project-big-panels',
+      name: 'BigPanels',
+      parts: [part],
+      textures: [{
+        id: 'texture-big',
+        ownerPartId: 'part-big',
+        width: 2048,
+        height: 1024,
+        pixels: new Uint8Array(2048 * 1024 * 4).fill(7),
+      }],
+    })
+    const { session, api } = setup(doc)
+    const start = session.document
+    const result = api.execute(batchOf([{
+      type: 'industrial-panels',
+      faceId: 'face-big-front',
+      seed: 1,
+      density: 1,
+      palette: PALETTE.map((color) => [...color]),
+      pitch: 1,
+    }]))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        code: 'paint-cost-exceeded',
+        path: 'commands[0].seed',
+        commandIndex: 0,
+        field: 'seed',
+      }))
+    }
+    expect(session.document).toBe(start)
+  })
+})
+
+describe('vent and grille slat patterns (P04)', () => {
+  const FACE_ID = 'part-panel-face-top'
+  const SLAT = [30, 200, 160, 255]
+
+  function atlasOf(document: ProjectDocument) {
+    const face = findFace(document, FACE_ID) as MappedFace
+    return document.textures.find((texture) => texture.id === face.textureId)!
+  }
+
+  function texelAt(document: ProjectDocument, x: number, y: number): number[] {
+    const atlas = atlasOf(document)
+    return pixelAt(atlas.pixels, atlas.width, x, y)
+  }
+
+  function boundsOf(document: ProjectDocument) {
+    const atlas = atlasOf(document)
+    const face = findFace(document, FACE_ID) as MappedFace
+    return facePaintBounds(atlas, face)!
+  }
+
+  const ventCommand = (overrides: Record<string, unknown> = {}) => ({
+    type: 'paint-pattern',
+    faceId: FACE_ID,
+    pattern: 'vent',
+    color: [...SLAT],
+    pitch: 8,
+    ...overrides,
+  })
+
+  it('paints alternating horizontal slats at pitch 8 and pitch 32', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const midX = bounds.x + Math.floor(bounds.width / 2)
+
+    const at8 = setup(panelDocument())
+    expect(at8.api.execute(batchOf([ventCommand()])).ok).toBe(true)
+    expect(texelAt(at8.session.document, midX, bounds.y + 1)).toEqual([...SLAT])
+    expect(texelAt(at8.session.document, midX, bounds.y + 6))
+      .toEqual(texelAt(doc, midX, bounds.y + 6))
+    expect(texelAt(at8.session.document, midX, bounds.y + 9)).toEqual([...SLAT])
+
+    const at32 = setup(panelDocument())
+    expect(at32.api.execute(batchOf([ventCommand({ pitch: 32 })])).ok).toBe(true)
+    expect(texelAt(at32.session.document, midX, bounds.y + 2)).toEqual([...SLAT])
+    expect(texelAt(at32.session.document, midX, bounds.y + 20))
+      .toEqual(texelAt(doc, midX, bounds.y + 20))
+  })
+
+  it('crossed grille adds perpendicular bars; border frames the vent', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const midX = bounds.x + Math.floor(bounds.width / 2)
+
+    const grille = setup(panelDocument())
+    expect(grille.api.execute(batchOf([ventCommand({ pattern: 'grille' })])).ok).toBe(true)
+    expect(texelAt(grille.session.document, midX, bounds.y + 1)).toEqual([...SLAT])
+    expect(texelAt(grille.session.document, bounds.x + 1, bounds.y + 6)).toEqual([...SLAT])
+
+    const ventOnly = setup(panelDocument())
+    expect(ventOnly.api.execute(batchOf([ventCommand()])).ok).toBe(true)
+    expect(texelAt(ventOnly.session.document, bounds.x + 1, bounds.y + 6))
+      .toEqual(texelAt(doc, bounds.x + 1, bounds.y + 6))
+
+    const bordered = setup(panelDocument())
+    expect(bordered.api.execute(batchOf([ventCommand({ border: true })])).ok).toBe(true)
+    expect(texelAt(bordered.session.document, bounds.x, bounds.y + 6)).toEqual([...SLAT])
+  })
+
+  it('vertical axis transposes the slats', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const midY = bounds.y + Math.floor(bounds.height / 2)
+    const vent = setup(panelDocument())
+    expect(vent.api.execute(batchOf([ventCommand({ axis: 'vertical' })])).ok).toBe(true)
+    expect(texelAt(vent.session.document, bounds.x + 1, midY)).toEqual([...SLAT])
+    expect(texelAt(vent.session.document, bounds.x + 6, midY))
+      .toEqual(texelAt(doc, bounds.x + 6, midY))
+  })
+
+  it('out-of-range slat inputs leave the atlas intact', () => {
+    const { session, api } = setup(panelDocument())
+    void api
+    const start = session.document
+    const before = Array.from(atlasOf(start).pixels)
+
+    const cases: Array<{ raw: unknown; code: string; path: string }> = [
+      {
+        raw: batchOf([ventCommand({ pitch: 0 })]),
+        code: 'invalid-count',
+        path: 'commands[0].pitch',
+      },
+      {
+        raw: batchOf([ventCommand({ pitch: 1025 })]),
+        code: 'invalid-count',
+        path: 'commands[0].pitch',
+      },
+      {
+        raw: batchOf([ventCommand({ axis: 'diagonal' })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].axis',
+      },
+      {
+        raw: batchOf([ventCommand({ columns: 2 })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].columns',
+      },
+      {
+        raw: batchOf([{
+          type: 'paint-pattern',
+          faceId: FACE_ID,
+          pattern: 'window-grid',
+          color: [...SLAT],
+          pitch: 8,
+        }]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].pitch',
+      },
+    ]
+    for (const { raw, code, path } of cases) {
+      expect(validateEditBatch(raw)).toContainEqual(
+        expect.objectContaining({ code, path, commandIndex: 0 }),
+      )
+    }
+
+    const locked = setup(panelDocument(), ['part-panel'])
+    const lockedStart = locked.session.document
+    const result = locked.api.execute(batchOf([ventCommand({ border: true })]))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        code: 'part-locked',
+        path: 'commands[0].faceId',
+      }))
+    }
+    expect(locked.session.document).toBe(lockedStart)
+    expect(session.document).toBe(start)
+    expect(Array.from(atlasOf(session.document).pixels)).toEqual(before)
+  })
+})

@@ -237,6 +237,7 @@ import {
 import {
   collectGroupSubtree,
   duplicatePart,
+  duplicateGroup,
   mirrorGroup,
   mirrorPart,
 } from '../editor/copyPart'
@@ -962,6 +963,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'linear-array',
   'radial-array',
   'mirror-group',
+  'duplicate-group',
   'scatter-parts',
   'create-arc',
   'lathe-profile',
@@ -9900,6 +9902,321 @@ function applyMirrorGroup(
   return result.document
 }
 
+/**
+ * Copy one group subtree across the named axis plane through the origin of
+ * the source root group's parent space, as an editable copied hierarchy
+ * parented under that same parent (see `duplicateGroup` in `../editor/copyPart`
+ * for the reflection derivation: every node local is conjugated by the
+ * reflection, so origins and vertices land on their reflections in
+ * root-parent space at any nesting depth, rotation or non-uniform scale).
+ * Descendant ids remap as `${idPrefix}-${sourceId}`; the copied root takes
+ * the optional `name`, every other copied node `${source name} copy`.
+ * An empty group copys to one empty copied group.
+ *
+ * Everything is preflighted against the working document before the first
+ * record is created: source existence and kind (sequential semantics), locks
+ * (any subtree node or a locked ancestor of the source root), authored keys
+ * anywhere in the subtree, Shared Rig controls in the subtree, finite node
+ * transforms and non-zero part scales, deterministic generated-id length and
+ * collisions, and the shared expansion budgets summed over the whole subtree
+ * — exactly as `applyLinearArray`/`applyRadialArray`. Any failure throws
+ * before a copy exists in the candidate, and the candidate is discarded
+ * whole, so the committed document, revision and undo history are untouched.
+ * Keyed and rig-member subtrees are rejected outright: keys and Shared Rig
+ * membership are never copied, dropped or partially copied.
+ */
+function applyDuplicateGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'duplicate-group' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const root = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (root === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  const subtree = collectGroupSubtree(working, root.id)
+  const lockedFail = (message: string): never =>
+    fail(issue('part-locked', `${commandPath}.groupId`, index, 'groupId', message))
+
+  // Locks: unlike duplicate-part (which deliberately reads locked geometry
+  // into fresh ids), expansion is gated on the whole source chain — a locked
+  // ancestor of the root, the root or any descendant group, or any locked
+  // descendant part rejects the command. Lock entries are keyed by node id
+  // in the session view state; the ancestor walk also honours a host that
+  // records a group id as locked, exactly as the array commands do.
+  const ancestorSeen = new Set<string>([root.id])
+  let ancestorId = root.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      lockedFail(`ancestor group "${ancestorId}" is locked`)
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)?.parentGroupId ??
+      null
+  }
+  for (const group of subtree.groups) {
+    if (viewState.lockedPartIds.has(group.id)) {
+      lockedFail(`group "${group.id}" is locked`)
+    }
+  }
+  for (const part of subtree.parts) {
+    if (viewState.lockedPartIds.has(part.id)) {
+      lockedFail(`part "${part.id}" is locked`)
+    }
+  }
+
+  // Authored keys: a keyed part or group anywhere in the subtree rejects —
+  // copyed animation is unsupported and must never silently drop keys.
+  const subtreeNodeIds = new Set<string>([
+    ...subtree.groups.map((group) => group.id),
+    ...subtree.parts.map((part) => part.id),
+  ])
+  const subtreePartIds = new Set(subtree.parts.map((part) => part.id))
+  for (const clip of working.clips) {
+    for (const track of clip.tracks) {
+      if (track.keys.length > 0 && subtreeNodeIds.has(track.nodeId)) {
+        const kind = subtreePartIds.has(track.nodeId) ? 'part' : 'group'
+        fail(
+          issue(
+            'keyed-subtree',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `${kind} "${track.nodeId}" has authored keys in clip "${clip.id}"; duplicate-group does not copy animation`,
+          ),
+        )
+      }
+    }
+  }
+
+  // Shared Rig: a recorded control anywhere in the subtree rejects — the
+  // copyed hierarchy would otherwise sit outside the declared binding
+  // layout while looking like a copy of it.
+  const rig = working.sharedRig
+  if (rig !== undefined) {
+    const controlByGroupId = new Map(
+      rig.controls.map((control) => [control.groupId, control] as const),
+    )
+    for (const group of subtree.groups) {
+      const control = controlByGroupId.get(group.id)
+      if (control !== undefined) {
+        fail(
+          issue(
+            'duplicate-group-rig-member',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `group "${group.id}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; duplicate-group does not copy Shared Rig membership`,
+          ),
+        )
+      }
+    }
+  }
+
+  // Finite transforms and copyable part scales, for every subtree node.
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    const components = [
+      node.position.x, node.position.y, node.position.z,
+      node.pivot.x, node.pivot.y, node.pivot.z,
+      node.scale.x, node.scale.y, node.scale.z,
+      node.rotation.x, node.rotation.y, node.rotation.z, node.rotation.w,
+    ]
+    if (components.some((value) => !Number.isFinite(value))) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `node "${node.id}" has a non-finite transform component`,
+        ),
+      )
+    }
+  }
+
+
+  const idBySourceId = new Map<string, string>()
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    const generatedId = `${command.idPrefix}-${node.id}`
+    if (generatedId.length > MAX_STABLE_ID_LENGTH) {
+      fail(
+        issue(
+          'invalid-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${generatedId}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+    idBySourceId.set(node.id, generatedId)
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        message,
+      ),
+    )
+  const generatedParts = subtree.parts.length
+  if (generatedParts > 0) {
+    const generatedFaces = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.faces.length,
+      0,
+    )
+    const generatedVertices = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.vertices.length,
+      0,
+    )
+    const generatedWork = generatedParts + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `duplicate-group would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + generatedParts
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const nameBySourceId = new Map<string, string>()
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    nameBySourceId.set(
+      node.id,
+      node.id === root.id && command.name !== undefined
+        ? command.name
+        : `${node.name} copy`,
+    )
+  }
+
+  const initialWorking = working
+  let result: ReturnType<typeof duplicateGroup>
+  try {
+    result = duplicateGroup(working, root.id, {
+      idBySourceId,
+      nameBySourceId,
+      ...(command.offset === undefined ? {} : { rootOffset: command.offset }),
+    })
+  } catch (error) {
+    if (error instanceof PaintAllocationError) {
+      fail(
+        issue(
+          'paint-allocation-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `could not allocate a paint region for a copied part of group "${command.groupId}"`,
+        ),
+      )
+    }
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('already exists') || message.includes('duplicate generated id')) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message,
+        ),
+      )
+    }
+    if (message.includes('unknown group') || message.includes('is a part')) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'copy-failed',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        message || 'failed to copy the group',
+      ),
+    )
+  }
+
+  for (const mirroredGroupId of result.groupIdBySourceId.values()) {
+    recordAffected(affected, 'group', mirroredGroupId)
+  }
+  for (const mirroredPartId of result.partIdBySourceId.values()) {
+    recordAffected(affected, 'part', mirroredPartId)
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === mirroredPartId,
+    )
+    if (copy !== undefined) {
+      for (const face of copy.mesh.faces) {
+        recordAffected(affected, 'face', face.id)
+      }
+    }
+  }
+  recordTextureChanges(initialWorking, result.document, affected)
+  recordClipChanges(initialWorking, result.document, affected)
+  return result.document
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -11459,7 +11776,23 @@ function applyPaintPattern(
     const texture = working.textures[textureIndex]
     const bounds = facePaintBounds(texture, face)
     const shapes: ResolvedPatternFace['shapes'] = []
-    if (bounds !== null) {
+    if (bounds !== null && command.pattern !== 'window-grid') {
+      for (const shape of paintSlatShapes(bounds, command)) {
+        candidateVisits += drawShapeCandidateVisits('filled-rectangle', shape.start, shape.end, bounds)
+        if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+          fail(
+            issue(
+              'paint-cost-exceeded',
+              `${commandPath}.pattern`,
+              index,
+              'pattern',
+              `paint-pattern candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+            ),
+          )
+        }
+        shapes.push(shape)
+      }
+    } else if (bounds !== null) {
       for (let row = 0; row < rows; row += 1) {
         for (let column = 0; column < columns; column += 1) {
           if ((column + row + phase) % 2 !== 0) continue
@@ -11505,6 +11838,244 @@ function applyPaintPattern(
         start: shape.start,
         end: shape.end,
         color: command.color,
+      })
+      if (painted.changed) {
+        changed = true
+        current = { ...current, pixels: painted.pixels }
+      }
+    }
+    if (changed) {
+      currentByTexture.set(target.textureIndex, current)
+      changedFaceIds.push(target.face.id)
+    }
+  }
+  if (changedFaceIds.length === 0) {
+    return working
+  }
+  for (const faceId of changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  for (const textureIndex of [...currentByTexture.keys()].sort((a, b) => a - b)) {
+    recordAffected(affected, 'texture', working.textures[textureIndex].id)
+  }
+  return {
+    ...working,
+    textures: working.textures.map((candidate, candidateIndex) =>
+      currentByTexture.get(candidateIndex) ?? candidate,
+    ),
+  }
+}
+
+/**
+ * Expand a vent/grille slat pattern (P04) into filled-rectangle texel
+ * shapes over one face's paint bounds: alternating painted bands and
+ * gaps with period `pitch` (painted thickness ceil(pitch/2)) along the
+ * chosen axis, perpendicular cross bars when `cross` is set (default:
+ * grille crosses, vent does not), and an optional border frame of
+ * thickness max(1, floor(pitch/4)). Order: primary slats, cross bars,
+ * border — all one colour, so overdraw order is only mechanical.
+ */
+function paintSlatShapes(
+  bounds: { x: number; y: number; width: number; height: number },
+  command: Pick<Extract<EditCommand, { type: 'paint-pattern' }>, 'pattern' | 'pitch' | 'axis' | 'border' | 'cross'>,
+): Array<{ start: PixelPoint; end: PixelPoint }> {
+  const pitch = command.pitch ?? 16
+  const thickness = Math.ceil(pitch / 2)
+  const horizontal = (command.axis ?? 'horizontal') === 'horizontal'
+  const cross = command.cross ?? command.pattern === 'grille'
+  const shapes: Array<{ start: PixelPoint; end: PixelPoint }> = []
+  const right = bounds.x + bounds.width - 1
+  const bottom = bounds.y + bounds.height - 1
+  const bands = (alongHorizontal: boolean): void => {
+    if (alongHorizontal) {
+      for (let y = bounds.y; y <= bottom; y += pitch) {
+        shapes.push({
+          start: { x: bounds.x, y },
+          end: { x: right, y: Math.min(y + thickness - 1, bottom) },
+        })
+      }
+    } else {
+      for (let x = bounds.x; x <= right; x += pitch) {
+        shapes.push({
+          start: { x, y: bounds.y },
+          end: { x: Math.min(x + thickness - 1, right), y: bottom },
+        })
+      }
+    }
+  }
+  bands(horizontal)
+  if (cross) {
+    bands(!horizontal)
+  }
+  if (command.border === true) {
+    const frame = Math.max(1, Math.floor(pitch / 4))
+    shapes.push(
+      { start: { x: bounds.x, y: bounds.y }, end: { x: right, y: Math.min(bounds.y + frame - 1, bottom) } },
+      { start: { x: bounds.x, y: Math.max(bottom - frame + 1, bounds.y) }, end: { x: right, y: bottom } },
+      { start: { x: bounds.x, y: bounds.y }, end: { x: Math.min(bounds.x + frame - 1, right), y: bottom } },
+      { start: { x: Math.max(right - frame + 1, bounds.x), y: bounds.y }, end: { x: right, y: bottom } },
+    )
+  }
+  return shapes
+}
+
+/**
+ * Stable face-specific sub-seed for `industrial-panels` (P03): FNV-1a
+ * 32-bit over the face id, XOR-mixed with the command seed. Integer ops
+ * only, so the derivation is identical on every run and platform.
+ */
+function industrialPanelFaceSeed(seed: number, faceId: string): number {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < faceId.length; index += 1) {
+    hash ^= faceId.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return ((seed >>> 0) ^ hash) >>> 0
+}
+
+/**
+ * `industrial-panels` (P03): seeded panel patches over each resolved
+ * face's paint bounds. Traversal is documented and deterministic:
+ * members in resolution order; per face, the pitch-texel grid is walked
+ * row-major (top row first, left to right) with exactly one draw per
+ * cell from that face's mulberry32 scatter stream (see
+ * {@link createScatterUint32Stream} and {@link industrialPanelFaceSeed});
+ * a cell is a panel iff its draw is below `density * 2^32`, and panels
+ * take palette colours cyclically in traversal order. Every member and
+ * the summed candidate visits (panel cell areas, one per non-panel
+ * cell) preflight before any write.
+ */
+function applyIndustrialPanels(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'industrial-panels' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const pitch = command.pitch ?? 16
+
+  interface PanelsMember {
+    faceId: string
+    reportPath: string
+    reportField: string
+  }
+  let members: PanelsMember[]
+  if (command.selector !== undefined) {
+    const matches = resolveFaceSelector(working, command.selector, commandPath, index)
+    if (matches.length > MAX_PAINT_PATTERN_FACES) {
+      fail(
+        issue(
+          'face-selector-too-large',
+          `${commandPath}.selector`,
+          index,
+          'selector',
+          `selector matched ${matches.length} faces, exceeding the cap of ${MAX_PAINT_PATTERN_FACES}`,
+        ),
+      )
+    }
+    members = matches.map((match) => ({
+      faceId: match.faceId,
+      reportPath: `${commandPath}.selector`,
+      reportField: 'selector',
+    }))
+  } else {
+    const target = resolveFaceTarget(working, command, commandPath, index)
+    members = [{
+      faceId: target.faceId,
+      reportPath: target.path,
+      reportField: target.field,
+    }]
+  }
+  if (members.length === 0) {
+    return working
+  }
+
+  interface ResolvedPanelsFace {
+    face: MappedFace
+    textureIndex: number
+    shapes: Array<{ start: PixelPoint; end: PixelPoint; color: Rgba }>
+  }
+  const resolved: ResolvedPanelsFace[] = []
+  let candidateVisits = 0
+  for (const member of members) {
+    requireUnlocked(
+      faceLockedBlock(working, member.faceId, viewState),
+      commandPath,
+      index,
+      member.reportField,
+    )
+    const { face, textureIndex } = requireMappedFaceTexture(
+      working,
+      member.faceId,
+      commandPath,
+      index,
+      { path: member.reportPath, field: member.reportField },
+    )
+    const texture = working.textures[textureIndex]
+    const bounds = facePaintBounds(texture, face)
+    const shapes: ResolvedPanelsFace['shapes'] = []
+    if (bounds !== null) {
+      const nextUint32 = createScatterUint32Stream(
+        industrialPanelFaceSeed(command.seed, face.id),
+      )
+      const threshold = command.density * 4294967296
+      const cellColumns = Math.ceil(bounds.width / pitch)
+      const cellRows = Math.ceil(bounds.height / pitch)
+      let panelOrdinal = 0
+      for (let row = 0; row < cellRows; row += 1) {
+        for (let column = 0; column < cellColumns; column += 1) {
+          const isPanel = nextUint32() < threshold
+          if (!isPanel) {
+            candidateVisits += 1
+          } else {
+            const start = {
+              x: bounds.x + column * pitch,
+              y: bounds.y + row * pitch,
+            }
+            const end = {
+              x: Math.min(start.x + pitch - 1, bounds.x + bounds.width - 1),
+              y: Math.min(start.y + pitch - 1, bounds.y + bounds.height - 1),
+            }
+            candidateVisits += drawShapeCandidateVisits(
+              'filled-rectangle', start, end, bounds,
+            )
+            shapes.push({
+              start,
+              end,
+              color: command.palette[panelOrdinal % command.palette.length],
+            })
+            panelOrdinal += 1
+          }
+          if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+            fail(
+              issue(
+                'paint-cost-exceeded',
+                `${commandPath}.seed`,
+                index,
+                'seed',
+                `industrial-panels candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+              ),
+            )
+          }
+        }
+      }
+    }
+    resolved.push({ face, textureIndex, shapes })
+  }
+
+  const currentByTexture = new Map<number, ProjectDocument['textures'][number]>()
+  const changedFaceIds: string[] = []
+  for (const target of resolved) {
+    let changed = false
+    let current = currentByTexture.get(target.textureIndex)
+      ?? working.textures[target.textureIndex]
+    for (const shape of target.shapes) {
+      const painted = drawShapePixels(current, target.face, {
+        kind: 'filled-rectangle',
+        start: shape.start,
+        end: shape.end,
+        color: shape.color,
       })
       if (painted.changed) {
         changed = true
@@ -15012,6 +15583,8 @@ function applyPlannedCommand(
       return applyDrawFaceShapes(working, command, index, viewState, affected)
     case 'paint-pattern':
       return applyPaintPattern(working, command, index, viewState, affected)
+    case 'industrial-panels':
+      return applyIndustrialPanels(working, command, index, viewState, affected)
     case 'set-group-pivot':
       return applySetGroupPivot(working, command, index, viewState, affected)
     case 'capture-shared-rig':
@@ -15056,6 +15629,8 @@ function applyPlannedCommand(
       return applyRadialArray(working, command, index, viewState, affected)
     case 'mirror-group':
       return applyMirrorGroup(working, command, index, viewState, affected)
+    case 'duplicate-group':
+      return applyDuplicateGroup(working, command, index, viewState, affected)
     case 'scatter-parts':
       return applyScatterParts(working, command, index, viewState, affected)
     case 'create-arc':
@@ -15192,7 +15767,7 @@ function accountGeneratedExpansion(
               ? 'path'
               : command.type === 'loft-profile'
                 ? 'stations'
-          : command.type === 'mirror-group'
+          : command.type === 'mirror-group' || command.type === 'duplicate-group'
             ? 'groupId'
             : 'type'
     fail(
@@ -15488,6 +16063,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'draw-face-shape',
   'draw-face-shapes',
   'paint-pattern',
+  'industrial-panels',
   'make-face-paintable',
   'recolor-faces',
   'paint-gradient',
