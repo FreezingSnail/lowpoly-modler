@@ -972,6 +972,24 @@
           }
         ]
       }
+    },
+    {
+      "name": "project-uv-panels",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Project the wall panels into one continuous rectangle on the cabinet sheet",
+        "commands": [
+          {
+            "type": "project-uv",
+            "partId": "part-wall",
+            "faceIds": ["face-wall-front", "face-wall-back"],
+            "textureId": "sheet-cabinet",
+            "plane": "XY",
+            "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2626,6 +2644,24 @@
             "width": 4096,
             "height": 4096,
             "background": [32, 64, 128, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "project-uv-bad-plane",
+      "expectedCodes": ["invalid-plane"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "project-uv",
+            "partId": "part-wall",
+            "faceIds": ["face-wall-front"],
+            "textureId": "sheet-cabinet",
+            "plane": "YZ",
+            "rect": { "x": 0, "y": 0, "width": 512, "height": 256 }
           }
         ]
       }

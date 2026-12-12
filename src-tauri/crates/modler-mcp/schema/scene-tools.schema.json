@@ -494,6 +494,9 @@
                 },
                 {
                   "$ref": "#/$defs/createPaintSheet"
+                },
+                {
+                  "$ref": "#/$defs/projectUv"
                 }
               ]
             }
@@ -3341,6 +3344,84 @@
               }
             },
             "description": "Creates a fresh arbitrary-UV paint sheet (imported-image semantics: kind imported, null URI, clamp sampling, one owner part) filled with the background colour, and maps one solid face onto it as its first face. The face loop is projected with the atlas planar basis and fitted inside the sheet preserving aspect, centred in the leftover space, with UVs at pixel centres in upper-left-origin coordinates; the face keeps its baseColor and takes slot 0 on the new texture (imported-face convention), leaving every existing slot page untouched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); faceId must name a solid face on that part (unknown-face for unknown/foreign faces, already-mapped for a mapped face); textureId must be unoccupied (duplicate-id). A face with zero projected area rejects with zero-projection-area. Sizes are capped in validation before allocation: each dimension 1-4096 and at most 8,388,608 pixels (invalid-sheet-size). Reports the part, face and new texture. One undo step."
+          },
+          "projectUv": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "faceIds",
+              "textureId",
+              "plane",
+              "rect"
+            ],
+            "properties": {
+              "type": {
+                "const": "project-uv"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "One to 256 distinct stored face ids, every one on the named part. Each face must be solid or already mapped arbitrarily onto the target sheet."
+              },
+              "textureId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "plane": {
+                "enum": [
+                  "XY",
+                  "XZ",
+                  "ZY"
+                ],
+                "description": "Part-local projection plane as an axis pair in (u, v) order: XY is u=x, v=y; XZ is u=x, v=z; ZY is u=z, v=y. The positive second axis points up (toward smaller pixel rows)."
+              },
+              "rect": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "description": "Integer top-left rectangle {x, y, width, height} in sheet pixels: x, y >= 0 and width, height >= 1, fully inside the target texture. UVs land at pixel centres within it."
+              },
+              "flipU": {
+                "type": "boolean",
+                "description": "Mirror the u axis within the rectangle. Defaults to false; a non-boolean is invalid-flip."
+              },
+              "flipV": {
+                "type": "boolean",
+                "description": "Invert the default vertical mapping (positive second axis up). Defaults to false; a non-boolean is invalid-flip."
+              }
+            },
+            "description": "Projects the selected faces into one continuous UV rectangle on an existing non-atlas sheet texture, using one shared projected AABB over all selected faces' corner positions on the chosen part-local plane. Mapping per corner: norm = (p - min) / extent per axis (flipU mirrors normU); px = rect.x + normU × (rect.width − 1) + 0.5; py = rect.y + (flipV ? normV : 1 − normV) × (rect.height − 1) + 0.5 (the positive second axis points up by default); uv = (px / textureWidth, py / textureHeight). Selected faces take the sheet with slot 0 and replaced UV loops (corner order and baseColor preserved); texture pixels are never touched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); textureId must name an existing non-atlas texture (missing-texture / atlas-texture-target) and the rect must lie fully inside it (invalid-paint-region). Each face must exist on the part (unknown-face, distinct foreign message) and be solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise). A face with zero projected area on the plane rejects with collapsed-face. Reports the part, the projected face ids in selection order, and the texture id only when a solid face newly referenced it. One undo step."
           }
         }
       }

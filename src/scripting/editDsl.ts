@@ -65,6 +65,9 @@
  * - `create-paint-sheet` allocates a fresh arbitrary-UV sheet (imported
  *   semantics, capped size) and maps one solid face onto it with
  *   pixel-centre fitted UVs, leaving slot pages untouched.
+ * - `project-uv` reprojects 1-256 solid or same-sheet faces of one part
+ *   into one continuous UV rectangle on a sheet via a shared projected
+ *   AABB, preserving pixels and corner order.
  * - `transform-parts` applies one world-space delta about the shared
  *   selection centre to explicit parts under distinct parents, and
  *   `group-parts` groups sibling parts under a new identity group.
@@ -165,6 +168,9 @@ import {
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
+  PROJECT_UV_DECLARATION,
+  PROJECT_UV_PLANE_VALUES,
+  MAX_PROJECT_FACES,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_LOFT_POINTS,
@@ -320,6 +326,7 @@ export {
   MAX_LOFT_STATIONS,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
+  MAX_PROJECT_FACES,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_CLIP_NAME_LENGTH,
@@ -1144,6 +1151,45 @@ export interface SetDimensionsCommand {
  * centred, at pixel centres in upper-left-origin coordinates. Existing
  * slot pages are untouched.
  */
+/** Projection planes accepted by `project-uv`, as (u, v) axis pairs. */
+export type ProjectUvPlane = (typeof PROJECT_UV_PLANE_VALUES)[number]
+
+/** Integer top-left pixel rectangle for `project-uv`. */
+export interface UvRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Project a face selection into one continuous UV rectangle on a sheet.
+ *
+ * One shared projected AABB over all selected faces' corners on the
+ * chosen part-local plane maps into `rect` at pixel centres; the
+ * positive second axis points up (toward smaller pixel rows) unless
+ * `flipV` inverts it, and `flipU` mirrors u. Selected faces must be
+ * solid or already arbitrarily mapped onto the target sheet; texture
+ * pixels are never touched.
+ */
+export interface ProjectUvCommand {
+  type: 'project-uv'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** One to MAX_PROJECT_FACES distinct face ids on the part. */
+  faceIds: string[]
+  /** Existing non-atlas sheet texture id. */
+  textureId: string
+  /** Part-local projection plane as an (u, v) axis pair. */
+  plane: ProjectUvPlane
+  /** Integer rectangle in sheet pixels, fully inside the texture. */
+  rect: UvRect
+  /** Mirror the u axis within the rectangle; defaults to false. */
+  flipU?: boolean
+  /** Invert the default vertical (second-axis-up) mapping. */
+  flipV?: boolean
+}
+
 export interface CreatePaintSheetCommand {
   type: 'create-paint-sheet'
   /** Stable id for the new sheet texture; must be unoccupied. */
@@ -2090,6 +2136,7 @@ export type EditCommand =
   | AlignPartsCommand
   | SetDimensionsCommand
   | CreatePaintSheetCommand
+  | ProjectUvCommand
 
 /**
  * A complete edit request. `baseRevision` must equal the inspected project
@@ -3594,6 +3641,11 @@ export type EditDslIssueCode =
   | 'invalid-sheet-size'
   | 'already-mapped'
   | 'zero-projection-area'
+  | 'invalid-plane'
+  | 'invalid-flip'
+  | 'collapsed-face'
+  | 'mismatched-sheet'
+  | 'atlas-texture-target'
   | 'invalid-edge-length'
   | 'invalid-face-ids'
   | 'invalid-cut-direction'
@@ -3790,6 +3842,9 @@ const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_PAINT_SHEET_FIELDS = CREATE_PAINT_SHEET_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PROJECT_UV_FIELDS = PROJECT_UV_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MAKE_FACE_PAINTABLE_FIELDS = MAKE_FACE_PAINTABLE_DECLARATION.fields.map(
@@ -8261,6 +8316,166 @@ function validateCreatePaintSheet(
   }
 }
 
+function validateProjectUv(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PROJECT_UV_FIELDS, path, commandIndex, issues)
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('faceIds' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.faceIds`, commandIndex, 'faceIds', 'missing faceIds'),
+    )
+  } else if (!Array.isArray(command.faceIds) || command.faceIds.length === 0) {
+    issues.push(
+      issue(
+        'invalid-face-ids',
+        `${path}.faceIds`,
+        commandIndex,
+        'faceIds',
+        'expected a nonempty array of stored face id strings',
+      ),
+    )
+  } else if (command.faceIds.length > MAX_PROJECT_FACES) {
+    issues.push(
+      issue(
+        'invalid-face-ids',
+        `${path}.faceIds`,
+        commandIndex,
+        'faceIds',
+        `expected at most ${MAX_PROJECT_FACES} face ids, received ${command.faceIds.length}`,
+      ),
+    )
+  } else {
+    const seen = new Set<string>()
+    command.faceIds.forEach((faceId, faceIndex) => {
+      validateReferenceId(
+        faceId,
+        `${path}.faceIds[${faceIndex}]`,
+        commandIndex,
+        'faceIds',
+        issues,
+      )
+      if (typeof faceId === 'string') {
+        if (seen.has(faceId)) {
+          issues.push(
+            issue(
+              'invalid-face-ids',
+              `${path}.faceIds[${faceIndex}]`,
+              commandIndex,
+              'faceIds',
+              `duplicate face id "${faceId}"`,
+            ),
+          )
+        }
+        seen.add(faceId)
+      }
+    })
+  }
+
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
+
+  if (!('plane' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.plane`, commandIndex, 'plane', 'missing plane'),
+    )
+  } else if (
+    typeof command.plane !== 'string' ||
+    !(PROJECT_UV_PLANE_VALUES as readonly string[]).includes(command.plane)
+  ) {
+    issues.push(
+      issue(
+        'invalid-plane',
+        `${path}.plane`,
+        commandIndex,
+        'plane',
+        `expected one of ${PROJECT_UV_PLANE_VALUES.join(', ')}`,
+      ),
+    )
+  }
+
+  if (!('rect' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.rect`, commandIndex, 'rect', 'missing rect'),
+    )
+  } else if (!isRecord(command.rect)) {
+    issues.push(
+      issue(
+        'invalid-paint-region',
+        `${path}.rect`,
+        commandIndex,
+        'rect',
+        'expected a { x, y, width, height } rect object',
+      ),
+    )
+  } else {
+    const rect = command.rect
+    for (const key of Object.keys(rect)) {
+      if (!['x', 'y', 'width', 'height'].includes(key)) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.rect.${key}`,
+            commandIndex,
+            'rect',
+            `unknown field "${key}"`,
+          ),
+        )
+      }
+    }
+    const bounds: Record<string, number> = {
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+    }
+    for (const field of ['x', 'y', 'width', 'height'] as const) {
+      if (!(field in rect)) {
+        issues.push(
+          issue(
+            'missing-field',
+            `${path}.rect.${field}`,
+            commandIndex,
+            'rect',
+            `missing rect.${field}`,
+          ),
+        )
+      } else if (
+        !Number.isSafeInteger(rect[field]) ||
+        (rect[field] as number) < bounds[field]
+      ) {
+        issues.push(
+          issue(
+            'invalid-paint-region',
+            `${path}.rect.${field}`,
+            commandIndex,
+            'rect',
+            `expected rect.${field} to be an integer >= ${bounds[field]}`,
+          ),
+        )
+      }
+    }
+  }
+
+  for (const field of ['flipU', 'flipV'] as const) {
+    if (field in command && typeof command[field] !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-flip',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected a boolean ${field} value`,
+        ),
+      )
+    }
+  }
+}
+
 function validateLoftProfile(
   command: Record<string, unknown>,
   path: string,
@@ -9072,6 +9287,9 @@ function validateCommand(
       return
     case 'create-paint-sheet':
       validateCreatePaintSheet(value, path, index, issues)
+      return
+    case 'project-uv':
+      validateProjectUv(value, path, index, issues)
       return
     case 'make-face-paintable':
       validateMakeFacePaintable(value, path, index, issues)

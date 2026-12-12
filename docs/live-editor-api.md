@@ -1592,6 +1592,22 @@ so `fill-face` paints the whole-sheet polygon. GLB export names
 imported images after their source name with nearest sampler filtering
 (the exporter propagates texture names onto image definitions).
 
+`project-uv` reprojects 1–256 solid or same-sheet faces of one part
+into one continuous rectangle on a non-atlas sheet texture through a
+single shared projected AABB on an explicit part-local plane
+(XY/XZ/ZY). `px = rect.x + normU×(rect.width−1) + 0.5` and
+`py = rect.y + (flipV ? normV : 1−normV)×(rect.height−1) + 0.5` pin the
+mapping (positive second axis up by default; `flipU` mirrors normU);
+pixels are never touched, corner order and `baseColor` are preserved,
+and faces take slot 0. Checks run part → lock (own part only; locked
+sharers on other parts are untouched) → texture exists and is not an
+atlas page → rect inside the texture → faces on the part → solid or
+same-sheet eligibility → per-face non-collapse. The texture id is
+reported only when a solid face newly references it. A linked sheet's
+UV signature change ends the external link via the coordinator's
+existing observe/invalidate path after commit; rejections leave the
+signature and link intact.
+
 `recolor-faces` resolves its reusable `FaceSelector` through the exported
 pure helper `resolveFaceSelector(document, selector, commandPath, index)`
 in `liveEditorApi.ts` — explicit lists keep their order, scoped matches
