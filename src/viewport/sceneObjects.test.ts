@@ -38,6 +38,8 @@ import {
   outlineStats,
   partRenderKey,
   partRenderKeyStats,
+  textureCacheStats,
+  type PartObject,
 } from './sceneObjects'
 
 function boxPart(id = 'part-box'): PartRecord {
@@ -1739,5 +1741,505 @@ describe('material-bound render keys (F02)', () => {
     const fEvict = fingerprints()
     expect(partRenderKey(part, materials)).toBe(baseKey)
     expect(fingerprints() - fEvict).toBe(1)
+  })
+})
+
+describe('texture replacement and preview invalidation (F03)', () => {
+  function mappedPlaneFor(id: string, textureId: string): PartRecord {
+    const plane = createPart({
+      id,
+      name: id,
+      mesh: createPlaneMesh({ idPrefix: id }),
+    })
+    const face = plane.mesh.faces[0]!
+    const mappedFace: MappedFace = {
+      id: face.id,
+      vertexIds: [...face.vertexIds],
+      baseColor: face.baseColor,
+      textureId,
+      slot: 0,
+      uvs: face.vertexIds.map((_, index) => ({
+        u: face.vertexIds.length > 1 ? index / (face.vertexIds.length - 1) : 0,
+        v: 0,
+      })),
+    }
+    return {
+      ...plane,
+      mesh: { vertices: plane.mesh.vertices, faces: [mappedFace] },
+    }
+  }
+
+  function pageRecord(
+    id: string,
+    width = 2,
+    height = 2,
+    seed = 1,
+  ): TextureRecord {
+    const pixels = new Uint8Array(width * height * 4)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] =
+        index % 4 === 3 ? 255 : (seed * 37 + index * 13) % 256
+    }
+    return { id, ownerPartId: 'a-0', width, height, pixels }
+  }
+
+  function previewTexture(seed = 9, width = 2, height = 2): THREE.DataTexture {
+    const pixels = new Uint8Array(width * height * 4)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] =
+        index % 4 === 3 ? 255 : (seed * 53 + index * 7) % 256
+    }
+    const texture = new THREE.DataTexture(
+      pixels,
+      width,
+      height,
+      THREE.RGBAFormat,
+    )
+    texture.needsUpdate = true
+    return texture
+  }
+
+  function makeFixture() {
+    const pageA = pageRecord('page-a', 2, 2, 1)
+    const pageB = pageRecord('page-b', 2, 2, 2)
+    const pageLate = pageRecord('page-late', 2, 2, 3)
+    const a = Array.from({ length: 8 }, (_, i) =>
+      mappedPlaneFor(`a-${i}`, 'page-a'),
+    )
+    const b = [mappedPlaneFor('b-0', 'page-b'), mappedPlaneFor('b-1', 'page-b')]
+    const late = mappedPlaneFor('late-0', 'page-late')
+    const solids = [boxPart('solid-0'), boxPart('solid-1')]
+    const parts = [...a, ...b, late, ...solids]
+    const doc = (
+      textures: TextureRecord[] = [pageA, pageB],
+      docParts: PartRecord[] = parts,
+    ) => createProject({ parts: docParts, textures })
+    return {
+      pageA,
+      pageB,
+      pageLate,
+      a,
+      b,
+      late,
+      solids,
+      parts,
+      doc,
+      aIds: a.map((part) => part.id),
+      bIds: b.map((part) => part.id),
+      solidIds: solids.map((part) => part.id),
+    }
+  }
+
+  const mapOf = (partObject: PartObject): THREE.Texture | null =>
+    ((partObject.materials[0] as THREE.ShaderMaterial).uniforms?.uMap
+      ?.value as THREE.Texture | undefined) ??
+    (partObject.materials[0] as THREE.MeshBasicMaterial).map ??
+    (partObject.materials[0] as THREE.MeshLambertMaterial).map ??
+    null
+
+  const snapshotOf = (scene: DocumentScene, parts: PartRecord[]) =>
+    new Map(parts.map((part) => [part.id, scene.getPartObject(part.id)]))
+
+  const replacedIds = (
+    scene: DocumentScene,
+    before: ReadonlyMap<string, PartObject | undefined>,
+    parts: PartRecord[],
+  ) =>
+    parts
+      .filter(
+        (part) =>
+          before.get(part.id) !== undefined &&
+          scene.getPartObject(part.id) !== before.get(part.id),
+      )
+      .map((part) => part.id)
+
+  function spyDisposes(scene: DocumentScene, ids: readonly string[]) {
+    const spies = new Map<
+      string,
+      { geometry: ReturnType<typeof vi.spyOn>; material: ReturnType<typeof vi.spyOn> }
+    >()
+    for (const id of ids) {
+      const partObject = scene.getPartObject(id)
+      if (partObject !== undefined) {
+        spies.set(id, {
+          geometry: vi.spyOn(partObject.derived.geometry, 'dispose'),
+          material: vi.spyOn(partObject.materials[0]!, 'dispose'),
+        })
+      }
+    }
+    return spies
+  }
+
+  const expectDisposeTimes = (
+    spies: ReturnType<typeof spyDisposes>,
+    ids: readonly string[],
+    times: number,
+  ) => {
+    for (const id of ids) {
+      expect(spies.get(id)?.geometry, `geometry ${id}`).toHaveBeenCalledTimes(
+        times,
+      )
+      expect(spies.get(id)?.material, `material ${id}`).toHaveBeenCalledTimes(
+        times,
+      )
+    }
+  }
+
+  it('ship probe: one page-a override rebuilds only its 8 consumers, disposes nothing else', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const preview = previewTexture(11)
+    try {
+      scene.sync(fixture.doc())
+      const before = snapshotOf(scene, fixture.parts)
+      const docBTexture = mapOf(scene.getPartObject('b-0')!)
+      const docBDispose = vi.spyOn(docBTexture!, 'dispose')
+      const spies = spyDisposes(
+        scene,
+        fixture.parts.map((part) => part.id),
+      )
+      const previewDispose = vi.spyOn(preview, 'dispose')
+      const createdBefore = textureCacheStats.created
+
+      scene.setPreviewOverrides(new Map([['page-a', preview]]))
+      scene.sync(fixture.doc())
+
+      // Preview rebuilds create no document GPU textures.
+      expect(textureCacheStats.created).toBe(createdBefore)
+
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expectDisposeTimes(spies, fixture.aIds, 1)
+      expectDisposeTimes(
+        spies,
+        [...fixture.bIds, fixture.late.id, ...fixture.solidIds],
+        0,
+      )
+      for (const id of fixture.aIds) {
+        expect(mapOf(scene.getPartObject(id)!)).toBe(preview)
+      }
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(docBTexture)
+      expect(mapOf(scene.getPartObject('solid-0')!)).toBeNull()
+      expect(previewDispose).not.toHaveBeenCalled()
+      expect(docBDispose).not.toHaveBeenCalled()
+    } finally {
+      scene.dispose()
+      preview.dispose()
+    }
+  })
+
+  it('preview start/replacement/clear rebuilds consumers only and restores the document image', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const preview1 = previewTexture(21)
+    const preview2 = previewTexture(22)
+    try {
+      scene.sync(fixture.doc())
+      const docATexture = mapOf(scene.getPartObject('a-0')!)!
+      const docAData = [...((docATexture.image as { data: Uint8Array }).data)]
+      const preview1Dispose = vi.spyOn(preview1, 'dispose')
+      const preview2Dispose = vi.spyOn(preview2, 'dispose')
+      const others = [...fixture.bIds, fixture.late.id, ...fixture.solidIds]
+
+      // Start.
+      let before = snapshotOf(scene, fixture.parts)
+      let spies = spyDisposes(scene, fixture.aIds)
+      scene.setPreviewOverrides(new Map([['page-a', preview1]]))
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expectDisposeTimes(spies, fixture.aIds, 1)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview1)
+
+      // Replacement.
+      before = snapshotOf(scene, fixture.parts)
+      spies = spyDisposes(scene, fixture.aIds)
+      scene.setPreviewOverrides(new Map([['page-a', preview2]]))
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expectDisposeTimes(spies, fixture.aIds, 1)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview2)
+      expect(preview1Dispose).not.toHaveBeenCalled()
+
+      // Clear restores the original document texture instance and pixels.
+      before = snapshotOf(scene, fixture.parts)
+      spies = spyDisposes(scene, fixture.aIds)
+      const otherBefore = new Map(others.map((id) => [id, scene.getPartObject(id)]))
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expectDisposeTimes(spies, fixture.aIds, 1)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(docATexture)
+      expect([...((docATexture.image as { data: Uint8Array }).data)]).toEqual(docAData)
+      for (const id of others) {
+        expect(scene.getPartObject(id)).toBe(otherBefore.get(id))
+      }
+      expect(preview1Dispose).not.toHaveBeenCalled()
+      expect(preview2Dispose).not.toHaveBeenCalled()
+
+      // Scene disposal releases current parts once, never caller previews.
+      const currentSpies = spyDisposes(scene, fixture.aIds)
+      scene.dispose()
+      expectDisposeTimes(currentSpies, fixture.aIds, 1)
+      expect(preview1Dispose).not.toHaveBeenCalled()
+      expect(preview2Dispose).not.toHaveBeenCalled()
+    } finally {
+      preview1.dispose()
+      preview2.dispose()
+    }
+  })
+
+  it('multiple preview changes before one sync coalesce to their net effect', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const preview1 = previewTexture(31)
+    const preview2 = previewTexture(32)
+    const preview3 = previewTexture(33)
+    try {
+      scene.sync(fixture.doc())
+
+      // Start then replace before any sync: one rebuild, latest wins.
+      let before = snapshotOf(scene, fixture.parts)
+      let spies = spyDisposes(scene, fixture.aIds)
+      scene.setPreviewOverrides(new Map([['page-a', preview1]]))
+      scene.setPreviewOverrides(new Map([['page-a', preview2]]))
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expectDisposeTimes(spies, fixture.aIds, 1)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview2)
+
+      // Replace then return to the synced instance: net no change.
+      before = snapshotOf(scene, fixture.parts)
+      spies = spyDisposes(scene, fixture.aIds)
+      scene.setPreviewOverrides(new Map([['page-a', preview3]]))
+      scene.setPreviewOverrides(new Map([['page-a', preview2]]))
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+      expectDisposeTimes(spies, fixture.aIds, 0)
+
+      // Clear then restore the synced instance: net no change.
+      scene.setPreviewOverrides(new Map())
+      scene.setPreviewOverrides(new Map([['page-a', preview2]]))
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+
+      // Clear for real, sync, then start+cancel before sync: net no change.
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc())
+      before = snapshotOf(scene, fixture.parts)
+      spies = spyDisposes(scene, fixture.aIds)
+      scene.setPreviewOverrides(new Map([['page-a', preview1]]))
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc())
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+      expectDisposeTimes(spies, fixture.aIds, 0)
+    } finally {
+      scene.dispose()
+      preview1.dispose()
+      preview2.dispose()
+      preview3.dispose()
+    }
+  })
+
+  it('same-size pixel updates rebuild none, including under an active preview', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const preview = previewTexture(41)
+    try {
+      scene.sync(fixture.doc())
+      const docATexture = mapOf(scene.getPartObject('a-0')!)!
+      const beforeData = [...((docATexture.image as { data: Uint8Array }).data)]
+      const strokedA: TextureRecord = {
+        ...fixture.pageA,
+        pixels: pageRecord('page-a', 2, 2, 77).pixels,
+      }
+      const strokedB: TextureRecord = {
+        ...fixture.pageB,
+        pixels: pageRecord('page-b', 2, 2, 78).pixels,
+      }
+
+      const statsBefore = { ...textureCacheStats }
+      let before = snapshotOf(scene, fixture.parts)
+      scene.sync(fixture.doc([strokedA, strokedB]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+      // Two same-size rewrites uploaded in place; no texture created.
+      expect(textureCacheStats.created).toBe(statsBefore.created)
+      expect(textureCacheStats.inPlaceUpdates).toBe(
+        statsBefore.inPlaceUpdates + 2,
+      )
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(docATexture)
+      expect([...((docATexture.image as { data: Uint8Array }).data)]).not.toEqual(beforeData)
+
+      // Under an active preview the document stroke is shadowed: still none.
+      scene.setPreviewOverrides(new Map([['page-a', preview]]))
+      scene.sync(fixture.doc([strokedA, strokedB]))
+      before = snapshotOf(scene, fixture.parts)
+      const strokedAgain: TextureRecord = {
+        ...strokedA,
+        pixels: pageRecord('page-a', 2, 2, 79).pixels,
+      }
+      scene.sync(fixture.doc([strokedAgain, strokedB]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+      expect(textureCacheStats.inPlaceUpdates).toBe(
+        statsBefore.inPlaceUpdates + 3,
+      )
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview)
+    } finally {
+      scene.dispose()
+      preview.dispose()
+    }
+  })
+
+  it('page resize, removal and late addition rebuild only their consumers', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const previewA = previewTexture(51)
+    try {
+      scene.sync(fixture.doc())
+      expect(mapOf(scene.getPartObject('late-0')!)).toBeNull()
+
+      // Resize page-b: only b consumers rebuild; old GPU texture disposed.
+      const oldBTexture = mapOf(scene.getPartObject('b-0')!)!
+      const oldBDispose = vi.spyOn(oldBTexture, 'dispose')
+      const resizedB = pageRecord('page-b', 3, 1, 52)
+      let before = snapshotOf(scene, fixture.parts)
+      scene.sync(fixture.doc([fixture.pageA, resizedB]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.bIds)
+      expect(oldBDispose).toHaveBeenCalledTimes(1)
+      const resizedTexture = mapOf(scene.getPartObject('b-0')!)!
+      expect(resizedTexture).not.toBe(oldBTexture)
+      expect((resizedTexture.image as { width: number }).width).toBe(3)
+      const resizedDispose = vi.spyOn(resizedTexture, 'dispose')
+
+      // Removal of page-b: consumers rebuild with no map; texture disposed.
+      before = snapshotOf(scene, fixture.parts)
+      scene.sync(fixture.doc([fixture.pageA]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.bIds)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBeNull()
+      expect(resizedDispose).toHaveBeenCalledTimes(1)
+
+      // Late addition of page-late: only its consumer rebuilds.
+      before = snapshotOf(scene, fixture.parts)
+      scene.sync(fixture.doc([fixture.pageA, fixture.pageLate]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([fixture.late.id])
+      expect(mapOf(scene.getPartObject('late-0')!)).not.toBeNull()
+
+      // Resize under an active preview is shadowed (no rebuild); clearing
+      // the preview then binds the resized document texture once.
+      scene.setPreviewOverrides(new Map([['page-a', previewA]]))
+      scene.sync(fixture.doc([fixture.pageA, fixture.pageLate]))
+      before = snapshotOf(scene, fixture.parts)
+      const resizedA = pageRecord('page-a', 4, 4, 53)
+      scene.sync(fixture.doc([resizedA, fixture.pageLate]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual([])
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(previewA)
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc([resizedA, fixture.pageLate]))
+      expect(replacedIds(scene, before, fixture.parts)).toEqual(fixture.aIds)
+      expect((mapOf(scene.getPartObject('a-0')!)!.image as { width: number }).width).toBe(4)
+    } finally {
+      scene.dispose()
+      previewA.dispose()
+    }
+  })
+
+  it('hidden consumers adopt preview/resize on reveal without rebuilding visible siblings', () => {
+    const fixture = makeFixture()
+    const scene = new DocumentScene()
+    const preview = previewTexture(61)
+    try {
+      scene.sync(fixture.doc())
+      const originalA0 = scene.getPartObject('a-0')!
+      const originalA0Dispose = vi.spyOn(originalA0.derived.geometry, 'dispose')
+
+      scene.setHiddenPartIds(new Set(['a-0', 'b-0']))
+      scene.sync(fixture.doc())
+      expect(scene.getPartObject('a-0')).toBeUndefined()
+      expect(scene.getPartObject('b-0')).toBeUndefined()
+      expect(originalA0Dispose).toHaveBeenCalledTimes(1)
+
+      // Preview page-a and resize page-b while a-0/b-0 are hidden.
+      const resizedB = pageRecord('page-b', 3, 1, 62)
+      scene.setPreviewOverrides(new Map([['page-a', preview]]))
+      const visibleBefore = snapshotOf(scene, fixture.parts)
+      scene.sync(fixture.doc([fixture.pageA, resizedB]))
+      expect(scene.getPartObject('a-0')).toBeUndefined()
+      expect(mapOf(scene.getPartObject('a-1')!)).toBe(preview)
+      expect(
+        (mapOf(scene.getPartObject('b-1')!)!.image as { width: number }).width,
+      ).toBe(3)
+      expect(scene.getPartObject('solid-0')).toBe(visibleBefore.get('solid-0'))
+
+      // Reveal: fresh objects bind current textures; siblings untouched.
+      const beforeReveal = snapshotOf(scene, fixture.parts)
+      scene.setHiddenPartIds(new Set())
+      scene.sync(fixture.doc([fixture.pageA, resizedB]))
+      expect(scene.getPartObject('a-0')).toBeDefined()
+      expect(scene.getPartObject('a-0')).not.toBe(originalA0)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview)
+      expect(
+        (mapOf(scene.getPartObject('b-0')!)!.image as { width: number }).width,
+      ).toBe(3)
+      for (const part of fixture.parts) {
+        if (part.id === 'a-0' || part.id === 'b-0') continue
+        expect(
+          scene.getPartObject(part.id),
+          `unchanged on reveal: ${part.id}`,
+        ).toBe(beforeReveal.get(part.id))
+      }
+      expect(originalA0Dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      scene.dispose()
+      preview.dispose()
+    }
+  })
+
+  it('TextureCache tracks added/resized/removed ids since last clear, preserving its boolean', () => {
+    const cache = new TextureCache()
+    const a = pageRecord('page-a', 2, 2, 71)
+    const b = pageRecord('page-b', 2, 2, 72)
+    const statsBefore = { ...textureCacheStats }
+    try {
+      expect(cache.sync([a, b])).toBe(true)
+      expect(textureCacheStats.created - statsBefore.created).toBe(2)
+      expect(new Set(cache.changedTextureIds())).toEqual(
+        new Set(['page-a', 'page-b']),
+      )
+      cache.clearChangedTextureIds()
+
+      // Unchanged record objects: no replacement, nothing pending.
+      expect(cache.sync([a, b])).toBe(false)
+      expect(cache.changedTextureIds().size).toBe(0)
+
+      // Same-size stroke: in place, still nothing pending.
+      const textureA = cache.get('page-a')!
+      const strokedA: TextureRecord = {
+        ...a,
+        pixels: pageRecord('page-a', 2, 2, 73).pixels,
+      }
+      expect(cache.sync([strokedA, b])).toBe(false)
+      expect(cache.get('page-a')).toBe(textureA)
+      expect(cache.changedTextureIds().size).toBe(0)
+      expect(textureCacheStats.inPlaceUpdates - statsBefore.inPlaceUpdates).toBe(1)
+      expect(textureCacheStats.created - statsBefore.created).toBe(2)
+
+      // Resize then removal accumulate until cleared.
+      const resizedA = pageRecord('page-a', 3, 1, 74)
+      expect(cache.sync([resizedA, b])).toBe(true)
+      expect(textureCacheStats.created - statsBefore.created).toBe(3)
+      expect(textureCacheStats.disposed - statsBefore.disposed).toBe(1)
+      expect(cache.sync([resizedA])).toBe(true)
+      expect(textureCacheStats.disposed - statsBefore.disposed).toBe(2)
+      expect(new Set(cache.changedTextureIds())).toEqual(
+        new Set(['page-a', 'page-b']),
+      )
+      cache.clearChangedTextureIds()
+      expect(cache.sync([])).toBe(true)
+      expect(new Set(cache.changedTextureIds())).toEqual(new Set(['page-a']))
+
+      cache.dispose()
+      expect(cache.changedTextureIds().size).toBe(0)
+      expect(cache.get('page-a')).toBeNull()
+    } finally {
+      cache.dispose()
+    }
   })
 })

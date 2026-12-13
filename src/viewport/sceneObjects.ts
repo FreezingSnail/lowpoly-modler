@@ -74,6 +74,16 @@ export interface PartObject {
    * texture-binding change replaces it and forces a rebuild + disposal.
    */
   renderKey: string
+  /**
+   * Effective texture snapshot captured at build time (F03): each distinct
+   * derived texture id mapped to the texture instance its materials bound
+   * (`null` when no document/preview texture resolved). `DocumentScene`
+   * reuses the object only while the current effective binding for every
+   * entry is still that instance, so a preview start/replacement/clear,
+   * resize, removal or late addition rebuilds consumers of the changed
+   * page only.
+   */
+  textureBindings?: ReadonlyMap<string, THREE.Texture | null>
   dispose(): void
 }
 
@@ -114,6 +124,32 @@ const BOUND_RENDER_KEY_LIMIT = 4
 
 /** Distinct non-null face materialIds of one immutable mesh, first-appearance order. */
 const distinctMaterialIdsByMesh = new WeakMap<Mesh, readonly string[]>()
+
+/**
+ * Distinct non-null face textureIds of one immutable mesh, cached by mesh
+ * identity with weak ownership (F03, mirroring the material set above).
+ * `DocumentScene` uses this cached set as a cheap gate: a part can only be
+ * a consumer of a page whose id appears here, so unrelated changed ids
+ * skip the per-part binding comparison entirely. The authoritative test
+ * remains the built object's `textureBindings` snapshot (derived
+ * materials only), which also covers faces that never produced a span.
+ */
+const textureIdsByMesh = new WeakMap<Mesh, ReadonlySet<string>>()
+
+function textureIdsForMesh(mesh: Mesh): ReadonlySet<string> {
+  let ids = textureIdsByMesh.get(mesh)
+  if (ids === undefined) {
+    const distinct = new Set<string>()
+    for (const face of mesh.faces) {
+      if (face.textureId !== null) {
+        distinct.add(face.textureId)
+      }
+    }
+    ids = distinct
+    textureIdsByMesh.set(mesh, ids)
+  }
+  return ids
+}
 
 /** Stable numeric identity per record object (0 = unresolved); weak, never reused. */
 const materialRecordIdentity = new WeakMap<MaterialRecord, number>()
@@ -316,6 +352,20 @@ export interface CreatePartObjectOptions {
 }
 
 /**
+ * Diagnostic counters for `TextureCache` (test/diagnostic only, mirroring
+ * `outlineStats` / `partRenderKeyStats`): `created` counts new GPU texture
+ * objects (additions and resizes), `inPlaceUpdates` counts same-size pixel
+ * rewrites re-uploaded into the existing texture (no replacement), and
+ * `disposed` counts GPU textures released by replacement, removal or
+ * cache disposal.
+ */
+export const textureCacheStats = {
+  created: 0,
+  inPlaceUpdates: 0,
+  disposed: 0,
+}
+
+/**
  * GPU textures keyed by document texture id. Records are immutable, so a new
  * record reference means the pixels or dimensions changed and the old texture
  * is released.
@@ -325,13 +375,21 @@ export class TextureCache {
     string,
     { record: TextureRecord; texture: THREE.DataTexture }
   >()
+  /**
+   * Ids whose GPU texture object was added, resized or removed since the
+   * last `clearChangedTextureIds()`. Same-size in-place updates keep the
+   * same texture object and are deliberately excluded: dependent
+   * materials keep their binding and need no rebuild.
+   */
+  private changedIds = new Set<string>()
 
   /**
    * Refresh the cache. Same-size pixel edits update the existing DataTexture
    * in place, so a live brush stroke does not rebuild every part and material
    * on each sample. Returns true only when a texture object was replaced
    * (added, resized, or removed), which is when dependent materials must be
-   * rebuilt.
+   * rebuilt. The boolean contract is preserved for existing callers; use
+   * `changedTextureIds()` for the per-page detail (F03).
    */
   sync(records: readonly TextureRecord[]): boolean {
     let replaced = false
@@ -350,6 +408,7 @@ export class TextureCache {
         existing.record.height === record.height
       ) {
         writeDocumentTexture(existing.texture, record)
+        textureCacheStats.inPlaceUpdates += 1
         this.entries.set(record.id, {
           record,
           texture: existing.texture,
@@ -357,23 +416,45 @@ export class TextureCache {
         continue
       }
 
-      existing?.texture.dispose()
+      if (existing !== undefined) {
+        existing.texture.dispose()
+        textureCacheStats.disposed += 1
+      }
       this.entries.set(record.id, {
         record,
         texture: createDocumentTexture(record),
       })
+      textureCacheStats.created += 1
+      this.changedIds.add(record.id)
       replaced = true
     }
 
     for (const [id, entry] of this.entries) {
       if (!seen.has(id)) {
         entry.texture.dispose()
+        textureCacheStats.disposed += 1
         this.entries.delete(id)
+        this.changedIds.add(id)
         replaced = true
       }
     }
 
     return replaced
+  }
+
+  /**
+   * Copy of the ids added, resized or removed since the last
+   * `clearChangedTextureIds()` (F03). `DocumentScene.sync` peeks at the
+   * start of a sync and clears only after every part has settled, so a
+   * throw mid-sync leaves the pending ids intact for the retry.
+   */
+  changedTextureIds(): ReadonlySet<string> {
+    return new Set(this.changedIds)
+  }
+
+  /** Acknowledge pending changed ids; see `changedTextureIds()`. */
+  clearChangedTextureIds(): void {
+    this.changedIds.clear()
   }
 
   get(textureId: string): THREE.DataTexture | null {
@@ -383,8 +464,10 @@ export class TextureCache {
   dispose(): void {
     for (const entry of this.entries.values()) {
       entry.texture.dispose()
+      textureCacheStats.disposed += 1
     }
     this.entries.clear()
+    this.changedIds.clear()
   }
 }
 
@@ -547,6 +630,18 @@ export function createPartObject(
 ): PartObject {
   const derived = derivePartGeometry(part, options.document?.materials)
   const textureFor = options.textureFor ?? (() => null)
+  // Record the effective binding each derived texture id actually
+  // resolved to at build time (F03). `DocumentScene`'s lookup is a pure
+  // preview-then-cache read, so every material sharing an id captures
+  // the same instance; the first capture wins for stateful factories.
+  const textureBindings = new Map<string, THREE.Texture | null>()
+  const recordingTextureFor = (textureId: string): THREE.Texture | null => {
+    const texture = textureFor(textureId)
+    if (!textureBindings.has(textureId)) {
+      textureBindings.set(textureId, texture)
+    }
+    return texture
+  }
   const lighting = options.lighting ?? createDitheredLightingState()
   const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
   const materials: THREE.Material[] = []
@@ -554,7 +649,7 @@ export function createPartObject(
 
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
-    const material = createMaterial(info, textureFor, lighting, vertexSnap)
+    const material = createMaterial(info, recordingTextureFor, lighting, vertexSnap)
     if (info.twoSided) {
       material.side = THREE.DoubleSide
     }
@@ -596,6 +691,7 @@ export function createPartObject(
     materials,
     transformKey: worldMatrix.elements.join(','),
     renderKey: partRenderKey(part, options.document?.materials),
+    textureBindings,
     dispose(): void {
       if (disposed) {
         return
@@ -725,8 +821,10 @@ function disposeObjectTree(root: THREE.Object3D): void {
  * bound texture data are unchanged are reused in place — a part or ancestor
  * transform, rename, pivot or reparent only refreshes metadata and the
  * world matrix via the same path as pose playback. Only an actual mesh,
- * face-material or texture-binding change (or a texture-object replacement)
- * rebuilds the mesh and releases its previous GPU objects.
+ * face-material or texture-binding change rebuilds the mesh and releases
+ * its previous GPU objects; a texture-object replacement or preview
+ * override change rebuilds only the parts that effectively consume the
+ * changed page (F03), and a same-size stroke rebuilds none.
  */
 /** Hard bound on outline line segments per capture (R11). */
 export const MAX_OUTLINE_SEGMENTS = 100_000
@@ -910,8 +1008,13 @@ export class DocumentScene {
   private readonly vertexSnap: VertexSnapState
   private hiddenPartIds: ReadonlySet<string> = new Set<string>()
   private previewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
-  private previewGeneration = 0
-  private syncedPreviewGeneration = -1
+  /**
+   * Preview overrides as of the last completed sync (F03). Diffing the
+   * current overrides against this snapshot at sync time collapses any
+   * number of `setPreviewOverrides` calls made since then to their net
+   * effect — start-then-cancel before a sync rebuilds nothing.
+   */
+  private syncedPreviewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
   /**
    * Visible world bounds cache (4yi.1): per-part world boxes keyed by
    * render+transform keys (geometry scans happen only when a key
@@ -1031,9 +1134,12 @@ export class DocumentScene {
   }
 
   /**
-   * Replace the transient preview overrides. Changed instances force a
-   * material rebuild on the next sync; the caller owns disposal of the
-   * textures it passes (and of the ones it replaces).
+   * Replace the transient preview overrides. On the next sync, only
+   * consumers of pages whose effective binding actually changed rebuild
+   * (F03); several calls before one sync collapse to their net effect
+   * against the last synced overrides. The caller owns disposal of the
+   * textures it passes (and of the ones it replaces) — the scene never
+   * disposes preview textures.
    */
   setPreviewOverrides(overrides: ReadonlyMap<string, THREE.Texture>): void {
     let changed = overrides.size !== this.previewOverrides.size
@@ -1047,7 +1153,6 @@ export class DocumentScene {
     }
     if (changed) {
       this.previewOverrides = overrides
-      this.previewGeneration += 1
     }
   }
 
@@ -1145,12 +1250,31 @@ export class DocumentScene {
     // One shared parent lookup per scene update (4yi.4): previously
     // every part rebuilt the group map inside createPartWorldMatrix.
     const groupsById = buildGroupLookup(document)
-    const texturesChanged =
-      this.textures.sync(document.textures) ||
-      this.previewGeneration !== this.syncedPreviewGeneration
-    this.syncedPreviewGeneration = this.previewGeneration
+    this.textures.sync(document.textures)
+    // F03: candidate pages whose effective binding may have changed
+    // since the last completed sync — document pages added/resized/
+    // removed by the cache above, plus preview ids whose instance
+    // differs from the last synced overrides in either direction
+    // (added, replaced, cleared). Same-size document strokes are
+    // in-place cache updates and never become candidates. The set
+    // only gates the authoritative per-part snapshot comparison in
+    // `effectiveTextureBindingChanged`, so a shadowed change (e.g. a
+    // resize under an unchanged preview) rebuilds nothing.
+    const bindingChangedIds = new Set<string>(this.textures.changedTextureIds())
+    for (const [textureId, texture] of this.previewOverrides) {
+      if (this.syncedPreviewOverrides.get(textureId) !== texture) {
+        bindingChangedIds.add(textureId)
+      }
+    }
+    for (const textureId of this.syncedPreviewOverrides.keys()) {
+      if (!this.previewOverrides.has(textureId)) {
+        bindingChangedIds.add(textureId)
+      }
+    }
+    const textureFor = (textureId: string): THREE.Texture | null =>
+      this.previewOverrides.get(textureId) ?? this.textures.get(textureId)
     const nextPartIds = new Set<string>()
-    let sceneChanged = texturesChanged
+    let sceneChanged = false
 
     for (const part of document.parts) {
       if (this.hiddenPartIds.has(part.id)) {
@@ -1169,12 +1293,17 @@ export class DocumentScene {
       const existing = this.parts.get(part.id)
 
       if (
-        !texturesChanged &&
         existing !== undefined &&
-        existing.renderKey === partRenderKey(part, document.materials)
+        existing.renderKey === partRenderKey(part, document.materials) &&
+        !this.effectiveTextureBindingChanged(
+          existing,
+          bindingChangedIds,
+          textureFor,
+        )
       ) {
-        // Transform/rename/pivot/reparent only: reuse geometry, materials
-        // and textures, refresh current metadata + world matrix in place.
+        // Transform/rename/pivot/reparent only (or a texture change
+        // this part does not consume): reuse geometry, materials and
+        // textures, refresh current metadata + world matrix in place.
         if (refreshPartObject(existing, part, worldMatrix, transformKey)) {
           sceneChanged = true
         }
@@ -1184,8 +1313,7 @@ export class DocumentScene {
       const next = createPartObject(part, {
         document,
         worldMatrix,
-        textureFor: (textureId) =>
-          this.previewOverrides.get(textureId) ?? this.textures.get(textureId),
+        textureFor,
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
       })
@@ -1221,6 +1349,55 @@ export class DocumentScene {
       this.root.updateMatrixWorld(true)
     }
     this.refreshPartBoundsCache()
+    // Acknowledge binding changes only after every part has settled:
+    // a throw mid-sync leaves both pending sets intact for the retry.
+    this.textures.clearChangedTextureIds()
+    this.syncedPreviewOverrides = new Map(this.previewOverrides)
+  }
+
+  /**
+   * Whether any page this part actually consumed changed its effective
+   * binding since the part was built (F03). The cached mesh texture-id
+   * set gates the check; the built `textureBindings` snapshot is
+   * authoritative, comparing instance identity (preview first, then
+   * document cache). Unchanged candidates — a resize shadowed by an
+   * unchanged preview, a same-size stroke, a preview re-set to the
+   * synced instance — rebuild nothing. Parts without a snapshot
+   * (foreign/mock objects) rebuild conservatively when a consumed
+   * page is among the candidates.
+   */
+  private effectiveTextureBindingChanged(
+    existing: PartObject,
+    bindingChangedIds: ReadonlySet<string>,
+    textureFor: (textureId: string) => THREE.Texture | null,
+  ): boolean {
+    if (bindingChangedIds.size === 0) {
+      return false
+    }
+    const meshTextureIds = textureIdsForMesh(existing.part.mesh)
+    let candidate = false
+    for (const textureId of bindingChangedIds) {
+      if (meshTextureIds.has(textureId)) {
+        candidate = true
+        break
+      }
+    }
+    if (!candidate) {
+      return false
+    }
+    const bindings = existing.textureBindings
+    if (bindings === undefined) {
+      return true
+    }
+    for (const [textureId, bound] of bindings) {
+      if (
+        bindingChangedIds.has(textureId) &&
+        textureFor(textureId) !== bound
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
   private refreshSocketGuides(
