@@ -306,6 +306,38 @@
   width: 84px;
 }
 
+.lighting-group {
+  gap: 4px;
+  padding-left: 8px;
+  margin-left: 2px;
+  border-left: 2px solid var(--putty-3);
+  box-shadow: inset 1px 0 0 var(--putty-0);
+}
+
+.lighting-group input[type='number'] {
+  width: 52px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.lighting-group input[type='color'] {
+  width: 28px;
+  height: 22px;
+  padding: 0 2px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+}
+
+.lighting-point-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .paint-controls {
   display: flex;
   align-items: center;

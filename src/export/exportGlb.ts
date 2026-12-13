@@ -39,6 +39,7 @@ import {
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
 import { createAnimatedClips } from './projectAnimationExport'
+import { glbAssetExtrasForDocument } from './lightingLimitations'
 import {
   createRuntimeNameAllocator,
   sanitizeRuntimeName,
@@ -853,11 +854,11 @@ export async function exportProjectGlb(
       })
       return serializeBuiltScene(built, [], {
         trs: true,
-        assetExtras: document.assetExtras,
+        assetExtras: glbAssetExtrasForDocument(document),
       })
     }
     return serializeBuiltScene(createExportScene(document), [], {
-      assetExtras: document.assetExtras,
+      assetExtras: glbAssetExtrasForDocument(document),
     })
   }
 
@@ -877,7 +878,7 @@ export async function exportProjectGlb(
     })
     return serializeBuiltScene(built, built.animations, {
       trs: true,
-      assetExtras: document.assetExtras,
+      assetExtras: glbAssetExtrasForDocument(document),
     })
   }
   if (clips.length > 0) {
@@ -885,7 +886,7 @@ export async function exportProjectGlb(
   }
 
   return serializeBuiltScene(createExportScene(document), [], {
-    assetExtras: document.assetExtras,
+    assetExtras: glbAssetExtrasForDocument(document),
   })
 }
 
@@ -1470,6 +1471,6 @@ export async function exportProjectGlbAnimated(
   const built = createAnimatedExportScene(document, clips)
   return serializeBuiltScene(built, built.animations, {
     trs: document.sharedRig !== undefined,
-    assetExtras: document.assetExtras,
+    assetExtras: glbAssetExtrasForDocument(document),
   })
 }

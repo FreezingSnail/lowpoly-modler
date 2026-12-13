@@ -1252,3 +1252,43 @@ describe('exportProjectGlb', () => {
     }
   })
 })
+
+describe('lighting export limitations (M11)', () => {
+  function litDocument(): ProjectDocument {
+    const part = createPrimitivePart({
+      id: 'part-lit',
+      name: 'Lit',
+      kind: 'box',
+    })
+    return createProject({
+      id: 'project-lit',
+      name: 'Lit',
+      parts: [part],
+      presentation: {
+        glow: true,
+        ambient: { color: [255, 180, 90], intensity: 0.4 },
+        pointLights: [
+          { id: 'burst', color: [255, 180, 90], position: { x: 2, y: 1, z: 0 }, intensity: 3, range: 6 },
+        ],
+      },
+    })
+  }
+
+  it('records native-only effects under asset.extras.lightingLimitations', async () => {
+    const { json } = parseGlb(await exportProjectGlb(litDocument()))
+    const extras = json.asset.extras as Record<string, unknown>
+    const lines = extras.lightingLimitations as string[]
+    expect(lines).toHaveLength(3)
+    expect(lines[0]).toContain('ambient')
+    expect(lines[1]).toContain('point light')
+    expect(lines[2]).toContain('Glow')
+    for (const line of lines) expect(line).toContain('not exported')
+  })
+
+  it('legacy document exports without lightingLimitations extras', async () => {
+    const document = litDocument()
+    delete document.presentation
+    const { json } = parseGlb(await exportProjectGlb(document))
+    expect(json.asset.extras?.lightingLimitations).toBeUndefined()
+  })
+})
