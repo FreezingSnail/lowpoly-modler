@@ -65,6 +65,7 @@ import {
   type PartTopologyVerticesInspectionResult,
   type SceneInspectionQueryResult,
   type SpatialInspectionResult,
+  type SummaryInspectionResult,
   validateEditBatch,
 } from './editDsl'
 import type { AnimationClip } from '../editor/animationTypes'
@@ -14607,5 +14608,372 @@ describe('geometry and intersections share one group lookup (F06)', () => {
       pageGuard += 1
     } while (pageCursor !== null && pageGuard < 10)
     expect(collected).toEqual(expectedPairs)
+  })
+})
+
+describe('inspection summary computes totals and group counts in one pass (F08)', () => {
+  const F08_TEXTURE = 'f08-tex'
+
+  function f08Face(
+    id: string,
+    kind: 'painted' | 'solid' | 'dangling-texture',
+  ): Face {
+    const base = {
+      id,
+      vertexIds: ['v0', 'v1', 'v2'],
+      baseColor: [1, 2, 3, 255] as const,
+    }
+    if (kind === 'solid') {
+      return { ...base, textureId: null, slot: null, uvs: null }
+    }
+    return {
+      ...base,
+      textureId: kind === 'painted' ? F08_TEXTURE : 'f08-missing-tex',
+      slot: 0,
+      uvs: [
+        { u: 0, v: 0 },
+        { u: 1, v: 0 },
+        { u: 0, v: 1 },
+      ],
+    }
+  }
+
+  function f08Part(
+    id: string,
+    parentGroupId: string | null,
+    faces: Face[],
+  ): PartRecord {
+    return createPart({
+      id,
+      name: id,
+      parentGroupId,
+      mesh: {
+        vertices: [
+          { id: `${id}-v0`, position: { x: 0, y: 0, z: 0 } },
+          { id: `${id}-v1`, position: { x: 1, y: 0, z: 0 } },
+          { id: `${id}-v2`, position: { x: 0, y: 1, z: 0 } },
+        ],
+        faces: faces.map((face) => ({
+          ...face,
+          vertexIds: face.vertexIds.map((vertex) => `${id}-${vertex}`),
+        })),
+      },
+    })
+  }
+
+  /** Nested groups, a root (ungrouped) part, a dangling-parent part/group,
+   * painted / solid / dangling-texture faces. Invalid only as a committed
+   * snapshot (dangling refs), so it is served through a stub session —
+   * the same pattern as the missing-texture face-paint test above. */
+  function f08Document(): ProjectDocument {
+    return createProject({
+      id: 'project-f08',
+      name: 'F08',
+      groups: [
+        createGroup({ id: 'f08-root', name: 'Root' }),
+        createGroup({
+          id: 'f08-child',
+          name: 'Child',
+          parentGroupId: 'f08-root',
+        }),
+        createGroup({
+          id: 'f08-orphan',
+          name: 'Orphan',
+          parentGroupId: 'f08-missing-parent',
+        }),
+      ],
+      parts: [
+        f08Part('f08-grouped', 'f08-root', [
+          f08Face('f08-g0', 'painted'),
+          f08Face('f08-g1', 'solid'),
+        ]),
+        f08Part('f08-nested-part', 'f08-child', [
+          f08Face('f08-n0', 'painted'),
+          f08Face('f08-n1', 'painted'),
+          f08Face('f08-n2', 'dangling-texture'),
+        ]),
+        f08Part('f08-loose', null, [f08Face('f08-l0', 'painted')]),
+        f08Part('f08-dangling-parent', 'f08-missing-group', [
+          f08Face('f08-d0', 'solid'),
+        ]),
+      ],
+      textures: [
+        {
+          id: F08_TEXTURE,
+          ownerPartId: 'f08-grouped',
+          width: 1,
+          height: 1,
+          pixels: Uint8Array.of(0, 0, 0, 255),
+        },
+      ],
+      clips: [
+        { id: 'f08-clip', name: 'Clip', endFrame: 24, loop: false, tracks: [] },
+      ],
+    })
+  }
+
+  /** Independent reference: plain recount of totals and direct-child rows. */
+  function referenceSummary(document: ProjectDocument) {
+    const textureIds = new Set(document.textures.map((texture) => texture.id))
+    const rows = new Map(
+      document.groups.map((group) => [
+        group.id,
+        {
+          groupId: group.id,
+          parentGroupId: group.parentGroupId,
+          partCount: 0,
+          groupCount: 0,
+          faceCount: 0,
+          paintableFaceCount: 0,
+        },
+      ]),
+    )
+    for (const group of document.groups) {
+      if (group.parentGroupId !== null) {
+        const parent = rows.get(group.parentGroupId)
+        if (parent) parent.groupCount += 1
+      }
+    }
+    let faceCount = 0
+    let paintableFaceCount = 0
+    for (const part of document.parts) {
+      let partPaintable = 0
+      for (const face of part.mesh.faces) {
+        faceCount += 1
+        if (face.textureId !== null && textureIds.has(face.textureId)) {
+          partPaintable += 1
+        }
+      }
+      paintableFaceCount += partPaintable
+      if (part.parentGroupId !== null) {
+        const row = rows.get(part.parentGroupId)
+        if (row) {
+          row.partCount += 1
+          row.faceCount += part.mesh.faces.length
+          row.paintableFaceCount += partPaintable
+        }
+      }
+    }
+    return {
+      totals: {
+        partCount: document.parts.length,
+        groupCount: document.groups.length,
+        faceCount,
+        paintableFaceCount,
+        clipCount: document.clips.length,
+        materialCount: document.materials?.length ?? 0,
+      },
+      groups: [...rows.values()],
+    }
+  }
+
+  function stubApi(
+    document: ProjectDocument,
+    getSelection?: () => LiveEditorSelection,
+  ): LiveEditorApi {
+    const session = {
+      revision: 0,
+      committedDocument: document,
+    } as unknown as EditorSession
+    return createLiveEditorApi({
+      session,
+      ...(getSelection ? { getSelection } : {}),
+    })
+  }
+
+  function summaryOf(api: LiveEditorApi): SummaryInspectionResult {
+    return detail<SummaryInspectionResult>(api.inspectDetails({ kind: 'summary' }))
+  }
+
+  it('visits each face at most once and deep-equals the reference totals/groups', () => {
+    const document = f08Document()
+    const selection: LiveEditorSelection = {
+      partIds: ['f08-grouped', 'f08-loose'],
+      groupIds: ['f08-root'],
+      faceIds: ['f08-g0'],
+    }
+    const api = stubApi(document, () => selection)
+
+    // Wrap every face in a proxy counting `textureId` reads (one read per
+    // visit in a single-pass count). Proxies wrap the live face objects in
+    // the stubbed committed document.
+    const readsByFaceId = new Map<string, number>()
+    for (const part of document.parts) {
+      part.mesh.faces = part.mesh.faces.map((face) => {
+        readsByFaceId.set(face.id, 0)
+        return new Proxy(face, {
+          get(target, property, receiver) {
+            if (property === 'textureId') {
+              readsByFaceId.set(
+                target.id,
+                (readsByFaceId.get(target.id) ?? 0) + 1,
+              )
+            }
+            return Reflect.get(target, property, receiver)
+          },
+        })
+      })
+    }
+    const faceTotal = document.parts.reduce(
+      (sum, part) => sum + part.mesh.faces.length,
+      0,
+    )
+
+    const result = summaryOf(api)
+    // Snapshot before the reference recount below also reads `textureId`.
+    const readsDuringSummary = new Map(readsByFaceId)
+    const reference = referenceSummary(document)
+
+    expect([...readsDuringSummary.values()].every((reads) => reads <= 1)).toBe(true)
+    expect([...readsDuringSummary.values()].reduce((a, b) => a + b, 0)).toBe(faceTotal)
+    expect(result.totals).toEqual(reference.totals)
+    expect(result.totals).toEqual({
+      partCount: 4,
+      groupCount: 3,
+      faceCount: 7,
+      paintableFaceCount: 4,
+      clipCount: 1,
+      materialCount: 0,
+    })
+    expect(result.groups).toEqual(reference.groups)
+    expect(result.selection).toEqual({
+      partCount: 2,
+      groupCount: 1,
+      faceCount: 1,
+    })
+    expect(result.nextCursor).toBeNull()
+    expect('faces' in result).toBe(false)
+  })
+
+  it('deep-equals the reference for an empty project', () => {
+    const document = createProject({ id: 'project-f08-empty', name: 'Empty' })
+    const result = summaryOf(stubApi(document))
+    const reference = referenceSummary(document)
+    expect(result.totals).toEqual(reference.totals)
+    expect(result.groups).toEqual(reference.groups)
+    expect(result.selection).toEqual({
+      partCount: 0,
+      groupCount: 0,
+      faceCount: 0,
+    })
+    expect(result.nextCursor).toBeNull()
+  })
+
+  it('pages byte-limited group rows deep-equal to the reference, one visit per call', () => {
+    // Long group ids push each page past the 4,000-byte row budget well
+    // before the 64-row limit.
+    const longId = (index: number) =>
+      `f08-page-group-${index}-${'x'.repeat(120)}`
+    const groups = Array.from({ length: 40 }, (_, index) =>
+      createGroup({
+        id: longId(index),
+        name: longId(index),
+        parentGroupId: index === 0 ? null : longId(0),
+      }),
+    )
+    const document = createProject({
+      id: 'project-f08-pages',
+      name: 'F08 pages',
+      groups,
+      parts: [
+        f08Part(longId(0) + '-part', longId(0), [
+          f08Face('f08-p0', 'painted'),
+          f08Face('f08-p1', 'solid'),
+        ]),
+        f08Part('f08-page-loose', null, [f08Face('f08-p2', 'painted')]),
+      ],
+      textures: [
+        {
+          id: F08_TEXTURE,
+          ownerPartId: longId(0) + '-part',
+          width: 1,
+          height: 1,
+          pixels: Uint8Array.of(0, 0, 0, 255),
+        },
+      ],
+    })
+    const api = stubApi(document)
+    const reference = referenceSummary(document)
+    const seen: SummaryInspectionResult['groups'] = []
+    let cursor: SummaryInspectionResult['nextCursor'] = null
+    let pages = 0
+    do {
+      const page: SummaryInspectionResult = detail<SummaryInspectionResult>(
+        api.inspectDetails({
+          kind: 'summary',
+          ...(cursor ? { cursor } : {}),
+        }),
+      )
+      pages += 1
+      expect(pages).toBeLessThan(20)
+      expect(page.totals).toEqual(reference.totals)
+      seen.push(...page.groups)
+      cursor = page.nextCursor
+    } while (cursor !== null)
+    expect(pages).toBeGreaterThan(1)
+    expect(seen).toEqual(reference.groups)
+  })
+
+  it('page two reflects a selection change (live selection is not memoized)', () => {
+    const document = f08Document()
+    let selection: LiveEditorSelection = {
+      partIds: ['f08-grouped'],
+      groupIds: [],
+      faceIds: [],
+    }
+    const api = stubApi(document, () => selection)
+    const first = summaryOf(api)
+    expect(first.selection).toEqual({
+      partCount: 1,
+      groupCount: 0,
+      faceCount: 0,
+    })
+
+    // Force a second page, then change the live selection between calls:
+    // totals/groups must be identical, selection counts must follow the
+    // new selection rather than any cached first-page value.
+    const manyGroups = createProject({
+      id: 'project-f08-sel',
+      name: 'F08 selection',
+      groups: Array.from({ length: 70 }, (_, index) =>
+        createGroup({ id: `f08-sel-g${index}`, name: `g${index}` }),
+      ),
+      parts: document.parts,
+      textures: document.textures,
+      clips: document.clips,
+    })
+    let liveSelection: LiveEditorSelection = {
+      partIds: ['f08-grouped'],
+      groupIds: [],
+      faceIds: [],
+    }
+    const pagedApi = stubApi(manyGroups, () => liveSelection)
+    const pageOne = summaryOf(pagedApi)
+    expect(pageOne.nextCursor).not.toBeNull()
+    expect(pageOne.selection).toEqual({
+      partCount: 1,
+      groupCount: 0,
+      faceCount: 0,
+    })
+
+    liveSelection = {
+      partIds: ['f08-grouped', 'f08-loose', 'f08-nested-part'],
+      groupIds: ['f08-root', 'f08-child'],
+      faceIds: ['f08-g0', 'f08-l0'],
+    }
+    const pageTwo = detail<SummaryInspectionResult>(
+      pagedApi.inspectDetails({ kind: 'summary', cursor: pageOne.nextCursor }),
+    )
+    expect(pageTwo.selection).toEqual({
+      partCount: 3,
+      groupCount: 2,
+      faceCount: 2,
+    })
+    expect(pageTwo.totals).toEqual(pageOne.totals)
+    expect(pageTwo.groups.map((row) => row.groupId)).toEqual(
+      manyGroups.groups
+        .slice(pageOne.groups.length)
+        .map((group) => group.id),
+    )
   })
 })

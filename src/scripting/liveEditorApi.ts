@@ -1322,8 +1322,9 @@ interface MutableGroupCount {
  * Global scene totals counted directly from the document arrays, exactly as
  * the summary query reports them: face totals from array lengths and the
  * paintable total from each face's `textureId` against the texture set. No
- * inspection rows are built. Shared by the summary query and the opt-in
- * compact edit result so both always reconcile.
+ * inspection rows are built. Used by the opt-in compact edit result (the
+ * changes path) so both always reconcile; the summary query accumulates the
+ * same totals during its own single face pass instead of calling this.
  */
 function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
   const textureIds = new Set(document.textures.map((texture) => texture.id))
@@ -1331,7 +1332,8 @@ function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
   let paintableFaceCount = 0
   for (const part of document.parts) {
     for (const face of part.mesh.faces) {
-      if (face.textureId !== null && textureIds.has(face.textureId)) {
+      const textureId = face.textureId
+      if (textureId !== null && textureIds.has(textureId)) {
         paintableFaceCount += 1
       }
     }
@@ -1351,7 +1353,9 @@ function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
  * Compact summary counted directly from the committed document arrays.
  *
  * No full-inspection rows are built: face totals come from array lengths
- * and the paintable total reads only each face's `textureId`. Group rows
+ * and the paintable total reads only each face's `textureId`, once per face
+ * in the same pass that accumulates the direct-child group counters, so
+ * {@link sceneTotals} is never re-scanned here. Group rows
  * carry direct-child counts in document order and are bounded by both the
  * shared 64-row page limit and {@link MAX_SUMMARY_GROUPS_PAGE_BYTES} of
  * serialized rows, so the first page stays small even with many groups.
@@ -1384,13 +1388,21 @@ function inspectSummary(
     }
   }
 
+  // Single face pass (F08): scene totals accumulate alongside the
+  // direct-child counters, including root and dangling-parent parts that
+  // belong to no group row. `textureId` is read once per face.
+  let totalFaceCount = 0
+  let totalPaintableFaceCount = 0
   for (const part of document.parts) {
     let partPaintableFaceCount = 0
     for (const face of part.mesh.faces) {
-      if (face.textureId !== null && textureIds.has(face.textureId)) {
+      const textureId = face.textureId
+      if (textureId !== null && textureIds.has(textureId)) {
         partPaintableFaceCount += 1
       }
     }
+    totalFaceCount += part.mesh.faces.length
+    totalPaintableFaceCount += partPaintableFaceCount
     if (part.parentGroupId !== null) {
       const parent = countsByGroupId.get(part.parentGroupId)
       if (parent !== undefined) {
@@ -1434,7 +1446,14 @@ function inspectSummary(
       groupCount: selection.groupIds.length,
       faceCount: selection.faceIds.length,
     },
-    totals: sceneTotals(document),
+    totals: {
+      partCount: document.parts.length,
+      groupCount: document.groups.length,
+      faceCount: totalFaceCount,
+      paintableFaceCount: totalPaintableFaceCount,
+      clipCount: document.clips.length,
+      materialCount: document.materials?.length ?? 0,
+    },
     groups,
     nextCursor:
       nextOffset < document.groups.length
