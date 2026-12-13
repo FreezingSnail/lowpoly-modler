@@ -1838,6 +1838,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       onTransformDraggingChanged,
     )
 
+    // D03 grain frame: real camera projection + LOGICAL (CSS) height, so
+    // `cellPx` targets logical pixels identically at DPR 1 and 2. Pushed
+    // after resize and before every render, covering zoom, orbit, pan,
+    // camera switches and host-applied poses; unchanged frames are a no-op
+    // inside DocumentScene and no materials are ever allocated here.
+    const syncLightingFrame = (): void => {
+      documentScene.setLightingFrame(cameraRig.camera, host.clientHeight)
+    }
+
     const resize = (): void => {
       const width = host.clientWidth
       const height = host.clientHeight
@@ -1849,6 +1858,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       renderer.setSize(width, height, false)
       cameraRig.setViewportSize(width, height)
       documentScene.setVertexSnapAspect(width / height)
+      syncLightingFrame()
       requestRender()
     }
 
@@ -1860,6 +1870,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let syncShapeOverlay: () => void = () => {}
     const animate = (): void => {
       if (dirty) {
+        syncLightingFrame()
         renderer.render(scene, cameraRig.camera)
         dirty = false
       }

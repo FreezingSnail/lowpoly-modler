@@ -10,7 +10,12 @@ import {
 import { createBoxMesh } from '../editor/primitives'
 import type { PoseOverrideMap } from '../scene/sceneMath'
 import { ViewportCamera } from './cameraControls'
-import { ditherAxisScales } from './ditheredLighting'
+import {
+  ditherAxisScales,
+  resolveGrainFrame,
+  resolveGrainOctave,
+  resolveLightingRig,
+} from './ditheredLighting'
 import { DocumentScene } from './sceneObjects'
 
 /**
@@ -303,6 +308,213 @@ describe('viewport camera leaves world geometry fixed', () => {
     } finally {
       documentScene.dispose()
     }
+  })
+})
+
+/**
+ * D03 (lowpoly-modler-krs.1.3): the grain frame follows the real camera and
+ * logical height through zoom, resize and projection switches, pushed into
+ * the shared uniforms only — no material allocation, and no threshold
+ * motion when only the lights move at a fixed camera.
+ */
+describe('grain lighting frame wiring (D03)', () => {
+  function grainScene() {
+    const base = createProject({ parts: [unitPart()] })
+    const document = {
+      ...base,
+      presentation: {
+        background: [24, 24, 28] as [number, number, number],
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 1, bands: 3 },
+      },
+    }
+    const documentScene = new DocumentScene()
+    documentScene.sync(document)
+    const cameraRig = new ViewportCamera()
+    cameraRig.setViewportSize(1280, 800)
+    const partObject = documentScene.getPartObject('part-box')!
+    const material = partObject.materials[0] as THREE.ShaderMaterial
+    return { document, documentScene, cameraRig, material }
+  }
+
+  it('pushes real projection + logical height, and follows ortho switches', () => {
+    const { documentScene, cameraRig, material } = grainScene()
+    try {
+      const uniforms = material.uniforms
+      // Before any frame push: invalid legacy fallback (D02 pitch).
+      expect(uniforms.uGrainFrameValid.value).toBe(0)
+
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(uniforms.uGrainFrameValid.value).toBe(1)
+      expect(uniforms.uGrainOrthographic.value).toBe(0)
+      expect(uniforms.uGrainProjectionScale.value).toBeCloseTo(
+        Math.abs(cameraRig.camera.projectionMatrix.elements[5]),
+        12,
+      )
+      expect(uniforms.uGrainLogicalHeight.value).toBe(800)
+
+      // Camera switch to orthographic: flag flips, p follows the ortho rig.
+      cameraRig.setNamedView('front')
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(uniforms.uGrainOrthographic.value).toBe(1)
+      expect(uniforms.uGrainFrameValid.value).toBe(1)
+      expect(uniforms.uGrainProjectionScale.value).toBeCloseTo(
+        Math.abs(cameraRig.camera.projectionMatrix.elements[5]),
+        12,
+      )
+
+      // Ortho zoom changes the projection coefficient; frame follows.
+      const pBefore = uniforms.uGrainProjectionScale.value
+      cameraRig.zoom(-240)
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(uniforms.uGrainProjectionScale.value).not.toBe(pBefore)
+
+      // Back to perspective.
+      cameraRig.setPerspective()
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(uniforms.uGrainOrthographic.value).toBe(0)
+      expect(uniforms.uGrainFrameValid.value).toBe(1)
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
+  it('follows resize (logical height) and zoom without allocating materials', () => {
+    const { documentScene, cameraRig, material } = grainScene()
+    try {
+      const uniforms = material.uniforms
+      const frameUniforms = [
+        uniforms.uGrainProjectionScale,
+        uniforms.uGrainLogicalHeight,
+        uniforms.uGrainOrthographic,
+        uniforms.uGrainFrameValid,
+      ]
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+
+      // Resize: logical height is the CSS height, never device pixels.
+      cameraRig.setViewportSize(880, 440)
+      documentScene.setLightingFrame(cameraRig.camera, 440)
+      expect(uniforms.uGrainLogicalHeight.value).toBe(440)
+
+      // Repeated zoom + frame pushes: same material, same uniform objects.
+      for (let step = 0; step < 5; step += 1) {
+        cameraRig.zoom(-120)
+        documentScene.setLightingFrame(cameraRig.camera, 440)
+      }
+      const partObject = documentScene.getPartObject('part-box')!
+      expect(partObject.materials[0]).toBe(material)
+      expect([
+        uniforms.uGrainProjectionScale,
+        uniforms.uGrainLogicalHeight,
+        uniforms.uGrainOrthographic,
+        uniforms.uGrainFrameValid,
+      ]).toEqual(frameUniforms)
+      expect(uniforms.uGrainFrameValid.value).toBe(1)
+      expect(uniforms.uGrainLogicalHeight.value).toBe(440)
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
+  it('keeps pitch fixed when lights move at a fixed camera', () => {
+    const { document, documentScene, cameraRig, material } = grainScene()
+    try {
+      const uniforms = material.uniforms
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      const frameBefore = resolveGrainFrame(cameraRig.camera, 800)
+      const selectionBefore = resolveGrainOctave(frameBefore, 2, 12)
+      const frameValuesBefore = [
+        uniforms.uGrainProjectionScale.value,
+        uniforms.uGrainLogicalHeight.value,
+        uniforms.uGrainOrthographic.value,
+        uniforms.uGrainFrameValid.value,
+      ]
+      const directionBefore = [...uniforms.uLightDirection.value.toArray()]
+
+      // Move the sun via the P03 preview seam; camera untouched.
+      documentScene.previewLightingRig(
+        resolveLightingRig({
+          ...document.presentation,
+          directional: {
+            color: [255, 255, 255],
+            intensity: 1,
+            direction: { x: -0.2, y: 0.3, z: 0.9 },
+          },
+        }),
+      )
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+
+      // The light really moved…
+      expect(uniforms.uLightDirection.value.toArray()).not.toEqual(directionBefore)
+      // …but every pitch input is bit-identical (no threshold motion).
+      expect([
+        uniforms.uGrainProjectionScale.value,
+        uniforms.uGrainLogicalHeight.value,
+        uniforms.uGrainOrthographic.value,
+        uniforms.uGrainFrameValid.value,
+      ]).toEqual(frameValuesBefore)
+      expect(resolveGrainOctave(resolveGrainFrame(cameraRig.camera, 800), 2, 12)).toEqual(
+        selectionBefore,
+      )
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
+  it('tolerates malformed frame input with the legacy fallback', () => {
+    const { documentScene, cameraRig, material } = grainScene()
+    try {
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(material.uniforms.uGrainFrameValid.value).toBe(1)
+      documentScene.setLightingFrame(cameraRig.camera, Number.NaN)
+      expect(material.uniforms.uGrainFrameValid.value).toBe(0)
+      documentScene.setLightingFrame(cameraRig.camera, 0)
+      expect(material.uniforms.uGrainFrameValid.value).toBe(0)
+      documentScene.setLightingFrame(cameraRig.camera, 800)
+      expect(material.uniforms.uGrainFrameValid.value).toBe(1)
+    } finally {
+      documentScene.dispose()
+    }
+  })
+})
+
+/**
+ * D03 source guard: the mounting effect must push the grain frame after
+ * resize and before every render (covering zoom/orbit/pan/camera-switch
+ * mutations), with the logical CSS height — the React component cannot be
+ * mounted under Node (WebGL), so the seam is pinned structurally here and
+ * exercised live by the lighting-comparison harness.
+ */
+describe('Viewport grain-frame wiring (D03)', () => {
+  const source = readFileSync(new URL('./Viewport.tsx', import.meta.url), 'utf8')
+
+  it('pushes the frame in resize and in the render loop', () => {
+    expect(source).toContain('const syncLightingFrame')
+    expect(source).toContain(
+      'documentScene.setLightingFrame(cameraRig.camera, host.clientHeight)',
+    )
+    // One definition + calls from resize() and animate() (pre-render).
+    expect(source.split('syncLightingFrame()').length - 1).toBeGreaterThanOrEqual(2)
+    const resizeAt = source.indexOf('const resize = ')
+    const resizeCall = source.indexOf('syncLightingFrame()', resizeAt)
+    const resizeEnd = source.indexOf('const resizeObserver', resizeAt)
+    expect(resizeCall).toBeGreaterThan(resizeAt)
+    expect(resizeCall).toBeLessThan(resizeEnd)
+    const animateAt = source.indexOf('const animate = ')
+    const animateCall = source.indexOf('syncLightingFrame()', animateAt)
+    const renderAt = source.indexOf('renderer.render(scene, cameraRig.camera)', animateAt)
+    expect(animateCall).toBeGreaterThan(animateAt)
+    expect(animateCall).toBeLessThan(renderAt)
+  })
+
+  it('uses logical CSS height, never the drawing-buffer size', () => {
+    const at = source.indexOf('.setLightingFrame(cameraRig.camera,')
+    expect(at).toBeGreaterThanOrEqual(0)
+    const arg = source.slice(at, source.indexOf(')', at))
+    expect(arg).toContain('host.clientHeight')
+    expect(arg).not.toContain('PixelRatio')
+    expect(arg).not.toContain('getSize')
+    expect(arg).not.toContain('drawingBuffer')
   })
 })
 

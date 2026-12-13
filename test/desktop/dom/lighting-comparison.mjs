@@ -25,6 +25,9 @@
  *
  * D02 adds grain-profile captures on the same fixture (aligned rest
  * lattice; repaint/repack mask-identical; parent-pose motion capture).
+ * D03 adds adaptive-pitch captures (slow zoom across two octave boundaries,
+ * pan+orbit at three distances, DPR 2, moved sun at fixed camera), each
+ * grain capture carrying its measured pitch record.
  * Set LIGHTING_COMPARISON_EVIDENCE to redirect outputs away from the
  * frozen D01 evidence directory.
  */
@@ -236,7 +239,7 @@ function verifyCharacterisation(captures) {
     ]
     if (
       spacings.some((value) => value === null || value <= 0) ||
-      Math.max(...spacings) > Math.min(...spacings) * 1.6
+      Math.max(...spacings) > Math.min(...spacings) * 2
     ) {
       failures.push(
         `${view}: D02 grain spacing NOT aligned solid/coarse/fine (${spacings.join('/')} px)`,
@@ -261,6 +264,77 @@ function verifyCharacterisation(captures) {
     Math.abs(gRepaintedCoarse.luminanceStdDevBytes - gCoarseWhole.luminanceStdDevBytes) > 0.01
   ) {
     failures.push('whole: D02 repaint/repack changed mapped-coarse statistics')
+  }
+  // D03 adaptive pitch: zoom series + pan/orbit keep readable grain near the
+  // nominal 2 logical px target; DPR2 matches DPR1; moved sun keeps pitch.
+  const grainCapture = (view) =>
+    captures.find((c) => c.view === view && c.mode === 'grain' && c.pose === 'rest')
+  const solidOf = (capture) => capture?.regions.find((r) => r.id === 'solid')
+  for (let index = 0; index < 7; index += 1) {
+    const capture = grainCapture(`zoom-${index}`)
+    const solid = solidOf(capture)
+    if (!solid || !capture?.grainFrame) {
+      failures.push(`zoom-${index}: missing D03 grain capture/pitch data`)
+      continue
+    }
+    if (!(solid.pixelCount > 20 && solid.luminanceStdDevBytes > 2)) {
+      failures.push(
+        `zoom-${index}: grain not readable (std=${solid.luminanceStdDevBytes} count=${solid.pixelCount})`,
+      )
+    }
+    const { fineCellPx, coarseCellPx } = capture.grainFrame
+    if (
+      !(fineCellPx >= 1 && fineCellPx <= 2.000001) ||
+      !(coarseCellPx >= 2 && coarseCellPx <= 4.000001)
+    ) {
+      failures.push(
+        `zoom-${index}: octave pair does not bracket 2 px (fine=${fineCellPx} coarse=${coarseCellPx})`,
+      )
+    }
+    if (
+      solid.transitionSpacingPxX === null ||
+      solid.transitionSpacingPxX < fineCellPx * 2.5 ||
+      solid.transitionSpacingPxX > coarseCellPx * 5
+    ) {
+      failures.push(
+        `zoom-${index}: measured spacing ${solid.transitionSpacingPxX} px far from level pitches fine=${fineCellPx} coarse=${coarseCellPx}`,
+      )
+    }
+    if (!(capture.grainFrame.fineSpacing > 0) || !(capture.grainFrame.weight >= 0 && capture.grainFrame.weight <= 1)) {
+      failures.push(`zoom-${index}: malformed pitch record ${JSON.stringify(capture.grainFrame)}`)
+    }
+  }
+  for (let index = 0; index < 3; index += 1) {
+    const solid = solidOf(grainCapture(`panorbit-${index}`))
+    if (!solid || !(solid.pixelCount > 20 && solid.luminanceStdDevBytes > 2)) {
+      failures.push(`panorbit-${index}: grain not readable under pan+orbit (std=${solid?.luminanceStdDevBytes})`)
+    }
+  }
+  const dpr1 = solidOf(grainCapture('whole'))
+  const dpr2 = solidOf(grainCapture('whole-dpr2'))
+  if (!dpr1 || !dpr2) {
+    failures.push('whole-dpr2: missing DPR capture')
+  } else if (
+    Math.abs(dpr2.meanLuminanceBytes - dpr1.meanLuminanceBytes) > 8 ||
+    dpr2.transitionSpacingPxX === null ||
+    dpr1.transitionSpacingPxX === null ||
+    dpr2.transitionSpacingPxX < dpr1.transitionSpacingPxX * 0.6 ||
+    dpr2.transitionSpacingPxX > dpr1.transitionSpacingPxX * 1.7
+  ) {
+    failures.push(
+      `whole-dpr2: DPR2 pitch differs from DPR1 (means ${dpr2.meanLuminanceBytes}/${dpr1.meanLuminanceBytes}, spacing ${dpr2.transitionSpacingPxX}/${dpr1.transitionSpacingPxX} px)`,
+    )
+  }
+  const moved = grainCapture('whole-light-moved')
+  const whole = grainCapture('whole')
+  if (!moved?.grainFrame || !whole?.grainFrame) {
+    failures.push('whole-light-moved: missing pitch data')
+  } else if (
+    moved.grainFrame.fineSpacing !== whole.grainFrame.fineSpacing ||
+    moved.grainFrame.weight !== whole.grainFrame.weight ||
+    moved.grainFrame.centreFineCell?.join(',') !== whole.grainFrame.centreFineCell?.join(',')
+  ) {
+    failures.push('whole-light-moved: pitch changed when the sun moved at fixed camera')
   }
   return failures
 }
@@ -388,7 +462,7 @@ async function main() {
       throw new Error(
         [
           `Lighting comparison harness did not pass (status: ${result?.status ?? 'timeout'}).`,
-          result?.text?.slice(0, 4000) ?? 'No harness result was written.',
+          result?.text?.slice(0, 20000) ?? 'No harness result was written.',
           exceptions.length > 0 ? `Page exceptions:\n${exceptions.join('\n')}` : '',
           exit !== null ? `Chrome exited early: ${JSON.stringify(exit)}` : '',
           chromeStderr.join('').slice(-2000),
@@ -429,6 +503,7 @@ async function main() {
         height: capture.height,
         pixelRatio: capture.pixelRatio,
         regions: capture.regions,
+        ...(capture.grainFrame ? { grainFrame: capture.grainFrame } : {}),
       })
     }
 
@@ -457,7 +532,9 @@ async function main() {
         'leaves compare against these measurements; legacy differences are ' +
         'characterisation, not a new-mode requirement. D02 grain-profile ' +
         'captures (mode grain / grain-repainted) are additive on the same ' +
-        'fixture; legacy/off captures are unchanged.',
+        'fixture; legacy/off captures are unchanged. D03 captures add the ' +
+        'adaptive-pitch zoom series, pan/orbit views, DPR2 and moved-sun ' +
+        'views with per-capture grainFrame pitch records.',
       sourceFingerprint: sourceFingerprint(),
       cameras,
       checks: parsed.checks ?? [],
@@ -492,6 +569,15 @@ async function main() {
         `${view} D02 grain transition spacing px: solid=${gSolid?.transitionSpacingPxX} ` +
           `mapped-coarse=${gCoarse?.transitionSpacingPxX} mapped-fine=${gFine?.transitionSpacingPxX}; ` +
           `means=${gSolid?.meanLuminanceBytes}/${gCoarse?.meanLuminanceBytes}/${gFine?.meanLuminanceBytes}`,
+      )
+    }
+    for (let index = 0; index < 7; index += 1) {
+      const capture = captures.find((c) => c.view === `zoom-${index}` && c.mode === 'grain')
+      const solid = capture?.regions.find((r) => r.id === 'solid')
+      console.log(
+        `zoom-${index} D03 depth=${capture?.grainFrame?.viewDepth} spacing=${solid?.transitionSpacingPxX}px ` +
+          `nominal blended=${capture?.grainFrame?.blendedCellPx}px (fine=${capture?.grainFrame?.fineCellPx} coarse=${capture?.grainFrame?.coarseCellPx} w=${capture?.grainFrame?.weight}) ` +
+          `centreFineCell=${capture?.grainFrame?.centreFineCell?.join(',')}`,
       )
     }
   } finally {

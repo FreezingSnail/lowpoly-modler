@@ -35,9 +35,11 @@ import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
   createRestTransformUniforms,
+  resolveGrainFrame,
   resolveLightingRig,
   setRestTransformUniforms,
   type DitheredLightingState,
+  type GrainFrame,
   type ResolvedLightingRig,
   type RestTransformUniforms,
 } from './ditheredLighting'
@@ -1198,6 +1200,12 @@ export class DocumentScene {
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
   private readonly vertexSnap: VertexSnapState
+  /**
+   * Last frame pushed by `setLightingFrame` (D03), compared numerically so
+   * unchanged camera/height calls touch no uniforms at all. Null until the
+   * first call — the shared uniforms start at the invalid legacy fallback.
+   */
+  private lightingFrameCache: GrainFrame | null = null
   private hiddenPartIds: ReadonlySet<string> = new Set<string>()
   private previewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
   /**
@@ -1440,6 +1448,31 @@ export class DocumentScene {
   previewLightingRig(rig: ResolvedLightingRig): void {
     lightingPreviewStats.uniformApplications += 1
     this.lighting.setRig(rig)
+  }
+
+  /**
+   * Push the D03 grain frame (real camera projection + LOGICAL viewport
+   * height) into the shared shader uniforms. Uniform-only: no parts,
+   * geometry, textures, materials or rest transforms are touched, and an
+   * unchanged frame is a no-op. Callers invoke this after resize, camera
+   * switch and zoom (the viewport also calls it before each render, which
+   * covers every camera mutation path). Malformed cameras/heights resolve
+   * to the invalid frame — the safe legacy 1/64 pitch — never a throw.
+   */
+  setLightingFrame(camera: THREE.Camera, logicalHeight: number): void {
+    const frame = resolveGrainFrame(camera, logicalHeight)
+    const cached = this.lightingFrameCache
+    if (
+      cached !== null &&
+      cached.projectionScale === frame.projectionScale &&
+      cached.logicalHeight === frame.logicalHeight &&
+      cached.orthographic === frame.orthographic &&
+      cached.valid === frame.valid
+    ) {
+      return
+    }
+    this.lightingFrameCache = frame
+    this.lighting.setGrainFrame(frame)
   }
 
   /** Toggle the R11 edge-outline overlay; rebuilt on the next sync. */
@@ -1840,6 +1873,7 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     this.outlineInputs = { enabled: false, entries: [] }
+    this.lightingFrameCache = null
     this.poseSnapshot = null
     this.partWorldBounds.clear()
     this.visibleBoundsCache = null

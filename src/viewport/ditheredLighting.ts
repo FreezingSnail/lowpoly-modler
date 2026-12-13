@@ -27,12 +27,26 @@
  * Opted-in grain profiles (P02 record, D02) take a separate path: the vertex
  * position and geometric normal are transformed into the committed project
  * rest frame by a per-part rest matrix (no sampled poses), projected onto the
- * dominant rest-normal plane, and thresholded on a fixed 1/64 world-unit
- * lattice shared by solid and painted faces — repainting or repacking UVs
- * cannot move the lattice. Saved bands/strength quantise the diffuse term
+ * dominant rest-normal plane, and thresholded on a lattice anchored at the
+ * single project origin — repainting or repacking UVs cannot move it. Saved
+ * bands/strength quantise the diffuse term
  * (`floor(b*x + mix(0.5, T, strength))`), and point diffuse accumulates
  * independently of the sun's quantised factor. Absent grain keeps the legacy
- * path above verbatim; `cellPx` pitch adaptation is D03.
+ * path above verbatim.
+ *
+ * Grain pitch (D03): the lattice spacing adapts to the rendered size of one
+ * logical pixel so the saved `cellPx` targets that many logical pixels at
+ * matched depth and orientation, at any zoom or device pixel ratio. A shared
+ * frame input (real camera projection coefficient + logical viewport height,
+ * set after resize / camera switch / zoom via `DocumentScene.setLightingFrame`)
+ * gives world units per logical pixel at each fragment's view depth; the
+ * shader picks the power-of-two octave around that target and smoothly mixes
+ * the two already-shaded levels (never interpolating thresholds or pixel
+ * coordinates). Screen-space derivatives of the continuous projected rest
+ * coordinates fade under-resolved levels toward continuous illumination at
+ * grazing angles. An absent/malformed frame falls back to the D02 fixed
+ * 1/64 lattice exactly. Frame data lives in shared scalar uniforms — camera
+ * movement never allocates materials.
  */
 
 import * as THREE from 'three'
@@ -217,13 +231,297 @@ export function shadeFactorForBand(
 }
 
 /**
- * Fixed rest-frame grain lattice spacing (D02): one lattice cell per 1/64
- * world unit in committed rest space, independent of view, UV density and
- * part size. The saved `cellPx` pitch blending is D03; D02 wires only the
- * saved bands and strength onto this lattice.
+ * Base rest-frame grain lattice spacing (D02): one lattice cell per 1/64
+ * world unit in committed rest space. D03 keeps this as the octave anchor
+ * (every selectable spacing is `2^k / 64` world units, every lattice aligned
+ * at the single project origin) and as the exact fallback pitch when no
+ * valid frame data has been supplied.
  */
 export const GRAIN_REST_SPACING = 1 / 64
 export const GRAIN_REST_CELLS_PER_UNIT = 64
+
+/** Saved `cellPx` range (P02 record); out-of-range values clamp defensively. */
+export const GRAIN_CELL_PX_MIN = 1
+export const GRAIN_CELL_PX_MAX = 6
+export const GRAIN_CELL_PX_DEFAULT = 2
+
+/** Octave exponent clamp (design D): spacing stays within `2^-20..2^24` cells of the base lattice. */
+export const GRAIN_OCTAVE_MIN_EXPONENT = -20
+export const GRAIN_OCTAVE_MAX_EXPONENT = 24
+
+/**
+ * Minimum positive view depth (world units) used for the perspective
+ * units-per-pixel estimate (design D): fragments at or behind the near plane
+ * clamp here so pitch values stay finite instead of collapsing to zero.
+ */
+export const GRAIN_FRAME_DEPTH_EPSILON = 0.0001
+
+function grainCellPxValue(cellPx: number): number {
+  return Number.isFinite(cellPx)
+    ? Math.min(GRAIN_CELL_PX_MAX, Math.max(GRAIN_CELL_PX_MIN, cellPx))
+    : GRAIN_CELL_PX_DEFAULT
+}
+
+/**
+ * Shared per-frame grain inputs (design D, D03): the vertical projection
+ * coefficient `p = abs(projectionMatrix[1][1])` of the real camera, the
+ * LOGICAL viewport height in pixels (CSS pixels in the editor, individual
+ * output-cell pixels in captures — never device pixels, so DPR 1 and 2 agree),
+ * and whether the camera is orthographic. `valid` is false for malformed
+ * input (zero/non-finite divisors, height < 1, unrecognised camera), in
+ * which case shading uses the safe legacy 1/64 pitch.
+ */
+export interface GrainFrame {
+  readonly projectionScale: number
+  readonly logicalHeight: number
+  readonly orthographic: boolean
+  readonly valid: boolean
+}
+
+/** Fallback frame: invalid, so the shader keeps the D02 fixed 1/64 lattice. */
+export const INVALID_GRAIN_FRAME: GrainFrame = Object.freeze({
+  projectionScale: 1,
+  logicalHeight: 1,
+  orthographic: false,
+  valid: false,
+})
+
+/**
+ * Resolve the shared grain frame from a camera and a logical viewport
+ * height. Reads only `projectionMatrix[1][1]` (actual projection data), so
+ * perspective fov changes and orthographic zoom are honoured. Never throws;
+ * malformed input resolves to an invalid frame.
+ */
+export function resolveGrainFrame(
+  camera: THREE.Camera,
+  logicalHeight: number,
+): GrainFrame {
+  const p = Math.abs(camera.projectionMatrix.elements[5])
+  const kind = camera as THREE.Camera & {
+    readonly isOrthographic?: boolean
+    readonly isOrthographicCamera?: boolean
+    readonly isPerspectiveCamera?: boolean
+  }
+  const orthographic =
+    kind.isOrthographic === true || kind.isOrthographicCamera === true
+  const perspective = kind.isPerspectiveCamera === true
+  const heightOk = Number.isFinite(logicalHeight) && logicalHeight >= 1
+  const valid = Number.isFinite(p) && p > 0 && heightOk && (orthographic || perspective)
+  return {
+    projectionScale: Number.isFinite(p) && p > 0 ? p : 1,
+    logicalHeight: heightOk ? logicalHeight : 1,
+    orthographic,
+    valid,
+  }
+}
+
+/**
+ * World units per logical pixel at a positive view depth (design D):
+ * perspective `2z/(height*p)`, orthographic `2/(height*p)` (depth ignored).
+ * Depth clamps above [`GRAIN_FRAME_DEPTH_EPSILON`]; non-finite depth clamps
+ * to the epsilon. Invalid frames return NaN (callers use the legacy pitch).
+ */
+export function grainFrameUnitsPerPixel(frame: GrainFrame, viewDepth: number): number {
+  if (!frame.valid) {
+    return Number.NaN
+  }
+  const divisor = frame.logicalHeight * frame.projectionScale
+  if (frame.orthographic) {
+    return 2 / divisor
+  }
+  const depth = Number.isFinite(viewDepth)
+    ? Math.max(viewDepth, GRAIN_FRAME_DEPTH_EPSILON)
+    : GRAIN_FRAME_DEPTH_EPSILON
+  return (2 * depth) / divisor
+}
+
+/**
+ * One octave selection (design D): target world cell size
+ * `t = cellPx * unitsPerPixel`, exponent
+ * `e = clamp(log2(max(t*64, 1e-8)), -20, 24)`, fine spacing `s = 2^floor(e)/64`,
+ * coarse spacing `2s`, blend weight `w = smoothstep(0,1,fract(e))` mixing the
+ * two already-shaded levels. At an octave edge both sides converge on the
+ * same fixed lattice (`2^k/64`), so the blend is continuous there.
+ */
+export interface GrainOctaveSelection {
+  /** Clamped `e`. */
+  readonly exponent: number
+  /** `floor(e)`. */
+  readonly floorExponent: number
+  /** Smooth blend weight toward the coarse level, in [0, 1]. */
+  readonly weight: number
+  /** Fine spacing in rest world units. */
+  readonly spacing: number
+  /** Coarse spacing (`2 * spacing`) in rest world units. */
+  readonly coarseSpacing: number
+  /** `cellPx * unitsPerPixel` that produced this selection. */
+  readonly target: number
+  /** World units per logical pixel used (NaN for the legacy fallback). */
+  readonly unitsPerPixel: number
+  /** False only for the invalid-frame legacy fallback (fixed 1/64, no fade). */
+  readonly frameValid: boolean
+}
+
+/** GLSL `smoothstep(0, 1, x)` mirror. */
+export function smoothstep01(value: number): number {
+  const t = Math.min(1, Math.max(0, value))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Octave selection for a target world cell size `t` (design D formula).
+ * Non-finite or non-positive targets clamp through the `max(t*64, 1e-8)`
+ * guard to the minimum exponent, keeping every output finite.
+ */
+export function grainOctaveForTarget(target: number): GrainOctaveSelection {
+  const safeTarget = Number.isFinite(target) ? target : 0
+  const e = Math.min(
+    GRAIN_OCTAVE_MAX_EXPONENT,
+    Math.max(
+      GRAIN_OCTAVE_MIN_EXPONENT,
+      Math.log2(Math.max(safeTarget * GRAIN_REST_CELLS_PER_UNIT, 1e-8)),
+    ),
+  )
+  const floorExponent = Math.floor(e)
+  const spacing = Math.pow(2, floorExponent) * GRAIN_REST_SPACING
+  return {
+    exponent: e,
+    floorExponent,
+    weight: smoothstep01(e - floorExponent),
+    spacing,
+    coarseSpacing: spacing * 2,
+    target: safeTarget,
+    unitsPerPixel: Number.NaN,
+    frameValid: true,
+  }
+}
+
+/**
+ * Octave selection for a frame at a view depth. Invalid frames resolve to
+ * the safe legacy pitch: fixed 1/64 spacing, weight 0 (the D02 lattice).
+ * Pitch depends only on projection, logical height, depth and `cellPx` —
+ * never on UV density, part size or the light rig.
+ */
+export function resolveGrainOctave(
+  frame: GrainFrame,
+  cellPx: number,
+  viewDepth: number,
+): GrainOctaveSelection {
+  if (!frame.valid) {
+    return {
+      exponent: 0,
+      floorExponent: 0,
+      weight: 0,
+      spacing: GRAIN_REST_SPACING,
+      coarseSpacing: GRAIN_REST_SPACING * 2,
+      target: GRAIN_REST_SPACING,
+      unitsPerPixel: Number.NaN,
+      frameValid: false,
+    }
+  }
+  const unitsPerPixel = grainFrameUnitsPerPixel(frame, viewDepth)
+  const selection = grainOctaveForTarget(grainCellPxValue(cellPx) * unitsPerPixel)
+  return { ...selection, unitsPerPixel }
+}
+
+/**
+ * Grazing-angle fade weight (design D): a level is fully shaded at
+ * >= 2 raster pixels per cell, fully continuous at <= 1, and smoothstepped
+ * between. Non-finite/zero footprints (pixels-per-cell `Infinity`) keep the
+ * level fully shaded; NaN (malformed derivative) also keeps it shaded.
+ */
+export function grainFadeWeight(pixelsPerCell: number): number {
+  if (Number.isNaN(pixelsPerCell)) {
+    return 1
+  }
+  return smoothstep01(pixelsPerCell - 1)
+}
+
+/** Raster pixels per cell for a rest spacing and a screen-space footprint. */
+export function grainPixelsPerCell(spacing: number, footprintWorldPerPixel: number): number {
+  return footprintWorldPerPixel > 0 ? spacing / footprintWorldPerPixel : Number.POSITIVE_INFINITY
+}
+
+/**
+ * Area footprint of the continuous projected rest coordinates (design D
+ * grazing fade input): `sqrt(|det J|)` of the 2x2 screen-space Jacobian
+ * (derivative vectors per raster pixel along screen X/Y). Front-facing it
+ * equals world units per pixel exactly; at grazing angles the determinant
+ * grows without bound so under-resolved levels fade out, while a merely
+ * oblique surface (one stretched axis) keeps partial grain. Zero-area
+ * (degenerate) derivatives give 0, i.e. infinitely many pixels per cell.
+ */
+export function grainFootprintWorldPerPixel(
+  derivX: { readonly x: number; readonly y: number },
+  derivY: { readonly x: number; readonly y: number },
+): number {
+  const det = derivX.x * derivY.y - derivX.y * derivY.x
+  return Number.isFinite(det) ? Math.sqrt(Math.abs(det)) : 0
+}
+
+/**
+ * Profile shade factor for one level (design D): the quantised band factor
+ * faded toward the continuous factor `mix(floor, 1, lambert)` by the
+ * pixels-per-cell fade. At or below 1 px/cell the result is exactly the
+ * continuous illumination (threshold-independent); at or above 2 px/cell
+ * it is exactly [`grainShadeFactor`].
+ */
+export function grainLevelShadeFactor(
+  lambert: number,
+  threshold: number,
+  grain: Pick<GrainRecord, 'bands' | 'strength'>,
+  pixelsPerCell: number,
+  ambientFloor = DITHER_AMBIENT_FLOOR,
+): number {
+  const clamped = Math.min(1, Math.max(0, lambert))
+  const continuous = ambientFloor + (1 - ambientFloor) * clamped
+  const quantized = grainShadeFactor(clamped, threshold, grain, ambientFloor)
+  return continuous + (quantized - continuous) * grainFadeWeight(pixelsPerCell)
+}
+
+/**
+ * Blended profile shade factor for one rest-space point (CPU mirror of the
+ * shader's profile branch): both octave levels are shaded independently
+ * (own Bayer cell, own derivative fade from `footprintWorldPerPixel`, the
+ * area footprint per raster pixel — see `grainFootprintWorldPerPixel`) and
+ * mixed with the selection weight. Threshold positions, UVs and pixel
+ * coordinates are never interpolated. The invalid-frame legacy selection
+ * skips the fade, reproducing the D02 fixed-lattice factor exactly.
+ */
+export function grainCellShadeFactor(
+  lambert: number,
+  projectedRest: { readonly x: number; readonly y: number },
+  grain: Pick<GrainRecord, 'bands' | 'strength'>,
+  selection: GrainOctaveSelection,
+  footprintWorldPerPixel: number,
+  ambientFloor = DITHER_AMBIENT_FLOOR,
+): number {
+  const fineCell = {
+    x: Math.floor(projectedRest.x / selection.spacing),
+    y: Math.floor(projectedRest.y / selection.spacing),
+  }
+  const coarseCell = {
+    x: Math.floor(projectedRest.x / selection.coarseSpacing),
+    y: Math.floor(projectedRest.y / selection.coarseSpacing),
+  }
+  const fade = (spacing: number): number =>
+    selection.frameValid ? grainPixelsPerCell(spacing, footprintWorldPerPixel) : Number.POSITIVE_INFINITY
+  const fine = grainLevelShadeFactor(
+    lambert,
+    bayer4x4Threshold(fineCell.x, fineCell.y),
+    grain,
+    fade(selection.spacing),
+    ambientFloor,
+  )
+  const coarse = grainLevelShadeFactor(
+    lambert,
+    bayer4x4Threshold(coarseCell.x, coarseCell.y),
+    grain,
+    fade(selection.coarseSpacing),
+    ambientFloor,
+  )
+  return fine + (coarse - fine) * selection.weight
+}
 
 function grainBandCount(bands: number): number {
   const value = Number.isFinite(bands) ? Math.floor(bands) : DITHER_BAND_COUNT
@@ -454,9 +752,9 @@ export interface ResolvedLightingRig {
     range: number
   }>
   /**
-   * Authored grain profile (P02), or `null` for the legacy path. D02 wires
-   * `bands`/`strength` onto the fixed 1/64 rest lattice; `cellPx` pitch
-   * blending is D03.
+   * Authored grain profile (P02), or `null` for the legacy path. Bands and
+   * strength quantise on the rest lattice; `cellPx` targets that many
+   * logical pixels via the D03 frame octave selection.
    */
   grain: GrainRecord | null
 }
@@ -587,8 +885,19 @@ export interface DitheredLightingState {
   readonly uGrainBands: { value: number }
   readonly uGrainStrength: { value: number }
   readonly uGrainCellPx: { value: number }
+  /**
+   * D03 shared frame uniforms (projection coefficient, LOGICAL height,
+   * orthographic flag, validity). Updated in place by `setGrainFrame`;
+   * defaults are the invalid legacy fallback (fixed 1/64 pitch).
+   */
+  readonly uGrainProjectionScale: { value: number }
+  readonly uGrainLogicalHeight: { value: number }
+  readonly uGrainOrthographic: { value: number }
+  readonly uGrainFrameValid: { value: number }
   setEnabled(enabled: boolean): void
   setRig(rig: ResolvedLightingRig): void
+  /** Push one resolved frame (D03) into the shared uniforms; no allocation of materials. */
+  setGrainFrame(frame: GrainFrame): void
   /** Live point-light ids in slot order (M09 reconciliation). */
   pointLightIds(): string[]
 }
@@ -630,7 +939,11 @@ export function createDitheredLightingState(
     uGrainProfileActive: { value: 0 },
     uGrainBands: { value: DITHER_BAND_COUNT },
     uGrainStrength: { value: 1 },
-    uGrainCellPx: { value: 2 },
+    uGrainCellPx: { value: GRAIN_CELL_PX_DEFAULT },
+    uGrainProjectionScale: { value: INVALID_GRAIN_FRAME.projectionScale },
+    uGrainLogicalHeight: { value: INVALID_GRAIN_FRAME.logicalHeight },
+    uGrainOrthographic: { value: 0 },
+    uGrainFrameValid: { value: 0 },
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
     },
@@ -654,7 +967,7 @@ export function createDitheredLightingState(
       this.uGrainStrength.value =
         grain === null ? 1 : grainStrengthValue(grain.strength)
       this.uGrainCellPx.value =
-        grain !== null && Number.isFinite(grain.cellPx) ? grain.cellPx : 2
+        grain === null ? GRAIN_CELL_PX_DEFAULT : grainCellPxValue(grain.cellPx)
       // M09 reconcile by id.
       const incoming = rig.pointLights.slice(0, MAX_POINT_LIGHTS)
       const incomingIds = new Set(incoming.map((light) => light.id))
@@ -678,6 +991,29 @@ export function createDitheredLightingState(
         uPointPositions[slot].set(...light.position)
         uPointParams[slot].set(light.intensity, light.range)
       }
+    },
+    setGrainFrame(frame: GrainFrame): void {
+      // D03: scalar writes into the shared uniforms only — no material or
+      // uniform-object allocation, so calling this after every resize,
+      // camera switch and zoom step is safe. Malformed frames were already
+      // sanitised by `resolveGrainFrame`; re-guard defensively here so the
+      // shader never sees a zero/non-finite divisor.
+      const p = frame.projectionScale
+      const height = frame.logicalHeight
+      const valid =
+        frame.valid === true &&
+        Number.isFinite(p) &&
+        p > 0 &&
+        Number.isFinite(height) &&
+        height >= 1
+      this.uGrainProjectionScale.value =
+        Number.isFinite(p) && p > 0 ? p : INVALID_GRAIN_FRAME.projectionScale
+      this.uGrainLogicalHeight.value =
+        Number.isFinite(height) && height >= 1
+          ? height
+          : INVALID_GRAIN_FRAME.logicalHeight
+      this.uGrainOrthographic.value = frame.orthographic === true ? 1 : 0
+      this.uGrainFrameValid.value = valid ? 1 : 0
     },
     pointLightIds(): string[] {
       return pointSlotIds.filter((id): id is string => id !== null)
@@ -747,12 +1083,15 @@ uniform float uOpacity;
 uniform float uDitherEnabled;
 uniform vec2 uTextureSize;
 uniform float uSolidCellScale;
-// D02 shared grain profile (bands/strength wired; cellPx reserved for D03 pitch).
+// D02/D03 shared grain profile + frame (bands/strength/cellPx; D03 pitch).
 uniform float uGrainProfileActive;
 uniform float uGrainBands;
 uniform float uGrainStrength;
 uniform float uGrainCellPx;
-uniform float uGrainCellScale;
+uniform float uGrainProjectionScale;
+uniform float uGrainLogicalHeight;
+uniform float uGrainOrthographic;
+uniform float uGrainFrameValid;
 uniform vec3 uLightDirection;
 uniform float uAmbientFloor;
 uniform vec3 uAmbientColor;
@@ -804,6 +1143,35 @@ float bayer4(vec2 cell) {
   return (value + 0.5) / 16.0;
 }
 
+/**
+ * One grain octave level (D03): quantise with this level's own Bayer cell,
+ * then fade toward continuous illumination when the cell is under-resolved
+ * (fewer than ~2 raster pixels per cell, from the screen-space footprint of
+ * the continuous projected rest coordinates). An invalid frame disables the
+ * fade, keeping the D02 fixed-lattice factor verbatim.
+ */
+float grainLevelFactor(
+  vec2 projectedRest,
+  float spacing,
+  float lambertTerm,
+  float grainBands,
+  float footprint,
+  float frameValid
+) {
+  vec2 grainCell = floor(projectedRest / spacing);
+  float grainThreshold = bayer4(grainCell);
+  float grainBand = clamp(
+    floor(lambertTerm * (grainBands - 1.0) + mix(0.5, grainThreshold, uGrainStrength)),
+    0.0,
+    grainBands - 1.0
+  );
+  float quantized = mix(uAmbientFloor, 1.0, grainBand / (grainBands - 1.0));
+  float continuous = mix(uAmbientFloor, 1.0, lambertTerm);
+  float pixelsPerCell = footprint > 1e-12 ? spacing / footprint : 1e9;
+  float fade = frameValid > 0.5 ? smoothstep(1.0, 2.0, pixelsPerCell) : 1.0;
+  return mix(continuous, quantized, fade);
+}
+
 void main() {
   vec3 viewLightDirection = normalize(mat3(viewMatrix) * uLightDirection);
   vec3 surfaceNormal = normalize(vViewNormal);
@@ -811,6 +1179,13 @@ void main() {
     surfaceNormal = -surfaceNormal;
   }
   float lambert = clamp(dot(surfaceNormal, viewLightDirection), 0.0, 1.0);
+
+  // D03: derivatives of the CONTINUOUS rest position, computed unconditionally
+  // outside every divergent branch (the plane drop below only selects among
+  // these already-computed values). Their lengths are the world distance the
+  // projected rest coordinates travel per raster pixel — the grazing fade input.
+  vec3 restDerivDx = dFdx(vRestPosition);
+  vec3 restDerivDy = dFdy(vRestPosition);
 
   float bands = max(uBandCount, 2.0);
   vec2 ditherCell;
@@ -843,8 +1218,8 @@ void main() {
   // rest-frame lattice for BOTH solid and painted faces. The projected rest
   // position drops the dominant absolute rest-normal axis (X then Y then Z
   // on ties), so the lattice depends only on committed rest geometry from
-  // the single project origin — UV edits, poses, camera and light edits
-  // cannot move it. Legacy (inactive) keeps the computation above verbatim.
+  // the single project origin — UV edits, poses and light edits cannot move
+  // it. Legacy (inactive) keeps the computation above verbatim.
   if (uGrainProfileActive > 0.5) {
     vec3 restGeometricNormal = vRestGeometricNormal;
     if (dot(restGeometricNormal, restGeometricNormal) < 1e-6) {
@@ -852,22 +1227,61 @@ void main() {
     }
     vec3 restNormal = abs(normalize(restGeometricNormal));
     vec2 projectedRest;
+    vec2 projectedDerivX;
+    vec2 projectedDerivY;
     if (restNormal.x >= restNormal.y && restNormal.x >= restNormal.z) {
       projectedRest = vRestPosition.zy;
+      projectedDerivX = restDerivDx.zy;
+      projectedDerivY = restDerivDy.zy;
     } else if (restNormal.y >= restNormal.z) {
       projectedRest = vRestPosition.xz;
+      projectedDerivX = restDerivDx.xz;
+      projectedDerivY = restDerivDy.xz;
     } else {
       projectedRest = vRestPosition.xy;
+      projectedDerivX = restDerivDx.xy;
+      projectedDerivY = restDerivDy.xy;
     }
     float grainBands = max(uGrainBands, 2.0);
-    vec2 grainCell = floor(projectedRest * uGrainCellScale);
-    float grainThreshold = bayer4(grainCell);
-    float grainBand = clamp(
-      floor(lambert * (grainBands - 1.0) + mix(0.5, grainThreshold, uGrainStrength)),
-      0.0,
-      grainBands - 1.0
+    // D03 octave selection: world units per LOGICAL pixel at this fragment's
+    // view depth (depth clamps above the near-plane epsilon; orthographic
+    // ignores depth). An invalid frame keeps the D02 fixed 1/64 pitch with
+    // blend weight 0 and no derivative fade — byte-identical to D02.
+    float fineSpacing = 1.0 / 64.0;
+    float blendWeight = 0.0;
+    if (uGrainFrameValid > 0.5) {
+      float viewDepth = max(-vViewPosition.z, 0.0001);
+      float frameDivisor = uGrainLogicalHeight * uGrainProjectionScale;
+      float unitsPerPixel = uGrainOrthographic > 0.5
+        ? 2.0 / frameDivisor
+        : (2.0 * viewDepth) / frameDivisor;
+      float target = clamp(uGrainCellPx, 1.0, 6.0) * unitsPerPixel;
+      float exponent = clamp(
+        log(max(target * 64.0, 1e-8)) / 0.6931471805599453,
+        -20.0,
+        24.0
+      );
+      float floorExponent = floor(exponent);
+      fineSpacing = exp(floorExponent * 0.6931471805599453) / 64.0;
+      blendWeight = smoothstep(0.0, 1.0, exponent - floorExponent);
+    }
+    // Area footprint: sqrt(|det J|) of the projected-coordinate Jacobian.
+    // Front-facing this equals world units per pixel; grazing angles grow
+    // it without bound so under-resolved levels fade to continuous.
+    float footprint = sqrt(abs(
+      projectedDerivX.x * projectedDerivY.y - projectedDerivX.y * projectedDerivY.x
+    ));
+    // Mix the two already-SHADED levels (design D): thresholds, UVs and
+    // pixel coordinates are never interpolated. At an octave edge the
+    // coarse level below equals the fine level above (same 2^k/64 lattice),
+    // so the transition is continuous.
+    float fineFactor = grainLevelFactor(
+      projectedRest, fineSpacing, lambert, grainBands, footprint, uGrainFrameValid
     );
-    litFactor = mix(uAmbientFloor, 1.0, grainBand / (grainBands - 1.0));
+    float coarseFactor = grainLevelFactor(
+      projectedRest, fineSpacing * 2.0, lambert, grainBands, footprint, uGrainFrameValid
+    );
+    litFactor = mix(fineFactor, coarseFactor, blendWeight);
   }
 
   vec4 texel = vec4(1.0);
@@ -1021,7 +1435,10 @@ export function createDitheredLightingMaterial(
     uGrainBands: options.lighting.uGrainBands,
     uGrainStrength: options.lighting.uGrainStrength,
     uGrainCellPx: options.lighting.uGrainCellPx,
-    uGrainCellScale: { value: GRAIN_REST_CELLS_PER_UNIT },
+    uGrainProjectionScale: options.lighting.uGrainProjectionScale,
+    uGrainLogicalHeight: options.lighting.uGrainLogicalHeight,
+    uGrainOrthographic: options.lighting.uGrainOrthographic,
+    uGrainFrameValid: options.lighting.uGrainFrameValid,
     uRestMatrix: restTransform.uRestMatrix,
     uRestNormalMatrix: restTransform.uRestNormalMatrix,
     uTextureSize: { value: readTexturePixelSize(options.texture) },
@@ -1046,6 +1463,8 @@ export function createDitheredLightingMaterial(
     transparent: options.transparent,
     ...(options.depthWrite === undefined ? {} : { depthWrite: options.depthWrite }),
   })
+  // D03 grazing fade uses dFdx/dFdy — core GLSL in WebGL2 (the supported
+  // viewport/capture context); no extension flag exists or is needed there.
 
   // Keep the familiar Material fields in sync for callers that inspect them.
   material.opacity = options.opacity

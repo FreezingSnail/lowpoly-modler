@@ -18,11 +18,23 @@ import {
   pointLightDiffuseTerm,
   solidDitherCell,
   textureDitherCell,
+  GRAIN_FRAME_DEPTH_EPSILON,
+  GRAIN_OCTAVE_MAX_EXPONENT,
+  GRAIN_OCTAVE_MIN_EXPONENT,
   GRAIN_REST_CELLS_PER_UNIT,
   GRAIN_REST_SPACING,
   createRestTransformUniforms,
+  grainCellShadeFactor,
+  grainFadeWeight,
+  grainFootprintWorldPerPixel,
+  grainFrameUnitsPerPixel,
+  grainLevelShadeFactor,
+  grainOctaveForTarget,
+  grainPixelsPerCell,
   grainShadeFactor,
   quantizeGrainBand,
+  resolveGrainFrame,
+  resolveGrainOctave,
   resolveGrainProfile,
   restGrainCell,
   restGrainCellFromLocal,
@@ -669,9 +681,19 @@ describe('grain profile rig (D02)', () => {
     expect(material.uniforms.uGrainStrength.value).toBe(
       lighting.uGrainStrength.value,
     )
-    expect(material.uniforms.uGrainCellScale.value).toBe(
-      GRAIN_REST_CELLS_PER_UNIT,
+    // D03: frame uniforms are the same shared objects; no per-material
+    // uGrainCellScale remains. Default frame is the invalid legacy fallback.
+    expect(material.uniforms.uGrainProjectionScale.value).toBe(
+      lighting.uGrainProjectionScale.value,
     )
+    expect(material.uniforms.uGrainLogicalHeight.value).toBe(
+      lighting.uGrainLogicalHeight.value,
+    )
+    expect(material.uniforms.uGrainOrthographic.value).toBe(
+      lighting.uGrainOrthographic.value,
+    )
+    expect(material.uniforms.uGrainFrameValid.value).toBe(0)
+    expect(material.uniforms.uGrainCellScale).toBeUndefined()
 
     lighting.setRig(resolveLightingRig(undefined))
     expect(lighting.uGrainProfileActive.value).toBe(0)
@@ -710,8 +732,14 @@ describe('grain profile rig (D02)', () => {
     expect(fragment).toContain('vRestPosition.zy')
     expect(fragment).toContain('vRestPosition.xz')
     expect(fragment).toContain('vRestPosition.xy')
-    expect(fragment).toContain('floor(projectedRest * uGrainCellScale)')
+    // D03: per-level cells at the octave spacing, two shaded levels mixed.
+    expect(fragment).toContain('floor(projectedRest / spacing)')
     expect(fragment).toContain('mix(0.5, grainThreshold, uGrainStrength)')
+    expect(fragment).toContain('mix(fineFactor, coarseFactor, blendWeight)')
+    expect(fragment).toContain('dFdx(vRestPosition)')
+    expect(fragment).toContain('dFdy(vRestPosition)')
+    expect(fragment).toContain('uGrainFrameValid')
+    expect(fragment).not.toContain('uGrainCellScale')
 
     // Legacy paths remain verbatim for the inactive profile.
     expect(fragment).toContain('vDitherPosition.xz')
@@ -961,6 +989,327 @@ describe('rest-frame grain cells (D02)', () => {
     expect(uniforms.uRestNormalMatrix.value.elements).toEqual(
       new THREE.Matrix3().elements,
     )
+  })
+})
+
+describe('grain frame and octave pitch (D03)', () => {
+  const grain = { bands: 3, strength: 1 }
+  const perspectiveAt = (fovDegrees = 42, aspect = 4 / 3) => {
+    const camera = new THREE.PerspectiveCamera(fovDegrees, aspect, 0.1, 100)
+    camera.updateProjectionMatrix()
+    return camera
+  }
+  const orthoCamera = (halfHeight: number) => {
+    const camera = new THREE.OrthographicCamera(
+      -halfHeight * 2,
+      halfHeight * 2,
+      halfHeight,
+      -halfHeight,
+      0.1,
+      100,
+    )
+    camera.updateProjectionMatrix()
+    return camera
+  }
+
+  it('resolves real projection data and logical height for both camera kinds', () => {
+    const persp = resolveGrainFrame(perspectiveAt(42), 600)
+    expect(persp.valid).toBe(true)
+    expect(persp.orthographic).toBe(false)
+    expect(persp.projectionScale).toBeCloseTo(1 / Math.tan((21 * Math.PI) / 180), 12)
+    expect(persp.logicalHeight).toBe(600)
+    // Perspective units-per-pixel: 2z/(height*p), depth-proportional.
+    expect(grainFrameUnitsPerPixel(persp, 10)).toBeCloseTo(
+      20 / (600 * persp.projectionScale),
+      12,
+    )
+    expect(grainFrameUnitsPerPixel(persp, 20)).toBeCloseTo(
+      2 * grainFrameUnitsPerPixel(persp, 10),
+      12,
+    )
+
+    const height = 800
+    const ortho = resolveGrainFrame(orthoCamera(5), height)
+    expect(ortho.valid).toBe(true)
+    expect(ortho.orthographic).toBe(true)
+    expect(ortho.projectionScale).toBeCloseTo(0.2, 12)
+    // Orthographic ignores depth entirely.
+    expect(grainFrameUnitsPerPixel(ortho, 0.001)).toBeCloseTo(2 / (height * 0.2), 12)
+    expect(grainFrameUnitsPerPixel(ortho, 500)).toBeCloseTo(2 / (height * 0.2), 12)
+  })
+
+  it('resolves malformed frames to the safe legacy fallback', () => {
+    const camera = perspectiveAt()
+    for (const bad of [0, 0.5, Number.NaN, Number.POSITIVE_INFINITY, -3]) {
+      const frame = resolveGrainFrame(camera, bad)
+      expect(frame.valid).toBe(false)
+      const selection = resolveGrainOctave(frame, 2, 10)
+      expect(selection.spacing).toBe(GRAIN_REST_SPACING)
+      expect(selection.weight).toBe(0)
+      expect(selection.frameValid).toBe(false)
+    }
+    // Unrecognised camera kind and a zeroed projection matrix are invalid.
+    expect(resolveGrainFrame(new THREE.Camera(), 600).valid).toBe(false)
+    const zeroed = perspectiveAt()
+    zeroed.projectionMatrix.elements[5] = 0
+    expect(resolveGrainFrame(zeroed, 600).valid).toBe(false)
+    const nan = perspectiveAt()
+    nan.projectionMatrix.elements[5] = Number.NaN
+    expect(resolveGrainFrame(nan, 600).valid).toBe(false)
+    // Legacy fallback factor equals the D02 fixed-lattice factor (no fade).
+    const legacy = resolveGrainOctave(resolveGrainFrame(camera, 0), 2, 10)
+    const xy = { x: 1.37, y: -0.42 }
+    expect(grainCellShadeFactor(0.55, xy, grain, legacy, 1000)).toBe(
+      grainShadeFactor(0.55, bayer4x4Threshold(87, -27), grain),
+    )
+  })
+
+  it('fixes the failing case: 880 px across a 110-unit model is no longer subpixel', () => {
+    // Fixed D02 lattice at 8 px/unit: a 1/64 cell is 0.125 logical px.
+    const unitsPerPixel = 110 / 880
+    expect(GRAIN_REST_SPACING / unitsPerPixel).toBeLessThan(0.5)
+    // D03 with cellPx 2: target 0.25 world units -> e=4 exactly -> 2 px cells.
+    const frame = resolveGrainFrame(orthoCamera(1), 16)
+    expect(grainFrameUnitsPerPixel(frame, 123)).toBeCloseTo(unitsPerPixel, 12)
+    const selection = resolveGrainOctave(frame, 2, 123)
+    expect(selection.exponent).toBeCloseTo(4, 12)
+    expect(selection.weight).toBeCloseTo(0, 12)
+    expect(selection.spacing / selection.unitsPerPixel).toBeCloseTo(2, 12)
+  })
+
+  it('targets cellPx logical pixels nominally at any depth, DPR-invariant', () => {
+    // Same LOGICAL height => same selection; device pixels never enter.
+    const frame = resolveGrainFrame(perspectiveAt(), 600)
+    const frameAtDpr2 = resolveGrainFrame(perspectiveAt(), 600)
+    expect(resolveGrainOctave(frameAtDpr2, 2, 7.3)).toEqual(
+      resolveGrainOctave(frame, 2, 7.3),
+    )
+    for (const depth of [0.5, 1, 3.3, 7.3, 12, 40, 200]) {
+      const selection = resolveGrainOctave(frame, 2, depth)
+      const finePx = selection.spacing / selection.unitsPerPixel
+      const coarsePx = selection.coarseSpacing / selection.unitsPerPixel
+      // The blended octave pair brackets the 2 px target at matched depth.
+      expect(finePx).toBeGreaterThanOrEqual(1)
+      expect(finePx).toBeLessThanOrEqual(2.000001)
+      expect(coarsePx).toBeGreaterThanOrEqual(2)
+      expect(coarsePx).toBeLessThanOrEqual(4.000001)
+      // Effective (weight-blended) spacing in px stays within [1,4] px and
+      // tends to exactly 2 px at octave boundaries.
+      const blendedPx = finePx + (coarsePx - finePx) * selection.weight
+      expect(blendedPx).toBeGreaterThanOrEqual(1)
+      expect(blendedPx).toBeLessThanOrEqual(4.000001)
+    }
+    // At exact boundaries fine pitch is exactly the setting.
+    const p = frame.projectionScale
+    for (const k of [-3, -1, 0, 2, 5]) {
+      const depth = (Math.pow(2, k) / 64 / 2) * ((600 * p) / 2)
+      const selection = resolveGrainOctave(frame, 2, depth)
+      expect(selection.spacing / selection.unitsPerPixel).toBeCloseTo(2, 9)
+      expect(selection.weight).toBeCloseTo(0, 9)
+    }
+    // A different cellPx scales the target proportionally.
+    const wide = resolveGrainOctave(frame, 4, 10)
+    const narrow = resolveGrainOctave(frame, 1, 10)
+    expect(wide.target).toBeCloseTo(4 * narrow.target, 12)
+  })
+
+  it('is continuous at octave boundaries: both sides share the same lattice', () => {
+    const xy = { x: 2.71828, y: -1.41421 }
+    for (const k of [-2, 0, 1, 3]) {
+      const boundaryTarget = Math.pow(2, k) / 64
+      const below = grainOctaveForTarget(boundaryTarget * (1 - 1e-9))
+      const above = grainOctaveForTarget(boundaryTarget * (1 + 1e-9))
+      // Below: weight -> 1 on the coarse (2^k/64) lattice. Above: weight -> 0
+      // on the fine (2^k/64) lattice. Same spacing, same cells, same factor.
+      expect(below.coarseSpacing).toBeCloseTo(above.spacing, 15)
+      expect(below.weight).toBeGreaterThan(0.999999)
+      expect(above.weight).toBeLessThan(0.000001)
+      expect(Math.floor(xy.x / below.coarseSpacing)).toBe(
+        Math.floor(xy.x / above.spacing),
+      )
+      expect(Math.floor(xy.y / below.coarseSpacing)).toBe(
+        Math.floor(xy.y / above.spacing),
+      )
+      const footprint = boundaryTarget / 2
+      const belowFactor = grainCellShadeFactor(0.47, xy, grain, below, footprint)
+      const aboveFactor = grainCellShadeFactor(0.47, xy, grain, above, footprint)
+      expect(Math.abs(belowFactor - aboveFactor)).toBeLessThan(1e-6)
+    }
+    // Weight follows smoothstep(fract(e)): 0 at integers, 0.5 mid-octave.
+    expect(grainOctaveForTarget(2 / 64).weight).toBeCloseTo(0, 12)
+    expect(grainOctaveForTarget((2 * Math.SQRT2) / 64).weight).toBeCloseTo(0.5, 12)
+  })
+
+  it('clamps exponents and keeps near-plane values finite', () => {
+    const tiny = grainOctaveForTarget(1e-12)
+    expect(tiny.floorExponent).toBe(GRAIN_OCTAVE_MIN_EXPONENT)
+    expect(tiny.spacing).toBeGreaterThan(0)
+    const huge = grainOctaveForTarget(1e9)
+    expect(huge.floorExponent).toBe(GRAIN_OCTAVE_MAX_EXPONENT)
+    expect(Number.isFinite(huge.spacing)).toBe(true)
+
+    const frame = resolveGrainFrame(perspectiveAt(), 600)
+    for (const depth of [0, -5, 1e-12, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const selection = resolveGrainOctave(frame, 2, depth)
+      expect(Number.isFinite(selection.unitsPerPixel)).toBe(true)
+      expect(Number.isFinite(selection.spacing)).toBe(true)
+      expect(selection.spacing).toBeGreaterThan(0)
+      const factor = grainCellShadeFactor(0.5, { x: 1, y: 2 }, grain, selection, 0.001)
+      expect(Number.isFinite(factor)).toBe(true)
+    }
+    // Zero depth clamps to the epsilon instead of collapsing pitch to zero.
+    expect(grainFrameUnitsPerPixel(frame, 0)).toBeCloseTo(
+      (2 * GRAIN_FRAME_DEPTH_EPSILON) / (600 * frame.projectionScale),
+      15,
+    )
+  })
+
+  it('fades under-resolved levels to continuous illumination over 1-2 px/cell', () => {
+    expect(grainFadeWeight(0.25)).toBe(0)
+    expect(grainFadeWeight(1)).toBe(0)
+    expect(grainFadeWeight(1.5)).toBeCloseTo(0.5, 12)
+    expect(grainFadeWeight(2)).toBe(1)
+    expect(grainFadeWeight(9)).toBe(1)
+    expect(grainFadeWeight(Number.POSITIVE_INFINITY)).toBe(1)
+    expect(grainPixelsPerCell(0.25, 0)).toBe(Number.POSITIVE_INFINITY)
+    expect(grainPixelsPerCell(0.25, 0.125)).toBe(2)
+    // Area footprint: front-facing equals units-per-pixel; one stretched
+    // axis (oblique) grows it by sqrt(stretch); degenerate Jacobians are 0.
+    expect(grainFootprintWorldPerPixel({ x: 0.02, y: 0 }, { x: 0, y: 0.02 })).toBeCloseTo(0.02, 15)
+    expect(grainFootprintWorldPerPixel({ x: 0.04, y: 0 }, { x: 0, y: 0.02 })).toBeCloseTo(
+      0.02 * Math.SQRT2,
+      15,
+    )
+    expect(grainFootprintWorldPerPixel({ x: 1, y: 1 }, { x: 2, y: 2 })).toBe(0)
+
+    const continuous = DITHER_AMBIENT_FLOOR + (1 - DITHER_AMBIENT_FLOOR) * 0.47
+    // At <=1 px/cell the threshold cannot move the factor (continuous).
+    expect(grainLevelShadeFactor(0.47, 0.01, grain, 0.8)).toBeCloseTo(continuous, 12)
+    expect(grainLevelShadeFactor(0.47, 0.99, grain, 0.8)).toBeCloseTo(continuous, 12)
+    // At >=2 px/cell it is exactly the quantised factor.
+    expect(grainLevelShadeFactor(0.47, 0.99, grain, 2)).toBe(
+      grainShadeFactor(0.47, 0.99, grain),
+    )
+
+    // Oblique/grazing footprint: footprint 10x the fine spacing fades both
+    // levels fully to continuous regardless of octave weight.
+    const selection = grainOctaveForTarget(0.3)
+    const grazing = grainCellShadeFactor(
+      0.47,
+      { x: 3.3, y: 1.1 },
+      grain,
+      selection,
+      selection.coarseSpacing * 10,
+    )
+    expect(grazing).toBeCloseTo(continuous, 12)
+    // Front-facing footprint (unitsPerPixel) at a boundary: no fade at all.
+    const boundary = grainOctaveForTarget(2 / 64)
+    const front = grainCellShadeFactor(
+      0.47,
+      { x: 3.3, y: 1.1 },
+      grain,
+      boundary,
+      boundary.target / 2,
+    )
+    expect(front).toBe(
+      grainShadeFactor(
+        0.47,
+        bayer4x4Threshold(
+          Math.floor(3.3 / boundary.spacing),
+          Math.floor(1.1 / boundary.spacing),
+        ),
+        grain,
+      ),
+    )
+  })
+
+  it('pitch ignores UV/part inputs and light rigs: matched depth+xy only', () => {
+    const frame = resolveGrainFrame(perspectiveAt(), 600)
+    const a = resolveGrainOctave(frame, 2, 9.25)
+    const b = resolveGrainOctave(frame, 2, 9.25)
+    expect(b).toEqual(a)
+    // Same rest projection from differently sized parts at the same depth
+    // shades identically (the function has no UV or part-size input).
+    const xy = { x: -0.777, y: 2.5 }
+    expect(grainCellShadeFactor(0.6, xy, grain, a, a.unitsPerPixel)).toBe(
+      grainCellShadeFactor(0.6, xy, grain, b, a.unitsPerPixel),
+    )
+    // Sanitised cellPx: out-of-record values clamp into [1,6], NaN defaults.
+    expect(resolveGrainOctave(frame, 100, 5).target).toBeCloseTo(
+      6 * grainFrameUnitsPerPixel(frame, 5),
+      12,
+    )
+    expect(resolveGrainOctave(frame, Number.NaN, 5).target).toBeCloseTo(
+      2 * grainFrameUnitsPerPixel(frame, 5),
+      12,
+    )
+  })
+
+  it('shared frame uniforms update in place and invalid frames fall back', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig({ grain: { cellPx: 2, strength: 1, bands: 3 } }))
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    expect(material.uniforms.uGrainFrameValid).toBeDefined()
+    expect(material.uniforms.uGrainFrameValid.value).toBe(0)
+    const pUniform = material.uniforms.uGrainProjectionScale
+    const hUniform = material.uniforms.uGrainLogicalHeight
+
+    const frame = resolveGrainFrame(perspectiveAt(50), 900)
+    lighting.setGrainFrame(frame)
+    expect(material.uniforms.uGrainProjectionScale.value).toBeCloseTo(
+      frame.projectionScale,
+      12,
+    )
+    expect(material.uniforms.uGrainLogicalHeight.value).toBe(900)
+    expect(material.uniforms.uGrainOrthographic.value).toBe(0)
+    expect(material.uniforms.uGrainFrameValid.value).toBe(1)
+    // Same uniform objects after further updates (no per-frame allocation).
+    lighting.setGrainFrame(resolveGrainFrame(orthoCamera(2), 480))
+    expect(material.uniforms.uGrainProjectionScale).toBe(pUniform)
+    expect(material.uniforms.uGrainLogicalHeight).toBe(hUniform)
+    expect(material.uniforms.uGrainOrthographic.value).toBe(1)
+    expect(material.uniforms.uGrainLogicalHeight.value).toBe(480)
+
+    lighting.setGrainFrame({ projectionScale: 0, logicalHeight: 0, orthographic: false, valid: false })
+    expect(material.uniforms.uGrainFrameValid.value).toBe(0)
+    expect(material.uniforms.uGrainProjectionScale.value).toBe(1)
+    expect(material.uniforms.uGrainLogicalHeight.value).toBe(1)
+  })
+
+  it('shader derives pitch from depth+projection and blends shaded levels', () => {
+    const lighting = createDitheredLightingState(true)
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(1, 1, 1),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    const fragment = material.fragmentShader
+    // Real projection + logical height, per-fragment depth, octave formula.
+    expect(fragment).toContain('uGrainProjectionScale')
+    expect(fragment).toContain('uGrainLogicalHeight')
+    expect(fragment).toContain('uGrainOrthographic')
+    expect(fragment).toContain('max(-vViewPosition.z, 0.0001)')
+    expect(fragment).toContain('log(max(target * 64.0, 1e-8))')
+    expect(fragment).toContain('smoothstep(1.0, 2.0, pixelsPerCell)')
+    expect(fragment).toContain('projectedDerivX.x * projectedDerivY.y')
+    // Derivatives are computed outside the plane-selection branches.
+    const derivAt = fragment.indexOf('dFdx(vRestPosition)')
+    const planeAt = fragment.indexOf('restNormal.x >= restNormal.y')
+    expect(derivAt).toBeGreaterThanOrEqual(0)
+    expect(planeAt).toBeGreaterThan(derivAt)
+    // Inactive profile keeps legacy cells; frame data never enters the rig.
+    expect(fragment).toContain('floor(clampedUv * uTextureSize)')
+    expect(fragment).toContain('vDitherPosition.xz')
   })
 })
 

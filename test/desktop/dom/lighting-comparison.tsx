@@ -33,6 +33,17 @@
  * and the repainted capture is pixel-identical inside the panel quad.
  * Legacy/off captures above are unchanged (frozen D01 baseline).
  *
+ * D03 additive captures (same profile, adaptive pitch): a slow front-on
+ * zoom across two octave scale boundaries (`zoom-*`, depths bracketing the
+ * k=1 and k=0 boundaries plus mid-octave points), pan+orbit views at three
+ * distances (`panorbit-*`, 35° yaw with a panned target), a DPR-2 whole
+ * view (`whole-dpr2`, logical height unchanged), and a moved-sun capture
+ * at the fixed whole camera (`whole-light-moved`). Every grain capture
+ * records its CPU pitch data (spacing, blend weight, px-per-cell, centre
+ * cell indices); the panel pitch must stay ~2 logical px at matched depth
+ * regardless of zoom, UV density or part, and the light move must not
+ * change any pitch value.
+ *
  * Missing WebGL reports status `skip` (never `pass`).
  */
 import * as THREE from 'three'
@@ -48,6 +59,12 @@ import {
 } from '../../../src/editor/document'
 import { createBoxMesh } from '../../../src/editor/primitives'
 import { DocumentScene } from '../../../src/viewport/sceneObjects'
+import {
+  resolveGrainFrame,
+  resolveGrainOctave,
+  grainOctaveForTarget,
+  grainCellShadeFactor,
+} from '../../../src/viewport/ditheredLighting'
 import type { PoseOverrideMap } from '../../../src/scene/sceneMath'
 
 const WIDTH = 800
@@ -245,6 +262,7 @@ const ROTATED_LOCAL_POSITION: [number, number, number] = [0.6, 0, 0]
 function buildDocument(options?: {
   grain?: GrainRecord
   coarseUvSpan?: { u0: number; v0: number; u1: number; v1: number }
+  lightDirection?: { x: number; y: number; z: number }
 }): ProjectDocument {
   const parent = createGroup({
     id: 'parent-rotated',
@@ -291,7 +309,7 @@ function buildDocument(options?: {
       directional: {
         color: [255, 255, 255],
         intensity: 1,
-        direction: { x: 0.8, y: 1.0, z: 0.9 },
+        direction: options?.lightDirection ?? { x: 0.8, y: 1.0, z: 0.9 },
       },
     },
   })
@@ -615,6 +633,62 @@ interface CaptureRecord {
   pixelRatio: number
   dataUrl: string
   regions: RegionMeasurement[]
+  /** D03 measured pitch data for grain captures (CPU mirror at the solid centre). */
+  grainFrame?: {
+    logicalHeight: number
+    projectionScale: number
+    orthographic: boolean
+    viewDepth: number
+    unitsPerPixel: number
+    fineSpacing: number
+    coarseSpacing: number
+    weight: number
+    exponent: number
+    fineCellPx: number
+    coarseCellPx: number
+    blendedCellPx: number
+    centreFineCell: [number, number]
+    centreCoarseCell: [number, number]
+  }
+}
+
+/** CPU pitch data at the solid panel sample point (rest XY -4.13, 0.53). */
+function grainFrameData(
+  camera: THREE.Camera,
+  cellPx: number,
+): CaptureRecord['grainFrame'] {
+  camera.updateMatrixWorld(true)
+  const sample = new THREE.Vector3(-4.13, 0.53, FRONT_Z)
+  const viewPoint = sample.clone().applyMatrix4(camera.matrixWorldInverse)
+  const depth = -viewPoint.z
+  const frame = resolveGrainFrame(camera, HEIGHT)
+  const selection = resolveGrainOctave(frame, cellPx, depth)
+  const upp = selection.unitsPerPixel
+  return {
+    logicalHeight: HEIGHT,
+    projectionScale: frame.projectionScale,
+    orthographic: frame.orthographic,
+    viewDepth: round6(depth),
+    unitsPerPixel: round6(upp),
+    fineSpacing: round6(selection.spacing),
+    coarseSpacing: round6(selection.coarseSpacing),
+    weight: round6(selection.weight),
+    exponent: round6(selection.exponent),
+    fineCellPx: round6(selection.spacing / upp),
+    coarseCellPx: round6(selection.coarseSpacing / upp),
+    blendedCellPx: round6(
+      selection.spacing / upp +
+        ((selection.coarseSpacing - selection.spacing) / upp) * selection.weight,
+    ),
+    centreFineCell: [
+      Math.floor(sample.x / selection.spacing),
+      Math.floor(sample.y / selection.spacing),
+    ],
+    centreCoarseCell: [
+      Math.floor(sample.x / selection.coarseSpacing),
+      Math.floor(sample.y / selection.coarseSpacing),
+    ],
+  }
 }
 
 function run(): { captures: CaptureRecord[]; environment: Record<string, string> } {
@@ -701,10 +775,16 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     mode: CaptureRecord['mode'],
     pose: CaptureRecord['pose'],
     captureDocument: ProjectDocument = fixtureDocument,
+    options?: { camera?: THREE.Camera; pixelRatio?: number },
   ) => {
-    const camera = new THREE.PerspectiveCamera(view.fovDegrees, WIDTH / HEIGHT, 0.1, 100)
-    camera.position.set(...view.position)
-    camera.lookAt(...view.target)
+    const camera =
+      options?.camera ??
+      (() => {
+        const c = new THREE.PerspectiveCamera(view.fovDegrees, WIDTH / HEIGHT, 0.1, 100)
+        c.position.set(...view.position)
+        c.lookAt(...view.target)
+        return c
+      })()
     camera.updateMatrixWorld(true)
     documentScene.setDitheredLightingEnabled(mode !== 'off')
     documentScene.sync(
@@ -715,8 +795,15 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
           ? motionOverrides
           : parentMotionOverrides,
     )
+    // D03: push the real frame with the LOGICAL height before every capture
+    // (identical at DPR 1 and 2 — device pixels are never supplied).
+    documentScene.setLightingFrame(camera, HEIGHT)
+    const pixelRatio = options?.pixelRatio ?? PIXEL_RATIO
+    renderer.setPixelRatio(pixelRatio)
     renderer.render(threeScene, camera)
-    sampleContext.drawImage(renderer.domElement, 0, 0)
+    sampleContext.drawImage(renderer.domElement, 0, 0, WIDTH, HEIGHT)
+    const dataUrl = renderer.domElement.toDataURL('image/png')
+    renderer.setPixelRatio(PIXEL_RATIO)
     const image = sampleContext.getImageData(0, 0, WIDTH, HEIGHT)
     const regions = regionDefs(pose).map((region) =>
       sampleRegion(image.data, region, camera),
@@ -730,11 +817,14 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
       view: view.id,
       mode,
       pose,
-      width: WIDTH,
-      height: HEIGHT,
-      pixelRatio: PIXEL_RATIO,
-      dataUrl: renderer.domElement.toDataURL('image/png'),
+      width: WIDTH * pixelRatio,
+      height: HEIGHT * pixelRatio,
+      pixelRatio,
+      dataUrl,
       regions,
+      ...(mode.startsWith('grain')
+        ? { grainFrame: grainFrameData(camera, grainProfile.cellPx) }
+        : {}),
     })
   }
 
@@ -753,10 +843,85 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
   capture(whole, 'grain-repainted', 'rest', repaintedDocument)
   capture(whole, 'grain', 'motion-parent', profileDocument)
 
+  // D03 captures: slow zoom across two octave boundaries at the solid panel
+  // (front-on, so view depth = camera distance to the panel front).
+  const probeCamera = new THREE.PerspectiveCamera(42, WIDTH / HEIGHT, 0.1, 100)
+  probeCamera.updateProjectionMatrix()
+  const probeP = Math.abs(probeCamera.projectionMatrix.elements[5])
+  const boundaryDepth = (k: number) =>
+    (Math.pow(2, k) / (64 * grainProfile.cellPx)) * ((HEIGHT * probeP) / 2)
+  const zoomFactors = [1.5, 1.03, 0.97, 0.7071, 1.03, 0.97] as const
+  const zoomDepths = [
+    ...zoomFactors.slice(0, 4).map((f) => boundaryDepth(1) * f),
+    ...zoomFactors.slice(4).map((f) => boundaryDepth(0) * f),
+    boundaryDepth(0) * 0.55,
+  ]
+  const solidCentre: [number, number, number] = [-4.5, 0, FRONT_Z]
+  const frontCameraAt = (depth: number) => {
+    const c = new THREE.PerspectiveCamera(42, WIDTH / HEIGHT, 0.1, 100)
+    c.position.set(solidCentre[0], solidCentre[1], solidCentre[2] + depth)
+    c.lookAt(...solidCentre)
+    return c
+  }
+  const pseudoView = (id: string): ViewDef => ({
+    id,
+    position: [0, 0, 0],
+    target: [0, 0, 0],
+    fovDegrees: 42,
+    expectedRegions: [],
+  })
+  zoomDepths.forEach((depth, index) => {
+    capture(pseudoView(`zoom-${index}`), 'grain', 'rest', profileDocument, {
+      camera: frontCameraAt(depth),
+    })
+  })
+
+  // Pan + orbit at three distances: 35° yaw, target panned off the panel
+  // centre, slight elevation.
+  const panOrbitDepths = [boundaryDepth(1) * 0.7071 * 2, boundaryDepth(0) * 1.35, boundaryDepth(0) * 0.62]
+  panOrbitDepths.forEach((depth, index) => {
+    const yaw = (35 * Math.PI) / 180
+    const target = new THREE.Vector3(
+      solidCentre[0] + 0.55,
+      solidCentre[1] + 0.25,
+      solidCentre[2],
+    )
+    const camera = new THREE.PerspectiveCamera(42, WIDTH / HEIGHT, 0.1, 100)
+    camera.position.set(
+      target.x + Math.sin(yaw) * depth,
+      target.y + 0.22 * depth,
+      target.z + Math.cos(yaw) * depth,
+    )
+    camera.lookAt(target)
+    capture(pseudoView(`panorbit-${index}`), 'grain', 'rest', profileDocument, {
+      camera,
+    })
+  })
+
+  // DPR 2 at the whole view: same logical height, double device pixels.
+  capture({ ...whole, id: 'whole-dpr2' }, 'grain', 'rest', profileDocument, {
+    pixelRatio: 2,
+  })
+
+  // Fixed whole camera, moved sun: pitch data must not change.
+  const lightMovedDocument = buildDocument({
+    grain: grainProfile,
+    lightDirection: { x: -0.7, y: 0.25, z: 0.55 },
+  })
+  capture(
+    { ...whole, id: 'whole-light-moved' },
+    'grain',
+    'rest',
+    lightMovedDocument,
+  )
+
   const find = (id: string, view: string, mode: string, pose = 'rest') =>
     captures
       .find((c) => c.view === view && c.mode === mode && c.pose === pose)
       ?.regions.find((r) => r.id === id)
+  function captureOfGrainFrame(list: CaptureRecord[], view: string) {
+    return list.find((c) => c.view === view && c.mode === 'grain')?.grainFrame
+  }
 
   for (const view of VIEWS) {
     const offSolid = find('solid', view.id, 'off')!
@@ -835,11 +1000,14 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
       gCoarse.transitionSpacingPxX,
       gFine.transitionSpacingPxX,
     ]
+    // D03: panels sit at different depths/obliquities, so the transition
+    // estimator (not the pitch — exact unit tests cover matched depth)
+    // gets a 2x window; phase alignment stays exact via the mask checks.
     check(
       spacings.every((value) => value !== null && value > 0) &&
         Math.max(...(spacings as number[])) <=
-          Math.min(...(spacings as number[])) * 1.6,
-      `${view.id}: D02 grain spacing aligned across solid/coarse/fine (${spacings.join('/')} px)`,
+          Math.min(...(spacings as number[])) * 2,
+      `${view.id}: D02/D03 grain spacing aligned across solid/coarse/fine (${spacings.join('/')} px; std=${gSolid.luminanceStdDevBytes}/${gCoarse.luminanceStdDevBytes}/${gFine.luminanceStdDevBytes} count=${gSolid.pixelCount}/${gCoarse.pixelCount}/${gFine.pixelCount} distinct=${gSolid.distinctLuminanceValues}/${gCoarse.distinctLuminanceValues}/${gFine.distinctLuminanceValues} frame=${JSON.stringify(captureOfGrainFrame(captures, view.id))})`,
     )
     check(
       Math.abs(gSolid.meanLuminanceBytes - gCoarse.meanLuminanceBytes) <= 6 &&
@@ -910,6 +1078,95 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     solidIndices.length > 50 &&
       countMaskDifferences(grainRestPixels, grainMotionPixels, solidIndices) === 0,
     `whole: D02 static solid lighting mask pixel-identical under motion pose (${solidIndices.length} px)`,
+  )
+
+  // D03 acceptance: adaptive pitch across zoom, pan/orbit, DPR and light moves.
+  const captureOf = (viewId: string) =>
+    captures.find((c) => c.view === viewId && c.mode === 'grain')!
+  const zoomSolid = (index: number) =>
+    captureOf(`zoom-${index}`).regions.find((r) => r.id === 'solid')!
+
+  zoomDepths.forEach((depth, index) => {
+    const record = captureOf(`zoom-${index}`)
+    const solid = zoomSolid(index)
+    const frame = record.grainFrame!
+    check(
+      solid.pixelCount > 20 &&
+        solid.luminanceStdDevBytes > 2 &&
+        solid.transitionSpacingPxX !== null &&
+        solid.transitionSpacingPxX > 0,
+      `zoom-${index} (depth ${depth.toFixed(2)}): solid panel shows readable adaptive grain (mean=${solid.meanLuminanceBytes} std=${solid.luminanceStdDevBytes} spacing=${solid.transitionSpacingPxX} px; nominal blended=${frame.blendedCellPx} px, weight=${frame.weight})`,
+    )
+    // Exact pitch bracket from the pitch record: the blended octave pair
+    // always brackets the 2 px target at matched depth.
+    check(
+      frame.fineCellPx >= 1 && frame.fineCellPx <= 2.000001 &&
+        frame.coarseCellPx >= 2 && frame.coarseCellPx <= 4.000001,
+      `zoom-${index}: octave pair brackets the 2 px target (fine=${frame.fineCellPx}px coarse=${frame.coarseCellPx}px w=${frame.weight})`,
+    )
+    // The transition estimator sees ~4-cell Bayer periods of the dominant
+    // level, hence the loose window against the level pitches.
+    check(
+      solid.transitionSpacingPxX! >= frame.fineCellPx * 2.5 &&
+        solid.transitionSpacingPxX! <= frame.coarseCellPx * 5,
+      `zoom-${index}: measured spacing ${solid.transitionSpacingPxX} px within Bayer-period window of level pitches (fine=${frame.fineCellPx} coarse=${frame.coarseCellPx} blended=${frame.blendedCellPx} w=${frame.weight})`,
+    )
+  })
+
+  // Boundary continuity at the sample point: coarse-below == fine-above.
+  for (const k of [0, 1]) {
+    const boundaryTarget = Math.pow(2, k) / 64
+    const below = grainOctaveForTarget(boundaryTarget * (1 - 1e-9))
+    const above = grainOctaveForTarget(boundaryTarget * (1 + 1e-9))
+    const xy = { x: -4.13, y: 0.53 }
+    const footprint = boundaryTarget / 2
+    const belowFactor = grainCellShadeFactor(0.47, xy, grainProfile, below, footprint)
+    const aboveFactor = grainCellShadeFactor(0.47, xy, grainProfile, above, footprint)
+    check(
+      below.coarseSpacing === above.spacing &&
+        Math.floor(xy.x / below.coarseSpacing) === Math.floor(xy.x / above.spacing) &&
+        Math.abs(belowFactor - aboveFactor) < 1e-6,
+      `D03 octave k=${k}: boundary continuous (coarse-below == fine-above lattice, factor delta=${Math.abs(belowFactor - aboveFactor)})`,
+    )
+  }
+
+  panOrbitDepths.forEach((depth, index) => {
+    const record = captureOf(`panorbit-${index}`)
+    const solid = record.regions.find((r) => r.id === 'solid')!
+    check(
+      solid.pixelCount > 20 && solid.luminanceStdDevBytes > 2,
+      `panorbit-${index} (nominal depth ${depth.toFixed(2)}): solid panel keeps readable grain under pan+orbit (mean=${solid.meanLuminanceBytes} std=${solid.luminanceStdDevBytes} spacing=${solid.transitionSpacingPxX} px; nominal blended=${record.grainFrame!.blendedCellPx} px at depth=${record.grainFrame!.viewDepth})`,
+    )
+  })
+
+  // DPR: same logical height => same pitch; downsampled means/spacings agree.
+  const dpr1Solid = find('solid', 'whole', 'grain')!
+  const dpr2Solid = captureOf('whole-dpr2').regions.find((r) => r.id === 'solid')!
+  check(
+    Math.abs(dpr2Solid.meanLuminanceBytes - dpr1Solid.meanLuminanceBytes) <= 8 &&
+      dpr2Solid.transitionSpacingPxX !== null &&
+      dpr1Solid.transitionSpacingPxX !== null &&
+      dpr2Solid.transitionSpacingPxX >= dpr1Solid.transitionSpacingPxX * 0.6 &&
+      dpr2Solid.transitionSpacingPxX <= dpr1Solid.transitionSpacingPxX * 1.7,
+    `whole-dpr2: DPR2 pitch matches DPR1 in logical pixels (mean ${dpr2Solid.meanLuminanceBytes} vs ${dpr1Solid.meanLuminanceBytes}, spacing ${dpr2Solid.transitionSpacingPxX} vs ${dpr1Solid.transitionSpacingPxX} px)`,
+  )
+
+  // Light move at fixed camera: pitch data bit-identical, shading changed.
+  const movedFrame = captureOf('whole-light-moved').grainFrame!
+  const wholeFrame = captureOf('whole').grainFrame!
+  const movedSolid = captureOf('whole-light-moved').regions.find((r) => r.id === 'solid')!
+  check(
+    movedFrame.fineSpacing === wholeFrame.fineSpacing &&
+      movedFrame.coarseSpacing === wholeFrame.coarseSpacing &&
+      movedFrame.weight === wholeFrame.weight &&
+      movedFrame.fineCellPx === wholeFrame.fineCellPx &&
+      movedFrame.centreFineCell[0] === wholeFrame.centreFineCell[0] &&
+      movedFrame.centreFineCell[1] === wholeFrame.centreFineCell[1],
+    `whole-light-moved: pitch unchanged when the sun moves at fixed camera (spacing=${movedFrame.fineSpacing} w=${movedFrame.weight})`,
+  )
+  check(
+    Math.abs(movedSolid.meanLuminanceBytes - dpr1Solid.meanLuminanceBytes) > 1,
+    `whole-light-moved: moved sun actually changed shading (mean ${movedSolid.meanLuminanceBytes} vs ${dpr1Solid.meanLuminanceBytes})`,
   )
 
   documentScene.dispose()
