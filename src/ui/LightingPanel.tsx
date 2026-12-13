@@ -38,7 +38,15 @@
  * atomic patches over the enabled flag + complete grain record
  * (Flat writes only the flag, preserving the authored profile on
  * Off), a distinct Legacy reset enables lighting and clears grain,
- * and divergence from every preset derives Custom. Grain size
+ * and divergence from every preset derives Custom. The Light rig
+ * section (L06) applies the five world-space rig presets as one
+ * atomic patch over the sun, its space and the ambient only — point
+ * lights, glow, background/camera and the shading profile are never
+ * touched, and light Retro stays distinct from shading Retro. The
+ * selected rig is derived from the committed values (any manual sun
+ * or ambient edit, or a camera lock, derives Custom; point/grain
+ * edits do not), and Reset rig clears just sun/ambient/space back to
+ * the legacy defaults (ambient floor restored). Grain size
  * (logical px), strength (percent) and bands edit through the same
  * P03 gesture as the light sliders: number field and range slider
  * share one patch builder per field, so keyboard and pointer agree
@@ -54,6 +62,7 @@ import {
   GRAIN_BANDS_RANGE,
   GRAIN_CELL_PX_RANGE,
   GRAIN_STRENGTH_PERCENT_RANGE,
+  LIGHT_RIG_PRESET_IDS,
   SHADING_LOOK_PRESET_IDS,
   addPointLightPatch,
   ambientLightPatch,
@@ -70,9 +79,12 @@ import {
   isValidGrainCellPx,
   isValidGrainStrengthPercent,
   legacyShadingPatch,
+  lightRigPatch,
+  lightRigResetPatch,
   nextLightingPanelDisclosure,
   nextPointLightId,
   removePointLightPatch,
+  resolveLightRig,
   resolveShadingLook,
   rgbToHex,
   shadingLookPatch,
@@ -80,6 +92,8 @@ import {
   updatePointLightPatch,
   updatePointLightPositionPatch,
   withoutPointLightDrafts,
+  type LightRigId,
+  type LightRigPresetId,
   type LightingControlValues,
   type LightingPanelDisclosureState,
   type PointLightPlacementContext,
@@ -160,6 +174,15 @@ export interface LightingPanelProps {
   onSelectedPointLightChange?: (id: string | null) => void
 }
 
+const LIGHT_RIG_LABELS: Record<LightRigId, string> = {
+  studio: 'Studio',
+  'deep-space': 'Deep space',
+  'rim-light': 'Rim light',
+  retro: 'Retro',
+  overcast: 'Overcast',
+  custom: 'Custom',
+}
+
 const SHADING_LOOK_LABELS: Record<ShadingLookId, string> = {
   flat: 'Flat',
   retro: 'Retro',
@@ -197,6 +220,16 @@ export default function LightingPanel({
   // are disabled on Flat (Off preserves the authored profile).
   const shadingState = { enabled: ditheredLighting, grain: grain ?? null }
   const shadingLook = resolveShadingLook(ditheredLighting, grain ?? null)
+  // L06 rig state: derived from the committed sun/ambient values + the
+  // saved basis. Manual sun/ambient edits therefore derive Custom with
+  // no local selection state to keep in sync; point/grain edits (not
+  // part of the rig state) never change the derived rig.
+  const lightRigState = {
+    directional: values.directional,
+    ambient: values.ambient,
+    directionSpace: effectiveDirectionSpace,
+  }
+  const lightRig = resolveLightRig(lightRigState)
   const shownGrain = effectiveGrain(grain ?? null)
   const grainDisabled = disabled || !ditheredLighting
   const [disclosure, setDisclosure] = useState<LightingPanelDisclosureState>({
@@ -737,6 +770,43 @@ export default function LightingPanel({
               }}
             >
               Helpers
+            </button>
+          </fieldset>
+
+          <fieldset className="lighting-panel-section">
+            <legend>Light rig</legend>
+            <span className="lighting-shading-looks" role="group" aria-label="Light rig">
+              {LIGHT_RIG_PRESET_IDS.map((id: LightRigPresetId) => {
+                const patch = lightRigPatch(id, lightRigState)
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={lightRig === id}
+                    data-light-rig={id}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (patch !== null) patchDiscrete(patch)
+                    }}
+                  >
+                    {LIGHT_RIG_LABELS[id]}
+                  </button>
+                )
+              })}
+            </span>
+            <span data-light-rig-current="">
+              {LIGHT_RIG_LABELS[lightRig]}
+            </span>
+            <button
+              type="button"
+              data-light-rig-reset=""
+              disabled={disabled}
+              onClick={() => {
+                const patch = lightRigResetPatch(lightRigState)
+                if (patch !== null) patchDiscrete(patch)
+              }}
+            >
+              Reset rig
             </button>
           </fieldset>
 

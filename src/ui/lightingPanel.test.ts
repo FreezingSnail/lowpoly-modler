@@ -2,7 +2,28 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import LightingPanel, { type LightingPanelProps } from './LightingPanel'
-import { resolveLightingControlValues } from './lightingControls'
+import {
+  lightRigPatch,
+  resolveLightingControlValues,
+  type LightRigPresetId,
+} from './lightingControls'
+import { createProject, patchProjectPresentation } from '../editor/document'
+
+/** Values after applying rig `id` to a custom document (world space). */
+function presetRigValues(id: LightRigPresetId) {
+  const document = patchProjectPresentation(
+    createProject({
+      presentation: {
+        directional: {
+          color: [200, 210, 255], intensity: 2.5, direction: { x: -1, y: 2, z: 3 },
+        },
+        ambient: { color: [255, 180, 90], intensity: 0.4 },
+      },
+    }),
+    lightRigPatch(id)!,
+  )
+  return resolveLightingControlValues(document.presentation)
+}
 
 function customRigValues() {
   return resolveLightingControlValues({
@@ -343,6 +364,77 @@ describe('lighting panel (P01)', () => {
     expect(tag(markup, 'data-grain-cell-size')).toContain('value="2"')
     expect(tag(markup, 'data-grain-strength')).toContain('value="65"')
     expect(tag(markup, 'data-grain-bands')).toContain('value="4"')
+  })
+
+  it('five light rigs, derived Custom and rig reset (L06)', () => {
+    // Custom authored rig matches no preset: Custom, nothing pressed.
+    const custom = renderPanel()
+    for (const id of ['studio', 'deep-space', 'rim-light', 'retro', 'overcast']) {
+      expect(custom, id).toContain(`data-light-rig="${id}"`)
+      expect(tag(custom, `data-light-rig="${id}"`)).toContain('aria-pressed="false"')
+    }
+    expect(custom).toContain('aria-label="Light rig"')
+    expect(custom).toContain('data-light-rig-current="">Custom<')
+    expect(custom).toContain('data-light-rig-reset=""')
+    expect(custom).toContain('>Reset rig<')
+    for (const label of ['>Studio<', '>Deep space<', '>Rim light<', '>Overcast<']) {
+      expect(custom, label).toContain(label)
+    }
+    // Legacy untouched rig also derives Custom (no preset matches defaults).
+    const legacy = renderPanel({ values: resolveLightingControlValues(undefined) })
+    expect(legacy).toContain('data-light-rig-current="">Custom<')
+  })
+
+  it('applied preset derives pressed; shading look stays independent (L06)', () => {
+    const rim = renderPanel({
+      values: presetRigValues('rim-light'),
+      grain: { cellPx: 2.5, strength: 0.8, bands: 5 },
+    })
+    expect(rim).toContain('data-light-rig-current="">Rim light<')
+    expect(tag(rim, 'data-light-rig="rim-light"')).toContain('aria-pressed="true"')
+    expect(tag(rim, 'data-light-rig="studio"')).toContain('aria-pressed="false"')
+    // Edited grain still derives shading Custom while the rig stays Rim.
+    expect(rim).toContain('data-shading-look-current="">Custom<')
+
+    // Light Studio + shading Retro: both groups pressed independently —
+    // light Retro and shading Retro are distinct controls.
+    const both = renderPanel({
+      values: presetRigValues('studio'),
+      grain: { cellPx: 3, strength: 1, bands: 3 },
+    })
+    expect(both).toContain('data-light-rig-current="">Studio<')
+    expect(tag(both, 'data-light-rig="studio"')).toContain('aria-pressed="true"')
+    expect(tag(both, 'data-light-rig="retro"')).toContain('aria-pressed="false"')
+    expect(both).toContain('data-shading-look-current="">Retro<')
+    expect(tag(both, 'data-shading-look="retro"')).toContain('aria-pressed="true"')
+    expect(tag(both, 'data-shading-look="studio"')).toBe('')
+
+    // Camera-locked same numerics are Custom, not the world preset.
+    const locked = renderPanel({
+      values: presetRigValues('rim-light'),
+      directionSpace: 'camera',
+    })
+    expect(locked).toContain('data-light-rig-current="">Custom<')
+    expect(tag(locked, 'data-light-rig="rim-light"')).toContain('aria-pressed="false"')
+    // Omitting directionSpace defaults to world: the preset derives.
+    const world = renderPanel({ values: presetRigValues('overcast') })
+    expect(world).toContain('data-light-rig-current="">Overcast<')
+    expect(tag(world, 'data-light-rig="overcast"')).toContain('aria-pressed="true"')
+  })
+
+  it('rig buttons and reset disable while editing (L06)', () => {
+    const locked = renderPanel({ disabled: true })
+    for (const hook of [
+      'data-light-rig="studio"',
+      'data-light-rig="rim-light"',
+      'data-light-rig="retro"',
+      'data-light-rig-reset',
+    ]) {
+      expect(tag(locked, hook), hook).toContain('disabled')
+    }
+    const open = renderPanel()
+    expect(tag(open, 'data-light-rig="rim-light"')).not.toContain('disabled')
+    expect(tag(open, 'data-light-rig-reset')).not.toContain('disabled')
   })
 
   it('session-only Helpers toggle defaults visible (L03 wiring)', () => {

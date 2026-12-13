@@ -23,6 +23,11 @@ import {
   GRAIN_CELL_PX_MAX,
   GRAIN_CELL_PX_MIN,
 } from '../viewport/ditheredLighting'
+import {
+  directionFromSunAngles,
+  normalizeSunDirection,
+  type SunDirectionSpace,
+} from './sunDirection'
 
 export interface DirectionalControlValues {
   color: readonly [number, number, number]
@@ -151,6 +156,7 @@ export function rgbToHex(color: readonly [number, number, number]): string {
 /** Panel sections, in display order. */
 export const LIGHTING_PANEL_SECTION_IDS = [
   'shading',
+  'rig',
   'sun',
   'ambient',
   'points',
@@ -661,4 +667,183 @@ export function hexToRgb(
     parseInt(hex.slice(3, 5), 16),
     parseInt(hex.slice(5, 7), 16),
   ]
+}
+
+/* ------------------------------------------------------------------ */
+/* Light rig presets (L06, design L table). A rig is a whole world-  */
+/* space patch over the directional key, the direction space and the */
+/* ambient light only: point lights, glow, background, camera and    */
+/* the shading profile (grain/enabled) are never part of a rig patch, */
+/* so the light Retro rig stays distinct from the shading Retro look.*/
+/* Custom is derived from values (never persisted): any manual edit  */
+/* to the key or ambient — or a camera lock — diverges from every    */
+/* preset, while point/grain edits leave the selection untouched.    */
+/* ------------------------------------------------------------------ */
+
+/** Editable light-rig preset ids (design L table), in display order. */
+export const LIGHT_RIG_PRESET_IDS = [
+  'studio',
+  'deep-space',
+  'rim-light',
+  'retro',
+  'overcast',
+] as const
+
+export type LightRigPresetId = (typeof LIGHT_RIG_PRESET_IDS)[number]
+
+/** Derived light rig: a preset, or divergent Custom. */
+export type LightRigId = LightRigPresetId | 'custom'
+
+export interface LightRigPreset {
+  azimuthDegrees: number
+  elevationDegrees: number
+  directional: {
+    color: readonly [number, number, number]
+    intensity: number
+    direction: Vec3
+  }
+  ambient: {
+    color: readonly [number, number, number]
+    intensity: number
+  }
+}
+
+function lightRigPreset(
+  azimuthDegrees: number,
+  elevationDegrees: number,
+  keyColor: readonly [number, number, number],
+  keyIntensity: number,
+  ambientColor: readonly [number, number, number],
+  ambientIntensity: number,
+): LightRigPreset {
+  // The table angles are all finite and in range, so this never nulls.
+  const direction = directionFromSunAngles(
+    azimuthDegrees,
+    elevationDegrees,
+  ) as Vec3
+  return {
+    azimuthDegrees,
+    elevationDegrees,
+    directional: { color: [...keyColor] as [number, number, number], intensity: keyIntensity, direction },
+    ambient: { color: [...ambientColor] as [number, number, number], intensity: ambientIntensity },
+  }
+}
+
+/** The five concrete rigs (design L): azimuth/elevation, key and ambient. */
+export const LIGHT_RIG_PRESETS: Readonly<Record<LightRigPresetId, LightRigPreset>> = {
+  studio: lightRigPreset(35, 45, [255, 244, 230], 0.9, [218, 232, 255], 0.24),
+  'deep-space': lightRigPreset(-65, 24, [228, 238, 255], 1.15, [119, 155, 204], 0.08),
+  'rim-light': lightRigPreset(150, 20, [191, 232, 255], 1.25, [216, 223, 255], 0.14),
+  retro: lightRigPreset(45, 55, [255, 224, 181], 1, [147, 134, 178], 0.16),
+  overcast: lightRigPreset(0, 75, [232, 240, 255], 0.55, [232, 240, 255], 0.45),
+}
+
+/** Current light values a rig selection/reset is computed against. */
+export interface LightRigControlState {
+  directional: Pick<DirectionalControlValues, 'color' | 'intensity' | 'direction'>
+  ambient: Pick<AmbientControlValues, 'color' | 'intensity'>
+  /** Saved directional basis; omitted/null means world (legacy absent). */
+  directionSpace?: SunDirectionSpace | null
+}
+
+/** State for the rig reset: full control values record authored presence. */
+export interface LightRigResetState {
+  directional: DirectionalControlValues
+  ambient: AmbientControlValues
+  directionSpace?: SunDirectionSpace | null
+}
+
+function lightRigColorEqual(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
+}
+
+/** Scale-invariant direction equality (unit vectors, 1e-6 per component). */
+function lightRigDirectionEqual(a: Vec3, b: Vec3): boolean {
+  const unitA = normalizeSunDirection(a)
+  const unitB = normalizeSunDirection(b)
+  if (unitA === null || unitB === null) return false
+  return (
+    Math.abs(unitA.x - unitB.x) <= 1e-6 &&
+    Math.abs(unitA.y - unitB.y) <= 1e-6 &&
+    Math.abs(unitA.z - unitB.z) <= 1e-6
+  )
+}
+
+/**
+ * Derive the displayed light rig from committed values. Presets live in
+ * world space, so a camera-locked sun is always Custom; an exact preset
+ * (colours/intensities exact, direction equal up to scale) is that
+ * preset; anything else — including legacy untouched defaults — is
+ * Custom. Point lights and shading values never affect the result.
+ */
+export function resolveLightRig(state: LightRigControlState): LightRigId {
+  if (state.directionSpace === 'camera') return 'custom'
+  for (const id of LIGHT_RIG_PRESET_IDS) {
+    const preset = LIGHT_RIG_PRESETS[id]
+    if (
+      lightRigColorEqual(state.directional.color, preset.directional.color) &&
+      state.directional.intensity === preset.directional.intensity &&
+      lightRigDirectionEqual(state.directional.direction, preset.directional.direction) &&
+      lightRigColorEqual(state.ambient.color, preset.ambient.color) &&
+      state.ambient.intensity === preset.ambient.intensity
+    ) {
+      return id
+    }
+  }
+  return 'custom'
+}
+
+/**
+ * Immediate atomic rig patch (no gesture): exactly the directional key,
+ * `directionSpace: 'world'` and the ambient record — one history entry
+ * per selection through the single `onPatch` the panel issues. Fresh
+ * objects on every call, so mutating a returned patch never corrupts
+ * the preset table. Returns null when `current` already is that preset
+ * (re-picking it records no history); omit `current` to always patch.
+ */
+export function lightRigPatch(
+  id: LightRigPresetId,
+  current?: LightRigControlState | null,
+): ProjectPresentationPatch | null {
+  if (current !== null && current !== undefined && resolveLightRig(current) === id) {
+    return null
+  }
+  const preset = LIGHT_RIG_PRESETS[id]
+  return {
+    directional: {
+      color: [...preset.directional.color] as [number, number, number],
+      intensity: preset.directional.intensity,
+      direction: { ...preset.directional.direction },
+    },
+    ambient: {
+      color: [...preset.ambient.color] as [number, number, number],
+      intensity: preset.ambient.intensity,
+    },
+    directionSpace: 'world',
+  }
+}
+
+/**
+ * Rig reset (design L): clears the authored sun, its space and the
+ * ambient together — and nothing else — returning the legacy defaults
+ * (authored ambient absent again, so the renderer's ambient floor
+ * applies). Null when no authored directional/ambient and no camera
+ * lock remain to clear, so an already-legacy rig records no history.
+ */
+export function lightRigResetPatch(
+  current?: LightRigResetState | null,
+): ProjectPresentationPatch | null {
+  if (
+    current !== null &&
+    current !== undefined &&
+    !current.directional.customized &&
+    !current.ambient.customized &&
+    current.directionSpace !== 'camera'
+  ) {
+    return null
+  }
+  return { directional: null, ambient: null, directionSpace: null }
 }

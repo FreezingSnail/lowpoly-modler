@@ -9,9 +9,12 @@ import {
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
 import {
+  DITHER_AMBIENT_FLOOR,
   grainShadeFactor,
   resolveGrainProfile,
+  resolveLightingRig,
 } from '../viewport/ditheredLighting'
+import { sunAnglesFromDirection } from './sunDirection'
 import { serializeProjectManifest } from '../storage/projectManifest'
 import { LightGestureController } from './lightGesture'
 import {
@@ -48,6 +51,12 @@ import {
   legacyShadingPatch,
   resolveShadingLook,
   shadingLookPatch,
+  LIGHT_RIG_PRESET_IDS,
+  LIGHT_RIG_PRESETS,
+  lightRigPatch,
+  lightRigResetPatch,
+  resolveLightRig,
+  type LightRigPresetId,
   type LightingControlValues,
   type ShadingLookPresetId,
 } from './lightingControls'
@@ -134,7 +143,7 @@ describe('lighting control values (M11)', () => {
     expect(isLightingPanelEscapeKey('Escape')).toBe(true)
     expect(isLightingPanelEscapeKey('Enter')).toBe(false)
     expect(isLightingPanelEscapeKey('Tab')).toBe(false)
-    expect(LIGHTING_PANEL_SECTION_IDS).toEqual(['shading', 'sun', 'ambient', 'points'])
+    expect(LIGHTING_PANEL_SECTION_IDS).toEqual(['shading', 'rig', 'sun', 'ambient', 'points'])
   })
 
   it('point add/update/remove preserve other points and the 8-light cap (P01)', () => {
@@ -694,5 +703,316 @@ describe('shading looks and grain controls (P04)', () => {
     expect(reopened.presentation?.grain).toEqual({ cellPx: 2.5, strength: 0.8, bands: 5 })
     expect(resolveShadingLook(true, reopened.presentation?.grain)).toBe('custom')
     expect(reopened.presentation?.directional).toEqual(legacyPresentation.directional)
+  })
+})
+
+describe('light rig presets (L06)', () => {
+  const customGrain: GrainRecord = { cellPx: 2.5, strength: 0.8, bands: 5 }
+  const eightPoints: PointLightRecord[] = Array.from({ length: 8 }, (_, i) => ({
+    id: `point-${i + 1}`,
+    color: [255, 180, 90] as [number, number, number],
+    position: { x: i, y: 1, z: 0 },
+    intensity: 2 + i,
+    range: 6,
+  }))
+  /** Custom scene of the failing case: 8 points, edited shading, camera
+   *  lock, glow and an authored background. */
+  const customScenePresentation = () => ({
+    background: [12, 34, 56] as [number, number, number],
+    ditheredLighting: true,
+    grain: { ...customGrain },
+    directionSpace: 'camera' as const,
+    glow: true,
+    ambient: { color: [255, 180, 90] as [number, number, number], intensity: 0.4 },
+    directional: {
+      color: [200, 210, 255] as [number, number, number], intensity: 2.5,
+      direction: { x: -1, y: 2, z: 3 },
+    },
+    pointLights: eightPoints.map((l) => ({ ...l, color: [...l.color] as [number, number, number], position: { ...l.position } })),
+  })
+
+  const expectedRig: Record<LightRigPresetId, {
+    azimuth: number; elevation: number
+    keyColor: [number, number, number]; keyIntensity: number
+    ambientColor: [number, number, number]; ambientIntensity: number
+  }> = {
+    studio: { azimuth: 35, elevation: 45, keyColor: [255, 244, 230], keyIntensity: 0.9, ambientColor: [218, 232, 255], ambientIntensity: 0.24 },
+    'deep-space': { azimuth: -65, elevation: 24, keyColor: [228, 238, 255], keyIntensity: 1.15, ambientColor: [119, 155, 204], ambientIntensity: 0.08 },
+    'rim-light': { azimuth: 150, elevation: 20, keyColor: [191, 232, 255], keyIntensity: 1.25, ambientColor: [216, 223, 255], ambientIntensity: 0.14 },
+    retro: { azimuth: 45, elevation: 55, keyColor: [255, 224, 181], keyIntensity: 1, ambientColor: [147, 134, 178], ambientIntensity: 0.16 },
+    overcast: { azimuth: 0, elevation: 75, keyColor: [232, 240, 255], keyIntensity: 0.55, ambientColor: [232, 240, 255], ambientIntensity: 0.45 },
+  }
+
+  function rigState(document: ReturnType<typeof createProject>) {
+    return {
+      ...resolveLightingControlValues(document.presentation),
+      directionSpace:
+        document.presentation?.directionSpace === 'camera' ? 'camera' as const : 'world' as const,
+    }
+  }
+
+  function applyPatch(
+    session: EditorSession,
+    patch: ProjectPresentationPatch | null,
+  ): boolean {
+    if (patch === null) return false
+    return session.apply((current) => patchProjectPresentation(current, patch))
+  }
+
+  it('concrete rig table: valid nonzero directions and legal colors', () => {
+    expect(LIGHT_RIG_PRESET_IDS).toEqual(['studio', 'deep-space', 'rim-light', 'retro', 'overcast'])
+    for (const id of LIGHT_RIG_PRESET_IDS) {
+      const preset = LIGHT_RIG_PRESETS[id]
+      const expected = expectedRig[id]
+      expect(preset.azimuthDegrees).toBe(expected.azimuth)
+      expect(preset.elevationDegrees).toBe(expected.elevation)
+      expect(preset.directional.color).toEqual(expected.keyColor)
+      expect(preset.directional.intensity).toBe(expected.keyIntensity)
+      expect(preset.ambient.color).toEqual(expected.ambientColor)
+      expect(preset.ambient.intensity).toBe(expected.ambientIntensity)
+      const { x, y, z } = preset.directional.direction
+      expect([x, y, z].every(Number.isFinite)).toBe(true)
+      expect(Math.hypot(x, y, z)).toBeCloseTo(1, 12)
+      const angles = sunAnglesFromDirection(preset.directional.direction)!
+      expect(angles.azimuthDegrees).toBeCloseTo(expected.azimuth, 6)
+      expect(angles.elevationDegrees).toBeCloseTo(expected.elevation, 6)
+      for (const color of [preset.directional.color, preset.ambient.color]) {
+        expect(color.every((c) => Number.isSafeInteger(c) && c >= 0 && c <= 255)).toBe(true)
+      }
+      expect(preset.directional.intensity).toBeGreaterThan(0)
+      expect(preset.ambient.intensity).toBeGreaterThan(0)
+    }
+  })
+
+  it('failing case: preset on custom scene changes only sun/space/ambient', () => {
+    for (const id of LIGHT_RIG_PRESET_IDS) {
+      const base = customScenePresentation()
+      const document = createProject({ presentation: base })
+      const patch = lightRigPatch(id)!
+      // Exactly the documented fields — no grain/glow/points/background keys.
+      expect(Object.keys(patch).sort()).toEqual(['ambient', 'directionSpace', 'directional'])
+      expect(patch.directionSpace).toBe('world')
+      const next = patchProjectPresentation(document, patch)
+      const presentation = next.presentation!
+      const expected = expectedRig[id]
+      expect(presentation.directional?.color).toEqual(expected.keyColor)
+      expect(presentation.directional?.intensity).toBe(expected.keyIntensity)
+      expect(presentation.ambient).toEqual({
+        color: expected.ambientColor, intensity: expected.ambientIntensity,
+      })
+      // World space: camera lock cleared (canonical absent), valid doc.
+      expect(presentation.directionSpace).toBeUndefined()
+      expect(validateProjectDocument(next)).toEqual([])
+      // Everything else byte-intact: 8 points, edited shading, glow, background.
+      expect(presentation.pointLights).toEqual(base.pointLights)
+      expect(presentation.grain).toEqual(customGrain)
+      expect(presentation.ditheredLighting).toBe(true)
+      expect(presentation.glow).toBe(true)
+      expect(presentation.background).toEqual([12, 34, 56])
+      // Selected preset is computed from the resulting values.
+      expect(resolveLightRig(rigState(next))).toBe(id)
+      // The source document was not mutated by building/applying the patch.
+      expect(document.presentation?.directionSpace).toBe('camera')
+      expect(document.presentation?.grain).toEqual(customGrain)
+    }
+  })
+
+  it('pure fresh patch builders: mutating a patch never corrupts the table', () => {
+    const first = lightRigPatch('rim-light')!
+    const second = lightRigPatch('rim-light')!
+    expect(first).toEqual(second)
+    expect(first.directional).not.toBe(second.directional)
+    expect(first.directional!.color).not.toBe(second.directional!.color)
+    expect(first.directional!.direction).not.toBe(second.directional!.direction)
+    expect(first.ambient).not.toBe(second.ambient)
+    ;(first.directional!.color as [number, number, number])[0] = 0
+    first.directional!.direction.x = 99
+    ;(first.ambient!.color as [number, number, number])[0] = 0
+    first.ambient!.intensity = 99
+    const fresh = lightRigPatch('rim-light')!
+    expect(fresh.directional!.color).toEqual(expectedRig['rim-light'].keyColor)
+    expect(fresh.directional!.direction.x).not.toBe(99)
+    expect(fresh.ambient!.color).toEqual(expectedRig['rim-light'].ambientColor)
+    expect(LIGHT_RIG_PRESETS['rim-light'].directional.color[0]).toBe(191)
+    expect(fresh).toEqual(second)
+  })
+
+  it('light Retro is distinct from shading Retro', () => {
+    const lightRetro = lightRigPatch('retro')!
+    expect(Object.keys(lightRetro).sort()).toEqual(['ambient', 'directionSpace', 'directional'])
+    const shadingRetro = shadingLookPatch('retro', { enabled: true, grain: null })!
+    expect(Object.keys(shadingRetro).sort()).toEqual(['ditheredLighting', 'grain'])
+    // Applying light Retro preserves the edited (custom) grain.
+    const lit = patchProjectPresentation(
+      createProject({ presentation: customScenePresentation() }), lightRetro,
+    )
+    expect(lit.presentation?.grain).toEqual(customGrain)
+    expect(resolveLightRig(rigState(lit))).toBe('retro')
+    expect(resolveShadingLook(true, lit.presentation?.grain)).toBe('custom')
+    // Applying shading Retro preserves the Studio light rig untouched.
+    const shaded = patchProjectPresentation(lit, lightRigPatch('studio')!)
+    expect(resolveLightRig(rigState(shaded))).toBe('studio')
+    const retroShaded = patchProjectPresentation(shaded, shadingRetro)
+    expect(retroShaded.presentation?.directional).toEqual(shaded.presentation?.directional)
+    expect(retroShaded.presentation?.ambient).toEqual(shaded.presentation?.ambient)
+    expect(resolveShadingLook(true, retroShaded.presentation?.grain)).toBe('retro')
+    expect(resolveLightRig(rigState(retroShaded))).toBe('studio')
+  })
+
+  it('edits mark Custom; point/grain edits leave the rig preset intact', () => {
+    const rimDocument = patchProjectPresentation(
+      createProject({ presentation: customScenePresentation() }),
+      lightRigPatch('rim-light')!,
+    )
+    const rimState = rigState(rimDocument)
+    expect(resolveLightRig(rimState)).toBe('rim-light')
+    // Manual sun intensity edit diverges to Custom.
+    const editedKey = patchProjectPresentation(rimDocument, directionalLightPatch({
+      ...rimDocument.presentation!.directional!, intensity: 2,
+    }))
+    expect(resolveLightRig(rigState(editedKey))).toBe('custom')
+    // Manual ambient edit diverges to Custom.
+    const editedAmbient = patchProjectPresentation(rimDocument, ambientLightPatch({
+      color: [1, 2, 3], intensity: 0.9,
+    }))
+    expect(resolveLightRig(rigState(editedAmbient))).toBe('custom')
+    // Manual direction edit diverges to Custom.
+    const editedDir = patchProjectPresentation(rimDocument, directionalLightPatch({
+      ...rimDocument.presentation!.directional!,
+      direction: { x: 0, y: 1, z: 0 },
+    }))
+    expect(resolveLightRig(rigState(editedDir))).toBe('custom')
+    // Same numerics under a camera lock are not the (world) preset.
+    expect(resolveLightRig({ ...rimState, directionSpace: 'camera' as const })).toBe('custom')
+    // Point edits never touch the rig selection.
+    const editedPoint = patchProjectPresentation(rimDocument, updatePointLightPatch(
+      rimDocument.presentation!.pointLights!, 'point-1', { intensity: 9 },
+    ))
+    expect(resolveLightRig(rigState(editedPoint))).toBe('rim-light')
+    // Grain edits never touch the rig selection.
+    const editedGrain = patchProjectPresentation(rimDocument, grainCellPxPatch(
+      { enabled: true, grain: rimDocument.presentation!.grain }, 4,
+    )!)
+    expect(resolveLightRig(rigState(editedGrain))).toBe('rim-light')
+    // Legacy untouched values match no preset.
+    expect(resolveLightRig({
+      ...resolveLightingControlValues(undefined), directionSpace: 'world' as const,
+    })).toBe('custom')
+  })
+
+  it('demo: five rigs at fixed grain, edit Rim manually, undo to preset, save/reload', () => {
+    const session = new EditorSession(createProject({
+      presentation: customScenePresentation(),
+    }))
+    const seenDirectionals: string[] = []
+    for (const id of LIGHT_RIG_PRESET_IDS) {
+      const before = session.revision
+      expect(applyPatch(session, lightRigPatch(id, rigState(session.document)))).toBe(true)
+      // One history entry per selection.
+      expect(session.revision).toBe(before + 1)
+      const presentation = session.document.presentation!
+      expect(resolveLightRig(rigState(session.document))).toBe(id)
+      // Fixed grain + untouched points/glow/background across all five.
+      expect(presentation.grain).toEqual(customGrain)
+      expect(presentation.pointLights).toEqual(customScenePresentation().pointLights)
+      expect(presentation.glow).toBe(true)
+      expect(presentation.background).toEqual([12, 34, 56])
+      seenDirectionals.push(JSON.stringify(presentation.directional))
+    }
+    expect(new Set(seenDirectionals).size).toBe(5)
+
+    // Re-apply Rim (one entry), edit it manually, undo back to the preset.
+    expect(applyPatch(session, lightRigPatch('rim-light', rigState(session.document)))).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('rim-light')
+    const rimValues = resolveLightingControlValues(session.document.presentation)
+    expect(applyPatch(session, directionalLightPatch({
+      ...rimValues.directional, intensity: 2,
+    }))).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('custom')
+    expect(session.undo()).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('rim-light')
+    expect(session.document.presentation?.directional?.intensity).toBe(1.25)
+    // Redo restores the manual edit; undo returns to Rim again.
+    expect(session.redo()).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('custom')
+    expect(session.undo()).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('rim-light')
+
+    // Same preset again: null patch, no history.
+    const revision = session.revision
+    expect(lightRigPatch('rim-light', rigState(session.document))).toBeNull()
+    expect(applyPatch(session, lightRigPatch('rim-light', rigState(session.document)))).toBe(false)
+    expect(session.revision).toBe(revision)
+
+    // Save/reload: v23 manifest + document round trip restore the rig.
+    const manifest = serializeProjectManifest(session.document)
+    expect(manifest.formatVersion).toBe(23)
+    expect(manifest.presentation?.directional?.intensity).toBe(1.25)
+    expect(manifest.presentation?.ambient).toEqual({
+      color: expectedRig['rim-light'].ambientColor, intensity: 0.14,
+    })
+    expect(manifest.presentation?.directionSpace).toBeUndefined()
+    expect(manifest.presentation?.pointLights).toHaveLength(8)
+    expect(manifest.presentation?.grain).toEqual(customGrain)
+    const reopened = JSON.parse(JSON.stringify(session.document)) as typeof session.document
+    expect(validateProjectDocument(reopened)).toEqual([])
+    expect(resolveLightRig(rigState(reopened))).toBe('rim-light')
+    expect(reopened.presentation?.pointLights).toEqual(customScenePresentation().pointLights)
+  })
+
+  it('reset clears only sun/ambient/space and returns the ambient floor', () => {
+    const rigged = patchProjectPresentation(
+      createProject({ presentation: customScenePresentation() }),
+      lightRigPatch('studio')!,
+    )
+    const patch = lightRigResetPatch(rigState(rigged))!
+    expect(Object.keys(patch).sort()).toEqual(['ambient', 'directionSpace', 'directional'])
+    expect(patch).toEqual({ directional: null, ambient: null, directionSpace: null })
+    const session = new EditorSession(rigged)
+    const before = session.revision
+    expect(applyPatch(session, patch)).toBe(true)
+    expect(session.revision).toBe(before + 1)
+    const presentation = session.document.presentation!
+    expect(presentation.directional).toBeUndefined()
+    expect(presentation.ambient).toBeUndefined()
+    expect(presentation.directionSpace).toBeUndefined()
+    // Legacy defaults restored; the ambient floor (0.24) applies again.
+    const values = resolveLightingControlValues(presentation)
+    expect(values.directional).toEqual({
+      color: [255, 255, 255], intensity: 1,
+      direction: { x: 6, y: 10, z: 8 }, customized: false,
+    })
+    expect(values.ambient).toEqual({
+      color: [255, 255, 255], intensity: 0, customized: false,
+    })
+    expect(resolveLightingRig(presentation).ambientFloor).toBe(DITHER_AMBIENT_FLOOR)
+    // Points, grain, glow and background survive the reset.
+    expect(presentation.pointLights).toEqual(customScenePresentation().pointLights)
+    expect(presentation.grain).toEqual(customGrain)
+    expect(presentation.glow).toBe(true)
+    expect(presentation.background).toEqual([12, 34, 56])
+    expect(validateProjectDocument(session.document)).toEqual([])
+    // One undo restores the rig (including its authored ambient floor 0).
+    expect(session.undo()).toBe(true)
+    expect(resolveLightRig(rigState(session.document))).toBe('studio')
+    expect(resolveLightingRig(session.document.presentation).ambientFloor).toBe(0)
+
+    // Already-legacy state: nothing to reset, no history.
+    expect(lightRigResetPatch({
+      ...resolveLightingControlValues(undefined), directionSpace: 'world' as const,
+    })).toBeNull()
+    // Ambient-only authored state still resets.
+    const ambientOnly = {
+      ...resolveLightingControlValues({ ambient: { color: [1, 2, 3], intensity: 0.5 } }),
+      directionSpace: 'world' as const,
+    }
+    expect(lightRigResetPatch(ambientOnly)).toEqual({
+      directional: null, ambient: null, directionSpace: null,
+    })
+    // Camera-locked state resets its space too.
+    expect(lightRigResetPatch({
+      ...resolveLightingControlValues(customScenePresentation()),
+      directionSpace: 'camera' as const,
+    })).toEqual({ directional: null, ambient: null, directionSpace: null })
   })
 })
