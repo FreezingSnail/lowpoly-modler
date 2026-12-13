@@ -92,6 +92,7 @@
     "bend-part",
     "twist-part",
     "shear-part",
+    "smooth-part",
     "subdivide-part",
     "connect-points",
     "distribute-details",
@@ -417,6 +418,9 @@
             },
             {
               "$ref": "#/$defs/shearPart"
+            },
+            {
+              "$ref": "#/$defs/smoothPart"
             },
             {
               "$ref": "#/$defs/subdividePart"
@@ -6224,6 +6228,67 @@
           }
         },
         "description": "Shear one part (M03): each vertex moves along transverseAxis by factor * (axial coordinate - axial bounds midpoint) * region weight, so opposite rings offset equally in opposite directions and the midpoint ring stays fixed; positive factor displaces the maximum-axial side toward positive transverseAxis. The optional shared falloff region {axis, min, max, falloff?} gates the displacement (0 outside, 1 beyond the fade); omission means full weight, so a region starting at the midpoint shears only the upper section. Axes must be distinct (invalid-axis) and factor finite (invalid-shear-factor); malformed regions reject invalid-shear-region. Part-local only: topology, face ids, UVs, paint, materials, part transform, pivot and parent are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on factor leaving the document unchanged. Zero factor, a zero-extent axis and a fully pinned region are exact no-ops. One undo step."
+      },
+      "smoothPart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "iterations",
+          "strength"
+        ],
+        "properties": {
+          "type": {
+            "const": "smooth-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "iterations": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "description": "Simultaneous adjacency-average passes, a safe integer in 1..16 (invalid-smooth-iterations). Each pass reads only the previous pass buffer, so the result is storage-order independent."
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Relaxation strength in [0, 1] (invalid-smooth-strength): each movable vertex moves strength x region weight of the way to its neighbour average per pass. Zero is an exact no-op."
+          },
+          "region": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "axis",
+              "min",
+              "max"
+            ],
+            "properties": {
+              "axis": {
+                "type": "string",
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "falloff": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "description": "Optional shared falloff region {axis, min, max, falloff?} in part-local units gating the relaxation by region weight (0 outside, smoothstep through each fade, 1 beyond); min < max and 0 <= falloff <= half the region span. Malformed regions reject invalid-smooth-region."
+          }
+        },
+        "description": "Relax one part mesh toward neighbour averages (M04): iterations (1..16) simultaneous passes, each reading only the previous buffer, moving every movable vertex strength * region weight of the way to the average of its indexed mesh neighbours. Boundary vertices (incident to an edge used by one face) and region-pinned vertices never move but still anchor neighbours; isolated vertices stay. Topology, face ids, UVs, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved; only part-local positions change and face shading stays independent. partId must name an existing unlocked part (unknown-part / part-locked); strength must be in [0, 1] (invalid-smooth-strength), iterations a safe integer in 1..16 (invalid-smooth-iterations) and the region valid (invalid-smooth-region). Arithmetic work iterations x (vertices + neighbour entries) is preflighted against the cumulative 32768 modifier-work cap shared across the batch (expansion-budget-exceeded on iterations) before anything runs. A face referencing an unknown vertex rejects invalid-topology on partId. A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on strength leaving the document unchanged. Zero strength and a fully pinned/isolated mesh are exact no-ops. One undo step."
       },
       "subdividePart": {
         "type": "object",

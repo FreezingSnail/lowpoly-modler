@@ -225,6 +225,10 @@ import {
 } from '../editor/procedural/profileTaper'
 import { validateTwistAngle } from '../editor/procedural/twistPart'
 import { validateShearFactor } from '../editor/procedural/shearPart'
+import {
+  validateSmoothIterations,
+  validateSmoothStrength,
+} from '../editor/procedural/smoothPart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
@@ -422,6 +426,7 @@ import {
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
   SHEAR_PART_DECLARATION,
+  SMOOTH_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -1935,6 +1940,30 @@ export interface ShearPartCommand {
   transverseAxis: EditAxis
   /** Signed shear factor, finite; 0 is a no-op. */
   factor: number
+  /** Optional shared falloff region; omission is full weight. */
+  region?: TaperRegionCommand
+}
+
+/**
+ * Relax one part mesh (M04): `iterations` simultaneous passes move
+ * every movable vertex `strength * region weight` of the way
+ * toward the average of its indexed mesh neighbours, each pass
+ * reading only the previous pass buffer so the result is
+ * storage-order independent. Boundary vertices and region-pinned
+ * vertices never move but still anchor neighbours. The optional
+ * shared falloff `region` (the M01 shape) gates the movement;
+ * omission means full weight. Topology, face ids, UV
+ * correspondence, paint, smooth-shading flags, materials, part
+ * transform, pivot and parent are retained.
+ */
+export interface SmoothPartCommand {
+  type: 'smooth-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Simultaneous passes, a safe integer in 1..16. */
+  iterations: number
+  /** Relaxation strength in [0, 1]; 0 is a no-op. */
+  strength: number
   /** Optional shared falloff region; omission is full weight. */
   region?: TaperRegionCommand
 }
@@ -3871,6 +3900,7 @@ export type EditCommand =
   | BendPartCommand
   | TwistPartCommand
   | ShearPartCommand
+  | SmoothPartCommand
   | SubdividePartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
@@ -6088,6 +6118,9 @@ export type EditDslIssueCode =
   | 'invalid-twist-region'
   | 'invalid-shear-factor'
   | 'invalid-shear-region'
+  | 'invalid-smooth-strength'
+  | 'invalid-smooth-iterations'
+  | 'invalid-smooth-region'
   | 'parent-shear'
   | 'invalid-separation'
   | 'distribute-placement-failed'
@@ -6252,6 +6285,9 @@ const TWIST_PART_FIELDS = TWIST_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SHEAR_PART_FIELDS = SHEAR_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SMOOTH_PART_FIELDS = SMOOTH_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
@@ -11921,6 +11957,88 @@ function validateShearPart(
 
   if ('region' in command) {
     validateShearRegionField(command.region, path, commandIndex, issues)
+  }
+}
+
+/** Shared falloff region validation for `smooth-part`, remapped to its code. */
+function validateSmoothRegionField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const local: EditDslIssue[] = []
+  validateTaperRegionField(raw, path, commandIndex, local)
+  for (const found of local) {
+    issues.push(
+      found.code === 'invalid-taper-region'
+        ? { ...found, code: 'invalid-smooth-region' }
+        : found,
+    )
+  }
+}
+
+function validateSmoothPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SMOOTH_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('iterations' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.iterations`,
+        commandIndex,
+        'iterations',
+        'missing iterations',
+      ),
+    )
+  } else {
+    const found = validateSmoothIterations(command.iterations as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-smooth-iterations',
+          `${path}.iterations`,
+          commandIndex,
+          'iterations',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if (!('strength' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.strength`,
+        commandIndex,
+        'strength',
+        'missing strength',
+      ),
+    )
+  } else {
+    const found = validateSmoothStrength(command.strength as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-smooth-strength',
+          `${path}.strength`,
+          commandIndex,
+          'strength',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if ('region' in command) {
+    validateSmoothRegionField(command.region, path, commandIndex, issues)
   }
 }
 
@@ -17938,6 +18056,9 @@ function validateCommand(
       return
     case 'shear-part':
       validateShearPart(value, path, index, issues)
+      return
+    case 'smooth-part':
+      validateSmoothPart(value, path, index, issues)
       return
     case 'subdivide-part':
       validateSubdividePart(value, path, index, issues)

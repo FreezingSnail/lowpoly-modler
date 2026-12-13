@@ -1190,6 +1190,7 @@ describe('MCP scene tool schema', () => {
       'bendPart',
       'twistPart',
       'shearPart',
+      'smoothPart',
       'subdividePart',
       'connectPoints',
       'distributeDetails',

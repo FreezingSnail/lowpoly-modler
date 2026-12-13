@@ -4001,6 +4001,50 @@ export const SHEAR_PART_DECLARATION: EditCommandDeclaration = {
     'Shear one part (M03): each vertex moves along transverseAxis by factor * (axial coordinate - axial bounds midpoint) * region weight, so opposite rings offset equally in opposite directions and the midpoint ring stays fixed; positive factor displaces the maximum-axial side toward positive transverseAxis. The optional shared falloff region {axis, min, max, falloff?} gates the displacement (0 outside, 1 beyond the fade); omission means full weight, so a region starting at the midpoint shears only the upper section. Axes must be distinct (invalid-axis) and factor finite (invalid-shear-factor); malformed regions reject invalid-shear-region. Part-local only: topology, face ids, UVs, paint, materials, part transform, pivot and parent are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on factor leaving the document unchanged. Zero factor, a zero-extent axis and a fully pinned region are exact no-ops. One undo step.',
 }
 
+/** Iteration bounds for `smooth-part` (design M04; mirror
+ * `MIN/MAX_SMOOTH_ITERATIONS` in
+ * `src/editor/procedural/smoothPart.ts`, kept dependency-free here
+ * so the generator can evaluate this module). */
+export const MIN_SMOOTH_ITERATIONS = 1
+export const MAX_SMOOTH_ITERATIONS = 16
+
+/** `smooth-part`: relax positions toward neighbour averages with pinned boundaries (M04). */
+export const SMOOTH_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'smooth-part',
+  schemaName: 'smoothPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'smooth-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'iterations',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SMOOTH_ITERATIONS,
+      maximum: MAX_SMOOTH_ITERATIONS,
+      description:
+        'Simultaneous adjacency-average passes, a safe integer in 1..16 (invalid-smooth-iterations). Each pass reads only the previous pass buffer, so the result is storage-order independent.',
+    },
+    {
+      name: 'strength',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Relaxation strength in [0, 1] (invalid-smooth-strength): each movable vertex moves strength x region weight of the way to its neighbour average per pass. Zero is an exact no-op.',
+    },
+    {
+      name: 'region',
+      required: false,
+      kind: 'taperRegion',
+      description:
+        'Optional shared falloff region {axis, min, max, falloff?} in part-local units gating the relaxation by region weight (0 outside, smoothstep through each fade, 1 beyond); min < max and 0 <= falloff <= half the region span. Malformed regions reject invalid-smooth-region.',
+    },
+  ],
+  description:
+    'Relax one part mesh toward neighbour averages (M04): iterations (1..16) simultaneous passes, each reading only the previous buffer, moving every movable vertex strength * region weight of the way to the average of its indexed mesh neighbours. Boundary vertices (incident to an edge used by one face) and region-pinned vertices never move but still anchor neighbours; isolated vertices stay. Topology, face ids, UVs, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved; only part-local positions change and face shading stays independent. partId must name an existing unlocked part (unknown-part / part-locked); strength must be in [0, 1] (invalid-smooth-strength), iterations a safe integer in 1..16 (invalid-smooth-iterations) and the region valid (invalid-smooth-region). Arithmetic work iterations x (vertices + neighbour entries) is preflighted against the cumulative 32768 modifier-work cap shared across the batch (expansion-budget-exceeded on iterations) before anything runs. A face referencing an unknown vertex rejects invalid-topology on partId. A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on strength leaving the document unchanged. Zero strength and a fully pinned/isolated mesh are exact no-ops. One undo step.',
+}
+
 /** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
 export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'pull-face',
@@ -4779,6 +4823,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
   SHEAR_PART_DECLARATION,
+  SMOOTH_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -5207,6 +5252,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'shear-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis and transverseAxis are x|y|z and must differ (invalid-axis on transverseAxis). factor must be finite and signed (invalid-shear-factor); zero is an explicit no-op returning the identical document after validation. Each vertex moves along transverseAxis by factor * (axial coordinate - axial bounds midpoint) * region weight in part-local space, so opposite rings offset equally in opposite directions and the midpoint ring stays fixed. Optional region {axis,min,max,falloff?} gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-shear-region), zero falloff selects the inclusive interval, omission is full weight. Axial and third-axis coordinates, topology, face ids, UV corner order, paint, materials, part transform, pivot and parent are preserved; only part-local positions change. A degenerate zero-extent axis or a fully pinned region is a no-op after target validation. A sheared face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on factor before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'smooth-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). iterations must be a safe integer in 1..16 (invalid-smooth-iterations) simultaneous passes, each reading only the previous pass buffer so results are storage-order independent; strength must be finite in [0,1] (invalid-smooth-strength), zero an exact no-op after validation. Each movable vertex moves strength * region weight toward the average of its indexed mesh neighbours; boundary vertices (edges used by exactly one face), region-weight-0 vertices and isolated vertices never move but pinned neighbours still anchor averages. Optional region {axis,min,max,falloff?} gates by smoothstep weights computed once from initial positions: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-smooth-region), zero falloff selects the inclusive interval, omission is full weight. Arithmetic work iterations x (vertices + neighbour entries) preflights against the cumulative 32768 modifier-work cap summed over every smooth-part in the batch (expansion-budget-exceeded on iterations) before any pass runs; strength 0 charges no work. A face referencing an unknown or duplicate vertex id, or a self-edge, rejects invalid-topology on partId. Topology, face ids, UV corner order, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved — face shading stays independent of the relaxation; only part-local positions change. A relaxed face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result (including an overflowing neighbour sum), rejects collapsed-geometry on strength before anything is published. A fully pinned or isolated mesh is a no-op after target validation. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
   },
   {
     command: 'subdivide-part',

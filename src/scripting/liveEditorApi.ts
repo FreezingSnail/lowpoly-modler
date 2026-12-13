@@ -323,6 +323,15 @@ import {
   validateShearRegion,
 } from '../editor/procedural/shearPart'
 import {
+  MAX_SMOOTH_WORK_PER_BATCH,
+  SmoothPartError,
+  countSmoothWork,
+  planSmooth,
+  validateSmoothIterations,
+  validateSmoothRegion,
+  validateSmoothStrength,
+} from '../editor/procedural/smoothPart'
+import {
   SubdividePartError,
   countSubdivision,
   planSubdivision,
@@ -1060,6 +1069,14 @@ interface MutableAffected {
     generatedFaces: number
     generatedVertices: number
   }
+  /**
+   * Cumulative modifier work (design B: vertex visits plus
+   * neighbour entries per iterative pass) charged by iterative
+   * commands such as `smooth-part` across this batch, preflighted
+   * against {@link MAX_SMOOTH_WORK_PER_BATCH} before any pass runs.
+   * Separate from the generated-expansion ledger above.
+   */
+  modifierWork: number
 }
 
 /**
@@ -17093,6 +17110,251 @@ function applyShearPart(
 }
 
 /**
+ * `smooth-part` (M04): relax positions toward neighbour averages
+ * through the pure copy-on-write `planSmooth` pass (shared M01
+ * falloff helpers). Indexed adjacency comes from the shared
+ * `buildMeshAdjacency` index rebuilt for this snapshot: a vertex
+ * incident to a boundary edge (exactly one occurrence) is pinned,
+ * and pinned vertices still anchor their neighbours' averages.
+ * Passes are simultaneous (each reads only the previous buffer),
+ * so results never depend on vertex storage order. Arithmetic
+ * work (iterations x (vertices + neighbour entries)) preflights
+ * the cumulative batch modifier-work cap before any pass runs.
+ * Topology, face ids, UV order, paint, smooth-shading flags,
+ * materials, part transform, pivot and parent are preserved —
+ * face shading stays independent; only part-local positions
+ * change. A face referencing an unknown vertex rejects
+ * `invalid-topology` on partId; a face whose Newell normal
+ * collapses or inverts against its source normal, or a
+ * non-finite result, rejects with collapsed-geometry on
+ * `strength` before anything is published. Zero strength charges
+ * no work and, like a fully pinned/isolated mesh, is an exact
+ * no-op returning the identical document.
+ */
+function applySmoothPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'smooth-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const strengthFound = validateSmoothStrength(command.strength)
+  if (strengthFound) {
+    fail(
+      issue(
+        'invalid-smooth-strength',
+        `${commandPath}.strength`,
+        index,
+        'strength',
+        strengthFound.message,
+      ),
+    )
+  }
+  const iterationsFound = validateSmoothIterations(command.iterations)
+  if (iterationsFound) {
+    fail(
+      issue(
+        'invalid-smooth-iterations',
+        `${commandPath}.iterations`,
+        index,
+        'iterations',
+        iterationsFound.message,
+      ),
+    )
+  }
+  if (command.region !== undefined) {
+    const regionFound = validateSmoothRegion(command.region)
+    if (regionFound) {
+      fail(
+        issue(
+          'invalid-smooth-region',
+          `${commandPath}.${regionFound.path}`,
+          index,
+          'region',
+          regionFound.message,
+        ),
+      )
+    }
+  }
+
+  // Indexed adjacency for this snapshot: neighbour indices plus
+  // the boundary pin mask (an edge used by exactly one face pins
+  // both endpoints). Unknown/duplicate vertex ids and self-edges
+  // are corrupt topology, rejected before anything runs.
+  const adjacency = buildMeshAdjacency(part.mesh)
+  const indexById = new Map<string, number>()
+  for (let vertexIndex = 0; vertexIndex < part.mesh.vertices.length; vertexIndex += 1) {
+    const vertexId = part.mesh.vertices[vertexIndex].id
+    if (indexById.has(vertexId)) {
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `part "${part.id}" contains duplicate vertex "${vertexId}"`,
+        ),
+      )
+    }
+    indexById.set(vertexId, vertexIndex)
+  }
+  const neighbors: number[][] = part.mesh.vertices.map(() => [])
+  const pinned: boolean[] = part.mesh.vertices.map(() => false)
+  for (const edge of adjacency.edges) {
+    const [firstId, secondId] = edge.vertexIds
+    const first = indexById.get(firstId)
+    const second = indexById.get(secondId)
+    if (first === undefined || second === undefined) {
+      const unknownId = first === undefined ? firstId : secondId
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `face "${edge.faceIds[0]}" references unknown vertex "${unknownId}"`,
+        ),
+      )
+    }
+    if (first === second) {
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `face "${edge.faceIds[0]}" contains a self-edge on vertex "${firstId}"`,
+        ),
+      )
+    }
+    neighbors[first].push(second)
+    neighbors[second].push(first)
+    if (edge.occurrences.length === 1) {
+      pinned[first] = true
+      pinned[second] = true
+    }
+  }
+  for (const list of neighbors) list.sort((a, b) => a - b)
+
+  // Cumulative modifier-work preflight (design B) before any pass
+  // runs; zero strength charges no work.
+  const neighborEntries = neighbors.reduce((total, list) => total + list.length, 0)
+  const work =
+    command.strength === 0
+      ? 0
+      : countSmoothWork(part.mesh.vertices.length, neighborEntries, command.iterations)
+  if (work > 0 && affected.modifierWork + work > MAX_SMOOTH_WORK_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.iterations`,
+        index,
+        'iterations',
+        `batch modifier work ${affected.modifierWork + work} (iterations x (vertices + neighbour entries), cumulative) exceeds the cap of ${MAX_SMOOTH_WORK_PER_BATCH}`,
+      ),
+    )
+  }
+
+  let plan
+  try {
+    plan = planSmooth(
+      part.mesh.vertices.map((vertex) => vertex.position),
+      { neighbors, pinned },
+      {
+        strength: command.strength,
+        iterations: command.iterations,
+        ...(command.region === undefined ? {} : { region: command.region }),
+      },
+    )
+  } catch (error) {
+    if (error instanceof SmoothPartError) {
+      if (error.code === 'invalid-smooth-strength') {
+        fail(issue('invalid-smooth-strength', `${commandPath}.strength`, index, 'strength', error.message))
+      }
+      if (error.code === 'invalid-smooth-iterations') {
+        fail(issue('invalid-smooth-iterations', `${commandPath}.iterations`, index, 'iterations', error.message))
+      }
+      if (error.code === 'invalid-neighborhood') {
+        fail(issue('invalid-topology', `${commandPath}.partId`, index, 'partId', error.message))
+      }
+      if (error.code === 'work-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.iterations`,
+            index,
+            'iterations',
+            error.message,
+          ),
+        )
+      }
+      fail(issue('collapsed-geometry', `${commandPath}.strength`, index, 'strength', error.message))
+    }
+    throw error
+  }
+  affected.modifierWork += plan.work
+  if (plan.movedIndices.length === 0) {
+    return working
+  }
+
+  const moved = new Set(plan.movedIndices)
+  const vertices = part.mesh.vertices.map((vertex, vertexIndex) =>
+    moved.has(vertexIndex) ? { ...vertex, position: plan.positions[vertexIndex] } : vertex,
+  )
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const collapsedFaceId = findCollapsedFaceId(part.mesh.faces, beforeById, afterById)
+  if (collapsedFaceId !== null) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.strength`,
+        index,
+        'strength',
+        `smoothing would collapse or invert face "${collapsedFaceId}"`,
+      ),
+    )
+  }
+
+  const movedIds = new Set(
+    plan.movedIndices.map((vertexIndex) => part.mesh.vertices[vertexIndex].id),
+  )
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => movedIds.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexIndex of plan.movedIndices) {
+    recordAffected(affected, 'vertex', part.mesh.vertices[vertexIndex].id)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `subdivide-part` (M02): slice a straight extrusion at shared axial
  * planes through the pure `planSubdivision` pass. Eligibility, the
  * full replacement recount (generated-mesh caps) and the batch
@@ -20046,6 +20308,7 @@ function linkedInstanceGuard(
     case 'bend-part':
     case 'twist-part':
     case 'shear-part':
+    case 'smooth-part':
     case 'subdivide-part':
     case 'duplicate-part':
     case 'set-edge-length':
@@ -21123,6 +21386,8 @@ function applyPlannedCommand(
       return applyTwistPart(working, command, index, viewState, affected)
     case 'shear-part':
       return applyShearPart(working, command, index, viewState, affected)
+    case 'smooth-part':
+      return applySmoothPart(working, command, index, viewState, affected)
     case 'subdivide-part':
       return applySubdividePart(working, command, index, viewState, affected)
     case 'connect-points':
@@ -21270,6 +21535,7 @@ function newMutableAffected(): MutableAffected {
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
+    modifierWork: 0,
   }
 }
 
@@ -21556,7 +21822,11 @@ type PreviewOutcome =
  * `shear-part` likewise plans through the pure copy-on-write
  * `planShear` pass (shared M01 falloff and bounds helpers) with lock,
  * collapse and finite checks, so a preview can never leak positions
- * into the session. M02 audit:
+ * into the session. M04 audit: `smooth-part` likewise plans through
+ * the pure copy-on-write `planSmooth` pass — indexed adjacency,
+ * boundary pins, cumulative modifier-work preflight, collapse and
+ * finite checks all run on the working copy, so a preview can never
+ * leak relaxed positions into the session. M02 audit:
  * `subdivide-part` likewise plans through the pure `planSubdivision`
  * pass — eligibility, full replacement recount and ledger preflight
  * run on the working copy, inserted vertices/strips are built only
@@ -21604,6 +21874,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'bend-part',
   'twist-part',
   'shear-part',
+  'smooth-part',
   'subdivide-part',
   'fill-face',
   'draw-face-shape',
@@ -21671,7 +21942,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, subdivide-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, subdivide-part, paint and key commands only)`,
       )
     }
   }

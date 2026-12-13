@@ -672,7 +672,7 @@ struct ReferenceRow {
 fn reference_category(name: &str) -> &'static str {
     match name {
         "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "distribute-along-axis" | "rotate-around-point" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
-        | "delete-part" | "duplicate-part" | "move-vertices" | "randomize-vertices" | "taper-part" | "bend-part" | "twist-part" | "shear-part" | "subdivide-part" | "pull-face" | "inset-face"
+        | "delete-part" | "duplicate-part" | "move-vertices" | "randomize-vertices" | "taper-part" | "bend-part" | "twist-part" | "shear-part" | "smooth-part" | "subdivide-part" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" => "part",
         "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "instance-group" | "make-unique" | "refresh-instances" | "set-instance-material-override" | "set-group-pivot"
@@ -4027,6 +4027,7 @@ mod tests {
                 "bend-part",
                 "twist-part",
                 "shear-part",
+                "smooth-part",
                 "subdivide-part",
                 "connect-points",
                 "distribute-details",
@@ -4051,13 +4052,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 100 command defs.
+        // envelope and all 101 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 112);
+        assert_eq!(generated_defs.len(), 113);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6494,7 +6495,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 100);
+        assert_eq!(expected.len(), 101);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

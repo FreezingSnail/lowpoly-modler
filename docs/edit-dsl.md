@@ -964,6 +964,67 @@ previously non-degenerate face, or overflow to non-finite positions,
 rejects with `collapsed-geometry` on `factor` and leaves the
 document unchanged — paint is never deleted to make a fold fit.
 
+### `smooth-part`
+
+Relax one part mesh in stored mesh space (M04). Each of
+`iterations` simultaneous passes moves every movable vertex
+`strength × region weight` of the way toward the average of its
+indexed mesh neighbours, reading only the previous pass's buffer —
+so the result never depends on vertex storage order (an in-place
+update would). Vertices on the mesh boundary (incident to an edge
+used by exactly one face) are pinned and never move, but pinned
+neighbours still anchor averages; isolated vertices stay put.
+Topology, face ids, UV corner order, paint, smooth-shading flags,
+materials, part transform, pivot and parent are preserved — face
+shading is independent of the relaxation — and only part-local
+positions change. The change commits as one undo step reporting
+the part, moved vertices in mesh order and incident faces in mesh
+order. The command is previewable (`previewBatch`).
+
+An optional shared falloff `region` `{ axis, min, max, falloff? }`
+(part-local units, the M01 shape) gates the movement by the
+vertex coordinate along `region.axis`, computed once from the
+initial positions: weight `0` outside `[min, max]` (pinned), `1`
+beyond the fade, smoothstep through each fade of length `falloff`
+(default `0`, which selects the inclusive interval; `0 ≤ falloff ≤`
+half the region span, and `min < max` is required). Omitting
+`region` means full weight.
+
+Sheet recipe — reduce the centre bump of a gridded sheet while its
+four sides remain fixed (one full-strength pass: centre `y` 2 → 1,
+its orthogonal neighbours 1 → 0.5, diagonals 0 → 0.5; every border
+vertex keeps its exact position):
+
+```json
+{
+  "type": "smooth-part",
+  "partId": "sheet",
+  "iterations": 1,
+  "strength": 1
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `iterations` | Required: simultaneous passes, a safe integer in 1..16 (`invalid-smooth-iterations` otherwise). |
+| `strength` | Required: relaxation strength in `[0, 1]` (`invalid-smooth-strength` otherwise). Zero is an exact no-op. |
+| `region` | Optional: `{ axis, min, max, falloff? }` as above (`invalid-smooth-region` at the indexed sub-path for a bad axis, nonfinite bound, `min ≥ max`, or a falloff outside `[0, half-span]`). |
+
+Work is preflighted before any pass runs: `iterations × (vertices
++ neighbour entries)` counts against a cumulative 32,768
+modifier-work budget shared by every `smooth-part` in the batch
+(zero strength charges none); exceeding it rejects with
+`expansion-budget-exceeded` on `iterations` and leaves the document
+unchanged. A face referencing an unknown vertex rejects with
+`invalid-topology` on `partId`. Zero strength and a fully
+pinned/isolated mesh are exact no-ops (revision and history
+unchanged) after the checks above. A result that would collapse or
+invert any previously non-degenerate face, or overflow to
+non-finite positions, rejects with `collapsed-geometry` on
+`strength` and leaves the document unchanged — paint is never
+deleted to make a fold fit.
+
 ### `bend-part`
 
 Bend one part along a circular arc in stored mesh space (G03; preview
