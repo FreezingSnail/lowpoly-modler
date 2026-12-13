@@ -437,6 +437,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const cameraRigRef = useRef<ViewportCamera | null>(null)
   // Resolved creation attribute; the mount effect below is keyed on this.
   const antialiasKey = resolveEditorAntialias(props.antialias)
+  // Diagnostic counters (lowpoly-modler-5sr.5): mirror the document-sync
+  // and pose-sync effect executions onto the host dataset so the desktop
+  // DOM selection-flow fixture can count them in a real browser. They
+  // only advance when the structural/pose effects run, never per frame.
+  const documentSyncCountRef = useRef(0)
+  const poseSyncCountRef = useRef(0)
+  // Last (document, pose, antialias) triple the structural effect pushed
+  // through DocumentScene.sync. The pose effect below uses it to skip a
+  // duplicate applyPose when a document edit and a pose change (or an
+  // antialias renderer recreation) land in the same commit: the
+  // structural sync already applied that exact pose, and the
+  // selection/widget/shape/overlay effects re-run on their document and
+  // antialias deps to refresh their slices of the new poses.
+  const structuralPoseRef = useRef<{
+    document: ProjectDocument
+    poseOverrides: PoseOverrideMap
+    antialiasKey: boolean
+  } | null>(null)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -2819,22 +2837,84 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // effect below re-pushes scene/selection/overlays from props.
   }, [antialiasKey])
 
+  // Structural sync (lowpoly-modler-5sr.5): the ONLY effect that pushes
+  // the document through DocumentScene.sync. It runs on genuine scene
+  // inputs — the document itself (including geometry/texture previews,
+  // which arrive as previewOverrides or a preview document), visibility,
+  // outlines and texture overrides — plus antialiasKey so a freshly
+  // recreated renderer receives the current scene. Selection, hover,
+  // tools and snapping have their own effects below and never reach this
+  // path. The dependent effects run after this one in declaration order
+  // and re-run on their document/antialias deps, so selection helpers,
+  // gizmos and overlays are rebuilt from the new objects before redraw.
   useEffect(() => {
     const runtime = runtimeRef.current
     if (runtime === null) {
       return
     }
 
+    const poseOverrides = props.poseOverrides ?? EMPTY_POSE_OVERRIDES
     runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
     runtime.documentScene.setOutlinesEnabled(props.outlines ?? false)
     runtime.documentScene.setPreviewOverrides(
       props.previewOverrides ?? new Map(),
     )
-    runtime.documentScene.sync(props.document, props.poseOverrides)
+    runtime.documentScene.sync(props.document, poseOverrides)
+    structuralPoseRef.current = {
+      document: props.document,
+      poseOverrides,
+      antialiasKey,
+    }
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    documentSyncCountRef.current += 1
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
         runtime.documentScene.root.children.length,
+      )
+      hostRef.current.dataset.documentSyncCount = String(
+        documentSyncCountRef.current,
+      )
+    }
+    runtime.requestRender()
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.outlines,
+    props.previewOverrides,
+    // Re-pushes the freshly recreated (antialias-keyed) scene.
+    antialiasKey,
+  ])
+
+  // Scrubs and playback only move existing objects. Geometry, materials and
+  // textures keep their identity; the selection helper follows the new poses.
+  // When a document edit and a pose change land in the same commit (or on
+  // antialias recreation), the structural effect above already synced that
+  // exact pose and the dependent effects refresh selection/transforms, so
+  // this effect skips its duplicate applyPose (counter-confirmed duplicate
+  // on the pre-split path; see structuralPoseRef).
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
+    const poseOverrides = props.poseOverrides ?? EMPTY_POSE_OVERRIDES
+    const structural = structuralPoseRef.current
+    if (
+      structural !== null &&
+      structural.document === props.document &&
+      structural.poseOverrides === poseOverrides &&
+      structural.antialiasKey === antialiasKey
+    ) {
+      return
+    }
+
+    runtime.documentScene.applyPose(props.document, poseOverrides)
+    poseSyncCountRef.current += 1
+    runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    if (hostRef.current !== null) {
+      hostRef.current.dataset.poseSyncCount = String(
+        poseSyncCountRef.current,
       )
     }
     runtime.setSelection(
@@ -2844,6 +2924,68 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     )
     runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
+    runtime.requestRender()
+    // antialiasKey: re-apply poses to a freshly recreated editor surface.
+  }, [props.poseOverrides, antialiasKey])
+
+  // Selection helpers only: rebuild the outline boxes and let the
+  // transform gizmo follow the (possibly new) primary/multi-selection.
+  // Document/hidden/antialias changes re-run this so the helpers are
+  // rebuilt from the current objects after a structural sync.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
+    runtime.setSelection(
+      props.selectedPartIds,
+      props.selectedPartId,
+      props.selectedGroupId,
+    )
+    runtime.syncTransform()
+    runtime.requestRender()
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.selectedPartId,
+    props.selectedPartIds,
+    props.selectedGroupId,
+    antialiasKey,
+  ])
+
+  // Transform widgets only: tool, interaction mode, lock state and pivot
+  // editing gate the gizmo and pivot marker. Snap enabled/settings are
+  // deliberately absent — drag handlers read them from refs at gesture
+  // time, so a snap change needs no viewport work at all.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
+    runtime.syncTransform()
+    runtime.requestRender()
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.lockedPartIds,
+    props.transformTool,
+    props.interactionMode,
+    props.mode,
+    props.setPivotEnabled,
+    antialiasKey,
+  ])
+
+  // Shape highlights and DOM handles only. Cut/bevel/highlight previews
+  // keep their dedicated syncShapeScene effects above; this effect owns
+  // face/corner selection and mode/point-editing transitions.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
     if (
       props.mode === 'object' ||
       (props.mode === 'shape' && props.pointEditing)
@@ -2856,52 +2998,32 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [
     props.document,
     props.hiddenPartIds,
-    props.lockedPartIds,
-    props.selectedPartId,
-    props.selectedPartIds,
-    props.selectedGroupId,
-    props.intersectionPair,
-    props.transformTool,
-    props.snapEnabled,
-    props.snapSettings,
-    props.interactionMode,
     props.mode,
-    props.setPivotEnabled,
+    props.pointEditing,
+    props.selectedPartId,
     props.selectedFaceId,
     props.selectedFaceIds,
     props.selectedCornerIds,
-    props.outlines,
-    props.cutFacePreview,
-    props.bevelPreview,
-    props.pointEditing,
-    props.previewOverrides,
-    // Re-pushes the freshly recreated (antialias-keyed) scene/selection.
     antialiasKey,
   ])
 
-  // Scrubs and playback only move existing objects. Geometry, materials and
-  // textures keep their identity; the selection helper follows the new poses.
+  // Intersection overlay only: rebuilt from current world bounds when
+  // the confirmed pair, the document or visibility changes. Pose-only
+  // changes refresh it through the pose effect above.
   useEffect(() => {
     const runtime = runtimeRef.current
     if (runtime === null) {
       return
     }
 
-    runtime.documentScene.applyPose(
-      props.document,
-      props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
-    )
-    runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
-    runtime.setSelection(
-      props.selectedPartIds,
-      props.selectedPartId,
-      props.selectedGroupId,
-    )
     runtime.setIntersectionHighlight(props.intersectionPair ?? null)
-    runtime.syncTransform()
     runtime.requestRender()
-    // antialiasKey: re-apply poses to a freshly recreated editor surface.
-  }, [props.poseOverrides, antialiasKey])
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.intersectionPair,
+    antialiasKey,
+  ])
 
   useImperativeHandle(
     ref,

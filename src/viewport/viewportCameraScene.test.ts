@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
@@ -7,6 +8,7 @@ import {
   type PartRecord,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import type { PoseOverrideMap } from '../scene/sceneMath'
 import { ViewportCamera } from './cameraControls'
 import { ditherAxisScales } from './ditheredLighting'
 import { DocumentScene } from './sceneObjects'
@@ -192,6 +194,103 @@ describe('viewport camera leaves world geometry fixed', () => {
     }
   })
 
+  it('applies the current pose through sync on a fresh scene (antialias recreation)', () => {
+    // F05: when the antialias-keyed mount effect recreates the renderer,
+    // the structural effect re-pushes the document WITH the current pose
+    // overrides. A fresh DocumentScene must therefore land posed after
+    // sync alone, identical to sync + applyPose.
+    const document = createProject({ parts: [unitPart()] })
+    const pose: PoseOverrideMap = new Map([
+      [
+        'part-box',
+        {
+          position: { x: 5, y: 0.5, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    const fresh = new DocumentScene()
+    const posed = new DocumentScene()
+    try {
+      fresh.sync(document, pose)
+      posed.sync(document)
+      posed.applyPose(document, pose)
+
+      const freshObject = fresh.getPartObject('part-box')!.object
+      const posedObject = posed.getPartObject('part-box')!.object
+      freshObject.updateMatrixWorld(true)
+      posedObject.updateMatrixWorld(true)
+      expect(freshObject.matrixWorld.equals(posedObject.matrixWorld)).toBe(
+        true,
+      )
+      const position = new THREE.Vector3().setFromMatrixPosition(
+        freshObject.matrixWorld,
+      )
+      expect(position.x).toBeCloseTo(5)
+    } finally {
+      fresh.dispose()
+      posed.dispose()
+    }
+  })
+
+  it('ends an edit + pose landing in one frame at edited geometry under the new pose', () => {
+    // F05: a document edit and a pose change in the same commit run the
+    // structural sync with the new pose; the pose effect then coalesces
+    // its duplicate applyPose. At the scene layer that contract is:
+    // sync(edited, newPose) shows the edit posed, and a following
+    // applyPose(edited, newPose) changes nothing.
+    const document = createProject({ parts: [groundPart(), unitPart()] })
+    const poseAt = (x: number): PoseOverrideMap =>
+      new Map([
+        [
+          'part-box',
+          {
+            position: { x, y: 0.5, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        ],
+      ])
+    const edited = {
+      ...document,
+      parts: document.parts.map((part) =>
+        part.id === 'part-box'
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                vertices: part.mesh.vertices.map((vertex) => ({
+                  ...vertex,
+                  position: { ...vertex.position, x: vertex.position.x * 2 },
+                })),
+              },
+            }
+          : part,
+      ),
+    }
+    const documentScene = new DocumentScene()
+    try {
+      documentScene.sync(document, poseAt(5))
+      documentScene.sync(edited, poseAt(7))
+
+      const object = documentScene.getPartObject('part-box')!.object
+      object.updateMatrixWorld(true)
+      expect(
+        new THREE.Vector3().setFromMatrixPosition(object.matrixWorld).x,
+      ).toBeCloseTo(7)
+      object.geometry.computeBoundingBox()
+      expect(
+        object.geometry.boundingBox!.max.x - object.geometry.boundingBox!.min.x,
+      ).toBeCloseTo(2)
+
+      const before = [...object.matrixWorld.elements]
+      documentScene.applyPose(edited, poseAt(7))
+      object.updateMatrixWorld(true)
+      expect([...object.matrixWorld.elements]).toEqual(before)
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
   it('keeps orbit and zoom from moving the shared camera target', () => {
     const { documentScene, cameraRig } = setup()
     try {
@@ -204,5 +303,104 @@ describe('viewport camera leaves world geometry fixed', () => {
     } finally {
       documentScene.dispose()
     }
+  })
+})
+
+/**
+ * F05 source guard (lowpoly-modler-5sr.5): the React Viewport cannot be
+ * mounted in the Node test environment (WebGL), so the effect split is
+ * pinned structurally. The structural effect is the only
+ * DocumentScene.sync call site and its dependency list carries only
+ * genuine scene inputs; selection/snap/tool/mode/face-selection changes
+ * must never re-enter it. The browser-side counts live in
+ * test/desktop/dom/viewport-sync-flow.mjs.
+ */
+describe('Viewport sync effect split (F05)', () => {
+  const source = readFileSync(
+    new URL('./Viewport.tsx', import.meta.url),
+    'utf8',
+  )
+
+  function depsSlice(needle: string): string {
+    const at = source.indexOf(needle)
+    expect(at, `missing call site: ${needle}`).toBeGreaterThanOrEqual(0)
+    const depsStart = source.indexOf('}, [', at)
+    const depsEnd = source.indexOf('])', depsStart)
+    expect(depsStart).toBeGreaterThan(at)
+    expect(depsEnd).toBeGreaterThan(depsStart)
+    return source.slice(depsStart, depsEnd)
+  }
+
+  it('has exactly one structural sync and one pose call site', () => {
+    expect(source.split('.documentScene.sync(').length - 1).toBe(1)
+    expect(source.split('.documentScene.applyPose(').length - 1).toBe(1)
+  })
+
+  it('keeps selection, snap, tool and preview-selection deps off the structural sync', () => {
+    const deps = depsSlice(
+      'runtime.documentScene.sync(props.document, poseOverrides)',
+    )
+    for (const required of [
+      'props.document',
+      'props.hiddenPartIds',
+      'props.outlines',
+      'props.previewOverrides',
+      'antialiasKey',
+    ]) {
+      expect(deps, `structural deps missing ${required}`).toContain(required)
+    }
+    for (const forbidden of [
+      'selectedPartId',
+      'selectedGroupId',
+      'snapEnabled',
+      'snapSettings',
+      'transformTool',
+      'interactionMode',
+      'lockedPartIds',
+      'intersectionPair',
+      'setPivotEnabled',
+      'selectedFace',
+      'selectedCorner',
+      'cutFacePreview',
+      'bevelPreview',
+      'pointEditing',
+      'props.mode',
+      'props.poseOverrides',
+    ]) {
+      expect(deps, `structural deps must not contain ${forbidden}`).not.toContain(
+        forbidden,
+      )
+    }
+  })
+
+  it('keeps the pose effect on pose + antialias deps only', () => {
+    const deps = depsSlice(
+      'runtime.documentScene.applyPose(props.document, poseOverrides)',
+    )
+    expect(deps).toContain('props.poseOverrides')
+    expect(deps).toContain('antialiasKey')
+    for (const forbidden of [
+      'selectedPartId',
+      'snapEnabled',
+      'transformTool',
+      'props.document',
+    ]) {
+      expect(deps, `pose deps must not contain ${forbidden}`).not.toContain(
+        forbidden,
+      )
+    }
+  })
+
+  it('gives every split effect the antialias key and reads no snap props', () => {
+    const regionStart = source.indexOf('// Structural sync (lowpoly-modler-5sr.5)')
+    expect(regionStart).toBeGreaterThanOrEqual(0)
+    const regionEnd = source.indexOf('useImperativeHandle', regionStart)
+    const region = source.slice(regionStart, regionEnd)
+    // Structural, pose, selection, widget, shape and overlay effects.
+    expect(region.split('antialiasKey,').length - 1).toBeGreaterThanOrEqual(6)
+    expect(region).not.toContain('props.snapEnabled')
+    expect(region).not.toContain('props.snapSettings')
+    expect(region.split('.documentScene.sync(').length - 1).toBe(1)
+    expect(region.split('.documentScene.applyPose(').length - 1).toBe(1)
   })
 })

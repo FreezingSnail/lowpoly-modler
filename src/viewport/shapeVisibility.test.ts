@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { createPart, type Mesh, type PartRecord } from '../editor/document'
+import {
+  createPart,
+  createProject,
+  type Mesh,
+  type PartRecord,
+} from '../editor/document'
 import { createBoxMesh, createCylinderMesh } from '../editor/primitives'
+import type { PoseOverrideMap } from '../scene/sceneMath'
 import { derivePartGeometry } from './meshGeometry'
+import { DocumentScene } from './sceneObjects'
 import {
   cornerDepthTolerance,
   isDepthOccluded,
@@ -41,11 +48,12 @@ function worldOf(part: PartRecord, vertexId: string): THREE.Vector3 {
 function cameraAt(
   position: THREE.Vector3,
   up: THREE.Vector3,
+  target: THREE.Vector3 = new THREE.Vector3(0, 0, 0),
 ): THREE.OrthographicCamera {
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
   camera.position.copy(position)
   camera.up.copy(up)
-  camera.lookAt(0, 0, 0)
+  camera.lookAt(target)
   camera.updateMatrixWorld(true)
   return camera
 }
@@ -175,5 +183,49 @@ describe('isPointOccluded', () => {
     // A vertex far outside the rendered box sits against empty background.
     const detached = new THREE.Vector3(4, 4, 0)
     expect(occluded(detached, camera, object)).toBe(false)
+  })
+
+  it('keeps hover occlusion accurate on synced scene objects after a pose-only move (F05)', () => {
+    // F05: selection/hover/pose changes must stay accurate without a
+    // document sync. The pose effect moves existing objects via
+    // applyPose; occlusion against the synced object (not a fresh mesh)
+    // must follow the new pose with object and geometry identity kept.
+    const part = partWithMesh('cyl', createCylinderMesh({ idPrefix: 'cyl' }))
+    const document = createProject({ parts: [part] })
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const before = scene.getPartObject('cyl')!
+      before.object.updateMatrixWorld(true)
+
+      const pose: PoseOverrideMap = new Map([
+        [
+          'cyl',
+          {
+            position: { x: 10, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            scale: { x: 1, y: 1, z: 1 },
+          },
+        ],
+      ])
+      scene.applyPose(document, pose)
+      const after = scene.getPartObject('cyl')!
+      expect(after.object).toBe(before.object)
+      expect(after.object.geometry).toBe(before.object.geometry)
+      after.object.updateMatrixWorld(true)
+
+      const camera = cameraAt(
+        new THREE.Vector3(10, 5, 0),
+        new THREE.Vector3(0, 0, -1),
+        new THREE.Vector3(10, 0, 0),
+      )
+      const shift = new THREE.Vector3(10, 0, 0)
+      const frontRim = worldOf(part, 'cyl-vertex-top-0').add(shift)
+      const backRim = worldOf(part, 'cyl-vertex-bottom-0').add(shift)
+      expect(occluded(frontRim, camera, after.object)).toBe(false)
+      expect(occluded(backRim, camera, after.object)).toBe(true)
+    } finally {
+      scene.dispose()
+    }
   })
 })

@@ -86,6 +86,25 @@ describe('selectionOutlinePartIds', () => {
     ).toEqual([])
   })
 
+  it('stays duplicate-free and primary-last across 100 toggle cycles', () => {
+    // F05: selection-only changes are pure list transitions consumed by
+    // the viewport selection effect; they must never need a document
+    // sync, and the outline ids must stay consistent at every step.
+    const ids = ['body', 'wheel', 'prop']
+    let selected: readonly string[] = []
+    for (let index = 0; index < 100; index += 1) {
+      const before = selected
+      selected = togglePartSelection(selected, ids[index % ids.length])
+      expect(before).not.toBe(selected)
+      expect(new Set(selected).size).toBe(selected.length)
+      const outlined = selectionOutlinePartIds({
+        selectedPartIds: selected,
+        primaryPartId: selected.at(-1) ?? null,
+      })
+      expect(outlined).toEqual(selected)
+    }
+  })
+
   it('collapses duplicate ids so a part never gets two helpers', () => {
     expect(
       selectionOutlinePartIds({
