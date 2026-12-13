@@ -252,6 +252,14 @@ import {
   createControlSurfacePart,
   normalizeControlSurfaceSpec,
 } from '../editor/procedural/controlSurface'
+import {
+  ParametricLoftError,
+  buildParametricLoftIndexedMesh,
+  countParametricLoftGeometry,
+  createParametricLoftPart,
+  normalizeParametricLoftSpec,
+  type ParametricStationInput,
+} from '../editor/procedural/parametricLoft'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -307,6 +315,7 @@ import {
   primitiveFaceIdForName,
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
+  type LoftStation,
   type PrimitiveKind,
   type RoundPrimitiveKind,
   type RoundPrimitiveSegments,
@@ -6055,7 +6064,18 @@ function applyExtrudeProfile(
   }
 }
 
-function applyCreateLoft(
+/**
+ * `loft-profile` parametric variant (S02): the DSL validator has already
+ * checked the station list, axis, segments, interpolation and per-gap
+ * subdivisions. Worst-case counts (2 faces / 6 corners per side cell)
+ * are arithmetic-only and preflighted against the shared expansion
+ * budgets and the generated-mesh caps BEFORE any sampling; the sampled
+ * geometry is then validated through the builder (which checks
+ * dimensions after interpolation and rejects collapsed/reversed cells
+ * with loft codes on `stations`) and the part built through the
+ * generatedMesh gate, exactly like `create-surface`.
+ */
+function applyCreateParametricLoft(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'loft-profile' }>,
   index: number,
@@ -6066,8 +6086,164 @@ function applyCreateLoft(
   const id = resolvePlannerCreationPartId(
     working, command.partId, 'loft', baseRevision, index, commandPath,
   )
+  const placement = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : undefined,
+    scale: command.scale ? cloneVec3(command.scale) : undefined,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    smoothShading: command.smoothShading,
+  }
+  let spec: ReturnType<typeof normalizeParametricLoftSpec>
+  try {
+    spec = normalizeParametricLoftSpec({
+      stations: command.stations as ParametricStationInput[],
+      segments: command.segments as number,
+      axis: command.axis,
+      interpolation: command.interpolation,
+      subdivisions: command.subdivisions,
+      caps: command.caps,
+      smoothShading: command.smoothShading,
+    })
+  } catch (error) {
+    if (error instanceof ParametricLoftError) {
+      fail(issue(error.code, `${commandPath}.${error.field}`, index, error.field, error.message))
+    }
+    throw error
+  }
+  const counts = countParametricLoftGeometry(spec)
+  const meshExceeded =
+    counts.vertices > MAX_GENERATED_MESH_VERTICES
+      ? `parametric loft would generate ${counts.vertices} vertices, exceeding the generated-mesh cap of ${MAX_GENERATED_MESH_VERTICES}`
+      : counts.faces > MAX_GENERATED_MESH_FACES
+        ? `parametric loft would generate up to ${counts.faces} faces (worst-case cell splits), exceeding the generated-mesh cap of ${MAX_GENERATED_MESH_FACES}`
+        : counts.corners > MAX_GENERATED_MESH_CORNERS
+          ? `parametric loft would generate up to ${counts.corners} corners (worst-case cell splits), exceeding the generated-mesh cap of ${MAX_GENERATED_MESH_CORNERS}`
+          : null
+  if (meshExceeded !== null) {
+    fail(issue('expansion-budget-exceeded', `${commandPath}.stations`, index, 'stations', meshExceeded))
+  }
+  // Preflight the shared expansion budgets before creating anything:
+  // worst-case faces against the per-command cap, and parts/faces/work
+  // summed with earlier batch commands against the batch caps.
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `loft-profile would generate up to ${counts.faces} faces (worst-case cell splits), exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.stations`,
+        index,
+        'stations',
+        exceeded,
+      ),
+    )
+  }
+  // Sample once for the loft-specific geometry codes (nonpositive
+  // interpolated dimensions, collapsed/reversed cells) before the
+  // generatedMesh gate; counts above already bound this work.
+  try {
+    buildParametricLoftIndexedMesh(spec)
+  } catch (error) {
+    if (error instanceof ParametricLoftError) {
+      const code: EditDslIssueCode =
+        error.code === 'expansion-budget-exceeded'
+          ? 'expansion-budget-exceeded'
+          : error.code
+      fail(issue(code, `${commandPath}.${error.field}`, index, error.field, error.message))
+    }
+    throw error
+  }
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  // Element ids (`${id}-vN` / `${id}-fN`) must be globally safe: seed the
+  // builder with every id namespace in the working document so any
+  // candidate collision suffix-shifts the whole prefix deterministically.
+  const occupiedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of part.mesh.faces) occupiedIds.add(face.id)
+  }
+  const built = createParametricLoftPart({
+    id,
+    name: command.name ?? 'Loft',
+    parentGroupId,
+    ...placement,
+    stations: spec.stations,
+    segments: spec.segments,
+    axis: spec.axis,
+    interpolation: spec.interpolation,
+    subdivisions: spec.subdivisions,
+    caps: spec.caps,
+    smoothShading: spec.smoothShading,
+    occupiedIds,
+    path: commandPath,
+  })
+  if (!built.ok) {
+    const first = built.issues[0]
+    const code = first.reason === 'invalid-topology'
+      ? 'invalid-topology'
+      : first.reason === 'expansion-budget-exceeded'
+        ? 'expansion-budget-exceeded'
+        : 'invalid-mesh'
+    const field =
+      first.path === commandPath
+        ? 'stations'
+        : first.path.startsWith(`${commandPath}.`)
+          ? first.path.slice(commandPath.length + 1)
+          : first.path
+    fail(issue(code, first.path, index, field, first.message))
+  }
+  const part = built.part
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyCreateLoft(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'loft-profile' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  if (command.profileMode === 'parametric') {
+    return applyCreateParametricLoft(working, command, index, baseRevision, affected)
+  }
+  const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'loft', baseRevision, index, commandPath,
+  )
   const counts = countLoftGeometry({
-    stations: command.stations,
+    stations: command.stations as LoftStation[],
     caps: command.caps,
   })
   // Preflight the shared expansion budgets before creating anything:
@@ -6120,7 +6296,7 @@ function applyCreateLoft(
     id,
     name: command.name ?? 'Loft',
     parentGroupId,
-    stations: command.stations,
+    stations: command.stations as LoftStation[],
     caps: command.caps,
     smoothShading: command.smoothShading,
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
@@ -20285,7 +20461,10 @@ type PreviewOutcome =
  * failing command discards the whole working copy. S01 audit:
  * `create-surface` likewise only counts worst-case geometry, pre-samples
  * it purely for cell validation, and builds one fresh part on the working
- * copy. The preview digest
+ * copy. S02 audit: the parametric `loft-profile` variant likewise only
+ * counts worst-case geometry (worst-case cell splits), pre-samples it
+ * purely for dimension/cell validation, and builds one fresh part on the
+ * working copy; the legacy explicit loft path is unchanged. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,

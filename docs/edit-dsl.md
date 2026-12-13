@@ -1962,11 +1962,76 @@ vertices, `(stations−1) × points` band quads plus 2 cap ngons.
 > `loft-profile` will happily emit that geometry. Author stations that
 > correspond sanely (same start corner, same winding, gradual change).
 
+**Parametric variant (S02).** With `"profileMode": "parametric"` the
+same command lofts authored ellipse/superellipse sections instead of
+explicit rings — five authored sections can yield 49 sampled rings
+without raising the legacy 32-station explicit limit. The legacy form
+above is byte-for-byte the default when `profileMode` is absent;
+parametric-only fields without it, and mixed legacy/parametric station
+records, reject (`invalid-loft-profile-mode` /
+`invalid-parametric-station`). Section coordinates `(u, v, at)` map to
+part space as `(u, v, at)` on `axis: "z"` (the default), `(at, u, v)` on
+`"x"` and `(v, at, u)` on `"y"`.
+
+```json
+{
+  "type": "loft-profile",
+  "partId": "hull",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "profileMode": "parametric",
+  "axis": "z",
+  "segments": 24,
+  "interpolation": "catmull-rom",
+  "subdivisions": 12,
+  "smoothShading": true,
+  "stations": [
+    { "at": -90, "shape": "superellipse", "width": 24, "upperHeight": 6, "lowerHeight": 6, "offsetY": 0, "exponent": 0.75 },
+    { "at": -45, "shape": "superellipse", "width": 36, "upperHeight": 5, "lowerHeight": 10, "offsetY": 0, "exponent": 0.75 },
+    { "at": 0, "shape": "superellipse", "width": 32, "upperHeight": 5, "lowerHeight": 9, "offsetY": 0.5, "exponent": 0.75 },
+    { "at": 45, "shape": "superellipse", "width": 20, "upperHeight": 4, "lowerHeight": 6, "offsetY": 2, "exponent": 0.75 },
+    { "at": 90, "shape": "superellipse", "width": 4, "upperHeight": 2, "lowerHeight": 2, "offsetY": 4, "exponent": 0.75 }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `profileMode` | Optional: only `"parametric"` is accepted. Any other value is `invalid-loft-profile-mode` on `profileMode`. |
+| `axis` | Optional (parametric only): `"x"`, `"y"` or `"z"` (default `"z"`), the loft direction. Other values are `invalid-loft-axis`. |
+| `segments` | Required in parametric mode: ring points per sampled ring, a safe integer 3–32 (`invalid-segments` otherwise, `missing-field` when absent). |
+| `interpolation` | Optional (parametric only): `"linear"` (default), `"smooth"`, `"catmull-rom"` or `"bezier"` — D02 interpolation of corresponding section points across stations. Other values are `invalid-loft-interpolation`. |
+| `subdivisions` | Optional (parametric only): sampled intervals per station gap — one positive integer for every gap, or one positive integer per gap (unequal counts allowed; a list must have `stations.length − 1` entries). Defaults to 1; total intervals must be 1–256 (`invalid-loft-subdivisions` on `subdivisions` / `subdivisions[i]`). |
+| `stations[i]` (parametric) | Required list of 2–32 exact `{ at, width, … }` records. `at` finite and strictly increasing. `width` is the full width and the height is either full `height` or distinct `upperHeight` + `lowerHeight` (finite, > 0; both forms together, or only one half-height, reject). Optional `shape` is `"ellipse"` (exponent 1) or `"superellipse"` (default); `exponent` is a signed-power roundness in [0.25, 4] (default 1, `invalid-exponent` outside, and non-1 on an ellipse rejects). Optional `offsetX` / `offsetY` and `rotationDegrees` (degrees, counter-clockwise) act in the section plane after the loop is sampled. Optional `in` / `out` are Bézier control sections with the same cross-section fields excluding `at` and nested handles; bézier interpolation requires `out` on the left station and `in` on the right station of every gap. Nonpositive authored dimensions are `invalid-loft-dimension`; all fields must already be finite numbers — expressions are never interpreted. |
+
+**Sampling and winding.** Ring point `j` of a section is the
+signed-power loop point at angle `2πj/segments` (near-axis trig values
+snap to zero), rotated and offset in the section plane; increasing
+angle is counter-clockwise. Unlike sections (ellipse vs superellipse,
+different exponents or heights) interpolate by corresponding point
+index, snapped exactly onto every authored knot. Dimensions are
+checked **after** interpolation: a sampled ring whose width or height
+goes nonpositive, or vanishes, rejects as `invalid-loft-dimension` on
+`stations` even when every authored dimension is positive. Side cells
+use the legacy band loop (outward winding on every axis, signed volume
+positive), planar cells stay native quads and nonplanar cells split
+along the first-to-third diagonal (the S01 joiner). `caps` (default
+true) adds one flat ngon per end — start reversed, end forward — and
+`smoothShading` tags side faces only. Counts: `(intervals + 1) ×
+segments` vertices and `intervals × segments` side cells (the hull
+above: 49 × 24 = 1,176 vertices, 1,152 side cells, at most 2,306 faces
+with splits). Parametric parts use generated-mesh element ids
+(`${partId}-vN` / `${partId}-fN`); the legacy explicit form keeps its
+`-vertex-ring-` / `-face-band-` ids. Worst-case counts are charged
+before any sampling, so a grid over the generated-mesh caps (8,192
+vertices / 4,096 faces / 16,384 corners) rejects
+`expansion-budget-exceeded` on `stations` and publishes nothing.
+
 **Budgets.** Preflighted like `sweep-profile` against the shared
 expansion budgets; over-budget rejects with
 `expansion-budget-exceeded` on `stations` and publishes nothing. (Hard
-caps bound one loft to 994 faces, so only the batch caps bind.) The
-loft commits as one undo step; its faces are ordinary editable faces.
+caps bound one legacy loft to 994 faces, so only the batch caps bind;
+parametric lofts additionally charge their worst-case split faces.)
+The loft commits as one undo step; its faces are ordinary editable faces.
 
 ### `add-mesh`
 

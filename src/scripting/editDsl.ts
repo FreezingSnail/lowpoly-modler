@@ -198,6 +198,12 @@ import {
   type LoftStation,
   type SweepSectionPoint,
 } from '../editor/primitives'
+import {
+  validateParametricStationList,
+  type ParametricLoftAxis,
+  type ParametricLoftInterpolationMode,
+  type ParametricStationInput,
+} from '../editor/procedural/parametricLoft'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -226,6 +232,14 @@ import {
   MAX_LOFT_STATIONS,
   MIN_LOFT_POINTS,
   MIN_LOFT_STATIONS,
+  MAX_PARAMETRIC_LOFT_EXPONENT,
+  MAX_PARAMETRIC_LOFT_INTERVALS,
+  MAX_PARAMETRIC_LOFT_SEGMENTS,
+  MIN_PARAMETRIC_LOFT_EXPONENT,
+  MIN_PARAMETRIC_LOFT_SEGMENTS,
+  PARAMETRIC_LOFT_INTERPOLATION_VALUES,
+  PARAMETRIC_LOFT_PROFILE_MODE_VALUES,
+  PARAMETRIC_SECTION_SHAPE_VALUES,
   ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
@@ -446,6 +460,14 @@ export {
   MAX_LATHE_SEGMENTS,
   MAX_LOFT_POINTS,
   MAX_LOFT_STATIONS,
+  MAX_PARAMETRIC_LOFT_EXPONENT,
+  MAX_PARAMETRIC_LOFT_INTERVALS,
+  MAX_PARAMETRIC_LOFT_SEGMENTS,
+  MIN_PARAMETRIC_LOFT_EXPONENT,
+  MIN_PARAMETRIC_LOFT_SEGMENTS,
+  PARAMETRIC_LOFT_INTERPOLATION_VALUES,
+  PARAMETRIC_LOFT_PROFILE_MODE_VALUES,
+  PARAMETRIC_SECTION_SHAPE_VALUES,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_PROJECT_FACES,
@@ -2908,6 +2930,18 @@ export interface SweepProfileCommand {
  * CCW stations and split along the (i,j)-(i+1,j+1) diagonal at export.
  * Cross-station self-intersection is NOT detected (see LoftStation).
  * Generation is preflighted against the shared expansion budgets.
+ *
+ * Parametric variant (S02, `profileMode: 'parametric'`): 2-32 authored
+ * ellipse/superellipse sections at strictly increasing `at`, sampled
+ * into `segments` (3-32) section-plane points per ring (signed powers,
+ * distinct upper/lower half-heights, degree rotation and offsets after
+ * loop sampling) and interpolated by corresponding points along
+ * `axis` (default z) with D02 `interpolation` at an explicit per-gap
+ * `subdivisions` density (total intervals 1-256), so five authored
+ * sections yield 49 rings without raising the legacy explicit-station
+ * limit. Dimensions are checked again after interpolation. The part is
+ * built through the generated-mesh gate (`${partId}-vN`/`-fN` ids, S01
+ * cell joiner); caps are flat, `smoothShading` tags sides only.
  */
 export interface LoftProfileCommand {
   type: 'loft-profile'
@@ -2931,8 +2965,30 @@ export interface LoftProfileCommand {
   baseColor?: Rgba
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
-  /** 2..32 stations with strictly increasing z; see class doc. */
-  stations: LoftStation[]
+  /**
+   * Station variant discriminator (S02). Absent keeps the legacy
+   * explicit stations exactly; `'parametric'` selects the parametric
+   * stations interpolated along the loft (see the fields below).
+   */
+  profileMode?: 'parametric'
+  /** Parametric loft axis; defaults to `z`. Parametric mode only. */
+  axis?: ParametricLoftAxis
+  /** Ring points per sampled ring, integer 3..32. Parametric mode only (required there). */
+  segments?: number
+  /** D02 interpolation of corresponding section points; defaults to `linear`. Parametric only. */
+  interpolation?: ParametricLoftInterpolationMode
+  /**
+   * Sampled intervals per station gap: one positive integer, or one per
+   * gap (total 1..256); defaults to 1. Parametric mode only.
+   */
+  subdivisions?: number | number[]
+  /**
+   * 2..32 stations in exactly one variant: legacy `{z, points}` with
+   * strictly increasing z (default), or parametric
+   * {@link ParametricStationInput} records when `profileMode` is
+   * `'parametric'`. Mixed records reject.
+   */
+  stations: LoftStation[] | ParametricStationInput[]
   /** Ngon-cap both end stations; defaults to true. */
   caps?: boolean
   /** Smooth band faces (cap ngons flat); defaults to flat. */
@@ -5523,6 +5579,15 @@ export type EditDslIssueCode =
   | 'degenerate-loft-section'
   | 'self-intersecting-loft-section'
   | 'invalid-loft-caps'
+  | 'invalid-loft-profile-mode'
+  | 'invalid-loft-axis'
+  | 'invalid-loft-interpolation'
+  | 'invalid-loft-subdivisions'
+  | 'invalid-parametric-station'
+  | 'invalid-loft-dimension'
+  | 'collapsed-loft-cell'
+  | 'reversed-loft-cell'
+  | 'invalid-loft-sample'
   | 'invalid-mesh'
   | 'invalid-topology'
   | 'invalid-sheet-size'
@@ -14784,7 +14849,172 @@ function validateLoftProfile(
     )
   }
 
-  if (!('stations' in command)) {
+  // Parametric variant discriminator (S02): profileMode "parametric"
+  // selects parametric stations; the parametric-only fields require it,
+  // and legacy stations reject it. Absent profileMode is exactly the
+  // legacy form.
+  let parametric = false
+  if ('profileMode' in command) {
+    if (command.profileMode === 'parametric') {
+      parametric = true
+    } else {
+      issues.push(
+        issue(
+          'invalid-loft-profile-mode',
+          `${path}.profileMode`,
+          commandIndex,
+          'profileMode',
+          'expected profileMode to be "parametric" (omit it for legacy explicit stations)',
+        ),
+      )
+    }
+  }
+  if (!parametric) {
+    for (const field of ['axis', 'segments', 'interpolation', 'subdivisions'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-loft-profile-mode',
+            `${path}.profileMode`,
+            commandIndex,
+            'profileMode',
+            `${field} is a parametric loft field and requires profileMode "parametric"`,
+          ),
+        )
+      }
+    }
+  }
+  if (parametric) {
+    if ('axis' in command) {
+      const value = command.axis
+      if (
+        typeof value !== 'string' ||
+        !(EDIT_AXIS_VALUES as readonly string[]).includes(value)
+      ) {
+        issues.push(
+          issue(
+            'invalid-loft-axis',
+            `${path}.axis`,
+            commandIndex,
+            'axis',
+            `expected axis to be one of ${EDIT_AXIS_VALUES.join(', ')}`,
+          ),
+        )
+      }
+    }
+    if (!('segments' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'),
+      )
+    } else if (
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_PARAMETRIC_LOFT_SEGMENTS ||
+      (command.segments as number) > MAX_PARAMETRIC_LOFT_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_PARAMETRIC_LOFT_SEGMENTS}-${MAX_PARAMETRIC_LOFT_SEGMENTS} range`,
+        ),
+      )
+    }
+    if ('interpolation' in command) {
+      const value = command.interpolation
+      if (
+        typeof value !== 'string' ||
+        !(PARAMETRIC_LOFT_INTERPOLATION_VALUES as readonly string[]).includes(value)
+      ) {
+        issues.push(
+          issue(
+            'invalid-loft-interpolation',
+            `${path}.interpolation`,
+            commandIndex,
+            'interpolation',
+            `expected interpolation to be one of ${PARAMETRIC_LOFT_INTERPOLATION_VALUES.join(', ')}`,
+          ),
+        )
+      }
+    }
+    if ('subdivisions' in command) {
+      const value = command.subdivisions
+      const gapCount =
+        Array.isArray(command.stations) &&
+        command.stations.length >= MIN_LOFT_STATIONS &&
+        command.stations.length <= MAX_LOFT_STATIONS
+          ? command.stations.length - 1
+          : null
+      const badSubdivisions = (field: string, message: string) =>
+        issues.push(
+          issue('invalid-loft-subdivisions', `${path}.${field}`, commandIndex, field, message),
+        )
+      if (typeof value === 'number') {
+        if (!Number.isSafeInteger(value) || value < 1) {
+          badSubdivisions('subdivisions', 'expected subdivisions to be a positive integer per gap')
+        } else if (gapCount !== null && value * gapCount > MAX_PARAMETRIC_LOFT_INTERVALS) {
+          badSubdivisions(
+            'subdivisions',
+            `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
+          )
+        }
+      } else if (Array.isArray(value)) {
+        let total = 0
+        let shapeBad = false
+        for (let i = 0; i < value.length; i += 1) {
+          if (!Number.isSafeInteger(value[i]) || (value[i] as number) < 1) {
+            badSubdivisions(`subdivisions[${i}]`, 'expected each subdivision count to be a positive integer')
+            shapeBad = true
+            break
+          }
+          total += value[i] as number
+        }
+        if (!shapeBad) {
+          if (gapCount !== null && value.length !== gapCount) {
+            badSubdivisions(
+              'subdivisions',
+              `expected one subdivision count per station gap (${gapCount}); got ${value.length}`,
+            )
+          } else if (total > MAX_PARAMETRIC_LOFT_INTERVALS) {
+            badSubdivisions(
+              'subdivisions',
+              `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
+            )
+          }
+        }
+      } else {
+        badSubdivisions(
+          'subdivisions',
+          'expected subdivisions to be a positive integer or a list of per-gap positive integers',
+        )
+      }
+    }
+  }
+
+  if (parametric) {
+    if (!('stations' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.stations`, commandIndex, 'stations', 'missing stations'),
+      )
+    } else {
+      const stationsIssue = validateParametricStationList(
+        command.stations,
+        command.interpolation === 'bezier' ? 'bezier' : undefined,
+      )
+      if (stationsIssue !== null) {
+        issues.push(
+          issue(
+            stationsIssue.code,
+            `${path}.${stationsIssue.field}`,
+            commandIndex,
+            stationsIssue.field,
+            stationsIssue.message,
+          ),
+        )
+      }
+    }
+  } else if (!('stations' in command)) {
     issues.push(
       issue('missing-field', `${path}.stations`, commandIndex, 'stations', 'missing stations'),
     )

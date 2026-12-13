@@ -539,12 +539,39 @@ describe('generated MCP apply_edits schema', () => {
     )
     expect(stationsSchema).toMatchObject({ type: 'array', minItems: 2, maxItems: 32 })
     const stationItems = object(stationsSchema.items, 'stations.items')
-    expect(stationItems.required).toEqual(['z', 'points'])
-    expect(object(object(stationItems.properties).points)).toMatchObject({
+    // S02: each station is exactly one of the legacy {z, points} variant
+    // or the parametric {at, width, ...} variant (runtime rejects mixes).
+    const stationVariants = stationItems.anyOf as Array<Record<string, unknown>>
+    expect(stationVariants).toHaveLength(2)
+    const legacyStation = object(stationVariants[0], 'stations.items[0]')
+    expect(legacyStation.required).toEqual(['z', 'points'])
+    expect(object(object(legacyStation.properties).points)).toMatchObject({
       type: 'array',
       minItems: 3,
       maxItems: 32,
     })
+    const parametricStation = object(stationVariants[1], 'stations.items[1]')
+    expect(parametricStation.required).toEqual(['at', 'width'])
+    expect(object(object(parametricStation.properties).shape)).toMatchObject({
+      enum: ['ellipse', 'superellipse'],
+    })
+    expect(object(object(loftSchema.properties).profileMode)).toMatchObject({
+      enum: ['parametric'],
+    })
+    expect(object(object(loftSchema.properties).segments)).toMatchObject({
+      type: 'integer',
+      minimum: 3,
+      maximum: 32,
+    })
+    expect(object(object(loftSchema.properties).interpolation)).toMatchObject({
+      enum: ['linear', 'smooth', 'catmull-rom', 'bezier'],
+    })
+    const subdivisionsSchema = object(
+      object(loftSchema.properties).subdivisions,
+      'subdivisions',
+    )
+    expect(Array.isArray(subdivisionsSchema.anyOf)).toBe(true)
+    expect(subdivisionsSchema.anyOf).toHaveLength(2)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(CREATE_PAINT_SHEET_DECLARATION)
     const sheetSchema = object(generatedDefs().createPaintSheet, 'createPaintSheet')
     expect(sheetSchema.required).toEqual([

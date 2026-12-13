@@ -4427,56 +4427,230 @@
                 ],
                 "description": "Optional parent group id; null or omitted means the scene root."
               },
+              "profileMode": {
+                "enum": [
+                  "parametric"
+                ],
+                "description": "Station variant discriminator. Absent keeps the legacy explicit {z, points} stations exactly. \"parametric\" selects the S02 parametric stations ({at, width, ...}) interpolated along the loft; the parametric-only fields (axis, segments, interpolation, subdivisions) require it. Any other value, or parametric fields without it, is invalid-loft-profile-mode."
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "Parametric loft direction: section coordinates (u, v, at) map to (u, v, at) for z (the default), (at, u, v) for x and (v, at, u) for y. Parametric mode only; any other value is invalid-loft-axis."
+              },
+              "segments": {
+                "type": "integer",
+                "minimum": 3,
+                "maximum": 32,
+                "description": "Parametric mode only (required there): ring points per sampled ring, a safe integer from 3 to 32; otherwise invalid-segments."
+              },
+              "interpolation": {
+                "enum": [
+                  "linear",
+                  "smooth",
+                  "catmull-rom",
+                  "bezier"
+                ],
+                "description": "Parametric mode only: D02 interpolation of corresponding section points across stations — \"linear\" (the default), \"smooth\" (3u^2-2u^3 per interval), \"catmull-rom\" (cubic Hermite with centered secants) or \"bezier\" (cubic Bernstein from each station out section and the next station in section; both handles are required on every gap). Any other value is invalid-loft-interpolation."
+              },
+              "subdivisions": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                ],
+                "description": "Parametric mode only: sampled intervals per station gap — one positive integer applied to every gap, or one positive integer per gap (unequal counts allowed; the list length must equal stations-1). Defaults to 1. Total intervals across the loft must be 1-256. Non-integers, nonpositive counts, wrong-length lists and totals over 256 are invalid-loft-subdivisions. Sampled rings (intervals+1) are generated lawfully without raising the legacy 32-station explicit limit."
+              },
               "stations": {
                 "type": "array",
                 "minItems": 2,
                 "maxItems": 32,
                 "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "z",
-                    "points"
-                  ],
-                  "properties": {
-                    "z": {
-                      "type": "number"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "z",
+                        "points"
+                      ],
+                      "properties": {
+                        "z": {
+                          "type": "number"
+                        },
+                        "points": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 32,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
                     },
-                    "points": {
-                      "type": "array",
-                      "minItems": 3,
-                      "maxItems": 32,
-                      "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                          "x",
-                          "y"
-                        ],
-                        "properties": {
-                          "x": {
-                            "type": "number"
-                          },
-                          "y": {
-                            "type": "number"
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "at",
+                        "width"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "shape": {
+                          "type": "string",
+                          "enum": [
+                            "ellipse",
+                            "superellipse"
+                          ]
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        },
+                        "upperHeight": {
+                          "type": "number"
+                        },
+                        "lowerHeight": {
+                          "type": "number"
+                        },
+                        "offsetX": {
+                          "type": "number"
+                        },
+                        "offsetY": {
+                          "type": "number"
+                        },
+                        "rotationDegrees": {
+                          "type": "number"
+                        },
+                        "exponent": {
+                          "type": "number"
+                        },
+                        "in": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "width"
+                          ],
+                          "properties": {
+                            "shape": {
+                              "type": "string",
+                              "enum": [
+                                "ellipse",
+                                "superellipse"
+                              ]
+                            },
+                            "width": {
+                              "type": "number"
+                            },
+                            "height": {
+                              "type": "number"
+                            },
+                            "upperHeight": {
+                              "type": "number"
+                            },
+                            "lowerHeight": {
+                              "type": "number"
+                            },
+                            "offsetX": {
+                              "type": "number"
+                            },
+                            "offsetY": {
+                              "type": "number"
+                            },
+                            "rotationDegrees": {
+                              "type": "number"
+                            },
+                            "exponent": {
+                              "type": "number"
+                            }
+                          }
+                        },
+                        "out": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "width"
+                          ],
+                          "properties": {
+                            "shape": {
+                              "type": "string",
+                              "enum": [
+                                "ellipse",
+                                "superellipse"
+                              ]
+                            },
+                            "width": {
+                              "type": "number"
+                            },
+                            "height": {
+                              "type": "number"
+                            },
+                            "upperHeight": {
+                              "type": "number"
+                            },
+                            "lowerHeight": {
+                              "type": "number"
+                            },
+                            "offsetX": {
+                              "type": "number"
+                            },
+                            "offsetY": {
+                              "type": "number"
+                            },
+                            "rotationDegrees": {
+                              "type": "number"
+                            },
+                            "exponent": {
+                              "type": "number"
+                            }
                           }
                         }
                       }
                     }
-                  }
+                  ]
                 },
-                "description": "Two to 32 stations {z, points} in part-local builder space: z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime."
+                "description": "Two to 32 stations, in exactly one of the two variants selected by profileMode. Legacy (default): {z, points} in part-local builder space, z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime. Parametric (profileMode \"parametric\"): {at, width, ...} sections with at strictly increasing, full width and either height or upperHeight+lowerHeight (finite, greater than 0), optional shape (\"ellipse\" exponent 1, or \"superellipse\"), exponent in [0.25, 4] (default 1), offsetX/offsetY and rotationDegrees (degrees, in the section plane after loop sampling), plus bezier-only in/out control sections carrying the same cross-section fields excluding at and nested handles. Mixed legacy/parametric records, nonpositive authored dimensions and bad exponents reject at runtime; interpolated dimensions are checked again after sampling."
               },
               "caps": {
                 "type": "boolean",
-                "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex). False leaves open ends. A non-boolean is invalid-loft-caps."
+                "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; parametric caps are flat even when smoothShading is on). False leaves open ends. A non-boolean is invalid-loft-caps."
               },
               "smoothShading": {
                 "type": "boolean",
                 "description": "When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading."
               }
             },
-            "description": "Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
+            "description": "Creates one editable lofted part: corresponding profile rings connected in order as a single part. Legacy mode (profileMode absent, the original form): rings at strictly increasing local z, stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`), ring vertex j at station i is (points[j].x, points[j].y, z_i), band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]] facing outward for counter-clockwise stations, nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal), capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z), face count (stations-1) x points band quads plus 2 cap ngons, vertex count stations x points. LIMITED CHECKING (legacy): only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Parametric mode (profileMode \"parametric\", S02): 2-32 authored {at, width, ...} ellipse/superellipse sections (signed-power loops with distinct upper/lower heights, offsets and degree rotations in the section plane) on axis x/y/z (default z) with 3-32 segments, interpolated by corresponding points (linear/smooth/catmull-rom/bezier with numeric in/out control sections) at an explicit per-gap subdivision density (total intervals 1-256), so five authored sections yield 49 rings at 12 subdivisions per gap without raising the legacy explicit-station limit; dimensions are checked after interpolation, caps are flat by default and smoothShading tags sides only; the part is built through the generated-mesh gate (`${partId}-vN`/`-fN` element ids, S01 cell joiner: planar quads kept, nonplanar cells split along corners 0-2). Mixed legacy/parametric station records reject. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command, worst-case cell splits for parametric lofts; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
           },
           "createPaintSheet": {
             "type": "object",

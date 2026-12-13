@@ -4356,13 +4356,23 @@ mod tests {
             loft_profile["properties"]["stations"]["maxItems"],
             json!(32)
         );
+        // S02: station items are oneOf legacy {z, points} / parametric {at, width}.
         assert_eq!(
-            loft_profile["properties"]["stations"]["items"]["required"],
+            loft_profile["properties"]["stations"]["items"]["anyOf"][0]["required"],
             json!(["z", "points"])
         );
         assert_eq!(
-            loft_profile["properties"]["stations"]["items"]["properties"]["points"]["maxItems"],
+            loft_profile["properties"]["stations"]["items"]["anyOf"][0]["properties"]["points"]
+                ["maxItems"],
             json!(32)
+        );
+        assert_eq!(
+            loft_profile["properties"]["stations"]["items"]["anyOf"][1]["required"],
+            json!(["at", "width"])
+        );
+        assert_eq!(
+            loft_profile["properties"]["profileMode"]["enum"],
+            json!(["parametric"])
         );
         assert!(loft_profile["description"]
             .as_str()
