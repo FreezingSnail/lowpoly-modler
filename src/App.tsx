@@ -614,6 +614,9 @@ export default function App() {
   // Session-only lighting-helper visibility (L03): drives the panel
   // Helpers toggle and the viewport sun overlay; never persisted.
   const [helpersVisible, setHelpersVisible] = useState(true)
+  // Session-only selected point light (L04): drives the panel Select
+  // toggles and the viewport gizmo; separate from part selection.
+  const [selectedPointLightId, setSelectedPointLightId] = useState<string | null>(null)
   // Saved presentation (R12/R13): display controls read/write the
   // committed presentation record; absence means legacy defaults.
   const presentation = document.presentation
@@ -6648,6 +6651,8 @@ export default function App() {
               lightGesture={lightGesture}
               helpersVisible={helpersVisible}
               onHelpersVisibleChange={setHelpersVisible}
+              selectedPointLightId={selectedPointLightId}
+              onSelectedPointLightChange={setSelectedPointLightId}
               getPointLightPlacementContext={() =>
                 viewportRef.current?.getPointLightPlacementContext() ?? null
               }
@@ -7039,6 +7044,13 @@ export default function App() {
             background={presentationBackground}
             antialias={presentationAntialias}
             outlines={presentationOutlines}
+            pointLights={lightingValues.pointLights}
+            selectedPointLightId={selectedPointLightId}
+            onSelectPointLight={setSelectedPointLightId}
+            helpersVisible={helpersVisible}
+            lightGesture={lightGesture}
+            onLightingPatch={patchPresentation}
+            pointLightGizmoDisabled={session.isEditing}
             sunOverlay={
               <SunControl
                 variant="overlay"

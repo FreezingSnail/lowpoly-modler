@@ -22,10 +22,13 @@ import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type {
   PartRecord,
+  PointLightRecord,
   ProjectDocument,
   ProjectPresentation,
+  ProjectPresentationPatch,
   Vec3,
 } from '../editor/document'
+import type { LightGestureController } from '../ui/lightGesture'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
 import {
   canTransformNode,
@@ -101,6 +104,16 @@ import {
   animateControlsSpace,
   type AnimateTool,
 } from './animateTool'
+import {
+  PointLightGizmoDragController,
+  PointLightGizmoOverlay,
+  attachPointLightGizmoCancelListeners,
+  isPointLightGizmoEnabled,
+  proxyWorldPosition,
+  resolveSelectedPointLightId,
+  setProxyWorldPosition,
+  type PointLightGizmoCancelTarget,
+} from './pointLightGizmo'
 
 /** Visible transform tools backed by a Three.js handle. */
 export type TransformTool = 'move' | 'rotate' | 'resize'
@@ -342,6 +355,27 @@ export interface ViewportProps {
    * its pointer events never reach the canvas gestures. Omitted = none.
    */
   sunOverlay?: ReactNode
+  /**
+   * Point lights for the viewport gizmo (L04). World positions from the
+   * committed presentation; omitted = no point helpers. The overlay is
+   * viewport-only (outside DocumentScene.root): never bounds/ID/export.
+   */
+  pointLights?: readonly PointLightRecord[]
+  /**
+   * Point selected for translation, separate from part selection.
+   * Controlled when supplied; when undefined the viewport keeps its
+   * own session-local point selection (marker clicks still work).
+   */
+  selectedPointLightId?: string | null
+  onSelectPointLight?: (pointLightId: string | null) => void
+  /** Session helpers visibility (L04); omitted = visible. */
+  helpersVisible?: boolean
+  /** Shared P03 gesture controller for gizmo drags (one undo). */
+  lightGesture?: LightGestureController
+  /** Legacy per-sample patch sink when no gesture controller is supplied. */
+  onLightingPatch?: (patch: ProjectPresentationPatch) => void
+  /** Session editing lock: hides/freezes the point gizmo when true. */
+  pointLightGizmoDisabled?: boolean
 }
 
 interface DragState {
@@ -373,6 +407,8 @@ interface ViewportRuntime {
     partIds: readonly [string, string] | null,
   ) => void
   syncTransform: () => void
+  syncPointLightGizmo: () => void
+  syncPointLightPreview: (presentation: ProjectPresentation | undefined) => void
   syncShapeScene: () => void
   syncShapeOverlay: () => void
   clearShapeHover: () => void
@@ -463,6 +499,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onFillFaceRef = useRef(props.onFillFace)
   const onBlockedPaintRef = useRef(props.onBlockedPaint)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
+  const pointLightsRef = useRef<readonly PointLightRecord[]>(
+    props.pointLights ?? [],
+  )
+  const selectedPointLightIdRef = useRef<string | null | undefined>(
+    props.selectedPointLightId,
+  )
+  const onSelectPointLightRef = useRef(props.onSelectPointLight)
+  const helpersVisibleRef = useRef<boolean | undefined>(props.helpersVisible)
+  const lightGestureRef = useRef(props.lightGesture ?? null)
+  const onLightingPatchRef = useRef(props.onLightingPatch)
+  const pointLightGizmoDisabledRef = useRef(
+    props.pointLightGizmoDisabled ?? false,
+  )
   const ditheredLightingRef = useRef(props.ditheredLighting)
   // Retained across antialias renderer recreations so the user's camera
   // (including orthographic named-view state) survives a fresh GL context.
@@ -695,6 +744,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onCameraViewChangeRef.current = props.onCameraViewChange
   }, [props.onCameraViewChange])
+
+  useEffect(() => {
+    pointLightsRef.current = props.pointLights ?? []
+  }, [props.pointLights])
+
+  useEffect(() => {
+    selectedPointLightIdRef.current = props.selectedPointLightId
+  }, [props.selectedPointLightId])
+
+  useEffect(() => {
+    onSelectPointLightRef.current = props.onSelectPointLight
+  }, [props.onSelectPointLight])
+
+  useEffect(() => {
+    helpersVisibleRef.current = props.helpersVisible
+  }, [props.helpersVisible])
+
+  useEffect(() => {
+    lightGestureRef.current = props.lightGesture ?? null
+  }, [props.lightGesture])
+
+  useEffect(() => {
+    onLightingPatchRef.current = props.onLightingPatch
+  }, [props.onLightingPatch])
+
+  useEffect(() => {
+    pointLightGizmoDisabledRef.current = props.pointLightGizmoDisabled ?? false
+  }, [props.pointLightGizmoDisabled])
 
   useEffect(() => {
     ditheredLightingRef.current = props.ditheredLighting
@@ -943,6 +1020,222 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     scene.add(transformHelper)
     transformControls.detach()
 
+    // Point-light gizmo (L04): a second, dedicated TransformControls on
+    // a viewport-only proxy. While a point is selected (separately from
+    // part selection) and helpers are on, the model gizmo detaches and
+    // this one owns translation; the range sphere is non-pickable and
+    // the whole overlay sits outside DocumentScene.root.
+    const pointOverlay = new PointLightGizmoOverlay()
+    scene.add(pointOverlay.group)
+    const pointControls = new TransformControls(
+      cameraRig.camera,
+      renderer.domElement,
+    )
+    pointControls.setMode('translate')
+    pointControls.setSpace('world')
+    pointControls.setSize(0.85)
+    const pointHelper = pointControls.getHelper()
+    scene.add(pointHelper)
+    pointControls.detach()
+
+    const pointDrag = new PointLightGizmoDragController({
+      getLights: () => pointLightsRef.current,
+      getLightGesture: () => lightGestureRef.current,
+      onPatch: (patch) => onLightingPatchRef.current?.(patch),
+      isDisabled: () => pointLightGizmoDisabledRef.current,
+    })
+    let internalSelectedPointLightId: string | null = null
+    let pointDragCancelled = false
+    let detachPointCancelListeners: (() => void) | null = null
+
+    const effectiveSelectedPointLightId = (): string | null =>
+      selectedPointLightIdRef.current !== undefined
+        ? selectedPointLightIdRef.current
+        : internalSelectedPointLightId
+
+    const pointGizmoEnabledNow = (): boolean =>
+      isPointLightGizmoEnabled({
+        lights: pointLightsRef.current,
+        selectedId: effectiveSelectedPointLightId(),
+        helpersVisible: helpersVisibleRef.current,
+        mode: modeRef.current,
+        disabled: pointLightGizmoDisabledRef.current,
+      })
+
+    const cancelActivePointDrag = (): void => {
+      if (!pointDrag.isDragging && !pointControls.dragging) {
+        return
+      }
+      pointDragCancelled = true
+      pointDrag.cancel()
+      const selectedId = resolveSelectedPointLightId(
+        pointLightsRef.current,
+        effectiveSelectedPointLightId(),
+      )
+      const committed =
+        selectedId === null
+          ? undefined
+          : pointLightsRef.current.find((light) => light.id === selectedId)
+      if (committed !== undefined) {
+        setProxyWorldPosition(pointOverlay.proxy, committed.position)
+      }
+      pointControls.reset()
+      pointControls.pointerUp(null)
+      detachPointCancelListeners?.()
+      detachPointCancelListeners = null
+      host.dataset.pointLightDragging = ''
+      requestRender()
+    }
+
+    const syncPointLightGizmo = (): void => {
+      const lights = pointLightsRef.current
+      if (!pointGizmoEnabledNow()) {
+        if (pointControls.dragging || pointDrag.isDragging) {
+          cancelActivePointDrag()
+        }
+        // Markers stay visible/pickable for (re)selection in object mode
+        // with helpers on; only the handles + range sphere need a point.
+        const markersVisible =
+          helpersVisibleRef.current !== false &&
+          modeRef.current === 'object' &&
+          !pointLightGizmoDisabledRef.current
+        pointOverlay.sync({
+          lights,
+          selectedId: null,
+          helpersVisible: markersVisible,
+        })
+        pointControls.detach()
+        host.dataset.selectedPointLightId = ''
+        host.dataset.pointLightGizmo = 'false'
+        host.dataset.pointLightDragging = ''
+        requestRender()
+        return
+      }
+      const selectedId = resolveSelectedPointLightId(
+        lights,
+        effectiveSelectedPointLightId(),
+      )!
+      if (pointDrag.isDragging && pointDrag.activeId !== selectedId) {
+        cancelActivePointDrag()
+      }
+      const dragging = pointControls.dragging
+      pointOverlay.sync({
+        lights,
+        selectedId,
+        helpersVisible: true,
+        previewPosition: dragging
+          ? proxyWorldPosition(pointOverlay.proxy)
+          : null,
+        moveProxy: !dragging,
+      })
+      host.dataset.selectedPointLightId = selectedId
+      host.dataset.pointLightGizmo = 'true'
+      if (!dragging) {
+        pointControls.setMode('translate')
+        pointControls.setSpace('world')
+        const steps = gestureSnapSteps(
+          snapEnabledRef.current,
+          snapSettingsRef.current,
+        )
+        pointControls.setTranslationSnap(steps.translation)
+        pointControls.attach(pointOverlay.proxy)
+      }
+      requestRender()
+    }
+
+    const syncPointLightPreview = (
+      presentation: ProjectPresentation | undefined,
+    ): void => {
+      const previewLights = presentation?.pointLights
+      if (previewLights === undefined || !pointGizmoEnabledNow()) {
+        return
+      }
+      const selectedId = resolveSelectedPointLightId(
+        previewLights,
+        effectiveSelectedPointLightId(),
+      )
+      const selected = previewLights.find((light) => light.id === selectedId)
+      pointOverlay.sync({
+        lights: previewLights,
+        selectedId,
+        helpersVisible: true,
+        previewPosition: selected?.position ?? null,
+        moveProxy: false,
+      })
+    }
+
+    const selectPointLight = (pointLightId: string | null): void => {
+      if (selectedPointLightIdRef.current === undefined) {
+        internalSelectedPointLightId = pointLightId
+      }
+      onSelectPointLightRef.current?.(pointLightId)
+      syncPointLightGizmo()
+    }
+
+    const onPointObjectChange = (): void => {
+      if (!pointControls.dragging || !pointDrag.isDragging) {
+        return
+      }
+      const activeId = pointDrag.activeId
+      if (activeId === null) return
+      const position = proxyWorldPosition(pointOverlay.proxy)
+      if (!pointDrag.sample(activeId, position)) {
+        cancelActivePointDrag()
+        return
+      }
+      pointOverlay.sync({
+        lights: pointLightsRef.current,
+        selectedId: activeId,
+        helpersVisible: true,
+        previewPosition: position,
+        moveProxy: false,
+      })
+      requestRender()
+    }
+
+    const onPointDraggingChanged = (event: { value: unknown }): void => {
+      if (Boolean(event.value)) {
+        // Freeze model actions: the point drag owns the canvas now.
+        transformControls.detach()
+        const selectedId = resolveSelectedPointLightId(
+          pointLightsRef.current,
+          effectiveSelectedPointLightId(),
+        )
+        if (selectedId === null || !pointDrag.begin(selectedId)) {
+          pointDragCancelled = true
+          pointControls.reset()
+          pointControls.pointerUp(null)
+          requestRender()
+          return
+        }
+        pointDragCancelled = false
+        host.dataset.pointLightDragging = 'true'
+        detachPointCancelListeners?.()
+        detachPointCancelListeners = attachPointLightGizmoCancelListeners(
+          window as unknown as PointLightGizmoCancelTarget,
+          () => cancelActivePointDrag(),
+        )
+      } else {
+        detachPointCancelListeners?.()
+        detachPointCancelListeners = null
+        host.dataset.pointLightDragging = ''
+        if (pointDragCancelled) {
+          pointDragCancelled = false
+          syncPointLightGizmo()
+        } else {
+          pointDrag.commit()
+          syncPointLightGizmo()
+        }
+      }
+      requestRender()
+    }
+
+    pointControls.addEventListener('objectChange', onPointObjectChange)
+    pointControls.addEventListener(
+      'dragging-changed',
+      onPointDraggingChanged,
+    )
+
     // Shared Move state. Membership lives in App's selection; this only
     // freezes the gesture-start baseline (ordered ids, combined-bounds
     // centre, per-part parent/world matrices) while the gizmo is dragged.
@@ -1141,6 +1434,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const syncTransform = (): void => {
       syncPivotMarker()
+
+      // L04: a selected point owns translation (separately from model
+      // selection). The part gizmo detaches until the point is
+      // deselected, helpers hide, mode leaves object, or the point is
+      // deleted; part selection/outline itself is untouched.
+      if (pointGizmoEnabledNow()) {
+        pivotEditActive = false
+        transformControls.detach()
+        attachedNodeId = null
+        detachMultiMove()
+        return
+      }
 
       const groupId = selectedGroupIdRef.current
       const partId = groupId === null ? selectedPartIdRef.current : null
@@ -1605,6 +1910,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       return null
+    }
+
+    const pickPointMarkerAt = (
+      clientX: number,
+      clientY: number,
+    ): string | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+      return pointOverlay.pickMarker(raycaster)
     }
 
     const pickSocketAt = (clientX: number, clientY: number): string | null => {
@@ -2535,8 +2858,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onHoverPointerMove = (event: PointerEvent): void => {
+      if (pointControls.dragging) {
+        clearShapeHover()
+        return
+      }
       if (modeRef.current === 'paint') {
-        const blocked = drag !== null || transformControls.dragging
+        const blocked =
+          drag !== null || transformControls.dragging || pointControls.dragging
         setHoveredShapeFace(
           blocked ? null : pickMappedFaceAt(event.clientX, event.clientY),
         )
@@ -2547,7 +2875,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         !canHoverShapeFace({
           shapeMode: modeRef.current === 'shape',
           pointEditing: pointEditingRef.current,
-          dragging: drag !== null || transformControls.dragging,
+          dragging:
+            drag !== null ||
+            transformControls.dragging ||
+            pointControls.dragging,
         })
       ) {
         clearShapeHover()
@@ -2682,12 +3013,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         drag !== null ||
         event.button !== 0 ||
         event.isPrimary === false ||
-        transformControls.dragging
+        transformControls.dragging ||
+        pointControls.dragging
       ) {
         return
       }
 
       clearShapeHover()
+      // L04: a marker click selects only the point (model selection is
+      // preserved) and never starts orbit/pick. Gizmo handle hits were
+      // already claimed above via pointControls.dragging.
+      if (modeRef.current === 'object') {
+        const pointLightId = pickPointMarkerAt(event.clientX, event.clientY)
+        if (pointLightId !== null) {
+          event.preventDefault()
+          selectPointLight(pointLightId)
+          return
+        }
+      }
       const partId = pickPartAt(event.clientX, event.clientY)
       if (partId === null && onSelectSocketGroupRef.current !== undefined) {
         const socketGroupId = pickSocketAt(event.clientX, event.clientY)
@@ -2772,6 +3115,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onWheel = (event: WheelEvent): void => {
+      if (pointControls.dragging) return
       event.preventDefault()
       const scale =
         event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
@@ -2793,6 +3137,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       setSelection,
       setIntersectionHighlight,
       syncTransform,
+      syncPointLightGizmo,
+      syncPointLightPreview,
       syncShapeScene,
       syncShapeOverlay,
       clearShapeHover,
@@ -2843,6 +3189,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       transformControls.dispose()
       scene.remove(transformHelper)
       scene.remove(transformProxy)
+
+      detachPointCancelListeners?.()
+      detachPointCancelListeners = null
+      pointDrag.dispose()
+      pointControls.removeEventListener(
+        'objectChange',
+        onPointObjectChange,
+      )
+      pointControls.removeEventListener(
+        'dragging-changed',
+        onPointDraggingChanged,
+      )
+      pointControls.dispose()
+      scene.remove(pointHelper)
+      pointOverlay.dispose()
+      scene.remove(pointOverlay.group)
 
       clearSelection()
       clearShapeScene()
@@ -3010,6 +3372,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.interactionMode,
     props.mode,
     props.setPivotEnabled,
+    antialiasKey,
+  ])
+
+  // Point-light gizmo only (L04): selection/lights/helpers/mode changes
+  // reconcile the viewport-only overlay and yield/return the model
+  // gizmo. Mid-drag syncs never reset the proxy (dragging guard inside).
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+    runtime.syncPointLightGizmo()
+    runtime.syncTransform()
+    runtime.requestRender()
+  }, [
+    props.pointLights,
+    props.selectedPointLightId,
+    props.helpersVisible,
+    props.pointLightGizmoDisabled,
+    props.lightGesture,
+    props.mode,
     antialiasKey,
   ])
 
@@ -3207,6 +3590,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         runtime.documentScene.previewLightingRig(
           resolveLightingRig(presentation),
         )
+        runtime.syncPointLightPreview(presentation)
         lightingPreviewCountRef.current += 1
         if (hostRef.current !== null) {
           hostRef.current.dataset.lightingPreviewCount = String(
@@ -3263,6 +3647,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-bevel-preview-part-id={props.bevelPreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
+      data-selected-point-light-id={props.selectedPointLightId ?? ''}
+      data-point-light-gizmo="false"
     >
       {props.sunOverlay ? (
         <div className="viewport-sun-overlay" data-sun-overlay="">

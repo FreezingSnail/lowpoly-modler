@@ -92,6 +92,14 @@ export interface LightingPanelProps {
    */
   helpersVisible?: boolean
   onHelpersVisibleChange?: (visible: boolean) => void
+  /**
+   * Selected point light for the viewport gizmo (L04), kept separate
+   * from model selection. Controlled when supplied; otherwise the
+   * panel keeps session-local state. Toggling a point's Select button
+   * selects it (or clears it when already selected).
+   */
+  selectedPointLightId?: string | null
+  onSelectedPointLightChange?: (id: string | null) => void
 }
 
 export default function LightingPanel({
@@ -104,6 +112,8 @@ export default function LightingPanel({
   initiallyOpen = false,
   helpersVisible,
   onHelpersVisibleChange,
+  selectedPointLightId,
+  onSelectedPointLightChange,
 }: LightingPanelProps) {
   const [disclosure, setDisclosure] = useState<LightingPanelDisclosureState>({
     open: initiallyOpen,
@@ -117,6 +127,20 @@ export default function LightingPanel({
   // it (L03): local to this panel instance, never written out.
   const [sessionHelpersVisible, setSessionHelpersVisible] = useState(true)
   const effectiveHelpersVisible = helpersVisible ?? sessionHelpersVisible
+  // Separate point selection (L04): controlled via props when supplied,
+  // else session-local; never the model/part selection.
+  const [sessionSelectedPointLightId, setSessionSelectedPointLightId] =
+    useState<string | null>(null)
+  const effectiveSelectedPointLightId =
+    selectedPointLightId ?? sessionSelectedPointLightId
+  const selectPointLight = (id: string | null): void => {
+    if (selectedPointLightId !== undefined) {
+      onSelectedPointLightChange?.(id)
+    } else {
+      setSessionSelectedPointLightId(id)
+      onSelectedPointLightChange?.(id)
+    }
+  }
   const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const { open } = disclosure
@@ -261,6 +285,18 @@ export default function LightingPanel({
     if (disabled) cancelGesture()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled])
+
+  // Deletion cleanup (L04): a selected point that no longer exists can
+  // never drive the viewport gizmo. Runs also after add/remove cycles.
+  useEffect(() => {
+    if (
+      effectiveSelectedPointLightId !== null &&
+      !values.pointLights.some((light) => light.id === effectiveSelectedPointLightId)
+    ) {
+      selectPointLight(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values.pointLights, effectiveSelectedPointLightId])
 
   const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isLightingPanelEscapeKey(event.key)) {
@@ -600,6 +636,20 @@ export default function LightingPanel({
               const rangeKey = `point-${light.id}-range`
               return (
                 <span key={light.id} className="lighting-point-row">
+                  <button
+                    type="button"
+                    aria-pressed={effectiveSelectedPointLightId === light.id}
+                    aria-label={`Select point light ${light.id}`}
+                    data-point-select={light.id}
+                    disabled={disabled}
+                    onClick={() =>
+                      selectPointLight(
+                        effectiveSelectedPointLightId === light.id ? null : light.id,
+                      )
+                    }
+                  >
+                    Select
+                  </button>
                   <input
                     type="color"
                     aria-label={`Point light ${light.id} color`}
@@ -736,6 +786,9 @@ export default function LightingPanel({
                     disabled={disabled}
                     onClick={() => {
                       clearPointDrafts(light.id)
+                      if (effectiveSelectedPointLightId === light.id) {
+                        selectPointLight(null)
+                      }
                       patchDiscrete(
                         removePointLightPatch(values.pointLights, light.id),
                       )
@@ -753,13 +806,17 @@ export default function LightingPanel({
               onClick={() => {
                 // The new light reuses the first free id; drop any orphan
                 // drafts under it so stale text never leaks across (L02).
-                clearPointDrafts(nextPointLightId(values.pointLights))
+                const newPointLightId = nextPointLightId(values.pointLights)
+                clearPointDrafts(newPointLightId)
                 patchDiscrete(
                   addPointLightPatch(
                     values,
                     getPointLightPlacementContext?.() ?? null,
                   ),
                 )
+                // Show the new lamp's gizmo immediately (L04), separately
+                // from any model selection.
+                selectPointLight(newPointLightId)
               }}
             >
               + Point
