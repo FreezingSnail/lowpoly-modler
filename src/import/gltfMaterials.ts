@@ -606,11 +606,33 @@ export async function importGltfMaterials(
       id: `${prefix}-material-${sourceIndex}`,
       name: sourceMaterial.authoredName,
       color: linearFactorToRgba(materialFactor(appearance)),
+      // M03: physical factors verbatim (clamped), omitted only at the
+      // editor's matte defaults (metallic 0 / roughness 1) so legacy
+      // records stay lean; glTF defaults (1, 1) store metallic 1.
+      ...(() => {
+        const metallic = Math.min(1, Math.max(0, sourceMaterial.metallicFactor))
+        return metallic !== 0 ? { metallic } : {}
+      })(),
+      ...(() => {
+        const roughness = Math.min(1, Math.max(0, sourceMaterial.roughnessFactor))
+        return roughness !== 1 ? { roughness } : {}
+      })(),
       ...(sourceMaterial.unlit === true ? { unlit: true } : {}),
       ...(sourceMaterial.emissiveFactor != null &&
       !(sourceMaterial.emissiveFactor[0] === 0 && sourceMaterial.emissiveFactor[1] === 0 && sourceMaterial.emissiveFactor[2] === 0)
         ? { emissive: [...sourceMaterial.emissiveFactor] as [number, number, number] }
         : {}),
+      // M06 inverse: extension strength folds back onto the record when
+      // non-unit; unlit records never carry it (M05 combo preserved).
+      ...(() => {
+        const strength = Math.min(
+          32,
+          Math.max(0, sourceMaterial.emissiveStrength ?? 1),
+        )
+        return sourceMaterial.unlit !== true && strength !== 1
+          ? { emissiveStrength: strength }
+          : {}
+      })(),
       // M3: linear factor verbatim (no sRGB conversion), omitted at identity.
       ...(() => {
         const f = materialFactor(appearance)

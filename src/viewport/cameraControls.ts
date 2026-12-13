@@ -63,6 +63,13 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
+function boxFinite(box: THREE.Box3): boolean {
+  return (
+    Number.isFinite(box.min.x) && Number.isFinite(box.min.y) && Number.isFinite(box.min.z) &&
+    Number.isFinite(box.max.x) && Number.isFinite(box.max.y) && Number.isFinite(box.max.z)
+  )
+}
+
 export class ViewportCamera {
   readonly perspective: THREE.PerspectiveCamera
   readonly orthographic: THREE.OrthographicCamera
@@ -78,6 +85,15 @@ export class ViewportCamera {
   private orthoSize = 3.5
   private width = 1
   private height = 1
+  /** Cached visible world bounds published by the scene (4yi.1). */
+  private sceneBounds: THREE.Box3 | null = null
+  /** Explicit frame() target, used as clip fallback before scene bounds publish. */
+  private frameBounds: THREE.Box3 | null = null
+  /** Most recent explicit fit / host-applied scales (range derivation). */
+  private fitDistance: number | null = null
+  private fitOrthoSize: number | null = null
+  private maxDistanceAllowance = MAX_DISTANCE
+  private maxOrthoAllowance = MAX_ORTHO_SIZE
 
   constructor() {
     this.perspective = new THREE.PerspectiveCamera(45, 1, 0.01, 1000)
@@ -130,15 +146,86 @@ export class ViewportCamera {
     }
   }
 
+  /** Current adaptive perspective distance ceiling (4yi.1). */
+  get maxDistance(): number {
+    return this.maxDistanceAllowance
+  }
+
+  /** Current adaptive orthographic half-height ceiling (4yi.1). */
+  get maxOrthoSize(): number {
+    return this.maxOrthoAllowance
+  }
+
+  /**
+   * Publish the cached visible world union from the scene (4yi.1).
+   * Refreshes the adaptive ceilings and clip depth from the new span;
+   * never moves the current pose. Null/empty/non-finite bounds restore
+   * the legacy ceilings (the active scale remains a floor).
+   */
+  setSceneBounds(box: THREE.Box3 | null): void {
+    this.sceneBounds =
+      box !== null && !box.isEmpty() && boxFinite(box) ? box.clone() : null
+    this.refreshAllowances()
+    this.update()
+  }
+
+  private fitDistanceForRadius(radius: number): number {
+    const aspect = this.width / this.height
+    const halfFovV = THREE.MathUtils.degToRad(this.perspective.fov / 2)
+    const halfFovH = Math.atan(Math.tan(halfFovV) * aspect)
+    const tighter = Math.min(halfFovV, halfFovH)
+    return (radius / Math.sin(tighter)) * FRAME_PADDING
+  }
+
+  private fitOrthoSizeForRadius(radius: number): number {
+    const aspect = this.width / this.height
+    return (radius * FRAME_PADDING) / Math.min(1, aspect)
+  }
+
+  /**
+   * Derive zoom ceilings from scene span, aspect, the most recent
+   * explicit fit/host pose, and the active scale (4yi.1). Called only
+   * on context changes (bounds publish, resize, frame, host pose) —
+   * never per wheel event, so the bound stays stable while zooming.
+   */
+  private refreshAllowances(): void {
+    let fitDistance = this.fitDistance
+    let fitOrtho = this.fitOrthoSize
+    const bounds = this.sceneBounds
+    if (bounds !== null && !bounds.isEmpty()) {
+      const size = bounds.getSize(new THREE.Vector3())
+      const radius = Math.max(size.length() / 2, 0.5)
+      fitDistance = Math.max(fitDistance ?? 0, this.fitDistanceForRadius(radius))
+      fitOrtho = Math.max(fitOrtho ?? 0, this.fitOrthoSizeForRadius(radius))
+    }
+    this.maxDistanceAllowance = Math.max(
+      MAX_DISTANCE,
+      fitDistance !== null ? fitDistance * 2 : 0,
+      this.distance,
+    )
+    this.maxOrthoAllowance = Math.max(
+      MAX_ORTHO_SIZE,
+      fitOrtho !== null ? fitOrtho * 2 : 0,
+      this.orthoSize,
+    )
+  }
+
   /**
    * Apply a plain position/target pair as a perspective pose. Yaw, pitch and
    * distance are recovered from the offset (pitch clamped just inside the
    * poles, distance to the rig limits). View-only: no document state changes.
+   * Non-finite poses leave the rig untouched.
    */
   setCameraState(state: {
     position: { x: number; y: number; z: number }
     target: { x: number; y: number; z: number }
   }): void {
+    if (
+      ![state.position.x, state.position.y, state.position.z,
+        state.target.x, state.target.y, state.target.z].every(Number.isFinite)
+    ) {
+      return
+    }
     const offset = new THREE.Vector3(
       state.position.x - state.target.x,
       state.position.y - state.target.y,
@@ -149,7 +236,9 @@ export class ViewportCamera {
     this.activeView = 'perspective'
     this.target.set(state.target.x, state.target.y, state.target.z)
     if (length > Number.EPSILON && Number.isFinite(length)) {
-      this.distance = clamp(length, MIN_DISTANCE, MAX_DISTANCE)
+      this.fitDistance = Math.max(this.fitDistance ?? 0, length)
+      this.refreshAllowances()
+      this.distance = clamp(length, MIN_DISTANCE, this.maxDistanceAllowance)
       this.pitch = clamp(
         -Math.asin(clamp(offset.y / length, -1, 1)),
         -PITCH_LIMIT,
@@ -166,6 +255,7 @@ export class ViewportCamera {
     this.height = Math.max(1, height)
     this.perspective.aspect = this.width / this.height
     this.perspective.updateProjectionMatrix()
+    this.refreshAllowances()
     this.updateOrthoProjection()
     this.update()
   }
@@ -201,21 +291,32 @@ export class ViewportCamera {
     this.update()
   }
 
-  /** Zoom with a normalized wheel delta. Negative scrolls in. */
+  /**
+   * Zoom with a normalized wheel delta. Negative scrolls in. Clamped in
+   * log space so extreme finite deltas saturate at the adaptive
+   * ceilings without overflow; non-finite deltas leave the view intact.
+   */
   zoom(deltaY: number): void {
-    const factor = Math.exp(deltaY * ZOOM_SPEED)
+    if (!Number.isFinite(deltaY)) {
+      return
+    }
+    const logStep = deltaY * ZOOM_SPEED
 
     if (this.isOrthographic) {
-      this.orthoSize = clamp(
-        this.orthoSize * factor,
-        MIN_ORTHO_SIZE,
-        MAX_ORTHO_SIZE,
+      this.orthoSize = Math.exp(
+        clamp(
+          Math.log(this.orthoSize) + logStep,
+          Math.log(MIN_ORTHO_SIZE),
+          Math.log(this.maxOrthoAllowance),
+        ),
       )
     } else {
-      this.distance = clamp(
-        this.distance * factor,
-        MIN_DISTANCE,
-        MAX_DISTANCE,
+      this.distance = Math.exp(
+        clamp(
+          Math.log(this.distance) + logStep,
+          Math.log(MIN_DISTANCE),
+          Math.log(this.maxDistanceAllowance),
+        ),
       )
     }
 
@@ -274,9 +375,16 @@ export class ViewportCamera {
     this.update()
   }
 
-  /** Fit a world-space box in the current camera. */
+  /**
+   * Fit a world-space box in the current camera (4yi.1): perspective
+   * uses the tighter of the vertical/horizontal half-angles, the
+   * orthographic half-height divides the padded radius by
+   * min(1, aspect); both keep all eight corners inside the frustum at
+   * any aspect. The fit scales are remembered for ceiling derivation.
+   */
   frame(box: THREE.Box3 | null): void {
-    if (box === null || box.isEmpty()) {
+    if (box === null || box.isEmpty() || !boxFinite(box)) {
+      this.frameBounds = null
       this.target.set(0, 0, 0)
       this.orthoSize = 3.5
       this.distance = 7
@@ -289,11 +397,12 @@ export class ViewportCamera {
     const radius = Math.max(size.length() / 2, 0.5)
 
     this.target.copy(center)
-    this.orthoSize = radius * FRAME_PADDING
-    this.distance =
-      (radius /
-        Math.sin(THREE.MathUtils.degToRad(this.perspective.fov / 2))) *
-      FRAME_PADDING
+    this.frameBounds = box.clone()
+    this.orthoSize = this.fitOrthoSizeForRadius(radius)
+    this.distance = this.fitDistanceForRadius(radius)
+    this.fitDistance = this.distance
+    this.fitOrthoSize = this.orthoSize
+    this.refreshAllowances()
     this.update()
   }
 
@@ -323,17 +432,69 @@ export class ViewportCamera {
     this.orthographic.updateProjectionMatrix()
   }
 
+  private boundsCorners(bounds: THREE.Box3): THREE.Vector3[] {
+    const { min, max } = bounds
+    return [
+      new THREE.Vector3(min.x, min.y, min.z),
+      new THREE.Vector3(min.x, min.y, max.z),
+      new THREE.Vector3(min.x, max.y, min.z),
+      new THREE.Vector3(min.x, max.y, max.z),
+      new THREE.Vector3(max.x, min.y, min.z),
+      new THREE.Vector3(max.x, min.y, max.z),
+      new THREE.Vector3(max.x, max.y, min.z),
+      new THREE.Vector3(max.x, max.y, max.z),
+    ]
+  }
+
+  private clipBounds(): THREE.Box3 | null {
+    const bounds = this.sceneBounds ?? this.frameBounds
+    return bounds !== null && !bounds.isEmpty() && boxFinite(bounds)
+      ? bounds
+      : null
+  }
+
   private updatePerspectiveDepth(): void {
-    const near = clamp(
+    let near = clamp(
       this.distance * PERSPECTIVE_NEAR_FRACTION,
       MIN_PERSPECTIVE_NEAR,
       MAX_PERSPECTIVE_NEAR,
     )
-    const far = clamp(
+    let far = clamp(
       this.distance * 40,
       MIN_PERSPECTIVE_FAR,
       MAX_PERSPECTIVE_FAR,
     )
+    const bounds = this.clipBounds()
+    if (bounds !== null) {
+      const forward = this.forwardVector()
+      const cameraPosition = this.perspective.position
+      let nearest = Number.POSITIVE_INFINITY
+      let farthest = Number.NEGATIVE_INFINITY
+      let straddles = false
+      for (const corner of this.boundsCorners(bounds)) {
+        const depth = corner.clone().sub(cameraPosition).dot(forward)
+        if (depth > 0) {
+          nearest = Math.min(nearest, depth)
+        } else {
+          straddles = true
+        }
+        farthest = Math.max(farthest, depth)
+      }
+      if (straddles) {
+        near = MIN_PERSPECTIVE_NEAR
+      } else if (Number.isFinite(nearest)) {
+        near = Math.min(near, nearest * 0.9)
+      }
+      if (Number.isFinite(farthest) && farthest > 0) {
+        far = Math.max(far, farthest + Math.max(1, farthest * 0.02))
+      }
+      if (!(near > 0) || !Number.isFinite(near)) {
+        near = MIN_PERSPECTIVE_NEAR
+      }
+      if (!(far > near) || !Number.isFinite(far)) {
+        far = Math.max(far, near * 2)
+      }
+    }
     if (this.perspective.near !== near || this.perspective.far !== far) {
       this.perspective.near = near
       this.perspective.far = far
@@ -341,17 +502,55 @@ export class ViewportCamera {
     }
   }
 
-  private update(): void {
-    this.updatePerspectiveDepth()
-    if (this.active === 'orthographic') {
-      this.updateOrthoProjection()
+  /**
+   * Orthographic setback (4yi.1): place the camera in front of the
+   * displayed bounds when needed and tighten near/far around their
+   * depth range. Derived from view-axis bounds and the perspective
+   * distance state only, so ortho zoom never moves the camera.
+   */
+  private computeOrthoSetback(forward: THREE.Vector3): number {
+    const bounds = this.clipBounds()
+    if (bounds === null) {
+      this.orthographic.near = 0.01
+      this.orthographic.far = 1000
+      return this.distance
     }
+    let minDepth = Number.POSITIVE_INFINITY
+    let maxDepth = Number.NEGATIVE_INFINITY
+    for (const corner of this.boundsCorners(bounds)) {
+      const depth = corner.clone().sub(this.target).dot(forward)
+      minDepth = Math.min(minDepth, depth)
+      maxDepth = Math.max(maxDepth, depth)
+    }
+    if (!Number.isFinite(minDepth) || !Number.isFinite(maxDepth)) {
+      this.orthographic.near = 0.01
+      this.orthographic.far = 1000
+      return this.distance
+    }
+    const margin = Math.max(0.01, (maxDepth - minDepth) * 0.001)
+    const setback = Math.max(this.distance, -minDepth + margin * 2)
+    this.orthographic.near = setback + minDepth - margin
+    this.orthographic.far = setback + maxDepth + margin
+    return setback
+  }
 
+  private update(): void {
+    const forward = this.forwardVector()
     const camera = this.camera
-    camera.position
-      .copy(this.target)
-      .addScaledVector(this.forwardVector(), -this.distance)
+    if (this.active === 'orthographic') {
+      const setback = this.computeOrthoSetback(forward)
+      camera.position.copy(this.target).addScaledVector(forward, -setback)
+    } else {
+      camera.position
+        .copy(this.target)
+        .addScaledVector(forward, -this.distance)
+    }
     camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
     camera.updateMatrixWorld()
+    if (this.active === 'orthographic') {
+      this.updateOrthoProjection()
+    } else {
+      this.updatePerspectiveDepth()
+    }
   }
 }

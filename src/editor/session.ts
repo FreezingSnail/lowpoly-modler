@@ -39,6 +39,19 @@ export type SessionEditGuard = (
   after: ProjectDocument,
 ) => string | null
 
+/**
+ * Transform hook run at the publish boundary of `apply`/gesture
+ * `commit` (I07 propagation): receives the pre-edit snapshot and the
+ * edited candidate and returns the document to publish instead. Runs
+ * after the edit produces its candidate and before equality/history
+ * bookkeeping; undo/redo, previews and document replacement bypass
+ * it. A throw aborts the commit leaving snapshot/history untouched.
+ */
+export type SessionBeforePublishHook = (
+  before: ProjectDocument,
+  after: ProjectDocument,
+) => ProjectDocument
+
 interface ActiveTransaction {
   /**
    * Snapshot captured at `begin`. Every preview starts from this baseline so
@@ -62,6 +75,7 @@ export class EditorSession {
   private readonly redoHistory: ProjectDocument[] = []
   private active: ActiveTransaction | null = null
   private editGuard: SessionEditGuard | null = null
+  private beforePublishHook: SessionBeforePublishHook | null = null
 
   constructor(document: ProjectDocument) {
     assertValidProjectDocument(document)
@@ -129,6 +143,17 @@ export class EditorSession {
     this.editGuard = guard
   }
 
+  /**
+   * Install (or clear, with null) the publish-boundary transform hook
+   * (I07). It runs in {@link EditorSession.apply} and at gesture
+   * {@link EditorSession.commit} after the candidate is produced and
+   * before equality/history bookkeeping; undo, redo, previews and
+   * document replacement bypass it by design.
+   */
+  setBeforePublishHook(hook: SessionBeforePublishHook | null): void {
+    this.beforePublishHook = hook
+  }
+
   /** Observe published snapshots. Returns an unsubscribe function. */
   subscribe(listener: SessionListener): () => void {
     this.listeners.add(listener)
@@ -146,7 +171,10 @@ export class EditorSession {
       throw new Error('Cannot apply an edit while a transaction is active')
     }
 
-    const next = this.runEdit(edit, this.current)
+    let next = this.runEdit(edit, this.current)
+    if (this.beforePublishHook !== null) {
+      next = this.beforePublishHook(this.current, next)
+    }
     if (documentsEqual(next, this.current)) {
       return false
     }
@@ -193,8 +221,17 @@ export class EditorSession {
    */
   commit(): boolean {
     const active = this.requireActive()
-    const next = this.current
+    let next = this.current
     this.active = null
+    if (this.beforePublishHook !== null) {
+      try {
+        next = this.beforePublishHook(active.baseline, next)
+      } catch (error) {
+        this.current = active.baseline
+        this.emit()
+        throw error
+      }
+    }
 
     if (documentsEqual(next, active.baseline)) {
       if (next !== active.baseline) {

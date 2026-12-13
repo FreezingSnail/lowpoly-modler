@@ -2056,6 +2056,7 @@ export async function renderScenePng(
   const effectiveDitheredLighting =
     request.ditheredLighting ?? document.presentation?.ditheredLighting ?? true
   const resolvedAntialias = request.antialias ?? document.presentation?.antialias
+  const effectiveOutline = request.outline ?? document.presentation?.outlines ?? false
   const padding = request.padding ?? DEFAULT_SCENE_RENDER_PADDING
   const zoom = request.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
   const hasTargets = (request.targetPartIds?.length ?? 0) + (request.targetGroupIds?.length ?? 0) > 0
@@ -2320,7 +2321,7 @@ export async function renderScenePng(
         ...(resolvedAntialias === undefined
           ? {}
           : { antialias: resolvedAntialias }),
-        ...(request.outline === undefined ? {} : { outline: request.outline }),
+        ...(effectiveOutline ? { outline: true } : {}),
         ...(effectiveBackground === undefined || effectiveBackground === 'transparent'
           ? {}
           : {
@@ -2406,7 +2407,7 @@ export async function renderScenePng(
       : {}),
     ditheredLighting: effectiveDitheredLighting,
     antialias: effectiveAntialias,
-    outline: request.outline ?? false,
+    outline: effectiveOutline,
     ...(request.visiblePixelTargets === undefined
       ? {}
       : {

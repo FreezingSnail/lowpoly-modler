@@ -82,6 +82,13 @@ export interface MaterialRecord {
    */
   emissive?: [number, number, number]
   /**
+   * Emission strength multiplier (M05) in [0, 32]; absent means the
+   * implicit 1. Stored verbatim when supplied (including 1 and 0).
+   * Lit named emission only — unlit combinations with nonzero strength
+   * reject in the material ops.
+   */
+  emissiveStrength?: number
+  /**
    * Linear RGB map tint (M3): multiplies the sampled base-colour map
    * once in linear space. Stored only when non-identity ([1,1,1]).
    * Applies to textured faces only; solid palette precedence unchanged.
@@ -105,6 +112,20 @@ export interface MaterialRecord {
    * default 1. Stored verbatim when supplied (including 1).
    */
   roughness?: number
+  /**
+   * Explicit sidedness (M12): when present, faces bound to this material
+   * render double-sided (true) or single-sided (false) regardless of
+   * per-face handling. Absent means unspecified (legacy side handling).
+   * Stored verbatim when supplied, including explicit false.
+   */
+  doubleSided?: boolean
+}
+
+/** Effective emission strength: stored value, else implicit 1 (M05). */
+export function resolveEmissiveStrength(
+  record: Pick<MaterialRecord, 'emissiveStrength'> | undefined,
+): number {
+  return record?.emissiveStrength ?? 1
 }
 
 /** Effective metallic factor: stored value, else matte default 0 (M02). */
@@ -112,6 +133,13 @@ export function resolveMetallic(
   record: Pick<MaterialRecord, 'metallic'> | undefined,
 ): number {
   return record?.metallic ?? 0
+}
+
+/** Stored sidedness (M12): the record's value, else undefined (legacy handling). */
+export function resolveMaterialDoubleSided(
+  record: Pick<MaterialRecord, 'doubleSided'> | undefined,
+): boolean | undefined {
+  return record?.doubleSided
 }
 
 /** Effective roughness factor: stored value, else matte default 1 (M02). */
@@ -826,6 +854,24 @@ export interface NamedCameraRecord {
  * and above legacy defaults (transparent, dithered, antialiased).
  * Each field is independently optional; absence means legacy default.
  */
+/** Ambient light record in project presentation (M08). */
+export interface AmbientPresentationLight {
+  /** sRGB colour [r,g,b] integers 0-255. */
+  color: readonly [number, number, number]
+  /** Nonnegative finite intensity multiplier. */
+  intensity: number
+}
+
+/** Directional light record in project presentation (M08). */
+export interface DirectionalPresentationLight {
+  /** sRGB colour [r,g,b] integers 0-255. */
+  color: readonly [number, number, number]
+  /** Nonnegative finite intensity multiplier. */
+  intensity: number
+  /** World-space direction the light travels along; finite and nonzero (normalized at resolve). */
+  direction: Vec3
+}
+
 export interface ProjectPresentation {
   /** Opaque RGB clear color [r,g,b] 0-255, or explicit transparency. */
   background?: readonly [number, number, number] | 'transparent'
@@ -833,6 +879,54 @@ export interface ProjectPresentation {
   ditheredLighting?: boolean
   /** Antialiasing at renderer construction; absent = true (legacy). */
   antialias?: boolean
+  /** Low-poly edge outlines (R11/R13); absent = false (legacy). */
+  outlines?: boolean
+  /** Ambient light (M08); absent = legacy ambient floor only. */
+  ambient?: AmbientPresentationLight
+  /** Directional light (M08); absent = legacy fixed key direction/white light. */
+  directional?: DirectionalPresentationLight
+}
+
+/**
+ * Source link for one materialized linked copy (I03): the definition
+ * (source group) it was stamped from, the stored source signature at
+ * stamp time, and the stable source→copy node/face correspondence.
+ * Copies remain ordinary editable nodes; the link only records
+ * provenance for status inspection (current/stale/broken).
+ */
+export interface InstanceLinkRecord {
+  /** Source definition group id at stamp time. */
+  sourceGroupId: string
+  /** Copied root group id. */
+  copyRootId: string
+  /** SHA-256 hex signature of the source subtree at stamp time. */
+  signature: string
+  /** Source node id → copy node id (groups and parts). */
+  nodeIds: Record<string, string>
+  /** Source face id → copy face id. */
+  faceIds: Record<string, string>
+  /**
+   * Per-instance named-material overrides (I07): source material id →
+   * replacement material id, resolved after copying and on refresh.
+   * Omitted/empty means source bindings copy verbatim.
+   */
+  materialOverrides?: Record<string, string>
+}
+
+/** Deep-copy instance link records (maps cloned). */
+export function cloneInstanceLinks(
+  links: readonly InstanceLinkRecord[],
+): InstanceLinkRecord[] {
+  return links.map((link) => ({
+    sourceGroupId: link.sourceGroupId,
+    copyRootId: link.copyRootId,
+    signature: link.signature,
+    nodeIds: { ...link.nodeIds },
+    faceIds: { ...link.faceIds },
+    ...(link.materialOverrides === undefined
+      ? {}
+      : { materialOverrides: { ...link.materialOverrides } }),
+  }))
 }
 
 export interface ProjectDocument {
@@ -880,6 +974,13 @@ export interface ProjectDocument {
    * only version 14 manifests carry it.
    */
   presentation?: ProjectPresentation
+  /**
+   * Source links for linked static copies (I03). Omitted in older
+   * projects and for purely static copies; only version 18 manifests
+   * carry it. Dangling references are loadable (broken status) and
+   * never delete the materialized copy geometry.
+   */
+  instanceLinks?: InstanceLinkRecord[]
 }
 
 export interface CreateProjectOptions {
@@ -896,6 +997,7 @@ export interface CreateProjectOptions {
   sharedRig?: SharedRigDefinition
   assetExtras?: JsonRecord
   presentation?: ProjectPresentation
+  instanceLinks?: InstanceLinkRecord[]
 }
 
 export interface CreateNodeOptions {
@@ -942,12 +1044,18 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
           ...(material.alphaCutoff === undefined
             ? {}
             : { alphaCutoff: material.alphaCutoff }),
+          ...(material.emissiveStrength === undefined
+            ? {}
+            : { emissiveStrength: material.emissiveStrength }),
           ...(material.metallic === undefined
             ? {}
             : { metallic: material.metallic }),
           ...(material.roughness === undefined
             ? {}
             : { roughness: material.roughness }),
+          ...(material.doubleSided === undefined
+            ? {}
+            : { doubleSided: material.doubleSided }),
         }))
       : [],
     textureSize: {
@@ -966,6 +1074,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.presentation === undefined
       ? {}
       : { presentation: cloneProjectPresentation(options.presentation) }),
+    ...(options.instanceLinks === undefined
+      ? {}
+      : { instanceLinks: cloneInstanceLinks(options.instanceLinks) }),
   }
 }
 
@@ -988,7 +1099,139 @@ export function cloneProjectPresentation(
     ...(presentation.antialias === undefined
       ? {}
       : { antialias: presentation.antialias }),
+    ...(presentation.outlines === undefined
+      ? {}
+      : { outlines: presentation.outlines }),
+    ...(presentation.ambient === undefined
+      ? {}
+      : {
+          ambient: {
+            color: [...presentation.ambient.color] as [number, number, number],
+            intensity: presentation.ambient.intensity,
+          },
+        }),
+    ...(presentation.directional === undefined
+      ? {}
+      : {
+          directional: {
+            color: [...presentation.directional.color] as [number, number, number],
+            intensity: presentation.directional.intensity,
+            direction: { ...presentation.directional.direction },
+          },
+        }),
   }
+}
+
+function ambientLightEqual(
+  a: AmbientPresentationLight | undefined,
+  b: AmbientPresentationLight | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.intensity === b.intensity &&
+    a.color[0] === b.color[0] &&
+    a.color[1] === b.color[1] &&
+    a.color[2] === b.color[2]
+  )
+}
+
+function directionalLightEqual(
+  a: DirectionalPresentationLight | undefined,
+  b: DirectionalPresentationLight | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.intensity === b.intensity &&
+    a.color[0] === b.color[0] &&
+    a.color[1] === b.color[1] &&
+    a.color[2] === b.color[2] &&
+    a.direction.x === b.direction.x &&
+    a.direction.y === b.direction.y &&
+    a.direction.z === b.direction.z
+  )
+}
+
+/** Patch fields for {@link patchProjectPresentation}; null clears a field. */
+export interface ProjectPresentationPatch {
+  background?: readonly [number, number, number] | 'transparent' | null
+  ditheredLighting?: boolean | null
+  antialias?: boolean | null
+  outlines?: boolean | null
+  ambient?: AmbientPresentationLight | null
+  directional?: DirectionalPresentationLight | null
+}
+
+/**
+ * Patch project presentation defaults (R12, extended by R13): omitted
+ * fields preserve, explicit null clears that field, and clearing every
+ * field removes the presentation record entirely. Returns the input
+ * document unchanged (same reference) when the patch changes nothing.
+ * Geometry, textures and clips are never touched.
+ */
+export function patchProjectPresentation(
+  document: ProjectDocument,
+  patch: ProjectPresentationPatch,
+): ProjectDocument {
+  const current = document.presentation
+  const next: ProjectPresentation = { ...(current ?? {}) }
+  if ('background' in patch) {
+    if (patch.background === null) delete next.background
+    else next.background = patch.background
+  }
+  if ('ditheredLighting' in patch) {
+    if (patch.ditheredLighting === null) delete next.ditheredLighting
+    else next.ditheredLighting = patch.ditheredLighting
+  }
+  if ('antialias' in patch) {
+    if (patch.antialias === null) delete next.antialias
+    else next.antialias = patch.antialias
+  }
+  if ('outlines' in patch) {
+    if (patch.outlines === null) delete next.outlines
+    else next.outlines = patch.outlines
+  }
+  if ('ambient' in patch) {
+    const ambient = patch.ambient
+    if (ambient === null || ambient === undefined) delete next.ambient
+    else {
+      next.ambient = {
+        color: [...ambient.color] as [number, number, number],
+        intensity: ambient.intensity,
+      }
+    }
+  }
+  if ('directional' in patch) {
+    const directional = patch.directional
+    if (directional === null || directional === undefined) delete next.directional
+    else {
+      next.directional = {
+        color: [...directional.color] as [number, number, number],
+        intensity: directional.intensity,
+        direction: { ...directional.direction },
+      }
+    }
+  }
+  const unchanged =
+    next.background === current?.background &&
+    next.ditheredLighting === current?.ditheredLighting &&
+    next.antialias === current?.antialias &&
+    next.outlines === current?.outlines &&
+    ambientLightEqual(next.ambient, current?.ambient) &&
+    directionalLightEqual(next.directional, current?.directional)
+  if (unchanged) return document
+  const presentation =
+    next.background === undefined &&
+    next.ditheredLighting === undefined &&
+    next.antialias === undefined &&
+    next.outlines === undefined &&
+    next.ambient === undefined &&
+    next.directional === undefined
+      ? undefined
+      : next
+  const result: ProjectDocument = { ...document }
+  if (presentation === undefined) delete result.presentation
+  else result.presentation = presentation
+  return result
 }
 
 /** Create a group with an identity transform unless one is supplied. */
@@ -2005,6 +2248,21 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       if (material.emissive !== undefined) {
         validateEmissiveTriple(material.emissive, `${path}.emissive`, issues)
       }
+      if (material.emissiveStrength !== undefined) {
+        const strength = material.emissiveStrength
+        if (
+          typeof strength !== 'number' ||
+          !Number.isFinite(strength) ||
+          strength < 0 ||
+          strength > 32
+        ) {
+          pushIssue(
+            issues,
+            `${path}.emissiveStrength`,
+            'expected a finite number in [0, 32]',
+          )
+        }
+      }
       if (material.mapTint !== undefined) {
         validateEmissiveTriple(material.mapTint, `${path}.mapTint`, issues)
       }
@@ -2021,6 +2279,16 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
             'expected a finite number in [0, 1]',
           )
         }
+      }
+      if (
+        material.doubleSided !== undefined &&
+        typeof material.doubleSided !== 'boolean'
+      ) {
+        pushIssue(
+          issues,
+          `${path}.doubleSided`,
+          'expected a boolean doubleSided flag',
+        )
       }
     })
   }
@@ -2053,7 +2321,7 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           )
         }
       }
-      for (const field of ['ditheredLighting', 'antialias'] as const) {
+      for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
         if (
           presentation[field] !== undefined &&
           typeof presentation[field] !== 'boolean'
@@ -2065,6 +2333,125 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           )
         }
       }
+      const validateLightRecord = (
+        light: unknown,
+        path: string,
+        label: string,
+        withDirection: boolean,
+      ): void => {
+        if (light === undefined) return
+        if (!isRecord(light)) {
+          pushIssue(issues, path, `expected a ${label} light object`)
+          return
+        }
+        const color = light.color
+        if (
+          !Array.isArray(color) ||
+          color.length !== 3 ||
+          color.some(
+            (channel: unknown) =>
+              typeof channel !== 'number' ||
+              !Number.isSafeInteger(channel) ||
+              channel < 0 ||
+              channel > 255,
+          )
+        ) {
+          pushIssue(
+            issues,
+            `${path}.color`,
+            'expected an [r, g, b] array of integers 0-255',
+          )
+        }
+        if (
+          typeof light.intensity !== 'number' ||
+          !Number.isFinite(light.intensity) ||
+          light.intensity < 0
+        ) {
+          pushIssue(
+            issues,
+            `${path}.intensity`,
+            'expected a finite nonnegative intensity',
+          )
+        }
+        if (withDirection) {
+          const direction = light.direction
+          const valid =
+            isRecord(direction) &&
+            typeof direction.x === 'number' &&
+            Number.isFinite(direction.x) &&
+            typeof direction.y === 'number' &&
+            Number.isFinite(direction.y) &&
+            typeof direction.z === 'number' &&
+            Number.isFinite(direction.z) &&
+            Math.hypot(direction.x, direction.y, direction.z) > 0
+          if (!valid) {
+            pushIssue(
+              issues,
+              `${path}.direction`,
+              'expected a finite nonzero direction vector',
+            )
+          }
+        }
+      }
+      validateLightRecord(presentation.ambient, `${presentationPath}.ambient`, 'ambient', false)
+      validateLightRecord(
+        presentation.directional,
+        `${presentationPath}.directional`,
+        'directional',
+        true,
+      )
+    }
+  }
+
+  // Instance links (I03) are optional in older documents; when present
+  // each record must be structurally sound with a unique copy root.
+  // Dangling source/copy references are allowed here (broken status at
+  // inspection time never invalidates the materialized geometry).
+  if (value.instanceLinks !== undefined) {
+    const linksPath = 'instanceLinks'
+    if (!Array.isArray(value.instanceLinks)) {
+      pushIssue(issues, linksPath, 'expected an instanceLinks array')
+    } else {
+      const copyRootIds = new Set<string>()
+      value.instanceLinks.forEach((link: unknown, linkIndex: number) => {
+        const path = `${linksPath}[${linkIndex}]`
+        if (!isRecord(link)) {
+          pushIssue(issues, path, 'expected an instance link object')
+          return
+        }
+        for (const field of ['sourceGroupId', 'copyRootId', 'signature'] as const) {
+          if (typeof link[field] !== 'string' || link[field].length === 0) {
+            pushIssue(issues, `${path}.${field}`, `expected a non-empty ${field} string`)
+          }
+        }
+        if (typeof link.copyRootId === 'string') {
+          if (copyRootIds.has(link.copyRootId)) {
+            pushIssue(issues, `${path}.copyRootId`, `duplicate copy root "${link.copyRootId}"`)
+          }
+          copyRootIds.add(link.copyRootId)
+        }
+        for (const field of ['nodeIds', 'faceIds'] as const) {
+          const map = link[field]
+          if (!isRecord(map)) {
+            pushIssue(issues, `${path}.${field}`, `expected a ${field} record`)
+          } else if (
+            Object.values(map).some((target) => typeof target !== 'string' || target.length === 0)
+          ) {
+            pushIssue(issues, `${path}.${field}`, 'expected string target ids')
+          }
+        }
+        if (link.materialOverrides !== undefined) {
+          const overrides = link.materialOverrides
+          if (
+            !isRecord(overrides) ||
+            Object.values(overrides).some(
+              (target) => typeof target !== 'string' || target.length === 0,
+            )
+          ) {
+            pushIssue(issues, `${path}.materialOverrides`, 'expected a record of replacement material ids')
+          }
+        }
+      })
     }
   }
 

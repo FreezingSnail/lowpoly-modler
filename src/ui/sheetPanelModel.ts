@@ -9,12 +9,15 @@
  * on commit).
  */
 
-import type { ProjectDocument, TextureRecord } from '../editor/document'
+import type { ProjectDocument, Rgba, TextureRecord } from '../editor/document'
+import { EditorSession } from '../editor/session'
+import { createLiveEditorApi } from '../scripting/liveEditorApi'
 import { isPartHidden, type PartViewState } from '../editor/editability'
 import { partLockedBlock } from '../editor/editPolicy'
 import { isProjectAtlasTexture } from '../paint/allocateUv'
 import {
   SheetOpError,
+  allocateFaceRegionDocument,
   createPaintSheetDocument,
   projectUvDocument,
   setSheetLayoutDocument,
@@ -25,9 +28,47 @@ import {
   type TransformUvParams,
 } from '../paint/sheetOps'
 import { analyzeUvLayout } from '../paint/uvLayoutAnalysis'
+import { facePaintBounds } from '../paint/fillFace'
+import type { MappedFace } from '../editor/document'
+
+/** Useful texel dimensions for one face (P08), shared with MCP face-paint inspection. */
+export interface SheetFaceResolution {
+  faceId: string
+  textureId: string | null
+  paintBounds: { x: number; y: number; width: number; height: number } | null
+}
+
+/**
+ * Report the selected face's useful texel dimensions: its paint bounds
+ * (the same `facePaintBounds` the MCP `face-paint` inspection returns),
+ * so the panel and scripted callers agree on the working resolution.
+ * Unmapped or degenerate faces report null bounds.
+ */
+export function sheetFaceResolution(
+  document: ProjectDocument,
+  faceId: string,
+): SheetFaceResolution {
+  for (const part of document.parts) {
+    const face = part.mesh.faces.find((candidate) => candidate.id === faceId)
+    if (face === undefined) continue
+    if (face.textureId === null) {
+      return { faceId, textureId: null, paintBounds: null }
+    }
+    const texture = document.textures.find((t) => t.id === face.textureId)
+    if (texture === undefined) {
+      return { faceId, textureId: face.textureId, paintBounds: null }
+    }
+    return {
+      faceId,
+      textureId: texture.id,
+      paintBounds: facePaintBounds(texture, face as MappedFace),
+    }
+  }
+  return { faceId, textureId: null, paintBounds: null }
+}
 
 export type SheetPanelRequest =
-  | ({ kind: 'create' } & CreatePaintSheetParams)
+  | ({ kind: 'create'; fill?: boolean } & CreatePaintSheetParams)
   | ({ kind: 'project' } & ProjectUvParams)
   | ({ kind: 'transform' } & TransformUvParams)
   | ({ kind: 'set-layout' } & SetSheetLayoutParams)
@@ -44,6 +85,97 @@ export interface SheetWarnings {
 }
 
 /** Warning summary for one sheet, from the shared pure analysis. */
+/**
+ * Editable pattern presets (P09): the existing MCP pattern commands
+ * offered in the panel with editable seed/palette. Builders return
+ * plain command objects; preview/apply execute them through the shared
+ * live planner on a throwaway session, so GUI and MCP validation,
+ * preflight and clipping agree exactly.
+ */
+export interface PatternPreset {
+  id: string
+  label: string
+}
+
+export const PATTERN_PRESETS: readonly PatternPreset[] = [
+  { id: 'window-grid', label: 'Window grid' },
+  { id: 'vent', label: 'Vent slats' },
+  { id: 'grille', label: 'Crossed grille' },
+  { id: 'hazard-bands', label: 'Hazard bands' },
+  { id: 'dotted-lights', label: 'Dotted lights' },
+  { id: 'industrial-panels', label: 'Industrial panels' },
+]
+
+export type PatternPresetId = (typeof PATTERN_PRESETS)[number]['id']
+
+export interface PatternPresetOptions {
+  seed?: number
+  colorA?: Rgba
+  colorB?: Rgba
+}
+
+/** Build the MCP command for one preset on one explicit face. */
+export function buildPatternPresetCommand(
+  presetId: PatternPresetId,
+  faceId: string,
+  options: PatternPresetOptions = {},
+): Record<string, unknown> {
+  const colorA = options.colorA ?? [200, 30, 30, 255]
+  const colorB = options.colorB ?? [70, 80, 90, 255]
+  if (presetId === 'industrial-panels') {
+    return {
+      type: 'industrial-panels',
+      faceId,
+      seed: options.seed ?? 1,
+      density: 0.5,
+      palette: [colorA, colorB],
+      pitch: 16,
+    }
+  }
+  return {
+    type: 'paint-pattern',
+    faceId,
+    pattern: presetId,
+    color: colorA,
+    ...(presetId === 'window-grid' ? { columns: 2, rows: 2 } : { pitch: 16 }),
+  }
+}
+
+export type PatternPresetPreview =
+  | { ok: true; document: ProjectDocument }
+  | { ok: false; error: string }
+
+/** Preview a preset command on a throwaway session; the input document is never touched. */
+export function previewPatternPreset(
+  document: ProjectDocument,
+  viewState: PartViewState,
+  command: Record<string, unknown>,
+): PatternPresetPreview {
+  const session = new EditorSession(document)
+  const api = createLiveEditorApi({
+    session,
+    getPartViewState: () => viewState,
+  })
+  const result = api.execute({ dslVersion: 1, baseRevision: 0, commands: [command] })
+  if (!result.ok) {
+    return { ok: false, error: result.issues[0]?.message ?? 'pattern preview failed' }
+  }
+  return { ok: true, document: session.document }
+}
+
+/** Apply a preset command through the shared planner; throws SheetOpError on rejection. */
+export function applyPatternPreset(
+  document: ProjectDocument,
+  viewState: PartViewState,
+  command: Record<string, unknown>,
+): ProjectDocument {
+  const preview = previewPatternPreset(document, viewState, command)
+  if (!preview.ok) {
+    throw new SheetOpError('invalid-paint-region', 'faceId', preview.error)
+  }
+  return preview.document
+}
+
 export function sheetWarningsFor(
   document: ProjectDocument,
   textureId: string | null,
@@ -161,7 +293,9 @@ export function applySheetRequest(
 ): ProjectDocument {
   switch (request.kind) {
     case 'create':
-      return createPaintSheetDocument(document, request).document
+      return request.fill === true
+        ? allocateFaceRegionDocument(document, request).document
+        : createPaintSheetDocument(document, request).document
     case 'project':
       return projectUvDocument(document, request).document
     case 'transform':

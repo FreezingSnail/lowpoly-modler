@@ -184,11 +184,15 @@ function createExportMaterial(
     : new THREE.MeshStandardMaterial({
         color,
         map: texture,
-        roughness: 1,
-        metalness: 0,
+        roughness: info.roughness,
+        metalness: info.metallic,
         flatShading: false,
         // M2: stored triple is already linear; working-space components
         // verbatim so GLB emissiveFactor matches within 1e-6.
+        // M06: the factor stays the raw (≤1) triple and the strength
+        // rides `emissiveIntensity`, which GLTFExporter emits as
+        // KHR_materials_emissive_strength only when ≠ 1 — unit strength
+        // therefore needs no extension and exports byte-identically.
         ...(info.emissive === null
           ? {}
           : {
@@ -197,6 +201,7 @@ function createExportMaterial(
                 info.emissive[1],
                 info.emissive[2],
               ),
+              emissiveIntensity: info.emissiveStrength,
             }),
       })
   material.name = info.key

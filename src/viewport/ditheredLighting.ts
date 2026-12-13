@@ -32,6 +32,7 @@ import {
   VERTEX_SNAP_SHADER_MARKER,
   type VertexSnapState,
 } from './vertexSnap'
+import type { ProjectPresentation } from '../editor/document'
 
 /** Marker kept in the fragment source so browser checks can identify the program. */
 export const DITHERED_LIGHTING_SHADER_MARKER =
@@ -201,21 +202,107 @@ export function shadeFactorForBand(
   return ambientFloor + (1 - ambientFloor) * step
 }
 
-/** Shared uniforms; every model material points at the same toggle state. */
+/**
+ * Resolved lighting rig (M08): presentation ambient/directional records
+ * resolved over legacy defaults, shared by viewport and physical
+ * renders. Colours are linear working-space triples; absent records
+ * keep the legacy fixed direction, white directional at intensity 1,
+ * no ambient term, and the legacy ambient floor.
+ */
+export interface ResolvedLightingRig {
+  ambientColor: [number, number, number]
+  ambientIntensity: number
+  directionalColor: [number, number, number]
+  directionalIntensity: number
+  lightDirection: [number, number, number]
+  ambientFloor: number
+}
+
+function srgbBytesToLinear(
+  color: readonly [number, number, number],
+): [number, number, number] {
+  const converted = new THREE.Color().setRGB(
+    color[0] / 255,
+    color[1] / 255,
+    color[2] / 255,
+    THREE.SRGBColorSpace,
+  )
+  return [converted.r, converted.g, converted.b]
+}
+
+/** Resolve the shared lighting rig from project presentation (M08). */
+export function resolveLightingRig(
+  presentation: ProjectPresentation | undefined,
+): ResolvedLightingRig {
+  const legacyDirection = new THREE.Vector3(...DITHER_LIGHT_DIRECTION).normalize()
+  const ambient = presentation?.ambient
+  const directional = presentation?.directional
+  let lightDirection: [number, number, number] = [
+    legacyDirection.x, legacyDirection.y, legacyDirection.z,
+  ]
+  if (directional !== undefined) {
+    const direction = new THREE.Vector3(
+      directional.direction.x,
+      directional.direction.y,
+      directional.direction.z,
+    )
+    if (direction.lengthSq() > 0) {
+      direction.normalize()
+      lightDirection = [direction.x, direction.y, direction.z]
+    }
+  }
+  return {
+    ambientColor: ambient === undefined ? [1, 1, 1] : srgbBytesToLinear(ambient.color),
+    ambientIntensity: ambient?.intensity ?? 0,
+    directionalColor:
+      directional === undefined ? [1, 1, 1] : srgbBytesToLinear(directional.color),
+    directionalIntensity: directional?.intensity ?? 1,
+    lightDirection,
+    ambientFloor: ambient === undefined ? DITHER_AMBIENT_FLOOR : 0,
+  }
+}
+
+/** Shared uniforms; every model material points at the same toggle/rig state. */
 export interface DitheredLightingState {
   readonly uDitherEnabled: { value: number }
+  readonly uLightDirection: { value: THREE.Vector3 }
+  readonly uAmbientColor: { value: THREE.Color }
+  readonly uAmbientIntensity: { value: number }
+  readonly uDirectionalColor: { value: THREE.Color }
+  readonly uDirectionalIntensity: { value: number }
+  readonly uAmbientFloor: { value: number }
   setEnabled(enabled: boolean): void
+  setRig(rig: ResolvedLightingRig): void
 }
 
 export function createDitheredLightingState(
   enabled = true,
 ): DitheredLightingState {
-  return {
+  const legacy = resolveLightingRig(undefined)
+  const state: DitheredLightingState = {
     uDitherEnabled: { value: enabled ? 1 : 0 },
+    uLightDirection: { value: new THREE.Vector3(...legacy.lightDirection) },
+    uAmbientColor: { value: new THREE.Color(...legacy.ambientColor) },
+    uAmbientIntensity: { value: legacy.ambientIntensity },
+    uDirectionalColor: { value: new THREE.Color(...legacy.directionalColor) },
+    uDirectionalIntensity: { value: legacy.directionalIntensity },
+    uAmbientFloor: { value: legacy.ambientFloor },
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
     },
+    setRig(rig: ResolvedLightingRig): void {
+      this.uAmbientColor.value.setRGB(...rig.ambientColor)
+      this.uAmbientIntensity.value = rig.ambientIntensity
+      this.uDirectionalColor.value.setRGB(...rig.directionalColor)
+      this.uDirectionalIntensity.value = rig.directionalIntensity
+      const direction = new THREE.Vector3(...rig.lightDirection)
+      if (direction.lengthSq() > 0) {
+        this.uLightDirection.value.copy(direction.normalize())
+      }
+      this.uAmbientFloor.value = rig.ambientFloor
+    },
   }
+  return state
 }
 
 const VERTEX_SHADER = /* glsl */ `
@@ -229,6 +316,7 @@ attribute vec3 geometricNormal;
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
+varying vec3 vViewPosition;
 varying vec3 vDitherPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
@@ -246,6 +334,7 @@ void main() {
   vObjectGeometricNormal = geometricNormal;
 
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+  vViewPosition = viewPosition.xyz;
   vec4 clipPosition = projectionMatrix * viewPosition;
 ${VERTEX_SNAP_GLSL}
   gl_Position = clipPosition;
@@ -266,7 +355,13 @@ uniform vec2 uTextureSize;
 uniform float uSolidCellScale;
 uniform vec3 uLightDirection;
 uniform float uAmbientFloor;
+uniform vec3 uAmbientColor;
+uniform float uAmbientIntensity;
+uniform vec3 uDirectionalColor;
+uniform float uDirectionalIntensity;
 uniform float uBandCount;
+uniform float uMetallic;
+uniform float uRoughness;
 
 #ifdef USE_MAP
 uniform sampler2D uMap;
@@ -274,6 +369,7 @@ uniform sampler2D uMap;
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
+varying vec3 vViewPosition;
 varying vec3 vDitherPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
@@ -352,7 +448,24 @@ void main() {
     discard;
   }
 
-  gl_FragColor = vec4(diffuseColor.rgb * factor + uEmissive, effAlpha);
+  // M03 physical factors: metals give up diffuse energy and reflect the
+  // key light specularly (tinted by the base colour), with roughness
+  // widening the highlight. At the matte defaults (metallic 0) both
+  // terms vanish exactly, keeping legacy shading byte-identical.
+  float physicalDiffuseScale = 1.0 - 0.8 * uMetallic;
+  vec3 viewDir = normalize(-vViewPosition);
+  vec3 halfVec = normalize(viewLightDirection + viewDir);
+  float shininess = mix(8.0, 128.0, 1.0 - uRoughness);
+  float spec = pow(max(dot(surfaceNormal, halfVec), 0.0), shininess);
+  vec3 specColor = mix(vec3(1.0), diffuseColor.rgb, 0.85);
+  vec3 physicalSpec = specColor * (spec * uMetallic * 1.2);
+
+  // M08 resolved rig: directional colour/intensity scales the banded
+  // term, ambient adds its own term. Legacy defaults (white x1, ambient
+  // intensity 0) reproduce the pre-M08 output exactly.
+  vec3 litVec = uDirectionalColor * uDirectionalIntensity * factor
+    + uAmbientColor * uAmbientIntensity;
+  gl_FragColor = vec4(diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + uEmissive, effAlpha);
 
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -373,6 +486,10 @@ export interface DitheredLightingMaterialOptions {
   alphaCutoff?: number
   /** Depth-write flag (M4 BLEND passes false); defaults to three's true. */
   depthWrite?: boolean
+  /** Physical metallic factor (M03) in [0,1]; defaults to matte 0. */
+  metallic?: number
+  /** Physical roughness factor (M03) in [0,1]; defaults to matte 1. */
+  roughness?: number
   opacity: number
   transparent: boolean
   texture: THREE.Texture | null
@@ -403,11 +520,25 @@ export function createDitheredLightingMaterial(
     uAlphaMode: { value: options.alphaMode ?? 0 },
     uAlphaCutoff: { value: options.alphaCutoff ?? 0.5 },
     uOpacity: { value: options.opacity },
-    uLightDirection: {
-      value: new THREE.Vector3(...DITHER_LIGHT_DIRECTION).normalize(),
-    },
-    uAmbientFloor: { value: DITHER_AMBIENT_FLOOR },
+    uLightDirection: options.lighting.uLightDirection,
+    uAmbientFloor: options.lighting.uAmbientFloor,
+    uAmbientColor: options.lighting.uAmbientColor,
+    uAmbientIntensity: options.lighting.uAmbientIntensity,
+    uDirectionalColor: options.lighting.uDirectionalColor,
+    uDirectionalIntensity: options.lighting.uDirectionalIntensity,
     uBandCount: { value: DITHER_BAND_COUNT },
+    uMetallic: {
+      value:
+        typeof options.metallic === 'number' && Number.isFinite(options.metallic)
+          ? Math.min(1, Math.max(0, options.metallic))
+          : 0,
+    },
+    uRoughness: {
+      value:
+        typeof options.roughness === 'number' && Number.isFinite(options.roughness)
+          ? Math.min(1, Math.max(0, options.roughness))
+          : 1,
+    },
     uDitherEnabled: options.lighting.uDitherEnabled,
     uTextureSize: { value: readTexturePixelSize(options.texture) },
     uSolidCellScale: { value: SOLID_DITHER_CELLS_PER_UNIT },

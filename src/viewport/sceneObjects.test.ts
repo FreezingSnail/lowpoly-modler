@@ -847,3 +847,88 @@ describe('imported camper drag', () => {
     scene.dispose()
   }, 60_000)
 })
+
+describe('DocumentScene outlines overlay (R13)', () => {
+  it('builds world-space outline segments when enabled and none when disabled', () => {
+    const document = createProject({ parts: [boxPart()] })
+    const enabled = new DocumentScene({ outlines: true })
+    enabled.sync(document)
+    expect(enabled.outlineRoot.children).toHaveLength(1)
+    const lines = enabled.outlineRoot.children[0] as THREE.LineSegments
+    const position = lines.geometry.getAttribute('position')
+    expect(position.count).toBeGreaterThan(0)
+    enabled.dispose()
+
+    const disabled = new DocumentScene()
+    disabled.sync(document)
+    expect(disabled.outlineRoot.children).toHaveLength(0)
+    disabled.dispose()
+  })
+
+  it('toggling outlines off clears the overlay on next sync', () => {
+    const document = createProject({ parts: [boxPart()] })
+    const scene = new DocumentScene({ outlines: true })
+    scene.sync(document)
+    expect(scene.outlineRoot.children).toHaveLength(1)
+    scene.setOutlinesEnabled(false)
+    scene.sync(document)
+    expect(scene.outlineRoot.children).toHaveLength(0)
+    scene.dispose()
+  })
+})
+
+describe('DocumentScene visible bounds cache (4yi.1)', () => {
+  it('unions visible part world bounds and excludes hidden parts', () => {
+    const scene = new DocumentScene()
+    const a = boxPart('part-a')
+    const b = boxPart('part-b')
+    b.position = { x: 10, y: 0, z: 0 }
+    const document = createProject({ parts: [a, b] })
+    scene.sync(document)
+    const union = scene.visibleBounds()!
+    expect(union).not.toBeNull()
+    expect(union.min.x).toBeLessThanOrEqual(-0.5)
+    expect(union.max.x).toBeGreaterThanOrEqual(10.5)
+
+    scene.setHiddenPartIds(new Set(['part-b']))
+    scene.sync(document)
+    const visibleOnly = scene.visibleBounds()!
+    expect(visibleOnly.max.x).toBeLessThan(10)
+    scene.dispose()
+  })
+
+  it('pose overrides move the cached union; repeat reads do not recompute', () => {
+    const scene = new DocumentScene()
+    const part = boxPart('part-a')
+    const document = createProject({ parts: [part] })
+    scene.sync(document)
+    const before = scene.visibleBounds()!
+    const version = scene.boundsVersion
+    expect(scene.visibleBounds()).toEqual(before)
+    expect(scene.boundsVersion).toBe(version)
+
+    scene.applyPose(document, new Map([
+      [part.id, {
+        position: { x: 100, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+      }],
+    ]))
+    const moved = scene.visibleBounds()!
+    expect(moved.min.x).toBeGreaterThan(90)
+    expect(scene.boundsVersion).toBeGreaterThan(version)
+    scene.dispose()
+  })
+
+  it('returns null for an empty scene and per-part bounds only for synced parts', () => {
+    const scene = new DocumentScene()
+    scene.sync(createProject({ parts: [] }))
+    expect(scene.visibleBounds()).toBeNull()
+
+    const part = boxPart('part-a')
+    scene.sync(createProject({ parts: [part] }))
+    expect(scene.getPartWorldBounds('part-a')).not.toBeNull()
+    expect(scene.getPartWorldBounds('missing')).toBeNull()
+    scene.dispose()
+  })
+})

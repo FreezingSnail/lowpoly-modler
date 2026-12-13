@@ -863,3 +863,45 @@ export function shortestArcQuaternion(from: Vec3, to: Vec3): Quaternion {
   const quaternion = new THREE.Quaternion().setFromAxisAngle(axis, angle)
   return toQuaternion(quaternion)
 }
+
+/** Inputs for {@link bendPointAlongArc} (G03 circular-arc bend). */
+export interface BendArcSpec {
+  /** Longitudinal axis bent into the arc. */
+  axis: 'x' | 'y' | 'z'
+  /** Transverse axis measured radially from the arc centerline. */
+  transverseAxis: 'x' | 'y' | 'z'
+  /** Minimum axial coordinate over the bent part bounds. */
+  axialMin: number
+  /** Maximum axial coordinate over the bent part bounds. */
+  axialMax: number
+  /** Transverse bounds centre the radial offset is measured from. */
+  transverseCenter: number
+  /** Arc radius to the centerline: axial extent / |angle|. */
+  radius: number
+  /** Signed bend angle in radians, |angle| <= π. */
+  angleRadians: number
+}
+
+/**
+ * Bend one point along a circular arc (G03): the longitudinal
+ * coordinate becomes arc length about the bounds midpoint and the
+ * transverse coordinate becomes radial offset from the centerline, so
+ * arc length and the third axis are preserved. The signed angle
+ * rotates the longitudinal direction by `angleRadians * s / extent`
+ * about the arc centre on the transverse-negative side of the midpoint
+ * (positive angles arch both ends toward −transverse). Pure math:
+ * callers preflight radius/inner-radius and finiteness.
+ */
+export function bendPointAlongArc(position: Vec3, spec: BendArcSpec): Vec3 {
+  const axialMid = (spec.axialMin + spec.axialMax) / 2
+  const extent = spec.axialMax - spec.axialMin
+  const s = position[spec.axis] - axialMid
+  const dv = position[spec.transverseAxis] - spec.transverseCenter
+  const phi = (spec.angleRadians * s) / extent
+  const radial = spec.radius + dv
+  const next: Vec3 = { ...position }
+  next[spec.axis] = axialMid + radial * Math.sin(phi)
+  next[spec.transverseAxis] =
+    spec.transverseCenter - spec.radius + radial * Math.cos(phi)
+  return next
+}

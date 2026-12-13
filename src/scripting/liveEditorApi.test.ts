@@ -60,6 +60,7 @@ import {
   type PartTopologyVerticesInspectionResult,
   type SceneInspectionQueryResult,
   type SpatialInspectionResult,
+  validateEditBatch,
 } from './editDsl'
 import type { AnimationClip } from '../editor/animationTypes'
 import { captureSharedRig } from '../editor/sharedRig'
@@ -13300,6 +13301,62 @@ describe('save-camera (R06)', () => {
 })
 
 // --- R12 set-presentation (completion hunk; split from R07/N15 regions) ---
+describe('set-presentation lighting (M08)', () => {
+  it('sets ambient/directional, rejects zero direction and negatives, null clears', () => {
+    const start = createProject({ id: 'project-m08', name: 'M08' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const set = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'set-presentation',
+        ambient: { color: [255, 128, 0], intensity: 0.5 },
+        directional: {
+          color: [255, 255, 255], intensity: 2,
+          direction: { x: -4, y: 0, z: 0 },
+        },
+      }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation).toEqual({
+      ambient: { color: [255, 128, 0], intensity: 0.5 },
+      directional: {
+        color: [255, 255, 255], intensity: 2,
+        direction: { x: -4, y: 0, z: 0 },
+      },
+    })
+
+    for (const bad of [
+      {
+        type: 'set-presentation',
+        directional: { color: [1, 1, 1], intensity: 1, direction: { x: 0, y: 0, z: 0 } },
+      },
+      {
+        type: 'set-presentation',
+        ambient: { color: [1, 1, 1], intensity: -1 },
+      },
+      {
+        type: 'set-presentation',
+        directional: { color: [256, 1, 1], intensity: 1, direction: { x: 1, y: 0, z: 0 } },
+      },
+    ]) {
+      const before = session.document
+      const rejected = api.execute({ dslVersion: 1, baseRevision: 1, commands: [bad] })
+      expect(rejected.ok).toBe(false)
+      expect(session.document).toBe(before)
+    }
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'set-presentation', ambient: null, directional: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+  })
+})
+
 describe('set-presentation (R12)', () => {
   it('patches, preserves omission, clears with null, and undoes as one step', () => {
     const start = createProject({ id: 'project-r12', name: 'R12' })
@@ -13387,5 +13444,799 @@ describe('set-presentation (R12)', () => {
     })
     expect(emptyPatch.ok).toBe(false)
     expect(session.document).toBe(start)
+  })
+})
+
+// --- R13 presentation outlines (completion hunk) ---
+describe('set-presentation outlines (R13)', () => {
+  it('patches outlines, clears with null, removes record when empty, undoes', () => {
+    const start = createProject({ id: 'project-r13', name: 'R13' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const set = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', outlines: true }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation).toEqual({ outlines: true })
+    // Display-only: geometry records untouched.
+    expect(session.document.parts).toBe(start.parts)
+    expect(session.document.groups).toBe(start.groups)
+
+    const cleared = api.execute({
+      dslVersion: 1, baseRevision: 1,
+      commands: [{ type: 'set-presentation', outlines: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation).toEqual({ outlines: true })
+  })
+
+  it('rejects non-boolean outlines field-named and atomically', () => {
+    const start = createProject({ id: 'project-r13-bad', name: 'R13 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', outlines: 'yes' }],
+    })
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify(result)).toContain('outlines')
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+})
+
+// --- G01 randomize-vertices (completion hunk) ---
+describe('randomize-vertices (G01)', () => {
+  function rockDocument() {
+    const rock = createPrimitivePart({
+      id: 'part-rock',
+      name: 'Rock',
+      kind: 'sphere',
+      segments: 8,
+      transform: createIdentityTransform(),
+    })
+    return createProject({ id: 'project-g01', name: 'G01', parts: [rock] })
+  }
+
+  function setupRock(lockedPartIds: string[] = []) {
+    const session = new EditorSession(rockDocument())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds }),
+    })
+    return { session, api }
+  }
+
+  const jitter = (overrides: Record<string, unknown> = {}) => ({
+    type: 'randomize-vertices',
+    partId: 'part-rock',
+    seed: 42,
+    amplitudes: { x: 0.1, y: 0.05, z: 0.02 },
+    ...overrides,
+  })
+
+  const positionsOf = (session: EditorSession) =>
+    session.document.parts[0].mesh.vertices.map((v) => ({ ...v.position }))
+
+  it('two equal seeds deform identically; a different seed differs; displacements stay within amplitudes', () => {
+    const first = setupRock()
+    expect(first.api.execute({ dslVersion: 1, baseRevision: 0, commands: [jitter()] }).ok).toBe(true)
+    const second = setupRock()
+    expect(second.api.execute({ dslVersion: 1, baseRevision: 0, commands: [jitter()] }).ok).toBe(true)
+    expect(positionsOf(second.session)).toEqual(positionsOf(first.session))
+
+    const other = setupRock()
+    expect(other.api.execute({ dslVersion: 1, baseRevision: 0, commands: [jitter({ seed: 43 })] }).ok).toBe(true)
+    expect(positionsOf(other.session)).not.toEqual(positionsOf(first.session))
+
+    const start = rockDocument()
+    const amps = { x: 0.1, y: 0.05, z: 0.02 }
+    first.session.document.parts[0].mesh.vertices.forEach((vertex, index) => {
+      const before = start.parts[0].mesh.vertices[index].position
+      expect(Math.abs(vertex.position.x - before.x)).toBeLessThanOrEqual(amps.x)
+      expect(Math.abs(vertex.position.y - before.y)).toBeLessThanOrEqual(amps.y)
+      expect(Math.abs(vertex.position.z - before.z)).toBeLessThanOrEqual(amps.z)
+    })
+    // Topology/UV identity preserved: same ids, loops and order.
+    expect(first.session.document.parts[0].mesh.faces).toEqual(start.parts[0].mesh.faces)
+    expect(
+      first.session.document.parts[0].mesh.vertices.map((v) => v.id),
+    ).toEqual(start.parts[0].mesh.vertices.map((v) => v.id))
+  })
+
+  it('pinned vertices remain fixed', () => {
+    const start = rockDocument()
+    const pinnedId = start.parts[0].mesh.vertices[3].id
+    const pinnedBefore = { ...start.parts[0].mesh.vertices[3].position }
+    const { session, api } = setupRock()
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [jitter({ pinnedVertexIds: [pinnedId] })],
+    }).ok).toBe(true)
+    const pinned = session.document.parts[0].mesh.vertices.find((v) => v.id === pinnedId)!
+    expect(pinned.position).toEqual(pinnedBefore)
+  })
+
+  it('zero amplitudes are a no-op after validation; locked and unknown targets reject', () => {
+    const { session, api } = setupRock()
+    const before = session.document
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [jitter({ amplitudes: { x: 0, y: 0, z: 0 } })],
+    }).ok).toBe(true)
+    expect(session.document).toBe(before)
+
+    const locked = setupRock(['part-rock'])
+    const lockedResult = locked.api.execute({
+      dslVersion: 1, baseRevision: 0, commands: [jitter()],
+    })
+    expect(lockedResult.ok).toBe(false)
+    expect(JSON.stringify(lockedResult)).toContain('part-locked')
+
+    const unknownPin = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [jitter({ pinnedVertexIds: ['missing-vertex'] })],
+    })
+    expect(unknownPin.ok).toBe(false)
+    if (!unknownPin.ok) {
+      expect(unknownPin.issues).toContainEqual(
+        expect.objectContaining({ code: 'unknown-vertex', field: 'pinnedVertexIds' }),
+      )
+    }
+    expect(session.document).toBe(before)
+  })
+
+  it('rejects negative amplitudes and collapses/inversions atomically', () => {
+    const { session, api } = setupRock()
+    const start = session.document
+    const badAmp = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [jitter({ amplitudes: { x: -1, y: 0, z: 0 } })],
+    })
+    expect(badAmp.ok).toBe(false)
+    if (!badAmp.ok) {
+      expect(badAmp.issues).toContainEqual(
+        expect.objectContaining({ code: 'invalid-amplitude', field: 'amplitudes' }),
+      )
+    }
+
+    const huge = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [jitter({ seed: 7, amplitudes: { x: 100, y: 100, z: 100 } })],
+    })
+    expect(huge.ok).toBe(false)
+    if (!huge.ok) {
+      expect(huge.issues).toContainEqual(
+        expect.objectContaining({ code: 'collapsed-geometry' }),
+      )
+    }
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('taper-part (G02)', () => {
+  function hullDocument() {
+    const hull = createPrimitivePart({
+      id: 'part-hull',
+      name: 'Hull',
+      kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    return createProject({ id: 'project-g02', name: 'G02', parts: [hull] })
+  }
+
+  function setupHull(lockedPartIds: string[] = []) {
+    const session = new EditorSession(hullDocument())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds }),
+    })
+    return { session, api }
+  }
+
+  const taper = (overrides: Record<string, unknown> = {}) => ({
+    type: 'taper-part',
+    partId: 'part-hull',
+    axis: 'y',
+    startFactor: 1,
+    endFactor: 0.25,
+    ...overrides,
+  })
+
+  const vertexAt = (session: EditorSession, x: number, y: number, z: number) =>
+    session.document.parts[0].mesh.vertices.find(
+      (vertex) =>
+        Math.abs(vertex.position.x - x) < 1e-9 &&
+        Math.abs(vertex.position.y - y) < 1e-9 &&
+        Math.abs(vertex.position.z - z) < 1e-9,
+    )
+
+  it('tapers a box into a hull along y, retaining face ids, UVs and axial ends', () => {
+    const { session, api } = setupHull()
+    const beforeFaces = session.document.parts[0].mesh.faces.map((face) => ({
+      id: face.id,
+      uvs: face.uvs === null ? null : face.uvs.map((uv) => ({ ...uv })),
+    }))
+    expect(api.execute({ dslVersion: 1, baseRevision: 0, commands: [taper()] }).ok).toBe(true)
+    expect(vertexAt(session, -0.5, -0.5, -0.5)).toBeDefined()
+    expect(vertexAt(session, 0.125, 0.5, 0.125)).toBeDefined()
+    expect(vertexAt(session, -0.125, 0.5, -0.125)).toBeDefined()
+    expect(vertexAt(session, 0.5, 0.5, 0.5)).toBeUndefined()
+    const afterFaces = session.document.parts[0].mesh.faces.map((face) => ({
+      id: face.id,
+      uvs: face.uvs === null ? null : face.uvs.map((uv) => ({ ...uv })),
+    }))
+    expect(afterFaces).toEqual(beforeFaces)
+  })
+
+  it('interpolates factors linearly and scales about the transverse centre on x', () => {
+    const { session, api } = setupHull()
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [taper({ axis: 'x', startFactor: 0.5, endFactor: 2 })],
+    }).ok).toBe(true)
+    expect(vertexAt(session, -0.5, -0.25, -0.25)).toBeDefined()
+    expect(vertexAt(session, 0.5, 1, 1)).toBeDefined()
+    expect(vertexAt(session, 0.5, 0.5, 0.5)).toBeUndefined()
+  })
+
+  it('rejects zero and negative factors by field, atomically', () => {
+    const { session, api } = setupHull()
+    const start = session.document
+    for (const [field, value] of [
+      ['startFactor', 0],
+      ['endFactor', 0],
+      ['startFactor', -1],
+      ['endFactor', Number.NaN],
+    ] as const) {
+      const bad = { dslVersion: 1, baseRevision: 0, commands: [taper({ [field]: value })] }
+      const issues = validateEditBatch(bad)
+      expect(issues.some(
+        (i) => i.code === 'invalid-taper-factor' && i.field === field,
+      ), `${field}=${String(value)}`).toBe(true)
+      expect(api.execute(bad).ok).toBe(false)
+      expect(session.document).toBe(start)
+      expect(session.canUndo).toBe(false)
+    }
+  })
+
+  it('locked parts reject; identity taper keeps positions; overflow collapses atomically', () => {
+    const locked = setupHull(['part-hull'])
+    const lockedStart = locked.session.document
+    expect(locked.api.execute({ dslVersion: 1, baseRevision: 0, commands: [taper()] }).ok).toBe(false)
+    expect(locked.session.document).toBe(lockedStart)
+
+    const identity = setupHull()
+    const identityStart = identity.session.document
+    expect(identity.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [taper({ startFactor: 1, endFactor: 1 })],
+    }).ok).toBe(true)
+    expect(identity.session.document.parts[0].mesh.vertices)
+      .toEqual(identityStart.parts[0].mesh.vertices)
+
+    const huge = setupHull()
+    const hugeStart = huge.session.document
+    const overflow = huge.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [taper({ startFactor: 1e308, endFactor: 1e308 })],
+    })
+    expect(overflow.ok).toBe(false)
+    if (!overflow.ok) {
+      expect(overflow.issues).toContainEqual(
+        expect.objectContaining({ code: 'collapsed-geometry' }),
+      )
+    }
+    expect(huge.session.document).toBe(hugeStart)
+    expect(huge.session.canUndo).toBe(false)
+  })
+
+  it('identity taper (1,1) on disparate transverse ranges returns the identical document', () => {
+    const hull = createPrimitivePart({
+      id: 'part-hull',
+      name: 'Hull',
+      kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    const stretched = {
+      ...hull,
+      mesh: {
+        ...hull.mesh,
+        vertices: hull.mesh.vertices.map((vertex) => ({
+          ...vertex,
+          position: {
+            x: vertex.position.x < 0 ? 0.1 : 100,
+            y: vertex.position.y,
+            z: vertex.position.z < 0 ? -50 : 25,
+          },
+        })),
+      },
+    }
+    const start = createProject({
+      id: 'project-g02-identity',
+      name: 'G02 identity',
+      parts: [stretched],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [taper({ startFactor: 1, endFactor: 1 })],
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.revision).toBe(0)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document.parts[0].mesh.vertices).toBe(start.parts[0].mesh.vertices)
+  })
+})
+
+describe('connect-points (G06)', () => {
+  function rotatedAssemblyDocument(parentScale = { x: 2, y: 2, z: 2 }) {
+    const assembly = createGroup({
+      id: 'g-assembly',
+      name: 'Assembly',
+      transform: {
+        position: { x: 5, y: 0, z: 0 },
+        rotation: {
+          x: 0,
+          y: Math.sin(Math.PI / 12),
+          z: 0,
+          w: Math.cos(Math.PI / 12),
+        },
+        scale: parentScale,
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+    })
+    return createProject({ id: 'project-g06', name: 'G06', groups: [assembly] })
+  }
+
+  const connect = (overrides: Record<string, unknown> = {}) => ({
+    type: 'connect-points',
+    primitive: 'cylinder',
+    from: { x: 0, y: 0, z: 0 },
+    to: { x: 3, y: 4, z: 0 },
+    size: 0.5,
+    ...overrides,
+  })
+
+  const partById = (session: EditorSession, id: string) =>
+    session.document.parts.find((part) => part.id === id)!
+
+  const rotatedEnds = (session: EditorSession, partId: string) => {
+    const part = partById(session, partId)
+    const q = new THREE.Quaternion(
+      part.rotation.x, part.rotation.y, part.rotation.z, part.rotation.w,
+    )
+    const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(q)
+    const half = new THREE.Vector3(
+      part.position.x, part.position.y, part.position.z,
+    )
+    const along = dir.multiplyScalar(part.scale.y / 2)
+    return {
+      from: half.clone().sub(along),
+      to: half.clone().add(along),
+    }
+  }
+
+  it('diagonal cylinder strut reaches both endpoints exactly', () => {
+    const session = new EditorSession(createProject({ id: 'project-g06-a', name: 'G06a' }))
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [connect({ partId: 'part-strut' })],
+    })
+    expect(result.ok).toBe(true)
+    const part = partById(session, 'part-strut')
+    expect(part.mesh.vertices).toHaveLength(16)
+    expect(part.scale).toEqual({ x: 0.5, y: 5, z: 0.5 })
+    expect(part.position).toEqual({ x: 1.5, y: 2, z: 0 })
+    const ends = rotatedEnds(session, 'part-strut')
+    expect(ends.from.toArray().map((v) => Math.round(v * 1e9) / 1e9)).toEqual([0, 0, 0])
+    expect(ends.to.toArray().map((v) => Math.round(v * 1e9) / 1e9)).toEqual([3, 4, 0])
+    // Cylinder diameter equals the transverse size.
+    const maxRadial = Math.max(
+      ...part.mesh.vertices.map((v) => Math.hypot(v.position.x, v.position.z)),
+    )
+    expect(maxRadial * part.scale.x).toBeCloseTo(0.25, 12)
+  })
+
+  it('connects under a rotated assembly in world endpoints with parent-local pose', () => {
+    const session = new EditorSession(rotatedAssemblyDocument())
+    const api = createLiveEditorApi({ session })
+    const from = { x: 5, y: 1, z: 0 }
+    const to = { x: 8, y: 5, z: 2 }
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [connect({
+        partId: 'part-strut',
+        primitive: 'box',
+        from, to, size: 1,
+        parentGroupId: 'g-assembly',
+      })],
+    }).ok).toBe(true)
+
+    const part = partById(session, 'part-strut')
+    expect(part.parentGroupId).toBe('g-assembly')
+    // World ends through the parent chain land on the requested endpoints.
+    const parentWorld = createNodeWorldMatrix(
+      session.document.groups[0], session.document,
+    )
+    const ends = rotatedEnds(session, 'part-strut')
+    const worldFrom = ends.from.clone().applyMatrix4(parentWorld)
+    const worldTo = ends.to.clone().applyMatrix4(parentWorld)
+    expect(worldFrom.toArray().map((v) => Math.round(v * 1e6) / 1e6))
+      .toEqual([from.x, from.y, from.z])
+    expect(worldTo.toArray().map((v) => Math.round(v * 1e6) / 1e6))
+      .toEqual([to.x, to.y, to.z])
+    // Uniform parent scale 2 halves the local transverse size.
+    expect(part.scale.x).toBeCloseTo(0.5, 12)
+    expect(part.scale.z).toBeCloseTo(0.5, 12)
+  })
+
+  it('zero length, bad size, shear parents and locked parents reject atomically', () => {
+    const session = new EditorSession(rotatedAssemblyDocument())
+    const api = createLiveEditorApi({ session })
+    const start = session.document
+
+    const zero = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [connect({ from: { x: 1, y: 1, z: 1 }, to: { x: 1, y: 1, z: 1 } })],
+    })
+    expect(zero.ok).toBe(false)
+    if (!zero.ok) {
+      expect(zero.issues).toContainEqual(expect.objectContaining({
+        code: 'zero-extent', field: 'to',
+      }))
+    }
+    expect(session.document).toBe(start)
+
+    const badSize = { dslVersion: 1, baseRevision: 0, commands: [connect({ size: 0 })] }
+    expect(validateEditBatch(badSize)).toContainEqual(expect.objectContaining({
+      code: 'invalid-dimensions', field: 'size',
+    }))
+    expect(api.execute(badSize).ok).toBe(false)
+    expect(session.document).toBe(start)
+
+    const shearedSession = new EditorSession(
+      rotatedAssemblyDocument({ x: 2, y: 1, z: 1 }),
+    )
+    const shearedApi = createLiveEditorApi({ session: shearedSession })
+    const shearedStart = shearedSession.document
+    const sheared = shearedApi.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [connect({ parentGroupId: 'g-assembly' })],
+    })
+    expect(sheared.ok).toBe(false)
+    if (!sheared.ok) {
+      expect(sheared.issues).toContainEqual(expect.objectContaining({
+        code: 'parent-shear', field: 'parentGroupId',
+      }))
+    }
+    expect(shearedSession.document).toBe(shearedStart)
+  })
+})
+
+describe('bend-part (G03)', () => {
+  function stripDocument(halfHeight = 0.5) {
+    const vertices = [
+      { id: 'v-0', position: { x: -1, y: -halfHeight, z: 0 } },
+      { id: 'v-1', position: { x: -1, y: halfHeight, z: 0 } },
+      { id: 'v-2', position: { x: 0, y: -halfHeight, z: 0 } },
+      { id: 'v-3', position: { x: 0, y: halfHeight, z: 0 } },
+      { id: 'v-4', position: { x: 1, y: -halfHeight, z: 0 } },
+      { id: 'v-5', position: { x: 1, y: halfHeight, z: 0 } },
+    ]
+    const uvs = [
+      { u: 0, v: 0 }, { u: 0, v: 1 }, { u: 0.5, v: 0 },
+      { u: 0.5, v: 1 }, { u: 1, v: 0 }, { u: 1, v: 1 },
+    ]
+    const faces = [
+      {
+        id: 'face-seg-0',
+        vertexIds: ['v-0', 'v-2', 'v-3', 'v-1'],
+        baseColor: [200, 100, 50, 255] as Rgba,
+        textureId: null,
+        slot: null,
+        uvs: null,
+      },
+      {
+        id: 'face-seg-1',
+        vertexIds: ['v-2', 'v-4', 'v-5', 'v-3'],
+        baseColor: [200, 100, 50, 255] as Rgba,
+        textureId: null,
+        slot: null,
+        uvs: null,
+      },
+    ]
+    void uvs
+    const part = createPart({
+      id: 'part-strip',
+      name: 'Strip',
+      mesh: { vertices, faces },
+    })
+    return createProject({ id: 'project-g03', name: 'G03', parts: [part] })
+  }
+
+  function setupStrip(halfHeight = 0.5, lockedPartIds: string[] = []) {
+    const session = new EditorSession(stripDocument(halfHeight))
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds }),
+    })
+    return { session, api }
+  }
+
+  const bend = (overrides: Record<string, unknown> = {}) => ({
+    type: 'bend-part',
+    partId: 'part-strip',
+    axis: 'x',
+    transverseAxis: 'y',
+    angleDegrees: 30,
+    ...overrides,
+  })
+
+  const vertexById = (session: EditorSession, id: string) =>
+    session.document.parts[0].mesh.vertices.find((vertex) => vertex.id === id)!
+
+  it('bends a segmented strip 30 degrees along a circular arc, preserving topology', () => {
+    const { session, api } = setupStrip()
+    const beforeFaces = session.document.parts[0].mesh.faces.map((face) => ({
+      id: face.id,
+      vertexIds: [...face.vertexIds],
+    }))
+    expect(api.execute({ dslVersion: 1, baseRevision: 0, commands: [bend()] }).ok).toBe(true)
+
+    // Centre station (s=0) is unchanged; the +x end follows the arc:
+    // radius R = L/θ = 2/(π/6), φ = θ·s/L = 15° at s=1, radial offset dv.
+    const centre = vertexById(session, 'v-3').position
+    expect(centre.x).toBeCloseTo(0, 12)
+    expect(centre.y).toBeCloseTo(0.5, 12)
+    expect(centre.z).toBe(0)
+    const radius = 2 / (Math.PI / 6)
+    const phi = (Math.PI / 6) * (1 / 2)
+    const dv = 0.5
+    const expectedX = (radius + dv) * Math.sin(phi)
+    const expectedY = -radius + (radius + dv) * Math.cos(phi)
+    const end = vertexById(session, 'v-5').position
+    expect(end.x).toBeCloseTo(expectedX, 9)
+    expect(end.y).toBeCloseTo(expectedY, 9)
+    expect(end.z).toBe(0)
+    // The -x end mirrors in x, same y (arc symmetric about the centre).
+    expect(vertexById(session, 'v-1').position.x).toBeCloseTo(-expectedX, 9)
+    expect(vertexById(session, 'v-1').position.y).toBeCloseTo(expectedY, 9)
+
+    expect(session.document.parts[0].mesh.faces.map((face) => ({
+      id: face.id,
+      vertexIds: [...face.vertexIds],
+    }))).toEqual(beforeFaces)
+
+    // Undo restores positions exactly.
+    expect(session.undo()).toBe(true)
+    expect(vertexById(session, 'v-5').position).toEqual({ x: 1, y: 0.5, z: 0 })
+  })
+
+  it('zero angle is an explicit no-op returning the identical document', () => {
+    const { session, api } = setupStrip()
+    const start = session.document
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [bend({ angleDegrees: 0 })],
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.revision).toBe(0)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects foldovers, angles past 180, same-axis pairs and locked parts atomically', () => {
+    // Inner radius not positive: transverse half-extent 3 > R = 2/π at 180°.
+    const fat = setupStrip(3)
+    const fatStart = fat.session.document
+    const folded = fat.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [bend({ angleDegrees: 180 })],
+    })
+    expect(folded.ok).toBe(false)
+    if (!folded.ok) {
+      expect(folded.issues).toContainEqual(
+        expect.objectContaining({ code: 'collapsed-geometry', field: 'angleDegrees' }),
+      )
+    }
+    expect(fat.session.document).toBe(fatStart)
+
+    const { session, api } = setupStrip()
+    const start = session.document
+    const cases: Array<{ raw: unknown; code: string; path: string; field: string }> = [
+      {
+        raw: { dslVersion: 1, baseRevision: 0, commands: [bend({ angleDegrees: 181 })] },
+        code: 'invalid-bend-angle',
+        path: 'commands[0].angleDegrees',
+        field: 'angleDegrees',
+      },
+      {
+        raw: { dslVersion: 1, baseRevision: 0, commands: [bend({ transverseAxis: 'x' })] },
+        code: 'invalid-axis',
+        path: 'commands[0].transverseAxis',
+        field: 'transverseAxis',
+      },
+    ]
+    for (const { raw, code, path, field } of cases) {
+      expect(validateEditBatch(raw)).toContainEqual(
+        expect.objectContaining({ code, path, field }),
+      )
+      expect(api.execute(raw).ok).toBe(false)
+      expect(session.document).toBe(start)
+    }
+
+    const locked = setupStrip(0.5, ['part-strip'])
+    const lockedStart = locked.session.document
+    expect(locked.api.execute({
+      dslVersion: 1, baseRevision: 0, commands: [bend()],
+    }).ok).toBe(false)
+    expect(locked.session.document).toBe(lockedStart)
+  })
+})
+
+describe('distribute-details (G08)', () => {
+  function rivetDocument() {
+    const rivet = createPrimitivePart({
+      id: 'part-rivet',
+      name: 'Rivet',
+      kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    const slab = createPrimitivePart({
+      id: 'part-slab',
+      name: 'Slab',
+      kind: 'box',
+      transform: {
+        ...createIdentityTransform(),
+        scale: { x: 4, y: 0.5, z: 2 },
+      },
+    })
+    const post = createPrimitivePart({
+      id: 'part-post',
+      name: 'Post',
+      kind: 'box',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 6, y: 1, z: 0 },
+        scale: { x: 1, y: 2, z: 1 },
+      },
+    })
+    return createProject({
+      id: 'project-g08',
+      name: 'G08',
+      parts: [rivet, slab, post],
+    })
+  }
+
+  function setupRivets(lockedPartIds: string[] = []) {
+    const session = new EditorSession(rivetDocument())
+    const api = createLiveEditorApi({
+      session,
+      getPartViewState: () => createPartViewState({ lockedPartIds }),
+    })
+    return { session, api }
+  }
+
+  const distribute = (overrides: Record<string, unknown> = {}) => ({
+    type: 'distribute-details',
+    partId: 'part-rivet',
+    idPrefix: 'rivet',
+    faceIds: ['part-slab-face-top', 'part-post-face-front'],
+    seed: 42,
+    count: 6,
+    ...overrides,
+  })
+
+  const copyPositions = (session: EditorSession) =>
+    session.document.parts
+      .filter((part) => part.id.startsWith('rivet-'))
+      .map((part) => ({ id: part.id, position: { ...part.position } }))
+
+  const onSelectedFace = (p: { x: number; y: number; z: number }): string | null => {
+    // Slab top: y=0.25, x∈[-2,2], z∈[-1,1]. Post front: z=0.5, x∈[5.5,6.5], y∈[0,2].
+    if (Math.abs(p.y - 0.25) < 1e-9 && p.x >= -2 && p.x <= 2 && p.z >= -1 && p.z <= 1) {
+      return 'slab-top'
+    }
+    if (Math.abs(p.z - 0.5) < 1e-9 && p.x >= 5.5 && p.x <= 6.5 && p.y >= 0 && p.y <= 2) {
+      return 'post-front'
+    }
+    return null
+  }
+
+  it('scatters repeatable rivets over two unequal surfaces, every anchor on a selected face', () => {
+    const first = setupRivets()
+    expect(first.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [distribute({ alignToNormal: true, minSeparation: 0.25 })],
+    }).ok).toBe(true)
+    const copies = copyPositions(first.session)
+    expect(copies).toHaveLength(6)
+    expect(copies.map((copy) => copy.id).sort()).toEqual(
+      ['rivet-1', 'rivet-2', 'rivet-3', 'rivet-4', 'rivet-5', 'rivet-6'],
+    )
+    const surfaces = new Set<string>()
+    for (const copy of copies) {
+      const surface = onSelectedFace(copy.position)
+      expect(surface, `${copy.id} at ${JSON.stringify(copy.position)}`).not.toBeNull()
+      surfaces.add(surface!)
+      // Normal alignment: slab-top copies keep +Y up; post-front copies map +Y to +Z.
+      const part = first.session.document.parts.find((p) => p.id === copy.id)!
+      const q = new THREE.Quaternion(
+        part.rotation.x, part.rotation.y, part.rotation.z, part.rotation.w,
+      )
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q)
+      if (surface === 'slab-top') {
+        expect(up.y).toBeCloseTo(1, 6)
+      } else {
+        expect(up.z).toBeCloseTo(1, 6)
+      }
+    }
+    expect(surfaces.size).toBeGreaterThan(0)
+
+    // Same seed + input reproduces identical anchors; different seed differs.
+    const second = setupRivets()
+    expect(second.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [distribute({ alignToNormal: true, minSeparation: 0.25 })],
+    }).ok).toBe(true)
+    expect(copyPositions(second.session)).toEqual(copies)
+
+    const other = setupRivets()
+    expect(other.api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [distribute({ seed: 43, alignToNormal: true, minSeparation: 0.25 })],
+    }).ok).toBe(true)
+    expect(copyPositions(other.session)).not.toEqual(copies)
+    // Source rivet untouched.
+    expect(first.session.document.parts[0].position).toEqual({ x: 0, y: 0, z: 0 })
+  })
+
+  it('unsatisfiable separation leaves no copies; validation and locks are atomic', () => {
+    const { session, api } = setupRivets()
+    const start = session.document
+    const impossible = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [distribute({ count: 4, minSeparation: 100 })],
+    })
+    expect(impossible.ok).toBe(false)
+    if (!impossible.ok) {
+      expect(impossible.issues).toContainEqual(expect.objectContaining({
+        code: 'distribute-placement-failed',
+      }))
+    }
+    expect(session.document).toBe(start)
+    expect(session.document.parts).toHaveLength(3)
+
+    const locked = setupRivets(['part-slab'])
+    const lockedStart = locked.session.document
+    expect(locked.api.execute({
+      dslVersion: 1, baseRevision: 0, commands: [distribute()],
+    }).ok).toBe(false)
+    expect(locked.session.document).toBe(lockedStart)
+
+    const both = {
+      dslVersion: 1, baseRevision: 0,
+      commands: [distribute({ selector: { faceIds: ['part-slab-face-top'] } })],
+    }
+    expect(validateEditBatch(both)).toContainEqual(expect.objectContaining({
+      code: 'invalid-face-reference',
+      path: 'commands[0].selector',
+    }))
+    const { faceIds: _omitted, ...noFaces } = distribute()
+    const neither = {
+      dslVersion: 1, baseRevision: 0,
+      commands: [noFaces],
+    }
+    expect(validateEditBatch(neither).some((i) => i.code === 'missing-field')).toBe(true)
   })
 })

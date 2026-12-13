@@ -220,3 +220,147 @@ describe('ViewportCamera', () => {
     expect(after).toBeLessThan(before)
   })
 })
+
+describe('ViewportCamera large-scene fit, wheel and clipping (4yi.1)', () => {
+  const WIDE = new THREE.Box3(
+    new THREE.Vector3(-5000, -5, -5),
+    new THREE.Vector3(5000, 5, 5),
+  )
+
+  function cornersFit(rig: ViewportCamera, box: THREE.Box3): void {
+    const corners = [
+      new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+    ]
+    const direction = new THREE.Vector3()
+    rig.camera.getWorldDirection(direction)
+    const camera = rig.camera as THREE.PerspectiveCamera | THREE.OrthographicCamera
+    for (const corner of corners) {
+      const depth = corner.clone().sub(camera.position).dot(direction)
+      expect(depth).toBeGreaterThan(camera.near)
+      expect(depth).toBeLessThan(camera.far)
+      const projected = corner.clone().project(camera)
+      expect(Math.abs(projected.x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(projected.y)).toBeLessThanOrEqual(1)
+      expect(projected.z).toBeGreaterThanOrEqual(-1)
+      expect(projected.z).toBeLessThanOrEqual(1)
+    }
+  }
+
+  it('fits a 10,000-unit-wide scene in perspective at landscape and portrait', () => {
+    for (const [width, height] of [[1280, 800], [320, 800]] as const) {
+      const rig = new ViewportCamera()
+      rig.setViewportSize(width, height)
+      rig.frame(WIDE.clone())
+      cornersFit(rig, WIDE)
+    }
+  })
+
+  it('fits the wide scene in Front, Side and Top at landscape and portrait', () => {
+    for (const view of ['front', 'side', 'top'] as const) {
+      for (const [width, height] of [[1280, 800], [320, 800]] as const) {
+        const rig = new ViewportCamera()
+        rig.setViewportSize(width, height)
+        rig.setNamedView(view)
+        rig.frame(WIDE.clone())
+        cornersFit(rig, WIDE)
+      }
+    }
+  })
+
+  it('after fitting, outward wheel steps increase scale monotonically to at least 2x, inward reverses', () => {
+    const rig = createRig()
+    rig.frame(WIDE.clone())
+    const fitted = rig.perspective.position.distanceTo(rig.target)
+    expect(fitted).toBeGreaterThan(200)
+    let previous = fitted
+    for (let step = 0; step < 12; step += 1) {
+      rig.zoom(120)
+      const current = rig.perspective.position.distanceTo(rig.target)
+      expect(current).toBeGreaterThanOrEqual(previous)
+      previous = current
+    }
+    expect(previous).toBeGreaterThanOrEqual(fitted * 2)
+    // Saturated at the adaptive ceiling: further outward steps hold.
+    rig.zoom(120)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(previous)
+    rig.zoom(-120)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeLessThan(previous)
+
+    const ortho = createRig()
+    ortho.setNamedView('front')
+    ortho.frame(WIDE.clone())
+    const fittedOrtho = ortho.orthographic.top
+    let previousOrtho = fittedOrtho
+    for (let step = 0; step < 12; step += 1) {
+      ortho.zoom(120)
+      const current = ortho.orthographic.top
+      expect(current).toBeGreaterThanOrEqual(previousOrtho)
+      previousOrtho = current
+    }
+    expect(previousOrtho).toBeGreaterThanOrEqual(fittedOrtho * 2)
+  })
+
+  it('fits translated, shallow and deep boxes; invalid wheel input leaves scale intact', () => {
+    const translated = new THREE.Box3(
+      new THREE.Vector3(45000, -5, -5),
+      new THREE.Vector3(55000, 5, 5),
+    )
+    const shallow = new THREE.Box3(
+      new THREE.Vector3(-5000, -0.5, -0.5),
+      new THREE.Vector3(5000, 0.5, 0.5),
+    )
+    const deep = new THREE.Box3(
+      new THREE.Vector3(-5, -5, -5000),
+      new THREE.Vector3(5, 5, 5000),
+    )
+    for (const box of [translated, shallow, deep]) {
+      const rig = new ViewportCamera()
+      rig.setViewportSize(320, 800)
+      rig.frame(box.clone())
+      cornersFit(rig, box)
+    }
+
+    const rig = createRig()
+    const before = rig.perspective.position.distanceTo(rig.target)
+    rig.zoom(Number.NaN)
+    rig.zoom(Number.POSITIVE_INFINITY)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(before)
+    // Extreme finite deltas saturate in log space at the legacy ceiling
+    // when no scene bounds were ever published.
+    rig.zoom(1e9)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeLessThanOrEqual(200)
+    expect(Number.isFinite(rig.perspective.position.distanceTo(rig.target))).toBe(true)
+  })
+
+  it('published scene bounds raise the ceiling; clearing them never shrinks below the active scale', () => {
+    const rig = createRig()
+    rig.setSceneBounds(WIDE.clone())
+    rig.frame(WIDE.clone())
+    const fitted = rig.perspective.position.distanceTo(rig.target)
+    rig.zoom(240)
+    const zoomed = rig.perspective.position.distanceTo(rig.target)
+    expect(zoomed).toBeGreaterThan(fitted)
+    rig.setSceneBounds(null)
+    rig.zoom(120)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeGreaterThan(zoomed)
+  })
+
+  it('non-finite camera state leaves the rig untouched', () => {
+    const rig = createRig()
+    const position = rig.perspective.position.clone()
+    const targetBefore = rig.target.clone()
+    rig.setCameraState({
+      position: { x: Number.NaN, y: 0, z: 0 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    expect(rig.perspective.position.distanceTo(position)).toBeCloseTo(0)
+    expect(rig.target.distanceTo(targetBefore)).toBeCloseTo(0)
+  })
+})

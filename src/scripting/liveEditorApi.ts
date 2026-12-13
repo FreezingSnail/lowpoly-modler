@@ -86,6 +86,8 @@ import type {
   PrimitiveSegmentsSkipReason,
   SummaryInspectionResult,
   DrawFaceShapeKind,
+  InstanceInspectionRow,
+  InstancesInspectionResult,
 } from './editDsl'
 import {
   FACE_INSPECTION_FIELDS,
@@ -137,16 +139,17 @@ import type {
   JsonRecord,
   PartRecord,
   ProjectDocument,
-  ProjectPresentation,
   Quaternion,
   Rgba,
   Transform,
   Vec3,
+  InstanceLinkRecord,
 } from '../editor/document'
 import {
   cloneJsonRecord,
   cloneNamedCameraRecord,
   namedCameras,
+  resolveEmissiveStrength,
   resolveMetallic,
   resolveRoughness,
   createGroup,
@@ -159,6 +162,7 @@ import {
   isFaceSmoothShading,
   isFaceTwoSided,
   isImportedTexture,
+  patchProjectPresentation,
   sheetLayoutDigest,
 } from '../editor/document'
 import {
@@ -190,6 +194,7 @@ import {
 } from '../viewport/partTransform'
 import {
   analyzeWorldMatrix,
+  bendPointAlongArc,
   axisAlignedBounds,
   axisAngleAboutPoint,
   axisExtentOfPoints,
@@ -255,6 +260,12 @@ import {
   createArcPart,
   createLathePart,
   createLoftPart,
+  createExtrudePart,
+  cylinderSideFacets,
+  createPanelPlatePart,
+  panelQuadNormal,
+  panelQuadPoint,
+  validatePanelQuad,
   createSweepPart,
   createPrimitiveMesh,
   createPrimitivePart,
@@ -302,6 +313,7 @@ import {
 import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
 import {
   SheetOpError,
+  allocateFaceRegionDocument,
   createPaintSheetDocument,
   projectUvDocument,
   setSheetLayoutDocument,
@@ -941,6 +953,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-pivot',
   'delete-part',
   'duplicate-part',
+  'allocate-face-region',
   'create-clip',
   'update-clip',
   'delete-clip',
@@ -968,6 +981,9 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-arc',
   'lathe-profile',
   'sweep-profile',
+  'extrude-profile',
+  'panelize-quad',
+  'wrap-around',
   'recolor-faces',
   'paint-gradient',
   'paint-stripes',
@@ -983,6 +999,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'simplify-parts',
   'loft-profile',
   'move-vertices',
+  'randomize-vertices',
   'pull-face',
   'inset-face',
   'align-parts',
@@ -1077,7 +1094,7 @@ function primitiveDisplayName(primitive: PrimitiveKind): string {
  */
 function generatePartId(
   document: ProjectDocument,
-  primitive: PrimitiveKind | 'arc' | 'lathe' | 'sweep' | 'loft',
+  primitive: PrimitiveKind | 'arc' | 'lathe' | 'sweep' | 'loft' | 'extrude',
   baseRevision: number,
   commandIndex: number,
 ): string {
@@ -3043,6 +3060,66 @@ function inspectNodeMetadata(
  * fields normalized (black emissive / identity tint → null); cutoff
  * resolves MASK ?? 0.5. Usage counts cover all referencing faces.
  */
+function inspectInstances(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'instances' }>,
+): InstancesInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const sorted = [...(document.instanceLinks ?? [])].sort((a, b) =>
+    a.copyRootId < b.copyRootId ? -1 : a.copyRootId > b.copyRootId ? 1 : 0,
+  )
+  const offset = pageOffset(query.cursor, sorted.length)
+  const groupIds = new Set(document.groups.map((group) => group.id))
+  const partIds = new Set(document.parts.map((part) => part.id))
+  const faceIds = new Set<string>()
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) faceIds.add(face.id)
+  }
+
+  const items: InstancesInspectionResult['items'] = []
+  let pageBytes = 0
+  for (let i = offset; i < sorted.length; i += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const link = sorted[i]
+    const sourceMissing = !groupIds.has(link.sourceGroupId)
+    const copyMissing = !groupIds.has(link.copyRootId)
+    const mappedMissing =
+      Object.values(link.nodeIds).some((id) => !groupIds.has(id) && !partIds.has(id)) ||
+      Object.values(link.faceIds).some((id) => !faceIds.has(id))
+    let status: InstanceInspectionRow['status']
+    if (sourceMissing || copyMissing || mappedMissing) {
+      status = 'broken'
+    } else {
+      const current = instanceSourceSignature(document, link.sourceGroupId)
+      status = current === link.signature ? 'current' : 'stale'
+    }
+    const row: InstancesInspectionResult['items'][number] = {
+      copyRootId: link.copyRootId,
+      sourceGroupId: link.sourceGroupId,
+      status,
+      signature: link.signature,
+      nodeCount: Object.keys(link.nodeIds).length,
+      faceCount: Object.keys(link.faceIds).length,
+    }
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (items.length > 0 && pageBytes + rowBytes > MAX_SUMMARY_GROUPS_PAGE_BYTES) {
+      break
+    }
+    items.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+  return {
+    kind: 'instances',
+    revision,
+    items,
+    nextCursor: nextOffset < sorted.length
+      ? { revision, offset: nextOffset }
+      : null,
+  }
+}
+
 function inspectMaterials(
   document: ProjectDocument,
   revision: number,
@@ -3078,6 +3155,7 @@ function inspectMaterials(
       color: cloneRgba(material.color),
       unlit: material.unlit === true,
       emissive: normalizeEmissiveField(material.emissive) ?? null,
+      emissiveStrength: resolveEmissiveStrength(material),
       mapTint: normalizeMapTintField(material.mapTint) ?? null,
       alphaMode: material.alphaMode ?? null,
       alphaCutoff:
@@ -3086,6 +3164,7 @@ function inspectMaterials(
           : (material.alphaCutoff ?? null),
       metallic: resolveMetallic(material),
       roughness: resolveRoughness(material),
+      doubleSided: material.doubleSided ?? null,
       faceCount: counts?.faceCount ?? 0,
       partCount: counts?.partIds.size ?? 0,
     }
@@ -4906,6 +4985,479 @@ function applyCreateSweep(
     section: command.section,
     closed: command.closed,
     caps: command.caps,
+    smoothShading: command.smoothShading,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    transform,
+  })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+/**
+ * `extrude-profile` (G04): one planar outline as a capped two-station
+ * straight sweep through the shared sweep builder. Budgets preflight
+ * exactly like sweep-profile (field `offset` mirrors `path`); the
+ * outline itself is validated by the DSL layer before planning.
+ */
+/**
+ * `panelize-quad` (G05): bounded inset plates from one convex planar
+ * quad face. The source part is only read (byte-identical afterwards);
+ * plates land in a new group carrying the source part transform under
+ * the source parent, so world placement is preserved exactly. All
+ * geometry/id/budget preflights run before anything is created.
+ */
+function applyPanelizeQuad(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'panelize-quad' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const face = part.mesh.faces.find((candidate) => candidate.id === command.faceId)
+  if (face === undefined) {
+    fail(
+      issue(
+        'unknown-face',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        locateFace(working, command.faceId) !== null
+          ? `face "${command.faceId}" is not on part "${part.id}"`
+          : `unknown face "${command.faceId}" on part "${part.id}"`,
+      ),
+    )
+  }
+  const positionById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const corners = face.vertexIds.map((vertexId) => positionById.get(vertexId))
+  if (corners.some((corner) => corner === undefined)) {
+    fail(
+      issue(
+        'invalid-panel-quad',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        `face "${command.faceId}" references an unknown vertex`,
+      ),
+    )
+  }
+  const quad = corners as Vec3[]
+  const quadProblem = validatePanelQuad(quad)
+  if (quadProblem !== null) {
+    fail(
+      issue(
+        'invalid-panel-quad',
+        `${commandPath}.faceId`,
+        index,
+        'faceId',
+        quadProblem,
+      ),
+    )
+  }
+
+  const takenIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((candidate) => candidate.id),
+  ])
+  const plateCount = command.rows * command.columns
+  const plateIds: string[] = []
+  for (let row = 0; row < command.rows; row += 1) {
+    for (let column = 0; column < command.columns; column += 1) {
+      plateIds.push(`${command.groupId}-plate-r${row}c${column}`)
+    }
+  }
+  if (takenIds.has(command.groupId) || plateIds.some((id) => takenIds.has(id))) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        `output group or plate id derived from "${command.groupId}" is already used`,
+      ),
+    )
+  }
+
+  const generatedFaces = plateCount * 6
+  const generatedVertices = plateCount * 8
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + plateCount
+  const batchFaces = ledger.generatedFaces + generatedFaces
+  const batchWork =
+    ledger.generatedParts +
+    ledger.generatedFaces +
+    ledger.generatedVertices +
+    plateCount +
+    generatedFaces +
+    generatedVertices
+  const exceeded =
+    generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `panelize-quad would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.rows`,
+        index,
+        'rows',
+        exceeded,
+      ),
+    )
+  }
+
+  const groupName = command.groupName ?? 'Panels'
+  const outputGroup = createGroup({
+    id: command.groupId,
+    name: groupName,
+    parentGroupId: part.parentGroupId,
+    transform: {
+      position: cloneVec3(part.position),
+      rotation: cloneQuaternion(part.rotation),
+      scale: cloneVec3(part.scale),
+      pivot: cloneVec3(part.pivot),
+    },
+  })
+  const normal = panelQuadNormal(quad)
+  const identityTransform: Transform = {
+    position: cloneVec3(ZERO_PIVOT),
+    rotation: cloneQuaternion(IDENTITY_ROTATION),
+    scale: cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+  const plates = plateIds.map((plateId, plateIndex) => {
+    const row = Math.floor(plateIndex / command.columns)
+    const column = plateIndex % command.columns
+    const s0 = (column + command.gap) / command.columns
+    const s1 = (column + 1 - command.gap) / command.columns
+    const t0 = (row + command.gap) / command.rows
+    const t1 = (row + 1 - command.gap) / command.rows
+    return createPanelPlatePart({
+      id: plateId,
+      name: `${groupName} ${row + 1}-${column + 1}`,
+      parentGroupId: command.groupId,
+      transform: identityTransform,
+      corners: [
+        panelQuadPoint(quad, s0, t0),
+        panelQuadPoint(quad, s1, t0),
+        panelQuadPoint(quad, s1, t1),
+        panelQuadPoint(quad, s0, t1),
+      ],
+      normal,
+      thickness: command.thickness,
+      baseColor: cloneRgba(face.baseColor),
+    })
+  })
+
+  recordAffected(affected, 'group', outputGroup.id)
+  for (const plate of plates) {
+    recordAffected(affected, 'part', plate.id)
+  }
+  return {
+    ...working,
+    groups: [...working.groups, outputGroup],
+    parts: [...working.parts, ...plates],
+  }
+}
+
+/**
+ * `wrap-around` (G07): copies of one detail placed flush on the side
+ * facets of a faceted cylinder via the duplicate-part copy path. Each
+ * copy is reparented like the cylinder with its pivot at the facet
+ * center (+ axial offset) and its local +Y aligned to the outward
+ * facet normal (shortest arc from the detail's rotated up axis,
+ * composed over the detail rotation). Sources are
+ * never modified; budgets and id collisions preflight before copying.
+ */
+function applyWrapAround(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'wrap-around' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const resolveWrapPart = (partId: string, field: string): PartRecord => {
+    const part = working.parts.find((candidate) => candidate.id === partId)
+    if (part !== undefined) return part
+    const wrongKind = working.groups.some((group) => group.id === partId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        wrongKind
+          ? `"${partId}" is a group, not a part`
+          : `unknown part "${partId}"`,
+      ),
+    )
+  }
+  const detail = resolveWrapPart(command.detailPartId, 'detailPartId')
+  requireUnlocked(
+    partLockedBlock(working, detail.id, viewState),
+    commandPath,
+    index,
+    'detailPartId',
+  )
+  const cylinder = resolveWrapPart(command.cylinderPartId, 'cylinderPartId')
+  requireUnlocked(
+    partLockedBlock(working, cylinder.id, viewState),
+    commandPath,
+    index,
+    'cylinderPartId',
+  )
+
+  const facets = cylinderSideFacets(cylinder)
+  if (facets === null) {
+    fail(
+      issue(
+        'incompatible-cylinder',
+        `${commandPath}.cylinderPartId`,
+        index,
+        'cylinderPartId',
+        `part "${command.cylinderPartId}" is not a faceted cylinder (needs at least five side facets at one radius)`,
+      ),
+    )
+  }
+  const startNorm = ((command.startAngleDegrees % 360) + 360) % 360
+  const selected = facets.filter((facet) => {
+    const angleNorm = ((facet.angleDegrees % 360) + 360) % 360
+    const offset = (angleNorm - startNorm + 360) % 360
+    return offset <= command.sweepDegrees + 1e-9
+  })
+  if (selected.length === 0) {
+    fail(
+      issue(
+        'invalid-wrap-range',
+        `${commandPath}.sweepDegrees`,
+        index,
+        'sweepDegrees',
+        'no cylinder side facets fall within the sweep',
+      ),
+    )
+  }
+
+  const copyIds = selected.map((_, copyIndex) => `${command.idPrefix}-${copyIndex + 1}`)
+  const takenIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((candidate) => candidate.id),
+  ])
+  if (copyIds.some((id) => takenIds.has(id))) {
+    const colliding = copyIds.find((id) => takenIds.has(id))!
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.idPrefix`,
+        index,
+        'idPrefix',
+        `id "${colliding}" is already used by another node`,
+      ),
+    )
+  }
+
+  const generatedFaces = selected.length * detail.mesh.faces.length
+  const generatedVertices = selected.length * detail.mesh.vertices.length
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + selected.length
+  const batchFaces = ledger.generatedFaces + generatedFaces
+  const batchWork =
+    ledger.generatedParts +
+    ledger.generatedFaces +
+    ledger.generatedVertices +
+    selected.length +
+    generatedFaces +
+    generatedVertices
+  const exceeded =
+    generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `wrap-around would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.idPrefix`,
+        index,
+        'idPrefix',
+        exceeded,
+      ),
+    )
+  }
+
+  const localMatrix = createNodeLocalMatrix(cylinder)
+  const axialParent = new THREE.Vector3(0, 1, 0).transformDirection(localMatrix)
+  const baseName = command.name ?? detail.name
+  let current = working
+  selected.forEach((facet, copyIndex) => {
+    const copyId = copyIds[copyIndex]
+    let copied: ReturnType<typeof duplicatePart>
+    try {
+      copied = duplicatePart(current, command.detailPartId, {
+        id: copyId,
+        name: `${baseName} ${copyIndex + 1}`,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            `could not allocate a paint region for wrap copy "${copyId}"`,
+          ),
+        )
+      }
+      throw error
+    }
+    const centerParent = new THREE.Vector3(
+      facet.center.x,
+      facet.center.y,
+      facet.center.z,
+    ).applyMatrix4(localMatrix)
+    centerParent.addScaledVector(axialParent, command.axialOffset ?? 0)
+    const normalParent = new THREE.Vector3(
+      facet.normal.x,
+      facet.normal.y,
+      facet.normal.z,
+    ).transformDirection(localMatrix)
+    // Alignment guarantee for ANY detail rotation: arc from the
+    // detail's rotated-up axis (detailRotation ∘ +Y) to the facet
+    // normal, composed arc ∘ detailRotation (normalized), so the
+    // copy's +Y lands exactly on the outward normal with the
+    // shortest-arc roll determined by that up vector.
+    const detailQuat = new THREE.Quaternion(
+      detail.rotation.x,
+      detail.rotation.y,
+      detail.rotation.z,
+      detail.rotation.w,
+    ).normalize()
+    const rotatedUp = new THREE.Vector3(0, 1, 0).applyQuaternion(detailQuat)
+    const arc = shortestArcQuaternion(
+      { x: rotatedUp.x, y: rotatedUp.y, z: rotatedUp.z },
+      {
+        x: normalParent.x,
+        y: normalParent.y,
+        z: normalParent.z,
+      },
+    )
+    const rotation = new THREE.Quaternion(arc.x, arc.y, arc.z, arc.w)
+      .multiply(detailQuat)
+      .normalize()
+    current = {
+      ...copied.document,
+      parts: copied.document.parts.map((candidate) =>
+        candidate.id === copyId
+          ? {
+              ...candidate,
+              parentGroupId: cylinder.parentGroupId,
+              position: {
+                x: centerParent.x,
+                y: centerParent.y,
+                z: centerParent.z,
+              },
+              rotation: {
+                x: rotation.x,
+                y: rotation.y,
+                z: rotation.z,
+                w: rotation.w,
+              },
+            }
+          : candidate,
+      ),
+    }
+    recordAffected(affected, 'part', copyId)
+  })
+  return current
+}
+
+function applyExtrudeProfile(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'extrude-profile' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const counts = countSweepGeometry({
+    path: [{ x: 0, y: 0, z: 0 }, command.offset],
+    section: command.outline,
+    caps: true,
+  })
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `extrude-profile would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.offset`,
+        index,
+        'offset',
+        exceeded,
+      ),
+    )
+  }
+  const id = generatePartId(working, 'extrude', baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  const transform: Transform = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : cloneQuaternion(IDENTITY_ROTATION),
+    scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
+    pivot: cloneVec3(ZERO_PIVOT),
+  }
+  const part = createExtrudePart({
+    id,
+    name: command.name ?? 'Extrusion',
+    parentGroupId,
+    outline: command.outline,
+    offset: command.offset,
     smoothShading: command.smoothShading,
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
@@ -10217,6 +10769,462 @@ function applyDuplicateGroup(
   return result.document
 }
 
+/**
+ * Source signature for linked instances (I03): SHA-256 over the
+ * canonical serialization of the source subtree (node records plus
+ * part meshes), computed in document order so equal sources always
+ * sign equal and any source edit below the root changes the digest.
+ */
+function instanceSourceSignature(
+  document: ProjectDocument,
+  sourceGroupId: string,
+): string | null {
+  const root = document.groups.find((group) => group.id === sourceGroupId)
+  if (root === undefined) return null
+  const subtree = collectGroupSubtree(document, root.id)
+  return sha256HexDigest(canonicalJson({
+    sourceGroupId,
+    groups: subtree.groups,
+    parts: subtree.parts.map((part) => {
+      const { mesh, ...rest } = part
+      return {
+        ...rest,
+        vertices: mesh.vertices,
+        // M06 (repair): mapped paint pixels inside the face's paint
+        // bounds are part of the signature scope, so a paint-only
+        // source edit reads stale until refresh propagates it. Bounds
+        // come from facePaintBounds (atlas slots AND variable-res
+        // imported sheets alike — paintSlotLocation cannot address
+        // strips whose page grid has zero rows).
+        faces: mesh.faces.map((face) => {
+          if (face.textureId === null || face.slot === null) return face
+          const texture = document.textures.find((t) => t.id === face.textureId)
+          if (texture === undefined) return face
+          const bounds = facePaintBounds(texture, face as MappedFace)
+          if (bounds === null) return face
+          const slotPixels: number[] = []
+          for (let row = 0; row < bounds.height; row += 1) {
+            const offset = ((bounds.y + row) * texture.width + bounds.x) * 4
+            slotPixels.push(...texture.pixels.slice(offset, offset + bounds.width * 4))
+          }
+          return { ...face, slotPixels }
+        }),
+      }
+    }),
+  }))
+}
+
+/**
+ * Stamp several static copies of one group at explicit poses (I02):
+ * `linked: true` additionally records a source link per copy (I03).
+ * Every
+ * placement preflights against the working document before the first
+ * copy exists — duplicate placement ids, generated-id collisions and
+ * lengths per placement, locks, authored keys, Shared Rig controls,
+ * finite transforms, and expansion budgets summed over **all**
+ * placements — then each placement copies through the shared
+ * `duplicateGroup` core with ids `${placementId}-${sourceId}` and its
+ * copy root posed absolutely (position, plus rotation/scale when
+ * supplied; descendants keep source parent-local transforms). Any
+ * failure discards the whole candidate, preserving the pre-edit
+ * document. One undo step; affected ids list every copied node.
+ */
+function applyInstanceGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'instance-group' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (command.linked !== undefined && typeof command.linked !== 'boolean') {
+    fail(
+      issue(
+        'invalid-link-mode',
+        `${commandPath}.linked`,
+        index,
+        'linked',
+        'expected a boolean linked flag',
+      ),
+    )
+  }
+  const root = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (root === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  const subtree = collectGroupSubtree(working, root.id)
+  const lockedFail = (message: string): never =>
+    fail(issue('part-locked', `${commandPath}.groupId`, index, 'groupId', message))
+
+  const ancestorSeen = new Set<string>([root.id])
+  let ancestorId = root.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      lockedFail(`ancestor group "${ancestorId}" is locked`)
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)?.parentGroupId ??
+      null
+  }
+  for (const group of subtree.groups) {
+    if (viewState.lockedPartIds.has(group.id)) {
+      lockedFail(`group "${group.id}" is locked`)
+    }
+  }
+  for (const part of subtree.parts) {
+    if (viewState.lockedPartIds.has(part.id)) {
+      lockedFail(`part "${part.id}" is locked`)
+    }
+  }
+
+  const subtreeNodeIds = new Set<string>([
+    ...subtree.groups.map((group) => group.id),
+    ...subtree.parts.map((part) => part.id),
+  ])
+  const subtreePartIds = new Set(subtree.parts.map((part) => part.id))
+  for (const clip of working.clips) {
+    for (const track of clip.tracks) {
+      if (track.keys.length > 0 && subtreeNodeIds.has(track.nodeId)) {
+        const kind = subtreePartIds.has(track.nodeId) ? 'part' : 'group'
+        fail(
+          issue(
+            'keyed-subtree',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `${kind} "${track.nodeId}" has authored keys in clip "${clip.id}"; instance-group does not copy animation`,
+          ),
+        )
+      }
+    }
+  }
+
+  const rig = working.sharedRig
+  if (rig !== undefined) {
+    const controlByGroupId = new Map(
+      rig.controls.map((control) => [control.groupId, control] as const),
+    )
+    for (const group of subtree.groups) {
+      const control = controlByGroupId.get(group.id)
+      if (control !== undefined) {
+        fail(
+          issue(
+            'duplicate-group-rig-member',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `group "${group.id}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; instance-group does not copy Shared Rig membership`,
+          ),
+        )
+      }
+    }
+  }
+
+  for (const node of [...subtree.groups, ...subtree.parts]) {
+    const components = [
+      node.position.x, node.position.y, node.position.z,
+      node.pivot.x, node.pivot.y, node.pivot.z,
+      node.scale.x, node.scale.y, node.scale.z,
+      node.rotation.x, node.rotation.y, node.rotation.z, node.rotation.w,
+    ]
+    if (components.some((value) => !Number.isFinite(value))) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `node "${node.id}" has a non-finite transform component`,
+        ),
+      )
+    }
+  }
+
+  // Generated ids for every placement, preflighted before any copy.
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  const seenPlacementIds = new Set<string>()
+  const idMapsByPlacement: Array<Map<string, string>> = []
+  command.placements.forEach((placement, placementIndex) => {
+    const placementPath = `${commandPath}.placements[${placementIndex}].id`
+    if (seenPlacementIds.has(placement.id)) {
+      fail(
+        issue(
+          'duplicate-id',
+          placementPath,
+          index,
+          'id',
+          `duplicate placement id "${placement.id}"`,
+        ),
+      )
+    }
+    seenPlacementIds.add(placement.id)
+    for (const [sourceMaterialId, replacementMaterialId] of Object.entries(
+      placement.materialOverrides ?? {},
+    )) {
+      if (!(working.materials ?? []).some((material) => material.id === sourceMaterialId)) {
+        fail(
+          issue(
+            'unknown-material',
+            `${placementPath}.materialOverrides`,
+            index,
+            'materialOverrides',
+            `unknown source material "${sourceMaterialId}"`,
+          ),
+        )
+      }
+      if (!(working.materials ?? []).some((material) => material.id === replacementMaterialId)) {
+        fail(
+          issue(
+            'unknown-material',
+            `${placementPath}.materialOverrides`,
+            index,
+            'materialOverrides',
+            `unknown replacement material "${replacementMaterialId}"`,
+          ),
+        )
+      }
+    }
+    const idBySourceId = new Map<string, string>()
+    for (const node of [...subtree.groups, ...subtree.parts]) {
+      const generatedId = `${placement.id}-${node.id}`
+      if (generatedId.length > MAX_STABLE_ID_LENGTH) {
+        fail(
+          issue(
+            'invalid-id',
+            placementPath,
+            index,
+            'id',
+            `generated id "${generatedId}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+          ),
+        )
+      }
+      if (takenNodeIds.has(generatedId)) {
+        fail(
+          issue(
+            'duplicate-id',
+            placementPath,
+            index,
+            'id',
+            `id "${generatedId}" is already used by another node`,
+          ),
+        )
+      }
+      takenNodeIds.add(generatedId)
+      idBySourceId.set(node.id, generatedId)
+    }
+    idMapsByPlacement.push(idBySourceId)
+  })
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        message,
+      ),
+    )
+  const placementCount = command.placements.length
+  const generatedParts = subtree.parts.length * placementCount
+  if (generatedParts > 0) {
+    const facesPerCopy = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.faces.length,
+      0,
+    )
+    const verticesPerCopy = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.vertices.length,
+      0,
+    )
+    const generatedFaces = facesPerCopy * placementCount
+    const generatedVertices = verticesPerCopy * placementCount
+    const generatedWork = generatedParts + generatedFaces + generatedVertices
+    if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+      budgetFail(
+        `instance-group would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+      )
+    }
+    const cumulativeParts = affected.expansion.generatedParts + generatedParts
+    if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+      )
+    }
+    const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+    if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      )
+    }
+    const cumulativeWork =
+      affected.expansion.generatedParts +
+      affected.expansion.generatedFaces +
+      affected.expansion.generatedVertices +
+      generatedWork
+    if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+      budgetFail(
+        `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      )
+    }
+  }
+
+  const initialWorking = working
+  const linkedSignature = command.linked === true
+    ? instanceSourceSignature(working, root.id)
+    : null
+  const newLinks: InstanceLinkRecord[] = []
+  let current = working
+  command.placements.forEach((placement, placementIndex) => {
+    const placementPath = `${commandPath}.placements[${placementIndex}].id`
+    const nameBySourceId = new Map<string, string>()
+    for (const node of [...subtree.groups, ...subtree.parts]) {
+      nameBySourceId.set(
+        node.id,
+        node.id === root.id
+          ? (placement.name ?? `${node.name} copy`)
+          : `${node.name} copy`,
+      )
+    }
+    let result: ReturnType<typeof duplicateGroup>
+    try {
+      result = duplicateGroup(current, root.id, {
+        idBySourceId: idMapsByPlacement[placementIndex],
+        nameBySourceId,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            placementPath,
+            index,
+            'id',
+            `could not allocate a paint region for a stamped copy of group "${command.groupId}"`,
+          ),
+        )
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('already exists') || message.includes('duplicate generated id')) {
+        fail(
+          issue('duplicate-id', placementPath, index, 'id', message),
+        )
+      }
+      fail(
+        issue(
+          'copy-failed',
+          placementPath,
+          index,
+          'id',
+          message || 'failed to stamp the group',
+        ),
+      )
+    }
+    const copiedRootId = result.groupIdBySourceId.get(root.id)!
+    const posed = {
+      ...result.document,
+      groups: result.document.groups.map((group) =>
+        group.id === copiedRootId
+          ? {
+              ...group,
+              position: { ...placement.position },
+              ...(placement.rotation === undefined
+                ? {}
+                : { rotation: normalizeQuaternion(placement.rotation) }),
+              ...(placement.scale === undefined
+                ? {}
+                : { scale: { ...placement.scale } }),
+            }
+          : group,
+      ),
+    }
+    for (const copiedGroupId of result.groupIdBySourceId.values()) {
+      recordAffected(affected, 'group', copiedGroupId)
+    }
+    for (const copiedPartId of result.partIdBySourceId.values()) {
+      recordAffected(affected, 'part', copiedPartId)
+      const copy = result.document.parts.find(
+        (candidate) => candidate.id === copiedPartId,
+      )
+      if (copy !== undefined) {
+        for (const face of copy.mesh.faces) {
+          recordAffected(affected, 'face', face.id)
+        }
+      }
+    }
+    // Stamp-time material overrides (I07): resolve after copying.
+    const stampOverrides = placement.materialOverrides ?? {}
+    if (Object.keys(stampOverrides).length > 0) {
+      const sourceFaceByDestId = new Map(
+        [...result.faceIdBySourceId.entries()].map(
+          ([sourceFaceId, destFaceId]) => [destFaceId, sourceFaceId] as const,
+        ),
+      )
+      const sourceFaceById = new Map<string, (typeof subtree.parts)[number]['mesh']['faces'][number]>()
+      for (const sourcePart of subtree.parts) {
+        for (const face of sourcePart.mesh.faces) sourceFaceById.set(face.id, face)
+      }
+      posed.parts = posed.parts.map((part) => ({
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face) => {
+            const sourceFaceId = sourceFaceByDestId.get(face.id)
+            if (sourceFaceId === undefined) return face
+            const sourceFace = sourceFaceById.get(sourceFaceId)
+            if (sourceFace?.materialId == null) return face
+            const replacement = stampOverrides[sourceFace.materialId]
+            return replacement === undefined
+              ? face
+              : { ...face, materialId: replacement }
+          }),
+        },
+      }))
+    }
+    current = posed
+    if (linkedSignature !== null) {
+      newLinks.push({
+        sourceGroupId: root.id,
+        copyRootId: copiedRootId,
+        signature: linkedSignature,
+        nodeIds: {
+          ...Object.fromEntries(result.groupIdBySourceId),
+          ...Object.fromEntries(result.partIdBySourceId),
+        },
+        faceIds: Object.fromEntries(result.faceIdBySourceId),
+        ...(Object.keys(stampOverrides).length > 0
+          ? { materialOverrides: { ...stampOverrides } }
+          : {}),
+      })
+    }
+  })
+
+  if (newLinks.length > 0) {
+    current = {
+      ...current,
+      instanceLinks: [...(initialWorking.instanceLinks ?? []), ...newLinks],
+    }
+  }
+  recordTextureChanges(initialWorking, current, affected)
+  recordClipChanges(initialWorking, current, affected)
+  return current
+}
+
 interface LocatedFace {
   partIndex: number
   face: Face
@@ -11066,11 +12074,13 @@ function applyCreateMaterial(
     color: command.color,
     unlit: command.unlit,
     emissive: command.emissive,
+    emissiveStrength: command.emissiveStrength,
     mapTint: command.mapTint,
     alphaMode: command.alphaMode,
     alphaCutoff: command.alphaCutoff,
     metallic: command.metallic,
     roughness: command.roughness,
+    doubleSided: command.doubleSided,
   })
   if (!result.ok) {
     fail(issue(result.code, `${commandPath}.${result.field}`, index, result.field, result.message))
@@ -11168,35 +12178,7 @@ function applySetPresentation(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'set-presentation' }>,
 ): ProjectDocument {
-  const current = working.presentation
-  const next: ProjectPresentation = { ...(current ?? {}) }
-  if ('background' in command) {
-    if (command.background === null) delete next.background
-    else next.background = command.background
-  }
-  if ('ditheredLighting' in command) {
-    if (command.ditheredLighting === null) delete next.ditheredLighting
-    else next.ditheredLighting = command.ditheredLighting
-  }
-  if ('antialias' in command) {
-    if (command.antialias === null) delete next.antialias
-    else next.antialias = command.antialias
-  }
-  const unchanged =
-    next.background === current?.background &&
-    next.ditheredLighting === current?.ditheredLighting &&
-    next.antialias === current?.antialias
-  if (unchanged) return working
-  const presentation =
-    next.background === undefined &&
-    next.ditheredLighting === undefined &&
-    next.antialias === undefined
-      ? undefined
-      : next
-  const result: ProjectDocument = { ...working }
-  if (presentation === undefined) delete result.presentation
-  else result.presentation = presentation
-  return result
+  return patchProjectPresentation(working, command)
 }
 
 /**
@@ -11223,11 +12205,13 @@ function applyUpdateMaterial(
       color: command.color,
       unlit: command.unlit,
       emissive: command.emissive,
+      emissiveStrength: command.emissiveStrength,
       mapTint: command.mapTint,
       alphaMode: command.alphaMode,
       alphaCutoff: command.alphaCutoff,
       metallic: command.metallic,
       roughness: command.roughness,
+      doubleSided: command.doubleSided,
     },
     viewState.lockedPartIds,
   )
@@ -11755,7 +12739,7 @@ function applyPaintPattern(
   interface ResolvedPatternFace {
     face: MappedFace
     textureIndex: number
-    shapes: Array<{ start: PixelPoint; end: PixelPoint }>
+    shapes: Array<{ start: PixelPoint; end: PixelPoint; kind?: DrawFaceShapeKind }>
   }
   const resolved: ResolvedPatternFace[] = []
   let candidateVisits = 0
@@ -11776,7 +12760,23 @@ function applyPaintPattern(
     const texture = working.textures[textureIndex]
     const bounds = facePaintBounds(texture, face)
     const shapes: ResolvedPatternFace['shapes'] = []
-    if (bounds !== null && command.pattern !== 'window-grid') {
+    if (bounds !== null && (command.pattern === 'hazard-bands' || command.pattern === 'dotted-lights')) {
+      for (const shape of paintPeriodicShapes(bounds, command)) {
+        candidateVisits += drawShapeCandidateVisits(shape.kind, shape.start, shape.end, bounds)
+        if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+          fail(
+            issue(
+              'paint-cost-exceeded',
+              `${commandPath}.pattern`,
+              index,
+              'pattern',
+              `paint-pattern candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+            ),
+          )
+        }
+        shapes.push(shape)
+      }
+    } else if (bounds !== null && command.pattern !== 'window-grid') {
       for (const shape of paintSlatShapes(bounds, command)) {
         candidateVisits += drawShapeCandidateVisits('filled-rectangle', shape.start, shape.end, bounds)
         if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
@@ -11834,7 +12834,7 @@ function applyPaintPattern(
       ?? working.textures[target.textureIndex]
     for (const shape of target.shapes) {
       const painted = drawShapePixels(current, target.face, {
-        kind: 'filled-rectangle',
+        kind: shape.kind ?? 'filled-rectangle',
         start: shape.start,
         end: shape.end,
         color: command.color,
@@ -11917,6 +12917,66 @@ function paintSlatShapes(
     )
   }
   return shapes
+}
+
+/**
+ * Expand the shared periodic mask patterns (P05) into texel shapes over
+ * one face's paint bounds, as a lazy generator so the caller's budget
+ * preflight can stop before materializing an over-budget expansion.
+ * `hazard-bands`: diagonal 45° stripes — per row, runs where
+ * `(x + y + phase) mod pitch < width`, emitted as one-texel-tall
+ * filled rectangles clipped to the bounds (never wrapped). `dotted-lights`:
+ * ellipse dots of diameter `width` centred in pitch cells offset by
+ * `phase`, so rows align across adjacent faces sharing pitch/phase.
+ * Width defaults to ceil(pitch/2); phase is a texel offset taken mod
+ * pitch. Dot bounding boxes may extend past the bounds; the kernel
+ * clips them (ellipse geometry uses the unclipped box).
+ */
+function* paintPeriodicShapes(
+  bounds: { x: number; y: number; width: number; height: number },
+  command: Pick<Extract<EditCommand, { type: 'paint-pattern' }>, 'pattern' | 'pitch' | 'width' | 'phase'>,
+): Generator<{ kind: DrawFaceShapeKind; start: PixelPoint; end: PixelPoint }> {
+  const pitch = command.pitch ?? 16
+  const width = command.width ?? Math.ceil(pitch / 2)
+  const phaseMod = ((command.phase ?? 0) % pitch + pitch) % pitch
+  const right = bounds.x + bounds.width - 1
+  const bottom = bounds.y + bounds.height - 1
+  if (command.pattern === 'hazard-bands') {
+    for (let row = 0; row < bounds.height; row += 1) {
+      const residue = (row + phaseMod) % pitch
+      let x = residue < width ? 0 : pitch - residue
+      let runLength = residue < width ? width - residue : width
+      while (x < bounds.width) {
+        yield {
+          kind: 'filled-rectangle',
+          start: { x: bounds.x + x, y: bounds.y + row },
+          end: { x: Math.min(bounds.x + x + runLength - 1, right), y: bounds.y + row },
+        }
+        x += pitch
+        runLength = width
+      }
+    }
+    return
+  }
+  // dotted-lights
+  const inset = Math.floor((pitch - width) / 2)
+  for (
+    let top = bounds.y + inset + phaseMod;
+    top <= bottom;
+    top += pitch
+  ) {
+    for (
+      let left = bounds.x + inset + phaseMod;
+      left <= right;
+      left += pitch
+    ) {
+      yield {
+        kind: 'filled-ellipse',
+        start: { x: left, y: top },
+        end: { x: left + width - 1, y: top + width - 1 },
+      }
+    }
+  }
 }
 
 /**
@@ -12022,12 +13082,28 @@ function applyIndustrialPanels(
       const threshold = command.density * 4294967296
       const cellColumns = Math.ceil(bounds.width / pitch)
       const cellRows = Math.ceil(bounds.height / pitch)
-      let panelOrdinal = 0
+      const charge = (visits: number): void => {
+        candidateVisits += visits
+        if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
+          fail(
+            issue(
+              'paint-cost-exceeded',
+              `${commandPath}.seed`,
+              index,
+              'seed',
+              `industrial-panels candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
+            ),
+          )
+        }
+      }
+      // Pass 1 (placement): exactly one draw per cell, row-major — the
+      // pre-P06 stream order, so field-less commands are unchanged.
+      const panels: Array<{ start: PixelPoint; end: PixelPoint }> = []
       for (let row = 0; row < cellRows; row += 1) {
         for (let column = 0; column < cellColumns; column += 1) {
           const isPanel = nextUint32() < threshold
           if (!isPanel) {
-            candidateVisits += 1
+            charge(1)
           } else {
             const start = {
               x: bounds.x + column * pitch,
@@ -12037,26 +13113,72 @@ function applyIndustrialPanels(
               x: Math.min(start.x + pitch - 1, bounds.x + bounds.width - 1),
               y: Math.min(start.y + pitch - 1, bounds.y + bounds.height - 1),
             }
-            candidateVisits += drawShapeCandidateVisits(
-              'filled-rectangle', start, end, bounds,
-            )
-            shapes.push({
-              start,
-              end,
-              color: command.palette[panelOrdinal % command.palette.length],
-            })
-            panelOrdinal += 1
+            charge(drawShapeCandidateVisits('filled-rectangle', start, end, bounds))
+            panels.push({ start, end })
           }
-          if (candidateVisits > MAX_DRAW_FACE_SHAPE_TEXEL_VISITS) {
-            fail(
-              issue(
-                'paint-cost-exceeded',
-                `${commandPath}.seed`,
-                index,
-                'seed',
-                `industrial-panels candidate texel visits exceed the ${MAX_DRAW_FACE_SHAPE_TEXEL_VISITS} budget`,
-              ),
-            )
+        }
+      }
+      // Pass 2 (tone, P06): one draw per panel when toneVariation > 0,
+      // scaling RGB (alpha preserved) by a seeded factor in
+      // [1-variation, 1+variation].
+      panels.forEach((panel, panelOrdinal) => {
+        const base = command.palette[panelOrdinal % command.palette.length]
+        let color = base
+        if (command.toneVariation !== undefined && command.toneVariation > 0) {
+          const unit = nextUint32() / 4294967295
+          const factor = 1 + (unit * 2 - 1) * command.toneVariation
+          color = [
+            Math.min(255, Math.max(0, Math.round(base[0] * factor))),
+            Math.min(255, Math.max(0, Math.round(base[1] * factor))),
+            Math.min(255, Math.max(0, Math.round(base[2] * factor))),
+            base[3],
+          ]
+        }
+        shapes.push({ start: panel.start, end: panel.end, color })
+      })
+      // Pass 3 (wear, P06): one draw per panel-perimeter texel in
+      // row-major perimeter order (top row, middle sides, bottom row);
+      // centers never draw. Chips are 1x1 shapes clipped by the kernel.
+      if (command.wearColor !== undefined) {
+        const wearThreshold = (command.wearDensity ?? 0.25) * 4294967296
+        const wearColor = command.wearColor
+        for (const panel of panels) {
+          const perimeter: PixelPoint[] = []
+          for (let x = panel.start.x; x <= panel.end.x; x += 1) {
+            perimeter.push({ x, y: panel.start.y })
+          }
+          for (let y = panel.start.y + 1; y < panel.end.y; y += 1) {
+            perimeter.push({ x: panel.start.x, y })
+            if (panel.end.x > panel.start.x) {
+              perimeter.push({ x: panel.end.x, y })
+            }
+          }
+          if (panel.end.y > panel.start.y) {
+            for (let x = panel.start.x; x <= panel.end.x; x += 1) {
+              perimeter.push({ x, y: panel.end.y })
+            }
+          }
+          for (const texel of perimeter) {
+            if (nextUint32() < wearThreshold) {
+              charge(1)
+              shapes.push({ start: texel, end: texel, color: wearColor })
+            }
+          }
+        }
+      }
+      // Pass 4 (seams, P06): one-texel perimeter lines per panel, no draws.
+      if (command.seamColor !== undefined) {
+        const seamColor = command.seamColor
+        for (const panel of panels) {
+          const seamShapes = [
+            { start: { ...panel.start }, end: { x: panel.end.x, y: panel.start.y } },
+            { start: { x: panel.start.x, y: panel.end.y }, end: { ...panel.end } },
+            { start: { ...panel.start }, end: { x: panel.start.x, y: panel.end.y } },
+            { start: { x: panel.end.x, y: panel.start.y }, end: { ...panel.end } },
+          ]
+          for (const seam of seamShapes) {
+            charge(drawShapeCandidateVisits('filled-rectangle', seam.start, seam.end, bounds))
+            shapes.push({ ...seam, color: seamColor })
           }
         }
       }
@@ -13551,6 +14673,1210 @@ function applyMoveVertices(
 }
 
 /**
+ * `randomize-vertices` (G01): seeded per-vertex jitter in stored mesh
+ * order through the shared mulberry32 stream. Each unpinned vertex
+ * draws x, y, z in turn (pinned vertices consume no draws) and moves by
+ * (2u-1)*amplitude[axis] in part-local units, so displacements are
+ * bounded and equal seed+input reproduce identical positions. A face
+ * whose Newell normal collapses or inverts against its source normal
+ * rejects with collapsed-geometry before anything is published.
+ */
+function applyRandomizeVertices(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'randomize-vertices' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const pinned = new Set(command.pinnedVertexIds ?? [])
+  command.pinnedVertexIds?.forEach((vertexId, vertexIndex) => {
+    if (part.mesh.vertices.some((vertex) => vertex.id === vertexId)) {
+      return
+    }
+    const foreign = working.parts.some(
+      (candidate) =>
+        candidate.id !== part.id &&
+        candidate.mesh.vertices.some((vertex) => vertex.id === vertexId),
+    )
+    fail(
+      issue(
+        'unknown-vertex',
+        `${commandPath}.pinnedVertexIds[${vertexIndex}]`,
+        index,
+        'pinnedVertexIds',
+        foreign
+          ? `vertex "${vertexId}" is not on part "${part.id}"`
+          : `unknown vertex "${vertexId}" in part "${part.id}"`,
+      ),
+    )
+  })
+
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!Number.isFinite(command.amplitudes[axis]) || command.amplitudes[axis] < 0) {
+      fail(
+        issue(
+          'invalid-amplitude',
+          `${commandPath}.amplitudes.${axis}`,
+          index,
+          'amplitudes',
+          `expected amplitudes.${axis} to be a finite nonnegative number`,
+        ),
+      )
+    }
+  }
+
+  if (
+    command.amplitudes.x === 0 &&
+    command.amplitudes.y === 0 &&
+    command.amplitudes.z === 0
+  ) {
+    return working
+  }
+
+  const nextUint32 = createScatterUint32Stream(command.seed)
+  const movedVertexIds: string[] = []
+  const vertices = part.mesh.vertices.map((vertex) => {
+    if (pinned.has(vertex.id)) {
+      return vertex
+    }
+    movedVertexIds.push(vertex.id)
+    const ux = nextUint32() / 4294967295
+    const uy = nextUint32() / 4294967295
+    const uz = nextUint32() / 4294967295
+    const position = {
+      x: vertex.position.x + (2 * ux - 1) * command.amplitudes.x,
+      y: vertex.position.y + (2 * uy - 1) * command.amplitudes.y,
+      z: vertex.position.z + (2 * uz - 1) * command.amplitudes.z,
+    }
+    if (
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y) ||
+      !Number.isFinite(position.z)
+    ) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.amplitudes`,
+          index,
+          'amplitudes',
+          `jitter would move vertex "${vertex.id}" to a non-finite position`,
+        ),
+      )
+    }
+    return { ...vertex, position }
+  })
+
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const newell = (
+    face: (typeof part.mesh.faces)[number],
+    byId: ReadonlyMap<string, Vec3>,
+  ): Vec3 | null => {
+    let nx = 0
+    let ny = 0
+    let nz = 0
+    for (let corner = 0; corner < face.vertexIds.length; corner += 1) {
+      const a = byId.get(face.vertexIds[corner])
+      const b = byId.get(face.vertexIds[(corner + 1) % face.vertexIds.length])
+      if (a === undefined || b === undefined) return null
+      nx += a.y * b.z - a.z * b.y
+      ny += a.z * b.x - a.x * b.z
+      nz += a.x * b.y - a.y * b.x
+    }
+    return { x: nx, y: ny, z: nz }
+  }
+  for (const face of part.mesh.faces) {
+    const beforeNormal = newell(face, beforeById)
+    const afterNormal = newell(face, afterById)
+    if (beforeNormal === null || afterNormal === null) continue
+    const beforeMagnitude =
+      beforeNormal.x ** 2 + beforeNormal.y ** 2 + beforeNormal.z ** 2
+    if (beforeMagnitude === 0) continue
+    const alignment =
+      beforeNormal.x * afterNormal.x +
+      beforeNormal.y * afterNormal.y +
+      beforeNormal.z * afterNormal.z
+    if (!Number.isFinite(alignment) || alignment <= 0) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.amplitudes`,
+          index,
+          'amplitudes',
+          `jitter would collapse or invert face "${face.id}"`,
+        ),
+      )
+    }
+  }
+
+  const moved = new Set(movedVertexIds)
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => moved.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of movedVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
+ * `taper-part` (G02): transverse linear taper along one axis in stored
+ * mesh space. Each vertex keeps its axial coordinate; normalized axial
+ * position t over the part bounds linearly interpolates the transverse
+ * scale between startFactor and endFactor, applied about the
+ * transverse bounds centres. Topology, face ids and UVs are preserved.
+ * A face whose Newell normal collapses or inverts against its source
+ * normal, or a non-finite result, rejects with collapsed-geometry
+ * before anything is published.
+ */
+function applyTaperPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'taper-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  for (const field of ['startFactor', 'endFactor'] as const) {
+    if (!Number.isFinite(command[field]) || command[field] <= 0) {
+      fail(
+        issue(
+          'invalid-taper-factor',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `expected ${field} to be a finite positive number`,
+        ),
+      )
+    }
+  }
+
+  if (command.startFactor === 1 && command.endFactor === 1) {
+    return working
+  }
+
+  const axis = command.axis
+  const transverse = (['x', 'y', 'z'] as const).filter((candidate) => candidate !== axis)
+  const boundsOf = (axisName: 'x' | 'y' | 'z') => {
+    let min = Number.POSITIVE_INFINITY
+    let max = Number.NEGATIVE_INFINITY
+    for (const vertex of part.mesh.vertices) {
+      min = Math.min(min, vertex.position[axisName])
+      max = Math.max(max, vertex.position[axisName])
+    }
+    return { min, max }
+  }
+  const axial = boundsOf(axis)
+  const extent = axial.max - axial.min
+  if (part.mesh.vertices.length === 0 || !(extent > 0)) {
+    return working
+  }
+  const centers = transverse.map((axisName) => {
+    const bounds = boundsOf(axisName)
+    return (bounds.min + bounds.max) / 2
+  })
+
+  const movedVertexIds: string[] = []
+  const vertices = part.mesh.vertices.map((vertex) => {
+    const t = (vertex.position[axis] - axial.min) / extent
+    const factor = command.startFactor + (command.endFactor - command.startFactor) * t
+    const position = { ...vertex.position }
+    transverse.forEach((axisName, transverseIndex) => {
+      position[axisName] =
+        centers[transverseIndex] +
+        (vertex.position[axisName] - centers[transverseIndex]) * factor
+    })
+    if (
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y) ||
+      !Number.isFinite(position.z)
+    ) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.startFactor`,
+          index,
+          'startFactor',
+          `taper would move vertex "${vertex.id}" to a non-finite position`,
+        ),
+      )
+    }
+    if (
+      position.x !== vertex.position.x ||
+      position.y !== vertex.position.y ||
+      position.z !== vertex.position.z
+    ) {
+      movedVertexIds.push(vertex.id)
+      return { ...vertex, position }
+    }
+    return vertex
+  })
+  if (movedVertexIds.length === 0) {
+    return working
+  }
+
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const newell = (
+    face: (typeof part.mesh.faces)[number],
+    byId: ReadonlyMap<string, Vec3>,
+  ): Vec3 | null => {
+    let nx = 0
+    let ny = 0
+    let nz = 0
+    for (let corner = 0; corner < face.vertexIds.length; corner += 1) {
+      const a = byId.get(face.vertexIds[corner])
+      const b = byId.get(face.vertexIds[(corner + 1) % face.vertexIds.length])
+      if (a === undefined || b === undefined) return null
+      nx += a.y * b.z - a.z * b.y
+      ny += a.z * b.x - a.x * b.z
+      nz += a.x * b.y - a.y * b.x
+    }
+    return { x: nx, y: ny, z: nz }
+  }
+  for (const face of part.mesh.faces) {
+    const beforeNormal = newell(face, beforeById)
+    const afterNormal = newell(face, afterById)
+    if (beforeNormal === null || afterNormal === null) continue
+    const beforeMagnitude =
+      beforeNormal.x ** 2 + beforeNormal.y ** 2 + beforeNormal.z ** 2
+    if (beforeMagnitude === 0) continue
+    const alignment =
+      beforeNormal.x * afterNormal.x +
+      beforeNormal.y * afterNormal.y +
+      beforeNormal.z * afterNormal.z
+    if (!Number.isFinite(alignment) || alignment <= 0) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.startFactor`,
+          index,
+          'startFactor',
+          `taper would collapse or invert face "${face.id}"`,
+        ),
+      )
+    }
+  }
+
+  const moved = new Set(movedVertexIds)
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => moved.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of movedVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
+ * `bend-part` (G03): bend one part along a circular arc in stored mesh
+ * space through the shared `bendPointAlongArc` helper. Radius is axial
+ * extent / |angle|; inner radius (radius minus max transverse
+ * deviation) must stay strictly positive. A face whose Newell normal
+ * collapses or inverts against its source normal, or a non-finite
+ * result, rejects with collapsed-geometry before anything is
+ * published. Zero angle is an explicit no-op.
+ */
+function applyBendPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bend-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  if (
+    !Number.isFinite(command.angleDegrees) ||
+    Math.abs(command.angleDegrees) > 180
+  ) {
+    fail(
+      issue(
+        'invalid-bend-angle',
+        `${commandPath}.angleDegrees`,
+        index,
+        'angleDegrees',
+        'expected a finite angleDegrees with absolute value at most 180',
+      ),
+    )
+  }
+  if (command.transverseAxis === command.axis) {
+    fail(
+      issue(
+        'invalid-axis',
+        `${commandPath}.transverseAxis`,
+        index,
+        'transverseAxis',
+        'transverseAxis must differ from axis',
+      ),
+    )
+  }
+  if (command.angleDegrees === 0) {
+    return working
+  }
+
+  const axis = command.axis
+  const transverseAxis = command.transverseAxis
+  const boundsOf = (axisName: 'x' | 'y' | 'z') => {
+    let min = Number.POSITIVE_INFINITY
+    let max = Number.NEGATIVE_INFINITY
+    for (const vertex of part.mesh.vertices) {
+      min = Math.min(min, vertex.position[axisName])
+      max = Math.max(max, vertex.position[axisName])
+    }
+    return { min, max }
+  }
+  const axial = boundsOf(axis)
+  const extent = axial.max - axial.min
+  if (part.mesh.vertices.length === 0 || !(extent > 0)) {
+    return working
+  }
+  const transverse = boundsOf(transverseAxis)
+  const transverseCenter = (transverse.min + transverse.max) / 2
+  const angleRadians = (command.angleDegrees * Math.PI) / 180
+  const radius = extent / Math.abs(angleRadians)
+  const maxDeviation = Math.max(
+    Math.abs(transverse.min - transverseCenter),
+    Math.abs(transverse.max - transverseCenter),
+  )
+  if (!(radius - maxDeviation > 0)) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.angleDegrees`,
+        index,
+        'angleDegrees',
+        'bend inner radius must be strictly positive (radius must exceed the transverse half-extent)',
+      ),
+    )
+  }
+
+  const movedVertexIds: string[] = []
+  const vertices = part.mesh.vertices.map((vertex) => {
+    const position = bendPointAlongArc(vertex.position, {
+      axis,
+      transverseAxis,
+      axialMin: axial.min,
+      axialMax: axial.max,
+      transverseCenter,
+      radius,
+      angleRadians,
+    })
+    if (
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y) ||
+      !Number.isFinite(position.z)
+    ) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.angleDegrees`,
+          index,
+          'angleDegrees',
+          `bend would move vertex "${vertex.id}" to a non-finite position`,
+        ),
+      )
+    }
+    if (
+      position.x !== vertex.position.x ||
+      position.y !== vertex.position.y ||
+      position.z !== vertex.position.z
+    ) {
+      movedVertexIds.push(vertex.id)
+      return { ...vertex, position }
+    }
+    return vertex
+  })
+  if (movedVertexIds.length === 0) {
+    return working
+  }
+
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const newell = (
+    face: (typeof part.mesh.faces)[number],
+    byId: ReadonlyMap<string, Vec3>,
+  ): Vec3 | null => {
+    let nx = 0
+    let ny = 0
+    let nz = 0
+    for (let corner = 0; corner < face.vertexIds.length; corner += 1) {
+      const a = byId.get(face.vertexIds[corner])
+      const b = byId.get(face.vertexIds[(corner + 1) % face.vertexIds.length])
+      if (a === undefined || b === undefined) return null
+      nx += a.y * b.z - a.z * b.y
+      ny += a.z * b.x - a.x * b.z
+      nz += a.x * b.y - a.y * b.x
+    }
+    return { x: nx, y: ny, z: nz }
+  }
+  for (const face of part.mesh.faces) {
+    const beforeNormal = newell(face, beforeById)
+    const afterNormal = newell(face, afterById)
+    if (beforeNormal === null || afterNormal === null) continue
+    const beforeMagnitude =
+      beforeNormal.x ** 2 + beforeNormal.y ** 2 + beforeNormal.z ** 2
+    if (beforeMagnitude === 0) continue
+    const alignment =
+      beforeNormal.x * afterNormal.x +
+      beforeNormal.y * afterNormal.y +
+      beforeNormal.z * afterNormal.z
+    if (!Number.isFinite(alignment) || alignment <= 0) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.angleDegrees`,
+          index,
+          'angleDegrees',
+          `bend would collapse or invert face "${face.id}"`,
+        ),
+      )
+    }
+  }
+
+  const moved = new Set(movedVertexIds)
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => moved.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of movedVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
+ * `connect-points` (G06): one box/cylinder strut between two world
+ * endpoints. The part is posed by midpoint, shortest-arc signed-axis
+ * rotation from +Y to the normalized direction (deterministic roll),
+ * and scale transverse-size × length, so both ends land exactly on
+ * the endpoints. With a parent group, endpoints convert
+ * world→parent-local; the parent world matrix must be a similarity
+ * (uniform scale + rotation) or the transverse size cannot represent
+ * (`parent-shear`). All validation preflights before creation.
+ */
+function applyConnectPoints(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'connect-points' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  if (!Number.isFinite(command.size) || command.size <= 0) {
+    fail(
+      issue(
+        'invalid-dimensions',
+        `${commandPath}.size`,
+        index,
+        'size',
+        'expected size to be a finite positive number',
+      ),
+    )
+  }
+  if (
+    command.segments !== undefined &&
+    command.primitive !== 'cylinder'
+  ) {
+    fail(
+      issue(
+        'invalid-segments',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        'segments is only supported for cylinder primitives',
+      ),
+    )
+  }
+
+  if (command.partId !== undefined) {
+    const usedIds = new Set<string>([
+      ...working.groups.map((group) => group.id),
+      ...working.parts.map((part) => part.id),
+    ])
+    if (usedIds.has(command.partId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `id "${command.partId}" is already used by another node`,
+        ),
+      )
+    }
+  }
+  const id = command.partId
+    ?? generatePartId(working, command.primitive, baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+
+  let parentScale = 1
+  let inverseParent: THREE.Matrix4 | null = null
+  if (parentGroupId !== null) {
+    const ancestorSeen = new Set<string>()
+    let ancestor: string | null = parentGroupId
+    while (ancestor !== null && !ancestorSeen.has(ancestor)) {
+      ancestorSeen.add(ancestor)
+      if (viewState.lockedPartIds.has(ancestor)) {
+        fail(
+          issue(
+            'part-locked',
+            `${commandPath}.parentGroupId`,
+            index,
+            'parentGroupId',
+            `parent group "${ancestor}" is locked`,
+          ),
+        )
+      }
+      ancestor =
+        working.groups.find((group) => group.id === ancestor)?.parentGroupId ??
+        null
+    }
+    const parentRecord = working.groups.find((group) => group.id === parentGroupId)!
+    const parentWorld = createNodeWorldMatrix(parentRecord, working)
+    const e = parentWorld.elements
+    const columns = [
+      new THREE.Vector3(e[0], e[1], e[2]),
+      new THREE.Vector3(e[4], e[5], e[6]),
+      new THREE.Vector3(e[8], e[9], e[10]),
+    ]
+    const norms = columns.map((column) => column.length())
+    if (norms.some((norm) => !(norm > 0))) {
+      fail(
+        issue(
+          'singular-parent',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `parent group "${parentGroupId}" has a singular world matrix`,
+        ),
+      )
+    }
+    parentScale = norms[0]
+    const similar =
+      norms.every((norm) => Math.abs(norm - parentScale) <= 1e-6 * parentScale) &&
+      Math.abs(columns[0].dot(columns[1])) <= 1e-6 * norms[0] * norms[1] &&
+      Math.abs(columns[0].dot(columns[2])) <= 1e-6 * norms[0] * norms[2] &&
+      Math.abs(columns[1].dot(columns[2])) <= 1e-6 * norms[1] * norms[2]
+    if (!similar) {
+      fail(
+        issue(
+          'parent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          `parent group "${parentGroupId}" world matrix is not a similarity (non-uniform scale or shear); the transverse size cannot represent`,
+        ),
+      )
+    }
+    inverseParent = parentWorld.clone().invert()
+  }
+
+  const toLocal = (world: Vec3): THREE.Vector3 => {
+    const point = new THREE.Vector3(world.x, world.y, world.z)
+    return inverseParent === null ? point : point.applyMatrix4(inverseParent)
+  }
+  const localFrom = toLocal(command.from)
+  const localTo = toLocal(command.to)
+  const delta = localTo.clone().sub(localFrom)
+  const length = delta.length()
+  if (!Number.isFinite(length) || !(length > 0)) {
+    fail(
+      issue(
+        'zero-extent',
+        `${commandPath}.to`,
+        index,
+        'to',
+        'connect-points endpoints must differ (zero length)',
+      ),
+    )
+  }
+  const direction = delta.clone().divideScalar(length)
+  const rotation = normalizeQuaternion(
+    shortestArcQuaternion({ x: 0, y: 1, z: 0 }, { x: direction.x, y: direction.y, z: direction.z }),
+  )
+  const midpoint = localFrom.clone().add(localTo).multiplyScalar(0.5)
+  const transverse = command.size / parentScale
+
+  let part: ReturnType<typeof createPrimitivePart>
+  try {
+    part = createPrimitivePart({
+      id,
+      name: command.name ?? primitiveDisplayName(command.primitive),
+      kind: command.primitive,
+      parentGroupId,
+      baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+      segments: command.segments as 8 | 16 | 32 | undefined,
+      transform: {
+        position: { x: midpoint.x, y: midpoint.y, z: midpoint.z },
+        rotation,
+        scale: { x: transverse, y: length, z: transverse },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('segments')) {
+      fail(
+        issue(
+          'invalid-segments',
+          `${commandPath}.segments`,
+          index,
+          'segments',
+          message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return { ...working, parts: [...working.parts, part] }
+}
+
+/**
+ * `distribute-details` (G08): scatter copies of one detail part across
+ * selected faces. Faces are triangulated (fan) in world space and
+ * sampled with probability proportional to world triangle area; each
+ * attempt draws face, then barycentric coordinates from the scatter
+ * mulberry32 stream, so equal seed+input reproduces identical anchors.
+ * Anchors are placed exactly on the sampled triangles; optional
+ * minSeparation resamples too-close anchors within the scatter attempt
+ * budgets (100 per copy, 4096 per command) and exhaustion rejects
+ * `distribute-placement-failed` leaving no copies. Copies follow
+ * duplicate-part semantics under the source parent, preflighted
+ * against the shared expansion budgets.
+ */
+function applyDistributeDetails(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'distribute-details' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === command.partId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const ancestorSeen = new Set<string>()
+  let ancestorId = part.parentGroupId
+  while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+    ancestorSeen.add(ancestorId)
+    if (viewState.lockedPartIds.has(ancestorId)) {
+      fail(
+        issue(
+          'part-locked',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `ancestor group "${ancestorId}" is locked`,
+        ),
+      )
+    }
+    ancestorId =
+      working.groups.find((group) => group.id === ancestorId)?.parentGroupId ??
+      null
+  }
+
+  // Resolve surface faces (explicit ids XOR selector, at most 64).
+  interface SurfaceFace {
+    faceId: string
+    partIndex: number
+    faceIndex: number
+  }
+  let surfaceFaces: SurfaceFace[]
+  let targetPath: string
+  let targetField: string
+  if (command.selector !== undefined) {
+    targetPath = `${commandPath}.selector`
+    targetField = 'selector'
+    const matches = resolveFaceSelector(working, command.selector, commandPath, index)
+    if (matches.length > MAX_PAINT_PATTERN_FACES) {
+      fail(
+        issue(
+          'face-selector-too-large',
+          targetPath,
+          index,
+          'selector',
+          `selector matched ${matches.length} faces, exceeding the cap of ${MAX_PAINT_PATTERN_FACES}`,
+        ),
+      )
+    }
+    surfaceFaces = matches.map((match) => ({
+      faceId: match.faceId,
+      partIndex: match.partIndex,
+      faceIndex: match.faceIndex,
+    }))
+  } else {
+    targetPath = `${commandPath}.faceIds`
+    targetField = 'faceIds'
+    surfaceFaces = (command.faceIds ?? []).map((faceId, faceIndex) => {
+      const located = locateFace(working, faceId)
+      if (located === null) {
+        fail(
+          issue(
+            'unknown-face',
+            `${commandPath}.faceIds[${faceIndex}]`,
+            index,
+            'faceIds',
+            `unknown face "${faceId}"`,
+          ),
+        )
+      }
+      return {
+        faceId,
+        partIndex: located.partIndex,
+        faceIndex: working.parts[located.partIndex].mesh.faces.indexOf(located.face),
+      }
+    })
+  }
+
+  interface SurfaceTriangle {
+    a: THREE.Vector3
+    b: THREE.Vector3
+    c: THREE.Vector3
+    area: number
+    normal: THREE.Vector3
+  }
+  const triangles: SurfaceTriangle[] = []
+  const partWorldCache = new Map<number, THREE.Matrix4>()
+  const worldOfPart = (partIndex: number): THREE.Matrix4 => {
+    let cached = partWorldCache.get(partIndex)
+    if (cached === undefined) {
+      cached = createNodeWorldMatrix(working.parts[partIndex], working)
+      partWorldCache.set(partIndex, cached)
+    }
+    return cached
+  }
+  for (const surface of surfaceFaces) {
+    const owner = working.parts[surface.partIndex]
+    requireUnlocked(
+      partLockedBlock(working, owner.id, viewState),
+      commandPath,
+      index,
+      targetField,
+    )
+    const face = owner.mesh.faces[surface.faceIndex]
+    const world = worldOfPart(surface.partIndex)
+    const worldVertex = (vertexId: string): THREE.Vector3 => {
+      const vertex = owner.mesh.vertices.find((candidate) => candidate.id === vertexId)
+      if (vertex === undefined) {
+        fail(
+          issue(
+            'collapsed-geometry',
+            targetPath,
+            index,
+            targetField,
+            `face "${surface.faceId}" references missing vertex "${vertexId}"`,
+          ),
+        )
+      }
+      return new THREE.Vector3(
+        vertex.position.x, vertex.position.y, vertex.position.z,
+      ).applyMatrix4(world)
+    }
+    for (let corner = 1; corner + 1 < face.vertexIds.length; corner += 1) {
+      const a = worldVertex(face.vertexIds[0])
+      const b = worldVertex(face.vertexIds[corner])
+      const c = worldVertex(face.vertexIds[corner + 1])
+      const ab = b.clone().sub(a)
+      const ac = c.clone().sub(a)
+      const cross = new THREE.Vector3().crossVectors(ab, ac)
+      const area = cross.length() / 2
+      if (!Number.isFinite(area)) {
+        fail(
+          issue(
+            'collapsed-geometry',
+            targetPath,
+            index,
+            targetField,
+            `face "${surface.faceId}" has a non-finite triangle area`,
+          ),
+        )
+      }
+      if (area <= 0) continue
+      triangles.push({ a, b, c, area, normal: cross.normalize() })
+    }
+  }
+  const totalArea = triangles.reduce((sum, triangle) => sum + triangle.area, 0)
+  if (triangles.length === 0 || !(totalArea > 0) || !Number.isFinite(totalArea)) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        targetPath,
+        index,
+        targetField,
+        'selected faces have no measurable area to distribute over',
+      ),
+    )
+  }
+  const cumulative: number[] = []
+  {
+    let running = 0
+    for (const triangle of triangles) {
+      running += triangle.area
+      cumulative.push(running)
+    }
+  }
+
+  // Generated-id preflight for every copy.
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((candidate) => candidate.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  for (let step = 1; step <= command.count; step += 1) {
+    const generatedId = `${command.idPrefix}-${step}`
+    if (generatedId.length > MAX_STABLE_ID_LENGTH) {
+      fail(
+        issue(
+          'invalid-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${generatedId}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+    if (takenNodeIds.has(generatedId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${generatedId}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(generatedId)
+  }
+
+  // Parent frame for copy placement (copies live under the source parent).
+  const parentGroup = part.parentGroupId === null
+    ? null
+    : working.groups.find((group) => group.id === part.parentGroupId) ?? null
+  const parentWorld = parentGroup === null
+    ? new THREE.Matrix4()
+    : createNodeWorldMatrix(parentGroup, working)
+  const inverseParent = parentWorld.clone().invert()
+  const parentQuaternion = new THREE.Quaternion()
+  {
+    const ignoredPos = new THREE.Vector3()
+    const ignoredScale = new THREE.Vector3()
+    parentWorld.decompose(ignoredPos, parentQuaternion, ignoredScale)
+  }
+
+  // Sampling: scatter stream, 3 draws per attempt (+1 scale draw on accept).
+  const nextUint32 = createScatterUint32Stream(command.seed)
+  const nextUnit = (): number => nextUint32() / 4294967295
+  const minSeparation = command.minSeparation ?? 0
+  const placements = new Map<number, {
+    position: Vec3
+    rotation: Quaternion
+    scale: Vec3
+  }>()
+  const anchors: THREE.Vector3[] = []
+  let totalAttempts = 0
+  for (let step = 1; step <= command.count; step += 1) {
+    let placed = false
+    for (let attempt = 0; attempt < MAX_SCATTER_ATTEMPTS_PER_COPY; attempt += 1) {
+      totalAttempts += 1
+      if (totalAttempts > MAX_SCATTER_ATTEMPTS_PER_COMMAND) {
+        fail(
+          issue(
+            'distribute-placement-failed',
+            `${commandPath}.count`,
+            index,
+            'count',
+            `distribute-details exceeded ${MAX_SCATTER_ATTEMPTS_PER_COMMAND} total attempts before placing copy ${step}`,
+          ),
+        )
+      }
+      const pick = nextUnit() * totalArea
+      let triangleIndex = cumulative.findIndex((boundary) => pick <= boundary)
+      if (triangleIndex < 0) triangleIndex = triangles.length - 1
+      const triangle = triangles[triangleIndex]
+      const u1 = nextUnit()
+      const u2 = nextUnit()
+      const root = Math.sqrt(u1)
+      const anchorWorld = triangle.a.clone()
+        .addScaledVector(triangle.b.clone().sub(triangle.a), root * (1 - u2))
+        .addScaledVector(triangle.c.clone().sub(triangle.a), root * u2)
+      if (
+        minSeparation > 0 &&
+        anchors.some(
+          (accepted) => accepted.distanceToSquared(anchorWorld) < minSeparation ** 2,
+        )
+      ) {
+        continue
+      }
+      let scaleScalar = 1
+      if (command.scaleRange !== undefined) {
+        const unit = nextUnit()
+        scaleScalar = Math.min(
+          command.scaleRange.max,
+          Math.max(
+            command.scaleRange.min,
+            command.scaleRange.min + unit * (command.scaleRange.max - command.scaleRange.min),
+          ),
+        )
+      }
+      const local = anchorWorld.clone().applyMatrix4(inverseParent)
+      let rotation = { ...part.rotation }
+      if (command.alignToNormal === true) {
+        const worldRotation = shortestArcQuaternion(
+          { x: 0, y: 1, z: 0 },
+          { x: triangle.normal.x, y: triangle.normal.y, z: triangle.normal.z },
+        )
+        const worldQuat = new THREE.Quaternion(
+          worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w,
+        )
+        const localQuat = parentQuaternion.clone().invert().multiply(worldQuat)
+        rotation = normalizeQuaternion({
+          x: localQuat.x, y: localQuat.y, z: localQuat.z, w: localQuat.w,
+        })
+      }
+      placements.set(step, {
+        position: { x: local.x, y: local.y, z: local.z },
+        rotation,
+        scale: {
+          x: part.scale.x * scaleScalar,
+          y: part.scale.y * scaleScalar,
+          z: part.scale.z * scaleScalar,
+        },
+      })
+      anchors.push(anchorWorld)
+      placed = true
+      break
+    }
+    if (!placed) {
+      fail(
+        issue(
+          'distribute-placement-failed',
+          `${commandPath}.count`,
+          index,
+          'count',
+          `distribute-details could not place copy ${step} within ${MAX_SCATTER_ATTEMPTS_PER_COPY} attempts per copy (${totalAttempts} attempts used); the separation may be unsatisfiable over the selected faces`,
+        ),
+      )
+    }
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.count`,
+        index,
+        'count',
+        message,
+      ),
+    )
+  const generatedFaces = command.count * part.mesh.faces.length
+  const generatedVertices = command.count * part.mesh.vertices.length
+  const generatedWork = command.count + generatedFaces + generatedVertices
+  if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
+    budgetFail(
+      `distribute-details would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+    )
+  }
+  const cumulativeParts = affected.expansion.generatedParts + command.count
+  if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+    )
+  }
+  const cumulativeFaces = affected.expansion.generatedFaces + generatedFaces
+  if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+    )
+  }
+  const cumulativeWork =
+    affected.expansion.generatedParts +
+    affected.expansion.generatedFaces +
+    affected.expansion.generatedVertices +
+    generatedWork
+  if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+    )
+  }
+
+  const initialWorking = working
+  for (let step = 1; step <= command.count; step += 1) {
+    const generatedId = `${command.idPrefix}-${step}`
+    let result: ReturnType<typeof duplicatePart>
+    try {
+      result = duplicatePart(working, part.id, {
+        id: generatedId,
+        name: `${part.name} ${step}`,
+      })
+    } catch (error) {
+      if (error instanceof PaintAllocationError) {
+        fail(
+          issue(
+            'paint-allocation-failed',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            `could not allocate a paint region for the copy "${generatedId}"`,
+          ),
+        )
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('already exists')) {
+        fail(
+          issue(
+            'duplicate-id',
+            `${commandPath}.idPrefix`,
+            index,
+            'idPrefix',
+            message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'copy-failed',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          message || 'failed to copy the detail part',
+        ),
+      )
+    }
+    const placement = placements.get(step)!
+    working = {
+      ...result.document,
+      parts: result.document.parts.map((candidate) =>
+        candidate.id === generatedId
+          ? {
+              ...candidate,
+              position: placement.position,
+              rotation: placement.rotation,
+              scale: placement.scale,
+            }
+          : candidate,
+      ),
+    }
+    const copy = result.document.parts.find(
+      (candidate) => candidate.id === generatedId,
+    )!
+    recordAffected(affected, 'part', generatedId)
+    for (const face of copy.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+
+  recordTextureChanges(initialWorking, working, affected)
+  recordClipChanges(initialWorking, working, affected)
+  return working
+}
+
+/**
  * Pull one face along its outward normal through the editor's
  * `pullFaceWithUvs` operation (explicit pull only, no auto-join). The cap
  * keeps its id, colour, texture, slot and UVs; each new side quad receives
@@ -14438,6 +16764,43 @@ function applyCreatePaintSheet(
   let result: ReturnType<typeof createPaintSheetDocument>
   try {
     result = createPaintSheetDocument(working, command)
+  } catch (error) {
+    if (error instanceof SheetOpError) {
+      sheetOpFail(error, commandPath, index)
+    }
+    throw error
+  }
+
+  recordAffected(affected, 'part', result.partId)
+  recordAffected(affected, 'face', result.faceId)
+  recordAffected(affected, 'texture', result.textureId)
+  return result.document
+}
+
+/**
+ * Allocate a variable-resolution region (P07): a fresh sheet at the
+ * exact width × height with one solid face stretched over the whole
+ * rect, via the shared pure op in `sheetOps.ts` (lock gate stays here).
+ */
+function applyAllocateFaceRegion(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'allocate-face-region' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  let result: ReturnType<typeof allocateFaceRegionDocument>
+  try {
+    result = allocateFaceRegionDocument(working, command)
   } catch (error) {
     if (error instanceof SheetOpError) {
       sheetOpFail(error, commandPath, index)
@@ -15508,6 +17871,793 @@ function applySetPrimitiveSegments(
 }
 
 /** Plan one synchronous command against the candidate document. */
+/**
+ * Linked-instance edit guard (I04): descendants of a live link reject
+ * direct geometry/paint/animation edits with a make-unique hint;
+ * explicit root placement, material overrides (assign/detach-material,
+ * not listed here) and detachment stay allowed. Deleting a mapped
+ * source node is likewise protected while any link references it.
+ * Returns nothing — rejects via `fail` on the first offending target.
+ */
+function linkedInstanceGuard(
+  working: ProjectDocument,
+  command: EditCommand,
+  index: number,
+): void {
+  const links = working.instanceLinks
+  if (links === undefined || links.length === 0) return
+  const commandPath = `commands[${index}]`
+  const roots = new Set(links.map((link) => link.copyRootId))
+  const descendantRoot = new Map<string, string>()
+  const sourceRoot = new Map<string, string>()
+  for (const link of links) {
+    for (const [sourceId, copyId] of Object.entries(link.nodeIds)) {
+      if (!sourceRoot.has(sourceId)) sourceRoot.set(sourceId, link.copyRootId)
+      if (copyId !== link.copyRootId) descendantRoot.set(copyId, link.copyRootId)
+    }
+  }
+  const reject = (nodeId: string, field: string, rootId: string): never =>
+    fail(
+      issue(
+        'linked-instance',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        `"${nodeId}" belongs to linked instance "${rootId}"; detach it with make-unique before editing`,
+      ),
+    )
+  const checkNode = (nodeId: string | undefined, field: string, allowRoot: boolean): void => {
+    if (nodeId === undefined) return
+    const rootId = descendantRoot.get(nodeId)
+    if (rootId !== undefined) reject(nodeId, field, rootId)
+    if (!allowRoot && roots.has(nodeId)) reject(nodeId, field, nodeId)
+  }
+  const checkNodes = (nodeIds: readonly string[], field: string, allowRoot: boolean): void => {
+    for (const nodeId of nodeIds) checkNode(nodeId, field, allowRoot)
+  }
+  const checkFace = (faceId: string | undefined, field: string): void => {
+    if (faceId === undefined) return
+    const located = locateFace(working, faceId)
+    if (located !== null) checkNode(working.parts[located.partIndex].id, field, false)
+  }
+  const checkFaceTarget = (target: { faceId?: string; faceRef?: FaceRef }, field: string): void => {
+    const resolved = resolveFaceTarget(working, target, commandPath, index)
+    checkFace(resolved.faceId, field)
+  }
+  const checkSelector = (selector: FaceSelector): void => {
+    const matches = resolveFaceSelector(working, selector, commandPath, index)
+    for (const match of matches) {
+      checkNode(working.parts[match.partIndex].id, 'selector', false)
+    }
+  }
+  const checkParent = (parentGroupId: string | null | undefined): void => {
+    if (parentGroupId !== undefined && parentGroupId !== null) {
+      checkNode(parentGroupId, 'parentGroupId', false)
+    }
+  }
+
+  switch (command.type) {
+    case 'make-unique':
+    case 'assign-material':
+    case 'detach-material':
+      return
+    // Root placement family: the copy root itself is allowed.
+    case 'transform-group':
+    case 'set-group-pivot':
+    case 'rotate-group':
+      checkNode(command.groupId, 'groupId', true)
+      return
+    case 'set-world-transform':
+    case 'rotate-node':
+    case 'align-axis':
+    case 'look-at':
+    case 'offset-along-axis':
+    case 'fit-between':
+    case 'attach-to-node':
+    case 'place-on-face':
+    case 'rotate-around-point':
+      checkNode(command.nodeId, 'nodeId', true)
+      return
+    case 'distribute-along-axis':
+      checkNodes(command.nodeIds, 'nodeIds', true)
+      return
+    case 'reparent-node': {
+      checkNode(command.nodeId, 'nodeId', true)
+      checkParent(command.parentGroupId)
+      return
+    }
+    case 'set-key':
+    case 'move-key':
+    case 'delete-key':
+      checkNode(command.nodeId, 'nodeId', true)
+      return
+    case 'delete-part': {
+      const rootId = descendantRoot.get(command.partId)
+      if (rootId !== undefined) reject(command.partId, 'partId', rootId)
+      const source = sourceRoot.get(command.partId)
+      if (source !== undefined) {
+        fail(
+          issue(
+            'linked-instance',
+            `${commandPath}.partId`,
+            index,
+            'partId',
+            `"${command.partId}" is the source of linked instance "${source}"; detach it with make-unique before deleting`,
+          ),
+        )
+      }
+      return
+    }
+    case 'transform-part':
+    case 'set-part':
+    case 'set-pivot':
+    case 'resize-part':
+    case 'move-vertices':
+    case 'randomize-vertices':
+    case 'taper-part':
+    case 'bend-part':
+    case 'duplicate-part':
+    case 'set-edge-length':
+    case 'set-face-shading':
+    case 'set-dimensions':
+    case 'linear-array':
+    case 'radial-array':
+    case 'scatter-parts':
+      checkNode(command.partId, 'partId', false)
+      return
+    case 'simplify-parts': {
+      // Scope-resolved (repair): group+includeDescendants and scopeless
+      // scopes fold in linked copies even when the named group is an
+      // unlinked ancestor — check every scoped part, copy-root members
+      // included (no root exemption for re-tessellation families).
+      const scoped = resolveSimplifyScope(working, command, commandPath, index)
+      const scopeField = command.partId !== undefined
+        ? 'partId'
+        : command.groupId !== undefined
+          ? 'groupId'
+          : 'type'
+      for (const scopedPart of scoped) {
+        checkNode(scopedPart.id, scopeField, false)
+      }
+      return
+    }
+    case 'set-primitive-segments': {
+      const scoped = resolvePrimitiveSegmentsScope(working, command, commandPath, index)
+      const scopeField = command.partId !== undefined
+        ? 'partId'
+        : command.groupId !== undefined
+          ? 'groupId'
+          : 'type'
+      for (const scopedPart of scoped) {
+        checkNode(scopedPart.id, scopeField, false)
+      }
+      return
+    }
+    case 'align-parts':
+    case 'group-parts':
+    case 'weld-parts':
+      checkNodes(command.partIds, 'partIds', false)
+      return
+    case 'duplicate-group':
+    case 'mirror-group':
+    case 'instance-group':
+      checkNode(command.groupId, 'groupId', false)
+      return
+    case 'capture-shared-rig':
+      checkNode(command.rootGroupId, 'rootGroupId', false)
+      return
+    case 'fill-face':
+    case 'draw-face-shape':
+    case 'draw-face-shapes':
+    case 'make-face-paintable':
+      checkFaceTarget(command, 'faceId')
+      return
+    case 'pull-face':
+    case 'inset-face':
+    case 'cut-face':
+      checkNode(command.partId, 'partId', false)
+      checkFace(command.faceId, 'faceId')
+      return
+    case 'bevel-edge':
+      checkNode(command.partId, 'partId', false)
+      return
+    case 'recolor-faces':
+    case 'paint-gradient':
+    case 'paint-stripes':
+      checkSelector(command.selector)
+      return
+    case 'paint-pattern':
+    case 'industrial-panels':
+      if (command.selector !== undefined) {
+        checkSelector(command.selector)
+      } else {
+        checkFaceTarget(command, 'faceId')
+      }
+      return
+    case 'create-paint-sheet':
+    case 'allocate-face-region':
+    case 'project-uv':
+    case 'transform-uv':
+      checkNode(command.partId, 'partId', false)
+      return
+    case 'add-part':
+    case 'create-group':
+    case 'create-socket':
+    case 'connect-points':
+    case 'create-arc':
+    case 'lathe-profile':
+    case 'sweep-profile':
+    case 'loft-profile':
+    case 'extrude-profile':
+      checkParent(command.parentGroupId)
+      return
+    case 'transform-parts':
+      checkNodes(command.partIds, 'partIds', false)
+      return
+    case 'animate-rotation':
+      checkNode(command.nodeId, 'nodeId', true)
+      return
+    case 'animate-orbit':
+    case 'animate-oscillate':
+    case 'animate-pulse':
+      checkNodes(command.nodeIds, 'nodeIds', true)
+      return
+    case 'distribute-details':
+      checkNode(command.partId, 'partId', false)
+      if (command.selector !== undefined) {
+        checkSelector(command.selector)
+      } else {
+        for (const faceId of command.faceIds ?? []) checkFace(faceId, 'faceIds')
+      }
+      return
+    case 'wrap-around':
+      checkNode(command.detailPartId, 'detailPartId', false)
+      checkNode(command.cylinderPartId, 'cylinderPartId', false)
+      return
+    case 'set-sheet-layout': {
+      const texture = working.textures.find((candidate) => candidate.id === command.textureId)
+      if (texture !== undefined) checkNode(texture.ownerPartId, 'textureId', false)
+      return
+    }
+    case 'set-metadata':
+      checkNode(command.nodeId, 'nodeId', false)
+      return
+    case 'set-asset-profile':
+      checkNode(command.rootGroupId, 'rootGroupId', false)
+      return
+    case 'panelize-quad':
+      checkNode(command.partId, 'partId', false)
+      checkFace(command.faceId, 'faceId')
+      return
+    case 'update-clip':
+    case 'delete-clip':
+    case 'close-loop': {
+      const clip = working.clips.find((candidate) => candidate.id === command.clipId)
+      if (clip !== undefined) {
+        for (const track of clip.tracks) {
+          checkNode(track.nodeId, 'clipId', true)
+        }
+      }
+      return
+    }
+    default:
+      return
+  }
+}
+
+/**
+ * `make-unique` (I04): clear only the selected link record. Meshes,
+ * transforms, textures and every other link stay exactly in place;
+ * one undo step restores the link. The target may be the copy root or
+ * any mapped copy node/face id of the instance.
+ */
+function applyMakeUnique(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'make-unique' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const links = working.instanceLinks ?? []
+  const linkIndex = links.findIndex(
+    (link) =>
+      link.copyRootId === command.copyRootId ||
+      Object.values(link.nodeIds).includes(command.copyRootId) ||
+      Object.values(link.faceIds).includes(command.copyRootId),
+  )
+  if (linkIndex < 0) {
+    fail(
+      issue(
+        'unknown-instance',
+        `${commandPath}.copyRootId`,
+        index,
+        'copyRootId',
+        `no linked instance contains "${command.copyRootId}"`,
+      ),
+    )
+  }
+  const removed = links[linkIndex]
+  recordAffected(affected, 'group', removed.copyRootId)
+  return {
+    ...working,
+    instanceLinks: links.filter((_, candidateIndex) => candidateIndex !== linkIndex),
+  }
+}
+
+/**
+ * `refresh-instances` (I05): propagate source-local transforms and
+ * vertex positions into linked copies at unchanged topology. Every
+ * selected link preflights topology (node set, kinds, per-part vertex
+ * counts, face set and per-face loop correspondence by vertex index)
+ * before anything is written; any mismatch rejects
+ * `topology-mismatch` preserving the whole document. Copy roots keep
+ * their placements and stable destination ids; signatures advance to
+ * the recomputed source signature.
+ */
+function applyRefreshInstances(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'refresh-instances' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const links = working.instanceLinks ?? []
+  let selected = links
+  if (command.copyRootId !== undefined) {
+    const found = links.find(
+      (link) =>
+        link.copyRootId === command.copyRootId ||
+        Object.values(link.nodeIds).includes(command.copyRootId!) ||
+        Object.values(link.faceIds).includes(command.copyRootId!),
+    )
+    if (found === undefined) {
+      fail(
+        issue(
+          'unknown-instance',
+          `${commandPath}.copyRootId`,
+          index,
+          'copyRootId',
+          `no linked instance contains "${command.copyRootId}"`,
+        ),
+      )
+    }
+    selected = [found]
+  }
+  if (selected.length === 0) {
+    return working
+  }
+
+  const mismatch = (link: InstanceLinkRecord, detail: string): never =>
+    fail(
+      issue(
+        'topology-mismatch',
+        `${commandPath}.copyRootId`,
+        index,
+        'copyRootId',
+        `linked instance "${link.copyRootId}" cannot refresh: ${detail}`,
+      ),
+    )
+
+  // Preflight every selected link before writing anything.
+  interface RefreshPlan {
+    link: InstanceLinkRecord
+    signature: string
+    groupUpdates: Array<{ destId: string; source: GroupRecord }>
+    partUpdates: Array<{ destId: string; source: PartRecord }>
+    paintJobs: Array<{
+      destTextureId: string
+      destRect: { x: number; y: number; width: number; height: number }
+      sourceTexture: ProjectDocument['textures'][number]
+      sourceRect: { x: number; y: number; width: number; height: number }
+    }>
+  }
+  const plans: RefreshPlan[] = []
+  for (const link of selected) {
+    const sourceRoot = working.groups.find((group) => group.id === link.sourceGroupId)
+    if (sourceRoot === undefined) {
+      mismatch(link, `source group "${link.sourceGroupId}" is missing`)
+    }
+    const subtree = collectGroupSubtree(working, sourceRoot!.id)
+    const sourceNodeIds = new Set<string>([
+      ...subtree.groups.map((group) => group.id),
+      ...subtree.parts.map((part) => part.id),
+    ])
+    const linkNodeIds = Object.keys(link.nodeIds)
+    if (
+      sourceNodeIds.size !== linkNodeIds.length ||
+      linkNodeIds.some((nodeId) => !sourceNodeIds.has(nodeId))
+    ) {
+      mismatch(link, 'source node set differs from the stored correspondence')
+    }
+    const groupUpdates: RefreshPlan['groupUpdates'] = []
+    const partUpdates: RefreshPlan['partUpdates'] = []
+    const paintJobs: RefreshPlan['paintJobs'] = []
+    for (const source of subtree.groups) {
+      const destId = link.nodeIds[source.id]
+      const dest = working.groups.find((group) => group.id === destId)
+      if (dest === undefined) {
+        mismatch(link, `copy group "${destId}" is missing`)
+      }
+      if (source.id !== link.sourceGroupId) {
+        groupUpdates.push({ destId, source })
+      }
+    }
+    const sourceFaceIds = new Set<string>()
+    for (const source of subtree.parts) {
+      const destId = link.nodeIds[source.id]
+      const dest = working.parts.find((part) => part.id === destId)
+      if (dest === undefined) {
+        mismatch(link, `copy part "${destId}" is missing`)
+      }
+      if (dest!.mesh.vertices.length !== source.mesh.vertices.length) {
+        mismatch(link, `part "${source.id}" vertex count changed`)
+      }
+      if (viewState.lockedPartIds.has(dest!.id)) {
+        fail(
+          issue(
+            'part-locked',
+            `${commandPath}.copyRootId`,
+            index,
+            'copyRootId',
+            `copy part "${dest!.id}" is locked`,
+          ),
+        )
+      }
+      const destVertexIndexBySourceIndex = dest!.mesh.vertices.map(
+        (vertex) => vertex.id,
+      )
+      for (const sourceFace of source.mesh.faces) {
+        sourceFaceIds.add(sourceFace.id)
+        const destFaceId = link.faceIds[sourceFace.id]
+        const destFace = dest!.mesh.faces.find((face) => face.id === destFaceId)
+        if (destFace === undefined) {
+          mismatch(link, `copy face "${destFaceId}" is missing`)
+        }
+        if (destFace!.vertexIds.length !== sourceFace.vertexIds.length) {
+          mismatch(link, `face "${sourceFace.id}" vertex count changed`)
+        }
+        sourceFace.vertexIds.forEach((vertexId, corner) => {
+          const sourceIndex = source.mesh.vertices.findIndex(
+            (vertex) => vertex.id === vertexId,
+          )
+          if (
+            sourceIndex < 0 ||
+            destFace!.vertexIds[corner] !== destVertexIndexBySourceIndex[sourceIndex]
+          ) {
+            mismatch(link, `face "${sourceFace.id}" loop correspondence changed`)
+          }
+        })
+        // Paint representability (I06): mapping kind must match per pair;
+        // mapped pairs need resolvable slots on both sides, and any
+        // source named-material binding must resolve.
+        const sourceMapped = sourceFace.textureId !== null && sourceFace.slot !== null
+        const destMapped = destFace!.textureId !== null && destFace!.slot !== null
+        if (sourceMapped !== destMapped) {
+          mismatch(link, `face "${sourceFace.id}" mapping changed representability`)
+        }
+        if (
+          sourceFace.materialId != null &&
+          !(working.materials ?? []).some((material) => material.id === sourceFace.materialId)
+        ) {
+          mismatch(link, `face "${sourceFace.id}" material binding "${sourceFace.materialId}" is missing`)
+        }
+        if (sourceMapped) {
+          const sourceTexture = working.textures.find((t) => t.id === sourceFace.textureId)
+          const destTexture = working.textures.find((t) => t.id === destFace!.textureId)
+          if (sourceTexture === undefined || destTexture === undefined) {
+            mismatch(link, `face "${sourceFace.id}" texture is missing`)
+          }
+          // Rects derive from facePaintBounds (works for atlas slots and
+          // variable-resolution imported sheets); sizes must match.
+          const sourceRect = facePaintBounds(sourceTexture!, sourceFace as MappedFace)
+          const destRect = facePaintBounds(destTexture!, destFace! as MappedFace)
+          if (
+            sourceRect === null ||
+            destRect === null ||
+            sourceRect.width !== destRect.width ||
+            sourceRect.height !== destRect.height
+          ) {
+            mismatch(link, `face "${sourceFace.id}" paint rects are unrepresentable (size mismatch)`)
+          }
+          paintJobs.push({
+            destTextureId: destTexture!.id,
+            destRect: { ...destRect! },
+            sourceTexture: sourceTexture!,
+            sourceRect: { ...sourceRect! },
+          })
+        }
+      }
+      partUpdates.push({ destId, source })
+    }
+    if (
+      sourceFaceIds.size !== Object.keys(link.faceIds).length ||
+      [...sourceFaceIds].some((faceId) => !(faceId in link.faceIds))
+    ) {
+      mismatch(link, 'source face set differs from the stored correspondence')
+    }
+    const signature = instanceSourceSignature(working, link.sourceGroupId)
+    if (signature === null) {
+      mismatch(link, `source group "${link.sourceGroupId}" is missing`)
+    }
+    plans.push({ link, signature: signature!, groupUpdates, partUpdates, paintJobs })
+  }
+
+  let current = working
+  const refreshedLinks = new Map<string, InstanceLinkRecord>()
+  for (const plan of plans) {
+    const groupById = new Map(current.groups.map((group) => [group.id, group] as const))
+    for (const update of plan.groupUpdates) {
+      const dest = groupById.get(update.destId)!
+      const next = {
+        ...dest,
+        position: { ...update.source.position },
+        rotation: { ...update.source.rotation },
+        scale: { ...update.source.scale },
+        pivot: { ...update.source.pivot },
+      }
+      current = {
+        ...current,
+        groups: current.groups.map((group) => (group.id === update.destId ? next : group)),
+      }
+      recordAffected(affected, 'group', update.destId)
+    }
+    const sourceFaceByDestId = new Map(
+      Object.entries(plan.link.faceIds).map(([sourceId, destId]) => [destId, sourceId] as const),
+    )
+    for (const update of plan.partUpdates) {
+      const dest = current.parts.find((part) => part.id === update.destId)!
+      const vertices = dest.mesh.vertices.map((vertex, vertexIndex) => ({
+        ...vertex,
+        position: { ...update.source.mesh.vertices[vertexIndex].position },
+      }))
+      // I06 appearance: unmapped pairs take source baseColor + material
+      // binding; mapped pairs keep destination UV placement/texture and
+      // take only the material binding (slot pixels via paintJobs).
+      const faces = dest.mesh.faces.map((face) => {
+        const sourceFaceId = sourceFaceByDestId.get(face.id)
+        if (sourceFaceId === undefined) return face
+        const sourceFace = update.source.mesh.faces.find((f) => f.id === sourceFaceId)
+        if (sourceFace === undefined) return face
+        const resolvedMaterialId = sourceFace.materialId == null
+          ? null
+          : (plan.link.materialOverrides?.[sourceFace.materialId] ?? sourceFace.materialId)
+        if (sourceFace.textureId !== null) {
+          return { ...face, materialId: resolvedMaterialId }
+        }
+        return {
+          ...face,
+          baseColor: [...sourceFace.baseColor] as Rgba,
+          materialId: resolvedMaterialId,
+        }
+      })
+      const next = {
+        ...dest,
+        position: { ...update.source.position },
+        rotation: { ...update.source.rotation },
+        scale: { ...update.source.scale },
+        pivot: { ...update.source.pivot },
+        mesh: { ...dest.mesh, vertices, faces },
+      }
+      current = {
+        ...current,
+        parts: current.parts.map((part) => (part.id === update.destId ? next : part)),
+      }
+      recordAffected(affected, 'part', update.destId)
+      for (const face of dest.mesh.faces) {
+        recordAffected(affected, 'face', face.id)
+      }
+    }
+    refreshedLinks.set(plan.link.copyRootId, {
+      ...plan.link,
+      signature: plan.signature,
+    })
+  }
+
+  // I06 paint: copy mapped slot pixels source→destination into cloned
+  // texture records (adjacent slots and detached copies untouched).
+  const textureClones = new Map<string, Uint8Array>()
+  for (const plan of plans) {
+    for (const job of plan.paintJobs) {
+      let pixels = textureClones.get(job.destTextureId)
+      if (pixels === undefined) {
+        const destTexture = current.textures.find((t) => t.id === job.destTextureId)!
+        pixels = Uint8Array.from(destTexture.pixels)
+        textureClones.set(job.destTextureId, pixels)
+      }
+      const destTexture = current.textures.find((t) => t.id === job.destTextureId)!
+      for (let row = 0; row < job.sourceRect.height; row += 1) {
+        const sourceOffset =
+          ((job.sourceRect.y + row) * job.sourceTexture.width + job.sourceRect.x) * 4
+        const destOffset =
+          ((job.destRect.y + row) * destTexture.width + job.destRect.x) * 4
+        pixels.set(
+          job.sourceTexture.pixels.subarray(
+            sourceOffset, sourceOffset + job.sourceRect.width * 4,
+          ),
+          destOffset,
+        )
+      }
+    }
+  }
+  if (textureClones.size > 0) {
+    current = {
+      ...current,
+      textures: current.textures.map((texture) => {
+        const pixels = textureClones.get(texture.id)
+        return pixels === undefined ? texture : { ...texture, pixels }
+      }),
+    }
+  }
+
+  const refreshed = {
+    ...current,
+    instanceLinks: (current.instanceLinks ?? []).map(
+      (link) => refreshedLinks.get(link.copyRootId) ?? link,
+    ),
+  }
+  recordTextureChanges(working, refreshed, affected)
+  return refreshed
+}
+
+/**
+ * `set-instance-material-override` (I07): set or clear one per-instance
+ * named-material override on a linked copy, resolving it immediately
+ * against current source bindings. Persisted by source material id in
+ * the link record and re-applied last on refresh.
+ */
+function applySetInstanceMaterialOverride(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-instance-material-override' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const links = working.instanceLinks ?? []
+  const linkIndex = links.findIndex(
+    (link) =>
+      link.copyRootId === command.copyRootId ||
+      Object.values(link.nodeIds).includes(command.copyRootId) ||
+      Object.values(link.faceIds).includes(command.copyRootId),
+  )
+  if (linkIndex < 0) {
+    fail(
+      issue(
+        'unknown-instance',
+        `${commandPath}.copyRootId`,
+        index,
+        'copyRootId',
+        `no linked instance contains "${command.copyRootId}"`,
+      ),
+    )
+  }
+  const link = links[linkIndex]
+  const materials = working.materials ?? []
+  if (command.replacementMaterialId !== null) {
+    if (!materials.some((material) => material.id === command.sourceMaterialId)) {
+      fail(
+        issue(
+          'unknown-material',
+          `${commandPath}.sourceMaterialId`,
+          index,
+          'sourceMaterialId',
+          `unknown material "${command.sourceMaterialId}"`,
+        ),
+      )
+    }
+    if (!materials.some((material) => material.id === command.replacementMaterialId)) {
+      fail(
+        issue(
+          'unknown-material',
+          `${commandPath}.replacementMaterialId`,
+          index,
+          'replacementMaterialId',
+          `unknown material "${command.replacementMaterialId}"`,
+        ),
+      )
+    }
+  }
+
+  const nextOverrides: Record<string, string> = { ...(link.materialOverrides ?? {}) }
+  if (command.replacementMaterialId === null) {
+    delete nextOverrides[command.sourceMaterialId]
+  } else {
+    nextOverrides[command.sourceMaterialId] = command.replacementMaterialId
+  }
+  const resolveBinding = (sourceMaterialId: string | null | undefined) =>
+    sourceMaterialId == null
+      ? null
+      : (nextOverrides[sourceMaterialId] ?? sourceMaterialId)
+
+  let current = working
+  for (const [sourceFaceId, destFaceId] of Object.entries(link.faceIds)) {
+    const sourceLocated = locateFace(working, sourceFaceId)
+    const destLocated = locateFace(current, destFaceId)
+    if (sourceLocated === null || destLocated === null) continue
+    const sourceFace = sourceLocated.face
+    const destPartId = current.parts[destLocated.partIndex].id
+    const resolved = resolveBinding(sourceFace.materialId)
+    current = {
+      ...current,
+      parts: current.parts.map((part) =>
+        part.id === destPartId
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) =>
+                  face.id === destFaceId ? { ...face, materialId: resolved } : face,
+                ),
+              },
+            }
+          : part,
+      ),
+    }
+    recordAffected(affected, 'face', destFaceId)
+  }
+  recordAffected(affected, 'group', link.copyRootId)
+
+  const nextLink: InstanceLinkRecord =
+    Object.keys(nextOverrides).length === 0
+      ? {
+          sourceGroupId: link.sourceGroupId,
+          copyRootId: link.copyRootId,
+          signature: link.signature,
+          nodeIds: link.nodeIds,
+          faceIds: link.faceIds,
+        }
+      : { ...link, materialOverrides: nextOverrides }
+  return {
+    ...current,
+    instanceLinks: links.map((candidate, candidateIndex) =>
+      candidateIndex === linkIndex ? nextLink : candidate,
+    ),
+  }
+}
+
+/**
+ * Same-undo propagation (I07): after a completed edit, refresh linked
+ * copies whose source was current before the edit and changed by it.
+ * Unchanged sources and pre-stale links are skipped; the refresh core
+ * runs directly on plain documents (never via session.apply), so no
+ * recursive commits occur. Failures (e.g. topology mismatch) throw
+ * EditPlanError and abort the publish, preserving the pre-edit doc.
+ */
+function propagateLinkedCopies(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  viewState: PartViewState,
+): ProjectDocument {
+  const links = before.instanceLinks
+  if (links === undefined || links.length === 0) return after
+  let result = after
+  for (const link of links) {
+    const beforeSignature = instanceSourceSignature(before, link.sourceGroupId)
+    if (beforeSignature === null || beforeSignature !== link.signature) continue
+    const afterSignature = instanceSourceSignature(result, link.sourceGroupId)
+    if (afterSignature === null || afterSignature === beforeSignature) continue
+    try {
+      result = applyRefreshInstances(
+        result,
+        { type: 'refresh-instances', copyRootId: link.copyRootId },
+        -1,
+        viewState,
+        newMutableAffected(),
+      )
+    } catch (error) {
+      if (error instanceof EditPlanError) {
+        throw new EditPlanError({
+          ...error.issue,
+          path: '$',
+          commandIndex: null,
+        })
+      }
+      throw error
+    }
+  }
+  return result
+}
+
 function applyPlannedCommand(
   working: ProjectDocument,
   command: EditCommand,
@@ -15516,6 +18666,7 @@ function applyPlannedCommand(
   viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
+  linkedInstanceGuard(working, command, index)
   switch (command.type) {
     case 'add-part':
       return applyAddPart(working, command, index, baseRevision, affected)
@@ -15631,6 +18782,14 @@ function applyPlannedCommand(
       return applyMirrorGroup(working, command, index, viewState, affected)
     case 'duplicate-group':
       return applyDuplicateGroup(working, command, index, viewState, affected)
+    case 'instance-group':
+      return applyInstanceGroup(working, command, index, viewState, affected)
+    case 'make-unique':
+      return applyMakeUnique(working, command, index, affected)
+    case 'refresh-instances':
+      return applyRefreshInstances(working, command, index, viewState, affected)
+    case 'set-instance-material-override':
+      return applySetInstanceMaterialOverride(working, command, index, affected)
     case 'scatter-parts':
       return applyScatterParts(working, command, index, viewState, affected)
     case 'create-arc':
@@ -15639,6 +18798,12 @@ function applyPlannedCommand(
       return applyCreateLathe(working, command, index, baseRevision, affected)
     case 'sweep-profile':
       return applyCreateSweep(working, command, index, baseRevision, affected)
+    case 'extrude-profile':
+      return applyExtrudeProfile(working, command, index, baseRevision, affected)
+    case 'wrap-around':
+      return applyWrapAround(working, command, index, viewState, affected)
+    case 'panelize-quad':
+      return applyPanelizeQuad(working, command, index, viewState, affected)
     case 'loft-profile':
       return applyCreateLoft(working, command, index, baseRevision, affected)
     case 'set-metadata':
@@ -15671,6 +18836,16 @@ function applyPlannedCommand(
       return applySetPrimitiveSegments(working, command, index, baseRevision, viewState, affected)
     case 'move-vertices':
       return applyMoveVertices(working, command, index, viewState, affected)
+    case 'randomize-vertices':
+      return applyRandomizeVertices(working, command, index, viewState, affected)
+    case 'taper-part':
+      return applyTaperPart(working, command, index, viewState, affected)
+    case 'bend-part':
+      return applyBendPart(working, command, index, viewState, affected)
+    case 'connect-points':
+      return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
+    case 'distribute-details':
+      return applyDistributeDetails(working, command, index, viewState, affected)
     case 'pull-face':
       return applyPullFace(working, command, index, viewState, affected)
     case 'inset-face':
@@ -15681,6 +18856,8 @@ function applyPlannedCommand(
       return applySetDimensions(working, command, index, viewState, affected)
     case 'create-paint-sheet':
       return applyCreatePaintSheet(working, command, index, viewState, affected)
+    case 'allocate-face-region':
+      return applyAllocateFaceRegion(working, command, index, viewState, affected)
     case 'project-uv':
       return applyProjectUv(working, command, index, viewState, affected)
     case 'transform-uv':
@@ -15765,6 +18942,10 @@ function accountGeneratedExpansion(
             ? 'segments'
             : command.type === 'sweep-profile'
               ? 'path'
+              : command.type === 'extrude-profile'
+                ? 'offset'
+                : command.type === 'wrap-around'
+                  ? 'idPrefix'
               : command.type === 'loft-profile'
                 ? 'stations'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
@@ -16064,7 +19245,9 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'draw-face-shapes',
   'paint-pattern',
   'industrial-panels',
+  'connect-points',
   'make-face-paintable',
+  'allocate-face-region',
   'recolor-faces',
   'paint-gradient',
   'paint-stripes',
@@ -16167,6 +19350,16 @@ export function createLiveEditorApi(
   options: LiveEditorApiOptions,
 ): LiveEditorApi {
   const { session, getSelection, getPartViewState } = options
+
+  // I07 propagation: batch commits (session.apply inside execute) and
+  // UI commits share this publish-boundary hook.
+  session.setBeforePublishHook?.((current, next) =>
+    propagateLinkedCopies(
+      current,
+      next,
+      getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+    ),
+  )
 
   // Camera saved by frameNodes for restoreView (desktop-local view action).
   let savedCameraState: {
@@ -16700,6 +19893,8 @@ export function createLiveEditorApi(
           return inspectScreenLayout(document, revision, query)
         case 'materials':
           return inspectMaterials(document, revision, query)
+        case 'instances':
+          return inspectInstances(document, revision, query)
         case 'primitive-segments-preview':
           return inspectPrimitiveSegmentsPreview(
             document,
@@ -18126,6 +21321,14 @@ export function createLiveEditorApi(
       try {
         applied = session.apply(() => planned.document)
       } catch (error) {
+        if (error instanceof EditPlanError) {
+          return {
+            ok: false,
+            code: 'invalid-batch',
+            revision: session.revision,
+            issues: [error.issue],
+          }
+        }
         return {
           ok: false,
           code: 'invalid-batch',
@@ -18397,6 +21600,14 @@ export function createLiveEditorApi(
       try {
         applied = session.apply(() => planned.document)
       } catch (error) {
+        if (error instanceof EditPlanError) {
+          return {
+            ok: false,
+            code: 'invalid-batch',
+            revision: session.revision,
+            issues: [error.issue],
+          }
+        }
         return {
           ok: false,
           code: 'invalid-batch',

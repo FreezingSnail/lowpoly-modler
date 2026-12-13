@@ -16,6 +16,12 @@ import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectAr
 import { exportProjectGlb } from '../export/exportGlb'
 import { validateEditBatch, type EditBatchResult } from './editDsl'
 import { createLiveEditorApi } from './liveEditorApi'
+import {
+  applyPatternPreset,
+  applySheetRequest,
+  buildPatternPresetCommand,
+  previewPatternPreset,
+} from '../ui/sheetPanelModel'
 
 const BG = [32, 64, 128, 255] as const
 
@@ -1351,5 +1357,633 @@ describe('vent and grille slat patterns (P04)', () => {
     expect(locked.session.document).toBe(lockedStart)
     expect(session.document).toBe(start)
     expect(Array.from(atlasOf(session.document).pixels)).toEqual(before)
+  })
+})
+
+describe('hazard bands and dotted lights (P05)', () => {
+  const FACE_ID = 'part-panel-face-top'
+  const PAINT = [240, 180, 0, 255]
+
+  function atlasOf(document: ProjectDocument) {
+    const face = findFace(document, FACE_ID) as MappedFace
+    return document.textures.find((texture) => texture.id === face.textureId)!
+  }
+
+  function texelAt(document: ProjectDocument, x: number, y: number): number[] {
+    const atlas = atlasOf(document)
+    return pixelAt(atlas.pixels, atlas.width, x, y)
+  }
+
+  function boundsOf(document: ProjectDocument) {
+    const atlas = atlasOf(document)
+    const face = findFace(document, FACE_ID) as MappedFace
+    return facePaintBounds(atlas, face)!
+  }
+
+  const hazardCommand = (overrides: Record<string, unknown> = {}) => ({
+    type: 'paint-pattern',
+    faceId: FACE_ID,
+    pattern: 'hazard-bands',
+    color: [...PAINT],
+    pitch: 8,
+    width: 4,
+    ...overrides,
+  })
+
+  it('paints diagonal hazard bands with pitch, width and phase', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const { session, api } = setup(panelDocument())
+    expect(api.execute(batchOf([hazardCommand()])).ok).toBe(true)
+    const painted = (dx: number, dy: number) =>
+      texelAt(session.document, bounds.x + dx, bounds.y + dy)
+    // d = dx+dy; painted iff d % 8 < 4.
+    expect(painted(0, 0)).toEqual([...PAINT])
+    expect(painted(1, 0)).toEqual([...PAINT])
+    expect(painted(4, 0)).toEqual(texelAt(doc, bounds.x + 4, bounds.y))
+    expect(painted(3, 1)).toEqual(texelAt(doc, bounds.x + 3, bounds.y + 1))
+    expect(painted(4, 4)).toEqual([...PAINT])
+    expect(painted(0, 4)).toEqual(texelAt(doc, bounds.x, bounds.y + 4))
+
+    const shifted = setup(panelDocument())
+    expect(shifted.api.execute(batchOf([hazardCommand({ phase: 2 })])).ok).toBe(true)
+    // Phase 2: (2,0) has d+phase = 4, falling in the gap now.
+    expect(texelAt(shifted.session.document, bounds.x + 2, bounds.y))
+      .toEqual(texelAt(doc, bounds.x + 2, bounds.y))
+    expect(texelAt(shifted.session.document, bounds.x, bounds.y)).toEqual([...PAINT])
+  })
+
+  it('paints separated light dots in an aligned grid', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const { session, api } = setup(panelDocument())
+    expect(api.execute(batchOf([{
+      type: 'paint-pattern',
+      faceId: FACE_ID,
+      pattern: 'dotted-lights',
+      color: [...PAINT],
+      pitch: 8,
+      width: 4,
+    }])).ok).toBe(true)
+    const at = (dx: number, dy: number) => texelAt(session.document, bounds.x + dx, bounds.y + dy)
+    // Dot bounding boxes are centred in each 8x8 cell (offset 2..5).
+    expect(at(3, 3)).toEqual([...PAINT])
+    expect(at(11, 3)).toEqual([...PAINT])
+    expect(at(3, 11)).toEqual([...PAINT])
+    // Cell corners and inter-dot gaps keep original texels (ellipse
+    // inscribed in the 4x4 box leaves its corners unpainted).
+    expect(at(0, 0)).toEqual(texelAt(doc, bounds.x, bounds.y))
+    expect(at(2, 2)).toEqual(texelAt(doc, bounds.x + 2, bounds.y + 2))
+    expect(at(7, 3)).toEqual(texelAt(doc, bounds.x + 7, bounds.y + 3))
+  })
+
+  it('tiny faces clip hazard bands without wraparound', () => {
+    const part = createPart({
+      id: 'part-tiny',
+      name: 'Tiny',
+      mesh: {
+        vertices: [
+          { id: 'vertex-tiny-0', position: { x: -1, y: 0, z: 0 } },
+          { id: 'vertex-tiny-1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'vertex-tiny-2', position: { x: 1, y: 2, z: 0 } },
+          { id: 'vertex-tiny-3', position: { x: -1, y: 2, z: 0 } },
+        ],
+        faces: [{
+          id: 'face-tiny-front',
+          vertexIds: ['vertex-tiny-0', 'vertex-tiny-1', 'vertex-tiny-2', 'vertex-tiny-3'],
+          baseColor: [10, 10, 10, 255],
+          textureId: 'texture-tiny',
+          slot: 0,
+          uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
+        }],
+      },
+    })
+    const doc = createProject({
+      id: 'project-tiny',
+      name: 'Tiny',
+      parts: [part],
+      textures: [{
+        id: 'texture-tiny',
+        ownerPartId: 'part-tiny',
+        width: 4,
+        height: 4,
+        pixels: new Uint8Array(4 * 4 * 4).fill(7),
+      }],
+    })
+    const { session, api } = setup(doc)
+    expect(api.execute(batchOf([{
+      type: 'paint-pattern',
+      faceId: 'face-tiny-front',
+      pattern: 'hazard-bands',
+      color: [250, 250, 250, 255],
+      pitch: 8,
+      width: 4,
+    }])).ok).toBe(true)
+    const pixels = session.document.textures[0].pixels
+    const at = (x: number, y: number) => pixelAt(pixels, 4, x, y)
+    expect(at(0, 0)).toEqual([250, 250, 250, 255])
+    expect(at(3, 0)).toEqual([250, 250, 250, 255])
+    expect(at(0, 3)).toEqual([250, 250, 250, 255])
+    // d = 6 is in the gap; a wraparound bug would paint the far corner.
+    expect(at(3, 3)).toEqual([7, 7, 7, 7])
+  })
+
+  it('rejects cross-family fields and out-of-range width/pitch/phase atomically', () => {
+    const { session, api } = setup(panelDocument())
+    const start = session.document
+    const before = Array.from(atlasOf(start).pixels)
+    const cases: Array<{ raw: unknown; code: string; path: string }> = [
+      {
+        raw: batchOf([hazardCommand({ columns: 2 })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].columns',
+      },
+      {
+        raw: batchOf([hazardCommand({ axis: 'horizontal' })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].axis',
+      },
+      {
+        raw: batchOf([{
+          type: 'paint-pattern',
+          faceId: FACE_ID,
+          pattern: 'vent',
+          color: [...PAINT],
+          width: 4,
+        }]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].width',
+      },
+      {
+        raw: batchOf([hazardCommand({ width: 9 })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].width',
+      },
+      {
+        raw: batchOf([hazardCommand({ pitch: 0 })]),
+        code: 'invalid-count',
+        path: 'commands[0].pitch',
+      },
+      {
+        raw: batchOf([hazardCommand({ phase: -1 })]),
+        code: 'invalid-paint-pattern',
+        path: 'commands[0].phase',
+      },
+    ]
+    for (const { raw, code, path } of cases) {
+      const issues = validateEditBatch(raw)
+      expect(issues).toContainEqual(
+        expect.objectContaining({ code, path, commandIndex: 0 }),
+      )
+      expect(api.execute(raw).ok).toBe(false)
+    }
+    expect(session.document).toBe(start)
+    expect(Array.from(atlasOf(session.document).pixels)).toEqual(before)
+  })
+})
+
+describe('panel seams and seeded edge wear (P06)', () => {
+  const FACE_ID = 'part-panel-face-top'
+  const PANEL = [80, 90, 100, 255]
+  const SEAM = [10, 10, 12, 255]
+  const WEAR = [230, 220, 180, 255]
+
+  function atlasOf(document: ProjectDocument) {
+    const face = findFace(document, FACE_ID) as MappedFace
+    return document.textures.find((texture) => texture.id === face.textureId)!
+  }
+
+  function texelAt(document: ProjectDocument, x: number, y: number): number[] {
+    const atlas = atlasOf(document)
+    return pixelAt(atlas.pixels, atlas.width, x, y)
+  }
+
+  function boundsOf(document: ProjectDocument) {
+    const atlas = atlasOf(document)
+    const face = findFace(document, FACE_ID) as MappedFace
+    return facePaintBounds(atlas, face)!
+  }
+
+  const panelsCommand = (overrides: Record<string, unknown> = {}) => ({
+    type: 'industrial-panels',
+    faceId: FACE_ID,
+    seed: 42,
+    density: 1,
+    palette: [[...PANEL], [70, 60, 50, 255]],
+    pitch: 8,
+    ...overrides,
+  })
+
+  it('paints edge-only seams after panels, centers untouched by seams', () => {
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    const { session, api } = setup(panelDocument())
+    expect(api.execute(batchOf([panelsCommand({ seamColor: [...SEAM] })])).ok).toBe(true)
+    // Cell corner and internal boundary are seam colour...
+    expect(texelAt(session.document, bounds.x, bounds.y)).toEqual([...SEAM])
+    expect(texelAt(session.document, bounds.x + 8, bounds.y + 4)).toEqual([...SEAM])
+    expect(texelAt(session.document, bounds.x + 4, bounds.y + 8)).toEqual([...SEAM])
+    // ...while panel centers keep their panel colour.
+    expect(texelAt(session.document, bounds.x + 4, bounds.y + 4)).toEqual([...PANEL])
+    expect(texelAt(doc, bounds.x + 4, bounds.y + 4)).not.toEqual([...SEAM])
+  })
+
+  it('seeded edge wear chips perimeters only and is reproducible', () => {
+    const run = () => {
+      const { session, api } = setup(panelDocument())
+      expect(api.execute(batchOf([panelsCommand({
+        wearColor: [...WEAR],
+        wearDensity: 0.5,
+      })])).ok).toBe(true)
+      return session
+    }
+    const first = run()
+    const second = run()
+    expect(Array.from(atlasOf(second.document).pixels))
+      .toEqual(Array.from(atlasOf(first.document).pixels))
+
+    const doc = panelDocument()
+    const bounds = boundsOf(doc)
+    // Unworn center intact: cell centers are panel colours, never wear.
+    for (const [dx, dy] of [[4, 4], [12, 4], [4, 12], [12, 12]] as const) {
+      expect(texelAt(first.document, bounds.x + dx, bounds.y + dy))
+        .not.toEqual([...WEAR])
+    }
+    // Some perimeter texels chipped, some preserved.
+    let chipped = 0
+    let preserved = 0
+    for (let x = bounds.x; x < bounds.x + bounds.width; x += 1) {
+      const pixel = texelAt(first.document, x, bounds.y)
+      if (pixel.join(',') === WEAR.join(',')) chipped += 1
+      else preserved += 1
+    }
+    expect(chipped).toBeGreaterThan(0)
+    expect(preserved).toBeGreaterThan(0)
+    void doc
+  })
+
+  it('tone variation stays seeded and subtle per panel', () => {
+    const run = () => {
+      const { session, api } = setup(panelDocument())
+      expect(api.execute(batchOf([panelsCommand({ toneVariation: 0.2 })])).ok).toBe(true)
+      return session
+    }
+    const first = run()
+    const second = run()
+    expect(Array.from(atlasOf(second.document).pixels))
+      .toEqual(Array.from(atlasOf(first.document).pixels))
+    const bounds = boundsOf(first.document)
+    const raw = new Set([PANEL.join(','), '70,60,50,255'])
+    let shifted = 0
+    for (let row = 0; row < 4; row += 1) {
+      for (let column = 0; column < 4; column += 1) {
+        const pixel = texelAt(
+          first.document, bounds.x + column * 8 + 4, bounds.y + row * 8 + 4,
+        )
+        if (!raw.has(pixel.join(','))) shifted += 1
+      }
+    }
+    expect(shifted).toBeGreaterThan(0)
+  })
+
+  it('surface stays editable after reload; invalid wear inputs leave atlas intact', async () => {
+    const { session, api } = setup(panelDocument())
+    expect(api.execute(batchOf([panelsCommand({
+      seamColor: [...SEAM],
+      wearColor: [...WEAR],
+      wearDensity: 0.5,
+      toneVariation: 0.1,
+    })])).ok).toBe(true)
+    const beforeReload = Array.from(atlasOf(session.document).pixels)
+
+    const reloaded = decodeProjectArchive(encodeProjectArchive(session.document))
+    expect(Array.from(atlasOf(reloaded).pixels)).toEqual(beforeReload)
+    const again = setup(reloaded)
+    expect(again.api.execute(batchOf([{
+      type: 'fill-face',
+      faceId: FACE_ID,
+      color: [1, 1, 1, 255],
+    }])).ok).toBe(true)
+
+    const start = again.session.document
+    const cases: Array<{ raw: unknown; code: string; path: string }> = [
+      {
+        raw: batchOf([panelsCommand({ wearDensity: 1.5, wearColor: [...WEAR] })]),
+        code: 'invalid-density',
+        path: 'commands[0].wearDensity',
+      },
+      {
+        raw: batchOf([panelsCommand({ toneVariation: -0.1 })]),
+        code: 'invalid-tone-variation',
+        path: 'commands[0].toneVariation',
+      },
+      {
+        raw: batchOf([panelsCommand({ wearDensity: 0.5 })]),
+        code: 'invalid-density',
+        path: 'commands[0].wearDensity',
+      },
+    ]
+    for (const { raw, code, path } of cases) {
+      expect(validateEditBatch(raw)).toContainEqual(
+        expect.objectContaining({ code, path, commandIndex: 0 }),
+      )
+      expect(again.api.execute({ ...batchOf([]), baseRevision: again.session.revision, commands: (raw as { commands: unknown[] }).commands }).ok).toBe(false)
+    }
+    expect(again.session.document).toBe(start)
+  })
+})
+
+describe('allocate-face-region variable resolution (P07)', () => {
+  const regionCommand = (overrides: Record<string, unknown> = {}) => ({
+    type: 'allocate-face-region',
+    textureId: 'sheet-strip',
+    name: 'Strip Sheet',
+    partId: 'part-panel',
+    faceId: 'part-panel-face-front',
+    width: 128,
+    height: 16,
+    background: [...BG],
+    ...overrides,
+  })
+
+  it('validates like create-paint-sheet (sizes, cap, fields)', () => {
+    expect(validateEditBatch(batchOf([regionCommand()]))).toEqual([])
+    expect(
+      validateEditBatch(batchOf([regionCommand({ width: 4097 })])),
+    ).toEqual([
+      expect.objectContaining({ code: 'invalid-sheet-size', path: 'commands[0].width', field: 'width' }),
+    ])
+    expect(
+      validateEditBatch(batchOf([regionCommand({ width: 4096, height: 4096 })])),
+    ).toEqual([
+      expect.objectContaining({ code: 'invalid-sheet-size', path: 'commands[0].height', field: 'height' }),
+    ])
+    expect(
+      validateEditBatch(batchOf([regionCommand({ fit: 'fill' })])),
+    ).toEqual([
+      expect.objectContaining({ code: 'unknown-field', path: 'commands[0].fit', field: 'fit' }),
+    ])
+  })
+
+  it('demo: 128x16 strip fills the whole region (no aspect padding) and paints inside only', async () => {
+    const start = panelDocument()
+    const atlasBefore = start.textures[0]
+    const { session, api } = setup(start)
+    expect(api.execute(batchOf([regionCommand()])).ok).toBe(true)
+
+    const sheet = session.document.textures.find((t) => t.id === 'sheet-strip')!
+    expect(sheet.width).toBe(128)
+    expect(sheet.height).toBe(16)
+    expect(sheet.kind).toBe('imported')
+    expect(sheet.ownerPartId).toBe('part-panel')
+    expect(pixelAt(sheet.pixels, 128, 0, 0)).toEqual([...BG])
+    expect(pixelAt(sheet.pixels, 128, 127, 15)).toEqual([...BG])
+
+    // Front loop [(-.5,-.5),(.5,-.5),(.5,.5),(-.5,.5)] at z=.5, bitangent
+    // (0,-1,0): full-bleed spans 127x15 pixel centres, no aspect padding
+    // (create-paint-sheet on the same face would centre into 16x16).
+    const face = findFace(session.document, 'part-panel-face-front') as MappedFace
+    expect(face.textureId).toBe('sheet-strip')
+    expect(face.slot).toBe(0)
+    const expectedUvs = [
+      { u: 0.5 / 128, v: 15.5 / 16 },
+      { u: 127.5 / 128, v: 15.5 / 16 },
+      { u: 127.5 / 128, v: 0.5 / 16 },
+      { u: 0.5 / 128, v: 0.5 / 16 },
+    ]
+    face.uvs.forEach((uv, index) => {
+      expect(uv.u, `uv[${index}].u`).toBeCloseTo(expectedUvs[index].u, 12)
+      expect(uv.v, `uv[${index}].v`).toBeCloseTo(expectedUvs[index].v, 12)
+    })
+
+    // Fixed-slot atlas untouched (same record + pixels).
+    const atlasAfter = session.document.textures.find((t) => t.id === atlasBefore.id)!
+    expect(atlasAfter).toBe(atlasBefore)
+    expect(atlasAfter.pixels).toBe(atlasBefore.pixels)
+
+    // Paint inside the strip region only.
+    expect(api.execute(batchOf([{
+      type: 'draw-face-shape',
+      faceId: 'part-panel-face-front',
+      kind: 'filled-rectangle',
+      start: { x: 120, y: 0 },
+      end: { x: 127, y: 15 },
+      color: [255, 0, 0, 255],
+    }], 1)).ok).toBe(true)
+    const after = session.document.textures.find((t) => t.id === 'sheet-strip')!
+    expect(pixelAt(after.pixels, 128, 124, 8)).toEqual([255, 0, 0, 255])
+    expect(pixelAt(after.pixels, 128, 0, 0)).toEqual([...BG])
+    expect(pixelAt(after.pixels, 128, 119, 8)).toEqual([...BG])
+    expect(atlasAfter.pixels).toBe(atlasBefore.pixels)
+
+    // Archive round-trip preserves dims, UVs and pixels.
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    const reopenedSheet = reopened.textures.find((t) => t.id === 'sheet-strip')!
+    expect(reopenedSheet.width).toBe(128)
+    expect(reopenedSheet.height).toBe(16)
+    expect(reopenedSheet.pixels).toEqual(after.pixels)
+    expect(findFace(reopened, 'part-panel-face-front')).toEqual(
+      findFace(session.document, 'part-panel-face-front'),
+    )
+
+    // GLB export embeds the 128x16 strip image.
+    const bytes = new Uint8Array(await exportProjectGlb(session.document))
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const jsonLen = view.getUint32(12, true)
+    const json = JSON.parse(
+      new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen)).replace(/\0+$/u, ''),
+    )
+    const image = (json.images ?? []).find((entry: { name?: string }) => entry.name === 'Strip Sheet')!
+    expect(image).toBeDefined()
+    const bufferView = json.bufferViews[image.bufferView]
+    const binStart = 20 + jsonLen + 8
+    const pngBytes = bytes.subarray(binStart + bufferView.byteOffset, binStart + bufferView.byteOffset + bufferView.byteLength)
+    const pngWidth = new DataView(pngBytes.buffer, pngBytes.byteOffset).getUint32(16, false)
+    const pngHeight = new DataView(pngBytes.buffer, pngBytes.byteOffset).getUint32(20, false)
+    expect(pngWidth).toBe(128)
+    expect(pngHeight).toBe(16)
+  })
+
+  it('rejects oversized at planning, locked part, already-mapped face, duplicate texture', () => {
+    const locked = setup(panelDocument(), ['part-panel'])
+    const lockedResult = locked.api.execute(batchOf([regionCommand()]))
+    expectIssue(lockedResult, 'part-locked', 'commands[0].partId', 'partId')
+
+    const start = panelDocument()
+    const { session, api } = setup(start)
+    expectIssue(
+      api.execute(batchOf([regionCommand({ faceId: 'part-panel-face-top' })])),
+      'already-mapped', 'commands[0].faceId', 'faceId',
+    )
+    expectIssue(
+      api.execute(batchOf([regionCommand({ textureId: start.textures[0].id })])),
+      'duplicate-id', 'commands[0].textureId', 'textureId',
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+})
+
+describe('UI strip allocation painted through MCP (P08)', () => {
+  it('allocate a long strip through the UI, paint its ends through MCP, dims match; locked sheet untouched', async () => {
+    // UI path: the panel owns rectangular (fill) allocation through
+    // the shared sheetOps core — allocate a 256x8 strip for the front face.
+    const uiDoc = applySheetRequest(panelDocument(), {
+      kind: 'create',
+      fill: true,
+      textureId: 'sheet-strip',
+      name: 'Strip Sheet',
+      partId: 'part-panel',
+      faceId: 'part-panel-face-front',
+      width: 256,
+      height: 8,
+      background: [...BG],
+    })
+    const session = new EditorSession(uiDoc)
+    const api = createLiveEditorApi({ session })
+
+    // MCP face-paint inspection reports the typed dimensions.
+    const inspected = api.inspectDetails({
+      kind: 'face-paint', faceId: 'part-panel-face-front',
+    })
+    expect(inspected).toMatchObject({
+      kind: 'face-paint',
+      texture: { textureId: 'sheet-strip', width: 256, height: 8 },
+      paintBounds: { x: 0, y: 0, width: 256, height: 8 },
+    })
+
+    // Paint both ends of the strip through MCP draw commands.
+    expect(api.execute(batchOf([{
+      type: 'draw-face-shape',
+      faceId: 'part-panel-face-front',
+      kind: 'filled-rectangle',
+      start: { x: 0, y: 0 },
+      end: { x: 7, y: 7 },
+      color: [255, 0, 0, 255],
+    }])).ok).toBe(true)
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'draw-face-shape',
+        faceId: 'part-panel-face-front',
+        kind: 'filled-rectangle',
+        start: { x: 248, y: 0 },
+        end: { x: 255, y: 7 },
+        color: [0, 0, 255, 255],
+      }],
+    }).ok).toBe(true)
+    const sheet = session.document.textures.find((t) => t.id === 'sheet-strip')!
+    expect(pixelAt(sheet.pixels, 256, 0, 0)).toEqual([255, 0, 0, 255])
+    expect(pixelAt(sheet.pixels, 256, 255, 7)).toEqual([0, 0, 255, 255])
+    expect(pixelAt(sheet.pixels, 256, 128, 3)).toEqual([...BG])
+
+    // Lock the sheet layout, then try to allocate over the mapped face:
+    // rejected, and the locked sheet's pixels stay byte-identical.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [{
+        type: 'set-sheet-layout',
+        textureId: 'sheet-strip',
+        regions: [{ name: 'strip', x: 0, y: 0, width: 256, height: 8 }],
+        locked: true,
+      }],
+    }).ok).toBe(true)
+    const lockedPixels = Uint8Array.from(
+      session.document.textures.find((t) => t.id === 'sheet-strip')!.pixels,
+    )
+    const rejected = api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [{
+        type: 'allocate-face-region',
+        textureId: 'sheet-strip-2',
+        name: 'Other Strip',
+        partId: 'part-panel',
+        faceId: 'part-panel-face-front',
+        width: 64,
+        height: 64,
+        background: [...BG],
+      }],
+    })
+    expect(rejected.ok).toBe(false)
+    expect(Array.from(
+      session.document.textures.find((t) => t.id === 'sheet-strip')!.pixels,
+    )).toEqual(Array.from(lockedPixels))
+    expect(session.document.textures.some((t) => t.id === 'sheet-strip-2')).toBe(false)
+  })
+})
+
+describe('pattern preset preview-apply-repaint-undo (P09)', () => {
+  it('preview, apply, repaint one pixel; undo restores texture, adjacent face untouched', () => {
+    const start = allocateUv(panelDocument(), 'part-panel', [
+      'part-panel-face-front',
+    ]).document
+    const atlas = start.textures[0]
+    const front = findFace(start, 'part-panel-face-front') as MappedFace
+    const frontBounds = facePaintBounds(atlas, front)!
+    const pixelsBefore = Uint8Array.from(atlas.pixels)
+    const outsideFrontUnchanged = (pixels: Uint8Array) => {
+      for (let y = 0; y < atlas.height; y += 1) {
+        for (let x = 0; x < atlas.width; x += 1) {
+          const inside = x >= frontBounds.x && x < frontBounds.x + frontBounds.width
+            && y >= frontBounds.y && y < frontBounds.y + frontBounds.height
+          if (inside) continue
+          const offset = (y * atlas.width + x) * 4
+          expect(Array.from(pixels.slice(offset, offset + 4)))
+            .toEqual(Array.from(pixelsBefore.slice(offset, offset + 4)))
+        }
+      }
+    }
+
+    const viewState = createPartViewState({})
+    const command = buildPatternPresetCommand(
+      'window-grid',
+      'part-panel-face-front',
+      { colorA: [200, 30, 30, 255] },
+    )
+
+    // Preview a pane: computed on a throwaway session, committed doc untouched.
+    const preview = previewPatternPreset(start, viewState, command)
+    expect(preview.ok).toBe(true)
+    expect(Array.from(atlas.pixels)).toEqual(Array.from(pixelsBefore))
+    if (!preview.ok) return
+    const previewPixels = Array.from(
+      preview.document.textures.find((t) => t.id === atlas.id)!.pixels,
+    )
+    expect(previewPixels).not.toEqual(Array.from(pixelsBefore))
+
+    // Apply as one undoable commit through the panel's model helper.
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session, getPartViewState: () => viewState })
+    expect(session.apply(() => applyPatternPreset(start, viewState, command))).toBe(true)
+    expect(session.revision).toBe(1)
+    const appliedPixels = Array.from(session.document.textures[0].pixels)
+    expect(appliedPixels).toEqual(previewPixels)
+    outsideFrontUnchanged(session.document.textures[0].pixels)
+
+    // Repaint one pixel inside a pane through MCP.
+    const paneX = frontBounds.x + Math.floor(frontBounds.width / 4)
+    const paneY = frontBounds.y + Math.floor(frontBounds.height / 4)
+    expect(api.execute(batchOf([{
+      type: 'draw-face-shape',
+      faceId: 'part-panel-face-front',
+      kind: 'filled-rectangle',
+      start: { x: paneX, y: paneY },
+      end: { x: paneX, y: paneY },
+      color: [1, 2, 3, 255],
+    }], 1)).ok).toBe(true)
+    expect(pixelAt(session.document.textures[0].pixels, atlas.width, paneX, paneY))
+      .toEqual([1, 2, 3, 255])
+    outsideFrontUnchanged(session.document.textures[0].pixels)
+
+    // Undo the repaint, then undo the preset apply: previous texture restored.
+    expect(session.undo()).toBe(true)
+    expect(Array.from(session.document.textures[0].pixels)).toEqual(appliedPixels)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(Array.from(atlas.pixels)).toEqual(Array.from(pixelsBefore))
+    expect(session.canUndo).toBe(false)
   })
 })

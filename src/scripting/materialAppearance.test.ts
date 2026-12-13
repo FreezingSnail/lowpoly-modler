@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { encode as encodePng } from 'fast-png'
+import * as THREE from 'three'
 import {
   createProject,
   type ProjectDocument,
@@ -497,6 +498,98 @@ describe('metallic and roughness storage (M02)', () => {
   })
 })
 
+describe('doubleSided storage (M12)', () => {
+  it('create stores explicit false/true; omitted stays absent', () => {
+    const { session, api } = setup(createProject({ id: 'p-m12', name: 'M12' }))
+    const result = api.execute(batch(0, [
+      createMat({ materialId: 'mat-false', doubleSided: false }),
+      createMat({ materialId: 'mat-true', doubleSided: true }),
+      { type: 'create-material', materialId: 'mat-legacy', name: 'Legacy', color: COLOR },
+    ]))
+    expect(result.ok).toBe(true)
+    const [a, b, legacy] = session.document.materials!
+    expect(a).toHaveProperty('doubleSided', false)
+    expect(b).toHaveProperty('doubleSided', true)
+    expect(legacy).not.toHaveProperty('doubleSided')
+    const rows = new Map(materials(api).items.map((row) => [row.id, row.doubleSided]))
+    expect(rows.get('mat-false')).toBe(false)
+    expect(rows.get('mat-true')).toBe(true)
+    expect(rows.get('mat-legacy')).toBeNull()
+  })
+
+  it('patch toggles false to true and null resets to absent', () => {
+    const { session, api } = setup(createProject({ id: 'p-m12-toggle', name: 'M12 toggle' }))
+    expect(api.execute(batch(0, [createMat({ doubleSided: false })])).ok).toBe(true)
+    expect(session.document.materials![0]).toHaveProperty('doubleSided', false)
+    expect(api.execute(batch(1, [updateMat({ doubleSided: true })])).ok).toBe(true)
+    expect(session.document.materials![0]).toHaveProperty('doubleSided', true)
+    expect(materials(api).items[0].doubleSided).toBe(true)
+    expect(api.execute(batch(2, [updateMat({ doubleSided: null })])).ok).toBe(true)
+    expect(session.document.materials![0]).not.toHaveProperty('doubleSided')
+    expect(materials(api).items[0].doubleSided).toBeNull()
+    // Omitted patch preserves stored false.
+    expect(api.execute(batch(3, [updateMat({ doubleSided: false })])).ok).toBe(true)
+    expect(api.execute(batch(4, [updateMat({ name: 'Renamed' })])).ok).toBe(true)
+    expect(session.document.materials![0]).toHaveProperty('doubleSided', false)
+  })
+
+  it('each stored value round-trips; legacy bindings remain absent; pixels untouched', () => {
+    const { session, api } = setup(createSampleDocument())
+    const texture = session.document.textures[0]
+    const pixelsBefore = texture.pixels
+    expect(api.execute(batch(0, [
+      createMat({ materialId: 'mat-true', doubleSided: true }),
+      createMat({ materialId: 'mat-false', doubleSided: false }),
+      { type: 'create-material', materialId: 'mat-legacy', name: 'Legacy', color: COLOR },
+    ])).ok).toBe(true)
+    expect(session.document.textures[0].pixels).toBe(pixelsBefore)
+
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    const byId = new Map(reopened.materials!.map((m) => [m.id, m]))
+    expect(byId.get('mat-true')).toHaveProperty('doubleSided', true)
+    expect(byId.get('mat-false')).toHaveProperty('doubleSided', false)
+    expect(byId.get('mat-legacy')).not.toHaveProperty('doubleSided')
+    // Older archives load: a project without the field reopens absent.
+    const legacyOnly = setup(createProject({ id: 'p-m12-legacy', name: 'M12 legacy' }))
+    expect(legacyOnly.api.execute(batch(0, [createMat()])).ok).toBe(true)
+    const legacyReopened = decodeProjectArchive(
+      encodeProjectArchive(legacyOnly.session.document),
+    )
+    expect(legacyReopened.materials![0]).not.toHaveProperty('doubleSided')
+
+    // Version composition: doubleSided (v15) + presentation (v14) both survive.
+    const composed = setup(createProject({
+      id: 'p-m12-composed',
+      name: 'M12 composed',
+      presentation: { ditheredLighting: false },
+    }))
+    expect(composed.api.execute(batch(0, [
+      createMat({ doubleSided: true }),
+    ])).ok).toBe(true)
+    const composedReopened = decodeProjectArchive(
+      encodeProjectArchive(composed.session.document),
+    )
+    expect(composedReopened.materials![0]).toHaveProperty('doubleSided', true)
+    expect(composedReopened.presentation?.ditheredLighting).toBe(false)
+  })
+
+  it('rejects non-boolean doubleSided by field, atomically', () => {
+    const { session, api } = setup(createProject({ id: 'p-m12-invalid', name: 'M12 invalid' }))
+    expect(api.execute(batch(0, [createMat()])).ok).toBe(true)
+    const before = session.document
+    for (const value of ['yes', 1, {}] as const) {
+      const bad = batch(1, [updateMat({ doubleSided: value })])
+      const issues = validateEditBatch(bad)
+      expect(issues.some(
+        (i) => i.code === 'invalid-material-appearance' && i.field === 'doubleSided',
+      )).toBe(true)
+      expect(api.execute(bad).ok).toBe(false)
+      expect(session.document).toBe(before)
+      expect(session.revision).toBe(1)
+    }
+  })
+})
+
 describe('material recipes execute and export factors (M01)', () => {
   const registry = modelingExamples as unknown as {
     examples: Array<{ name: string; commands: unknown[] }>
@@ -565,5 +658,174 @@ describe('material recipes execute and export factors (M01)', () => {
     const record = session.document.materials![0]
     expect(record.unlit).toBe(true)
     expect(record).not.toHaveProperty('emissive')
+  })
+})
+
+describe('physical factors in rendering and GLB (M03)', () => {
+  it('silver and matte equal colours split bindings, shade differently, and export resolved factors', async () => {
+    const { session, api } = setup(createSampleDocument())
+    const result = api.execute(batch(0, [
+      { type: 'create-material', materialId: 'mat-silver', name: 'Silver', color: COLOR, metallic: 0.9, roughness: 0.25 },
+      { type: 'create-material', materialId: 'mat-matte', name: 'Matte', color: COLOR },
+      { type: 'add-part', partId: 'part-silver', name: 'SilverPart', primitive: 'box', position: { x: 0, y: 0, z: 0 } },
+      { type: 'add-part', partId: 'part-matte', name: 'MattePart', primitive: 'box', position: { x: 3, y: 0, z: 0 } },
+      { type: 'assign-material', selector: { partId: 'part-silver' }, materialId: 'mat-silver' },
+      { type: 'assign-material', selector: { partId: 'part-matte' }, materialId: 'mat-matte' },
+    ]))
+    expect(result.ok).toBe(true)
+
+    const silverPart = session.document.parts.find((p) => p.id === 'part-silver')!
+    const mattePart = session.document.parts.find((p) => p.id === 'part-matte')!
+    const silver = createPartObject(silverPart, { document: session.document })
+    const matte = createPartObject(mattePart, { document: session.document })
+    const silverMat = silver.materials[0] as THREE.ShaderMaterial
+    const matteMat = matte.materials[0] as THREE.ShaderMaterial
+    // Equal colours, different roughness/metallic: bindings split (keys
+    // differ) and the lit shader uniforms carry the resolved factors.
+    expect(silverMat.name).not.toBe(matteMat.name)
+    expect(silverMat.uniforms.uMetallic.value).toBe(0.9)
+    expect(silverMat.uniforms.uRoughness.value).toBe(0.25)
+    expect(matteMat.uniforms.uMetallic.value).toBe(0)
+    expect(matteMat.uniforms.uRoughness.value).toBe(1)
+    expect(silverMat.fragmentShader).toContain('uMetallic')
+    silver.dispose()
+    matte.dispose()
+
+    const json = parseGlbJson(await exportProjectGlb(session.document, { mode: 'model-only' }))
+    const silverGlb = json.materials.find((m: any) => m.name === 'Silver')!
+    const matteGlb = json.materials.find((m: any) => m.name === 'Matte')!
+    expect(silverGlb).toBeDefined()
+    expect(matteGlb).toBeDefined()
+    expect(silverGlb.pbrMetallicRoughness.metallicFactor).toBeCloseTo(0.9, 6)
+    expect(silverGlb.pbrMetallicRoughness.roughnessFactor).toBeCloseTo(0.25, 6)
+    expect(matteGlb.pbrMetallicRoughness.metallicFactor ?? 0).toBe(0)
+    expect(matteGlb.pbrMetallicRoughness.roughnessFactor ?? 1).toBe(1)
+  })
+
+  it('unlit precedence: unlit silver exports KHR_materials_unlit without metallic factors', async () => {
+    const { session, api } = setup(createSampleDocument())
+    expect(api.execute(batch(0, [
+      { type: 'create-material', materialId: 'mat-unlit-silver', name: 'UnlitSilver', color: COLOR, metallic: 0.9, roughness: 0.25, unlit: true },
+      { type: 'add-part', partId: 'part-unlit', name: 'UnlitPart', primitive: 'box', position: { x: 0, y: 0, z: 0 } },
+      { type: 'assign-material', selector: { partId: 'part-unlit' }, materialId: 'mat-unlit-silver' },
+    ])).ok).toBe(true)
+    const json = parseGlbJson(await exportProjectGlb(session.document, { mode: 'model-only' }))
+    const material = json.materials.find((m: any) => m.name === 'UnlitSilver')!
+    expect(material.extensions.KHR_materials_unlit).toEqual({})
+    expect(material.pbrMetallicRoughness?.metallicFactor ?? 0).toBe(0)
+  })
+})
+
+describe('emission strength separate from colour (M05)', () => {
+  const lampMat = (extra: Record<string, unknown> = {}) => ({
+    type: 'create-material',
+    materialId: 'mat-lamp',
+    name: 'Lamp',
+    color: COLOR,
+    emissive: [0.25, 0.5, 1],
+    ...extra,
+  })
+
+  it('create stores strength verbatim; omitted stays absent with implicit 1 on inspect', () => {
+    const { session, api } = setup(createProject({ id: 'p-m05', name: 'M05' }))
+    expect(api.execute(batch(0, [
+      lampMat({ emissiveStrength: 3 }),
+      { ...lampMat(), materialId: 'mat-plain', name: 'Plain' },
+    ])).ok).toBe(true)
+    const [lamp, plain] = session.document.materials!
+    expect(lamp).toMatchObject({ emissiveStrength: 3 })
+    expect(plain).not.toHaveProperty('emissiveStrength')
+    const rows = materials(api).items
+    expect(rows.find((r) => r.id === 'mat-lamp')!.emissiveStrength).toBe(3)
+    expect(rows.find((r) => r.id === 'mat-plain')!.emissiveStrength).toBe(1)
+  })
+
+  it('lamp at strength 3 is brighter than at 1 in the lit preview material; zero suppresses', () => {
+    const { session, api } = setup(createProject({ id: 'p-m05-lamp', name: 'M05 lamp' }))
+    expect(api.execute(batch(0, [
+      lampMat({ emissiveStrength: 3 }),
+      { ...lampMat(), materialId: 'mat-lamp1', name: 'Lamp1' },
+      { ...lampMat(), materialId: 'mat-lamp0', name: 'Lamp0', emissiveStrength: 0 },
+      { type: 'add-part', partId: 'part-l3', primitive: 'box', position: { x: 0, y: 0, z: 0 } },
+      { type: 'add-part', partId: 'part-l1', primitive: 'box', position: { x: 3, y: 0, z: 0 } },
+      { type: 'add-part', partId: 'part-l0', primitive: 'box', position: { x: 6, y: 0, z: 0 } },
+      { type: 'assign-material', selector: { partId: 'part-l3' }, materialId: 'mat-lamp' },
+      { type: 'assign-material', selector: { partId: 'part-l1' }, materialId: 'mat-lamp1' },
+      { type: 'assign-material', selector: { partId: 'part-l0' }, materialId: 'mat-lamp0' },
+    ])).ok).toBe(true)
+    const emissiveOf = (partId: string) => {
+      const part = session.document.parts.find((p) => p.id === partId)!
+      const obj = createPartObject(part, { document: session.document })
+      const value = (obj.materials[0] as THREE.ShaderMaterial).uniforms.uEmissive.value as THREE.Color
+      const key = obj.materials[0].name
+      obj.dispose()
+      return { key, rgb: [value.r, value.g, value.b] }
+    }
+    const l3 = emissiveOf('part-l3')
+    const l1 = emissiveOf('part-l1')
+    const l0 = emissiveOf('part-l0')
+    expect(l3.rgb).toEqual([0.75, 1.5, 3])
+    expect(l1.rgb).toEqual([0.25, 0.5, 1])
+    expect(l3.rgb[2]).toBeGreaterThan(l1.rgb[2])
+    expect(l0.rgb).toEqual([0, 0, 0])
+    // Same colour + triple, different strength: bindings split.
+    expect(new Set([l3.key, l1.key, l0.key]).size).toBe(3)
+  })
+
+  it('patch preserves others, null clears to implicit 1, identical is a no-op', () => {
+    const { session, api } = setup(createProject({ id: 'p-m05-patch', name: 'M05 patch' }))
+    expect(api.execute(batch(0, [lampMat({ emissiveStrength: 3 })])).ok).toBe(true)
+    expect(api.execute(batch(1, [{ type: 'update-material', materialId: 'mat-lamp', emissiveStrength: 0.5 }])).ok).toBe(true)
+    expect(session.document.materials![0]).toMatchObject({ emissive: [0.25, 0.5, 1], emissiveStrength: 0.5 })
+    const before = session.document
+    expect(api.execute(batch(2, [{ type: 'update-material', materialId: 'mat-lamp', emissiveStrength: 0.5 }])).ok).toBe(true)
+    expect(session.document).toBe(before)
+    expect(api.execute(batch(2, [{ type: 'update-material', materialId: 'mat-lamp', emissiveStrength: null }])).ok).toBe(true)
+    expect(session.document.materials![0]).not.toHaveProperty('emissiveStrength')
+    expect(materials(api).items[0].emissiveStrength).toBe(1)
+  })
+
+  it('rejects out-of-range strength and unlit combinations field-named and atomically', () => {
+    const { session, api } = setup(createProject({ id: 'p-m05-bad', name: 'M05 bad' }))
+    const before = session.document
+    for (const value of [-1, 33, Number.NaN, 'strong']) {
+      const bad = batch(0, [lampMat({ emissiveStrength: value })])
+      expect(
+        validateEditBatch(bad).some(
+          (i) => i.code === 'invalid-material-appearance' && i.field === 'emissiveStrength',
+        ),
+        String(value),
+      ).toBe(true)
+      expect(api.execute(bad).ok).toBe(false)
+      expect(session.document).toBe(before)
+    }
+    // Unlit + nonzero strength rejects (create and patch directions).
+    expect(api.execute(batch(0, [{
+      type: 'create-material', materialId: 'mat-unlit', name: 'UnlitLamp',
+      color: COLOR, unlit: true, emissiveStrength: 2,
+    }])).ok).toBe(false)
+    expect(session.document).toBe(before)
+    expect(api.execute(batch(0, [lampMat({ emissiveStrength: 2 })])).ok).toBe(true)
+    expect(api.execute(batch(1, [
+      { type: 'update-material', materialId: 'mat-lamp', unlit: true, emissive: null },
+    ])).ok).toBe(false)
+    // Zero strength on unlit is allowed (nothing emitted either way).
+    expect(api.execute(batch(1, [
+      { type: 'update-material', materialId: 'mat-lamp', emissive: null, emissiveStrength: 0 },
+    ])).ok).toBe(true)
+    expect(api.execute(batch(2, [
+      { type: 'update-material', materialId: 'mat-lamp', unlit: true },
+    ])).ok).toBe(true)
+  })
+
+  it('archive round-trip preserves strength exactly; legacy records stay strength-less', () => {
+    const { session, api } = setup(createProject({ id: 'p-m05-rt', name: 'M05 rt' }))
+    expect(api.execute(batch(0, [
+      lampMat({ emissiveStrength: 3 }),
+      { ...lampMat(), materialId: 'mat-plain', name: 'Plain' },
+    ])).ok).toBe(true)
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    expect(reopened.materials![0]).toMatchObject({ emissiveStrength: 3 })
+    expect(reopened.materials![1]).not.toHaveProperty('emissiveStrength')
   })
 })

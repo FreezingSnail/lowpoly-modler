@@ -484,6 +484,9 @@ describe('createExportMaterialCache', () => {
     mapTint: overrides.mapTint ?? null,
     alphaMode: overrides.alphaMode ?? null,
     alphaCutoff: overrides.alphaCutoff,
+    metallic: overrides.metallic ?? 0,
+    roughness: overrides.roughness ?? 1,
+    emissiveStrength: overrides.emissiveStrength ?? 1,
   })
   const noTexture = (): null => null
 

@@ -395,7 +395,7 @@ export const MAX_DRAW_FACE_SHAPES = 256
 export const MAX_DRAW_FACE_SHAPE_TEXEL_VISITS = 1_048_576
 
 /** Pattern kinds accepted by `paint-pattern` (P02 first pattern). */
-export const PAINT_PATTERN_VALUES = ['window-grid', 'vent', 'grille'] as const
+export const PAINT_PATTERN_VALUES = ['window-grid', 'vent', 'grille', 'hazard-bands', 'dotted-lights'] as const
 
 /** Slat axes accepted by the vent/grille patterns (P04). */
 export const PAINT_SLAT_AXIS_VALUES = ['horizontal', 'vertical'] as const
@@ -438,6 +438,8 @@ export type EditFieldSchemaKind =
   | 'imagePoint'
   | 'facePoint'
   | 'drawShapeList'
+  | 'instancePlacementList'
+  | 'faceIdList'
   | 'rigNamespace'
   | 'vertexIdPair'
   | 'vertexIdList'
@@ -463,7 +465,10 @@ export type EditFieldSchemaKind =
   | 'nullableAlphaMode'
   | 'nullableAlphaCutoff'
   | 'nullableUnitScalar'
+  | 'nullableEmissiveStrength'
   | 'nullableBackground'
+  | 'nullableAmbientLight'
+  | 'nullableDirectionalLight'
   | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
@@ -680,7 +685,7 @@ export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
       kind: 'enum',
       values: PAINT_PATTERN_VALUES,
       description:
-        'Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels). vent: alternating slat bands (axis) of pitch-texel period over each face. grille: vent slats plus a perpendicular cross grid.',
+        'Pattern kind. window-grid: alternating filled panes centred in a columns x rows grid over each face (parity cells keep their texels). vent: alternating slat bands (axis) of pitch-texel period over each face. grille: vent slats plus a perpendicular cross grid. hazard-bands: diagonal stripes from a shared periodic mask. dotted-lights: separated dots on the same periodic grid (aligned rows across faces).',
     },
     { name: 'color', required: true, kind: 'color' },
     {
@@ -715,7 +720,7 @@ export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
       minimum: 1,
       maximum: MAX_INDUSTRIAL_PANEL_PITCH,
       description:
-        'Slat period in texels (vent/grille only): painted band and alternating gap each take half the period. Must be above zero. Defaults to 16.',
+        'Periodic texel pitch (vent/grille slat period; hazard-bands/dotted-lights mask period). Must be above zero. Defaults to 16.',
     },
     {
       name: 'axis',
@@ -738,6 +743,15 @@ export const PAINT_PATTERN_DECLARATION: EditCommandDeclaration = {
       kind: 'boolean',
       description:
         'Vent/grille only: also paint the perpendicular cross grid. Defaults to true for grille, false for vent.',
+    },
+    {
+      name: 'width',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_INDUSTRIAL_PANEL_PITCH,
+      description:
+        'Hazard-bands/dotted-lights only: painted band width / dot diameter in texels (1..pitch). Defaults to ceil(pitch/2).',
     },
   ],
   description:
@@ -803,9 +817,315 @@ export const INDUSTRIAL_PANELS_DECLARATION: EditCommandDeclaration = {
       description:
         'Texel-grid pitch: panel cells are pitch x pitch texels over the face paint bounds (edge cells clip to the bounds). Defaults to 16.',
     },
+    {
+      name: 'seamColor',
+      required: false,
+      kind: 'color',
+      description:
+        'Optional seam colour (P06): when supplied, one-texel seam lines are painted along every panel cell edge after the panels (edge-only; panel centers are untouched by seams).',
+    },
+    {
+      name: 'wearColor',
+      required: false,
+      kind: 'color',
+      description:
+        'Optional seeded edge-wear colour (P06): panel perimeter texels are chipped to this colour by the face stream. Chips are edge-only (centers unworn) and clip to the bounds. Pairs with wearDensity.',
+    },
+    {
+      name: 'wearDensity',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Probability per panel-perimeter texel of a wear chip, finite in [0, 1]. Requires wearColor. Defaults to 0.25 when wearColor is supplied.',
+    },
+    {
+      name: 'toneVariation',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Optional subtle per-panel tone variation in [0, 1] (P06): each panel colour channel is scaled by a seeded factor in [1-variation, 1+variation] (alpha unchanged). 0 or omitted keeps palette colours exact.',
+    },
   ],
   description:
     'Generates seeded industrial panel patches on the resolved mapped faces in one atomic command: the per-face paint bounds are partitioned into a pitch-texel grid traversed row-major, each cell draws once from a face-specific mulberry32 stream seeded by `seed`, and cells under `density` are filled with palette colours in order through the shared draw rasterizer (clipped to face coverage). No slot is allocated: a locked or unmapped member, more than 64 faces, or candidate visits over the shared budget aborts before any write. Equal seed and input yield equal slot bytes; one undo step.',
+}
+
+/** Most placements one `instance-group` command may stamp (I02). */
+export const MAX_INSTANCE_PLACEMENTS = 64
+
+/**
+ * `instance-group` (I02): stamp several static copies of one source
+ * group at explicit caller poses through the duplicate-group core, with
+ * `linked: false` (materialized independent copies; linked instances
+ * are a later release). Each named placement supplies the copy root's
+ * absolute parent-local pose; node ids remap as
+ * `${placementId}-${sourceId}` so the batch returns every copy's ids
+ * deterministically. All placements preflight (duplicate placement or
+ * generated ids, locks, keys, rig, budgets summed over every copy)
+ * before the first copy is created.
+ */
+export const INSTANCE_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'instance-group',
+  schemaName: 'instanceGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'instance-group' },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+    {
+      name: 'linked',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Link mode (I03): false (default) stamps independent static copies with no link records; true additionally records a source link per copy (correspondence + source signature) inspectable via kind=instances. Non-boolean values reject invalid-link-mode.',
+    },
+    {
+      name: 'placements',
+      required: true,
+      kind: 'instancePlacementList',
+      description:
+        'Ordered named placements, 1..64, each {id, position, rotation?, scale?, name?}. Placement ids must be unique; every copied node id is `${placementId}-${sourceId}`. The pose replaces the copy root transform (omitted rotation/scale keep the source root values); descendants keep their source parent-local transforms.',
+    },
+  ],
+  description:
+    'Stamps several static, independently editable copies of one group subtree at explicit poses in one atomic command (duplicate-group copy semantics per placement: fresh part/vertex/face/texture ids and independent atlas regions, copied roots parented under the source root parent, no animation tracks). With linked:true each copy additionally records a source link (correspondence + signature, manifest v18) inspectable via kind=instances. Duplicate placement ids, generated-id collisions, locked nodes, authored keys or Shared Rig membership in the source subtree, and summed expansion budgets (parts/faces/work across all placements) preflight before anything is created, so a failed stamp preserves the whole pre-edit document. The whole stamp is one undo step; affected ids list every copied group, part and face.',
+}
+
+/** Primitive kinds accepted by `connect-points` (G06). */
+export const CONNECT_PRIMITIVE_VALUES = ['box', 'cylinder'] as const
+
+/**
+ * `connect-points` (G06): one box/cylinder strut between two world
+ * endpoints. The part is posed by midpoint, signed-axis rotation from
+ * the primitive's Y axis to the normalized direction, and scale
+ * (transverse size × length) — endpoints are met exactly. With a
+ * parent group, endpoints convert world→parent-local; a parent whose
+ * world matrix is not a similarity (non-uniform scale/shear) rejects
+ * `parent-shear` because the transverse size would not represent.
+ */
+export const CONNECT_POINTS_DECLARATION: EditCommandDeclaration = {
+  type: 'connect-points',
+  schemaName: 'connectPoints',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'connect-points' },
+    {
+      name: 'primitive',
+      required: true,
+      kind: 'enum',
+      values: CONNECT_PRIMITIVE_VALUES,
+    },
+    {
+      name: 'partId',
+      required: false,
+      kind: 'stableId',
+      description:
+        'Optional caller-supplied stable id for the strut part, unique across parts and groups in the working document (duplicate-id at runtime). Omitted: the legacy generated id is used.',
+    },
+    { name: 'from', required: true, kind: 'vec3' },
+    { name: 'to', required: true, kind: 'vec3' },
+    {
+      name: 'size',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Transverse size in world units: box cross-section side / cylinder diameter. Finite and > 0 (invalid-dimensions).',
+    },
+    {
+      name: 'segments',
+      required: false,
+      kind: 'enum',
+      values: ROUND_PRIMITIVE_SEGMENT_VALUES,
+      description:
+        'Cylinder radial segments 8, 16 or 32 (cylinder only; invalid-segments otherwise). Defaults to 8.',
+    },
+    {
+      name: 'parentGroupId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description:
+        'Optional parent group; endpoints are world points converted into its local space. Null or omitted means the scene root.',
+    },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+  ],
+  description:
+    'Creates one box or cylinder strut connecting two world endpoints: midpoint pose, signed-axis rotation from the primitive Y axis to the normalized endpoint direction (deterministic roll via the shared shortest-arc helper), and scale = transverse size × endpoint distance, so both ends land exactly on the requested points. Optional parentGroupId parents the strut under that group with endpoints converted world→parent-local (uniform parent scale divides the local transverse size); a non-similarity parent world matrix rejects parent-shear. Zero-length endpoints reject zero-extent; size must be finite and positive (invalid-dimensions); segments pairs only with cylinder (invalid-segments). Flat editable primitive geometry, one undo step.',
+}
+
+/** Most faces one `distribute-details` command may sample across (G08). */
+export const MAX_DISTRIBUTE_FACES = 64
+
+/**
+ * `distribute-details` (G08): scatter copies of one detail part across
+ * selected faces with triangle-area sampling (probability proportional
+ * to world area), barycentric anchors, the scatter mulberry32 stream,
+ * bounded separation retries, optional normal alignment, and the
+ * shared expansion budgets. Exactly one target mode: explicit
+ * `faceIds` or a bounded `selector` resolving to at most 64 faces.
+ */
+export const DISTRIBUTE_DETAILS_DECLARATION: EditCommandDeclaration = {
+  type: 'distribute-details',
+  schemaName: 'distributeDetails',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'distribute-details' },
+    {
+      name: 'partId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Detail part to copy (the rivet/detail source). Copies keep its parent, pivot and (without alignToNormal) rotation; the source is untouched and uncounted.',
+    },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Copy k (1..count) is created with id `${idPrefix}-${k}`. The prefix itself is not created; any generated-id collision rejects the batch.',
+    },
+    {
+      name: 'faceIds',
+      required: false,
+      kind: 'faceIdList',
+      description:
+        'Explicit surface faces to sample (1..64 stored ids, no duplicates), mutually exclusive with selector: exactly one target mode must be supplied.',
+    },
+    {
+      name: 'selector',
+      required: false,
+      kind: 'faceSelector',
+      description:
+        'Bounded existing face selector (same shape as recolor-faces), mutually exclusive with faceIds. At most 64 faces may resolve; faces on locked parts reject part-locked.',
+    },
+    {
+      name: 'seed',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+      description:
+        'Unsigned 32-bit seed for the deterministic mulberry32 scatter stream (integer ops only; never Math.random). Equal seed and input produce identical anchors on every run.',
+    },
+    {
+      name: 'count',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_EXPANSION_STEPS,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+      description:
+        'Number of NEW detail copies to place, at most 256. Copies-only: the source detail is untouched and uncounted.',
+    },
+    {
+      name: 'minSeparation',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Optional minimum world-space distance between anchors (finite >= 0). Candidates closer than this are resampled within the bounded attempt budget; unsatisfiable separation aborts the whole command leaving no copies.',
+    },
+    {
+      name: 'alignToNormal',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, each copy rotates its local +Y onto the sampled face normal (shortest arc, deterministic roll). Defaults to false (source rotation verbatim).',
+    },
+    {
+      name: 'scaleRange',
+      required: false,
+      kind: 'scalarRange',
+      description:
+        'Inclusive sampled uniform-scale range: finite with 0 < min <= max. The sampled scalar multiplies every source scale component, drawn once per accepted copy after its anchor draws. Defaults to { min: 1, max: 1 } (source scale verbatim).',
+    },
+  ],
+  atLeastOneOf: [['faceIds'], ['selector']],
+  description:
+    'Distributes copies of one detail part across selected faces (G08): faces are triangulated and sampled with probability proportional to world triangle area; each attempt draws a face, then barycentric coordinates from the scatter mulberry32 stream seeded by `seed`, placing the copy origin exactly on the sampled face. Optional minSeparation resamples too-close anchors within bounded attempts (100 per copy, 4096 per command); exhaustion rejects distribute-placement-failed leaving no copies. Copies follow duplicate-part semantics (fresh ids `${idPrefix}-${k}`, independent paint, no animation tracks) under the source parent, preflighted against the shared expansion budgets. Locked surface/source parts reject part-locked. One undo step.',
+}
+
+/**
+ * `make-unique` (I04): detach one linked instance by clearing only its
+ * link record. Meshes, transforms and paint are untouched — the copy
+ * becomes an ordinary static subtree that can then be edited/repainted
+ * independently. One undo step restores the link.
+ */
+export const MAKE_UNIQUE_DECLARATION: EditCommandDeclaration = {
+  type: 'make-unique',
+  schemaName: 'makeUnique',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'make-unique' },
+    {
+      name: 'copyRootId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Copy root group id of the linked instance to detach (any mapped copy node/face id of that instance also resolves to its link). Unknown or unlinked targets reject unknown-instance.',
+    },
+  ],
+  description:
+    'Detaches one linked instance (make-unique, I04): clears only the selected link record, leaving every mesh, transform and texel exactly in place. While linked, geometry/paint edits to descendants reject with linked-instance and a make-unique hint (root placement, material overrides and detachment stay allowed); after detaching the subtree edits and repaints independently. Source deletion is likewise protected while any link references it. One undo step restores the link.',
+}
+
+/**
+ * `refresh-instances` (I05): propagate source-local child transforms
+ * and vertex positions into linked copies whose topology is unchanged,
+ * reusing stable destination ids and keeping each copy root's own
+ * placement. Signatures advance to current; detached copies (no link)
+ * are never touched.
+ */
+export const REFRESH_INSTANCES_DECLARATION: EditCommandDeclaration = {
+  type: 'refresh-instances',
+  schemaName: 'refreshInstances',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'refresh-instances' },
+    {
+      name: 'copyRootId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Optional single instance to refresh (copy root id, or any mapped copy node/face id of that instance). Omitted refreshes every live link.',
+    },
+  ],
+  description:
+    'Refreshes linked instances from their sources at unchanged topology (I05/I06): node/face correspondence and per-part vertex counts must still match, otherwise the whole command rejects topology-mismatch on copyRootId leaving the document untouched. Each copy keeps its root placement and destination ids; descendant transforms and vertex positions are copied from the source-local records, mapped slot pixels propagate via face correspondence (copy-on-write per texture, destination UV placement preserved), named-material bindings resolve onto destination faces (unmapped pairs also take the source baseColor), and the stored signature advances to current — the signature also covers mapped paint, so paint-only source edits read stale until refresh. Detached (unlinked) copies are never touched. Locked destination nodes reject part-locked. One undo step.',
+}
+
+/**
+ * `set-instance-material-override` (I07): set or clear one per-instance
+ * named-material override on a linked copy. Resolution applies after
+ * copying/refresh: destination faces whose source counterpart carries
+ * `sourceMaterialId` take `replacementMaterialId` instead.
+ */
+export const SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION: EditCommandDeclaration = {
+  type: 'set-instance-material-override',
+  schemaName: 'setInstanceMaterialOverride',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-instance-material-override' },
+    {
+      name: 'copyRootId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Linked instance to override (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance.',
+    },
+    {
+      name: 'sourceMaterialId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Source named material to remap on this instance only. Must exist (unknown-material).',
+    },
+    {
+      name: 'replacementMaterialId',
+      required: true,
+      kind: 'nullableReferenceId',
+      description:
+        'Replacement named material for this instance (must exist, unknown-material), or null to clear the override and restore the source binding.',
+    },
+  ],
+  description:
+    'Sets or clears one per-instance named-material override on a linked copy (I07): faces of this copy whose source counterpart is bound to sourceMaterialId resolve to replacementMaterialId instead, applied immediately and re-applied last on refresh-instances. Persisted by source material id in the link record (manifest v19); other copies and the source keep their bindings. Missing source/replacement materials reject unknown-material before any write; unknown instances reject unknown-instance. One undo step.',
 }
 
 /** Optional `parentGroupId` means the scene root; null means the same. */
@@ -2359,6 +2679,150 @@ export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable swept part: a 2D cross-section polygon swept along a bounded 3D polyline path as a single part with stable deterministic ids derived from the generated part id (`part-sweep-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Frames are deterministic parallel-transport frames (no Frenet frames): a ring tangent is its single segment direction at open ends or the normalized bisector of adjacent segment directions inside; the initial normal comes from the least-aligned world axis (X, Y, Z tie order) projected perpendicular to the first tangent; binormal = normal x tangent; each later frame is the shortest-arc rotation between successive tangents applied to the previous normal, re-orthonormalized against the new tangent. Closed paths distribute the end-of-loop transport mismatch (twist about the first tangent) linearly, frame i rotated by (i/n) of the mismatch, so the wrap band connects continuously with a welded seam. One ring per path point is shared between adjacent bands. Band winding faces outward for a counter-clockwise section (positive signed area in (x, y), binormal = normal x tangent) and flips for clockwise sections; open capped ends are single coplanar ngon faces (start normal -tangent, end +tangent for CCW). Face count: one quad per (path segment, section edge) — path points when closed — plus 2 cap ngons for an open capped sweep; vertex count: path points times section points. Position/rotation/scale follow add-part exactly; path and section coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on path and leaves the document unchanged. The whole sweep is one undo step.',
 }
 
+/** `panelize-quad`: bounded inset plates from one convex planar quad face (G05). */
+export const PANELIZE_QUAD_DECLARATION: EditCommandDeclaration = {
+  type: 'panelize-quad',
+  schemaName: 'panelizeQuad',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'panelize-quad' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    {
+      name: 'groupId',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Stable id for the new output group holding every plate; must be unused across parts and groups (duplicate-id). Plate ids derive as `${groupId}-plate-r{row}c{column}` and must also be unused.',
+    },
+    {
+      name: 'groupName',
+      required: false,
+      kind: 'clipName',
+      description: 'Display name for the output group; defaults to "Panels". Plates are named `${groupName} ${row + 1}-${column + 1}`.',
+    },
+    {
+      name: 'rows',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: 64,
+      description: 'Plate grid rows along the quad second parameter, an integer from 1 to 64 (invalid-panel-grid).',
+    },
+    {
+      name: 'columns',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: 64,
+      description: 'Plate grid columns along the quad first parameter, an integer from 1 to 64 (invalid-panel-grid).',
+    },
+    {
+      name: 'gap',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 0.5,
+      description:
+        'Inset gap as a fraction of each grid cell (per axis), finite in [0, 0.5): 0 makes plates tile edge-to-edge, 0.25 centers a half-size plate in its cell (invalid-panel-gap at 0.5 or above).',
+    },
+    {
+      name: 'thickness',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Plate raise along the quad normal in part-local units, finite and >= 0 (invalid-panel-thickness); 0 gives flush plates.',
+    },
+  ],
+  description:
+    'Panelizes one convex planar quad face into a bounded grid of raised inset plates (G05): the source part stays byte-identical, and a new output group (parented like the source part, carrying the source part transform) holds rows×columns independent plate parts. Each plate corner is the bilinear interpolation of the quad loop inset by `gap` of its cell on every side, raised along the quad normal by `thickness` as an 8-vertex/6-face prism with the source face base colour. The source face must have exactly four corners forming a convex planar quad — warped (non-planar), non-convex or degenerate quads reject with invalid-panel-quad on faceId; impossible gaps (≥ 0.5 of a cell) reject on gap. Generation is preflighted against the shared expansion budgets before anything is created. One undo step.',
+}
+
+/** `wrap-around`: copies of one detail placed flush around a faceted cylinder (G07). */
+export const WRAP_AROUND_DECLARATION: EditCommandDeclaration = {
+  type: 'wrap-around',
+  schemaName: 'wrapAround',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'wrap-around' },
+    { name: 'detailPartId', required: true, kind: 'referenceId' },
+    { name: 'cylinderPartId', required: true, kind: 'referenceId' },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base for the copies: copy k (1-based, in selected facet mesh order) is created with id `${idPrefix}-${k}`. The prefix itself is not created; any generated-id collision rejects the batch.',
+    },
+    {
+      name: 'name',
+      required: false,
+      kind: 'clipName',
+      description: 'Display name base for the copies; defaults to the detail part name. Copy k is named `${name} ${k}`.',
+    },
+    {
+      name: 'startAngleDegrees',
+      required: true,
+      kind: 'number',
+      description:
+        'Angular range start around the cylinder Y axis in degrees (atan2(z, x) of facet centers, normalized into [-180, 180)); must be finite (invalid-wrap-range).',
+    },
+    {
+      name: 'sweepDegrees',
+      required: true,
+      kind: 'number',
+      description:
+        'Angular sweep from the start angle, finite in (0, 360] degrees (invalid-wrap-range). A facet is selected when its center angle offset from the start (mod 360) is within the sweep.',
+    },
+    {
+      name: 'axialOffset',
+      required: false,
+      kind: 'number',
+      description:
+        'Offset added to each placement along the cylinder axis (part-local +Y transformed into the copy parent space), finite; defaults to 0. invalid-wrap-range when non-finite.',
+    },
+  ],
+  description:
+    'Wraps one detail part around a faceted cylinder (G07) via the copy path: every qualifying side facet of the cylinder (corners at one radius from its Y axis, outward normal perpendicular to the axis; at least five facets sharing one radius) whose center angle falls in the sweep receives one copy of the detail (duplicate-part semantics: fresh ids, independent paint, no animation tracks, source untouched). Each copy is parented like the cylinder, its pivot placed at the facet center plus the axial offset, its local +Y aligned to the facet outward normal (shortest arc from the rotated detail up axis, detailRotation ∘ +Y, composed over the detail rotation), so details sit flush on the facets for any detail rotation. An incompatible target (fewer than five qualifying facets or inconsistent radii — a box target rejects) fails with incompatible-cylinder on cylinderPartId; locked detail or cylinder parts reject with part-locked. Copies count against the shared expansion budgets preflighted before creation. One undo step.',
+}
+
+/** `extrude-profile`: one planar outline extruded as a two-station straight sweep (G04). */
+export const EXTRUDE_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'extrude-profile',
+  schemaName: 'extrudeProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'extrude-profile' },
+    { name: 'position', required: true, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'outline',
+      required: true,
+      kind: 'sweepSectionPointList',
+      description:
+        'Simple 2D outline polygon of {x, y} points (3 to 32). Signed-area sign defines facing: counter-clockwise faces outward with positive signed volume; clockwise flips every facing consistently. Duplicate consecutive points, zero-area outlines and self-intersecting outlines (bow ties) reject.',
+    },
+    {
+      name: 'offset',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Straight extrusion vector in part-local units from the outline ring to the far ring; must be finite and nonzero (invalid-extrusion-offset).',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Extrudes one planar outline as a validated two-station straight sweep (G04): the outline ring at the origin and an identical ring translated by `offset`, built by the shared sweep builder with the two-point path [origin, offset] — so winding, caps and expansion limits match `sweep-profile` exactly (for a +Z offset the outline +Y maps to world -Y under the sweep frame). One editable capped part with deterministic ids derived from the generated part id (`part-extrude-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-0-{j}`, caps `-face-cap-start|end`); face count is outline points plus 2 caps, vertex count twice the outline. Self-intersecting outlines (bow ties) reject with self-intersecting-sweep-section on outline; a zero or non-finite offset rejects with invalid-extrusion-offset. Generation is preflighted against the shared expansion budgets before creation. Position/rotation/scale follow add-part exactly. One undo step.',
+}
+
 /** `recolor-faces`: reusable bounded face selector plus one solid colour. */
 export const RECOLOR_FACES_DECLARATION: EditCommandDeclaration = {
   type: 'recolor-faces',
@@ -2495,6 +2959,12 @@ const MATERIAL_APPEARANCE_FIELDS: readonly EditFieldDeclaration[] = [
     description: 'Linear emissive RGB triple, finite components in [0,1] (M2); null/black stores absent.',
   },
   {
+    name: 'emissiveStrength',
+    required: false,
+    kind: 'nullableEmissiveStrength',
+    description: 'Emission strength multiplier (M05), finite in [0,32]; absent defaults to implicit 1 (legacy emission). Null clears on update. Nonzero strength on an unlit material rejects invalid-material-appearance.',
+  },
+  {
     name: 'mapTint',
     required: false,
     kind: 'nullableLinearTriple',
@@ -2524,6 +2994,12 @@ const MATERIAL_APPEARANCE_FIELDS: readonly EditFieldDeclaration[] = [
     kind: 'nullableUnitScalar',
     description: 'Physical roughness factor (M02), finite in [0,1]; absent defaults to matte 1. Null clears on update.',
   },
+  {
+    name: 'doubleSided',
+    required: false,
+    kind: 'nullableBoolean',
+    description: 'Explicit sidedness (M12): true/false stored verbatim (including false); null/absent means unspecified legacy side handling. Null clears on update.',
+  },
 ]
 
 /** `create-material`: new stable material id, display name and solid colour. */
@@ -2538,7 +3014,7 @@ export const CREATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     ...MATERIAL_APPEARANCE_FIELDS,
   ],
   description:
-    'Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance. Optional metallic/roughness unit scalars (M02, finite in [0,1]) store physical factors; absent keeps matte defaults (metallic 0, roughness 1).',
+    'Creates one named reusable material with a caller-supplied stable id and optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Updating the material later recolours every face assigned to it. A duplicate material id rejects with duplicate-material; unlit+emissive or a cutoff without MASK rejects with invalid-material-appearance. Optional metallic/roughness unit scalars (M02, finite in [0,1]) store physical factors; absent keeps matte defaults (metallic 0, roughness 1). Optional emissiveStrength (M05, finite in [0,32]) multiplies lit named emission; absent keeps the implicit 1, and nonzero strength with unlit rejects invalid-material-appearance.',
 }
 
 /** `update-material`: existing material plus at least one patchable field. */
@@ -2552,9 +3028,9 @@ export const UPDATE_MATERIAL_DECLARATION: EditCommandDeclaration = {
     { name: 'color', required: false, kind: 'color' },
     ...MATERIAL_APPEARANCE_FIELDS,
   ],
-  atLeastOneOf: [['name'], ['color'], ['unlit'], ['emissive'], ['mapTint'], ['alphaMode'], ['alphaCutoff'], ['metallic'], ['roughness']],
+  atLeastOneOf: [['name'], ['color'], ['unlit'], ['emissive'], ['emissiveStrength'], ['mapTint'], ['alphaMode'], ['alphaCutoff'], ['metallic'], ['roughness'], ['doubleSided']],
   description:
-    'Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op. Metallic/roughness patches (M02) accept finite values in [0,1]; explicit null clears to the matte default.',
+    'Patch one named material: rename, recolour and/or patch appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff). Omitted fields are preserved; explicit null resets that field to absent/default. The new appearance immediately resolves on every assigned face. An unknown material id rejects with unknown-material; locked dependent parts reject with part-locked; an identical update is a no-op. Metallic/roughness patches (M02) accept finite values in [0,1]; explicit null clears to the matte default. EmissiveStrength patches (M05) accept finite values in [0,32]; explicit null clears to the implicit 1, and a resulting unlit material with nonzero strength rejects invalid-material-appearance.',
 }
 
 /** `delete-material`: remove one material; referenced materials reject. */
@@ -2720,6 +3196,114 @@ export const MOVE_VERTICES_DECLARATION: EditCommandDeclaration = {
     'Moves the listed vertices of one part by one shared part-local delta through the editor translateVertices operation: a vertex shared by many faces moves once, and face loops, UVs, shading flags, paint and the part transform are preserved. The delta is in part-local mesh space, so a rotated parent or part transform does not change the local result. partId must name an existing part (a group id rejects with unknown-part); a locked part rejects with part-locked on partId. Every vertexId must exist on that part: unknown ids and ids belonging to another part reject with unknown-vertex on the offending vertexIds[i]. A changed move reports the part, the moved vertexIds in command order, and every incident face in mesh order (each once). A zero delta is a no-op. One undo step.',
 }
 
+/** `randomize-vertices`: seeded per-vertex jitter in stable vertex order (G01). */
+export const RANDOMIZE_VERTICES_DECLARATION: EditCommandDeclaration = {
+  type: 'randomize-vertices',
+  schemaName: 'randomizeVertices',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'randomize-vertices' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'seed',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+      description:
+        'Unsigned 32-bit seed for the deterministic mulberry32 stream (integer ops only; never Math.random). Equal seed and input produce identical vertex positions on every run.',
+    },
+    {
+      name: 'amplitudes',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Per-axis signed displacement bound in part-local units: each unpinned vertex moves by (2u-1)*amplitude per axis, finite and >= 0 per component (invalid-amplitude). All-zero amplitudes are a no-op after target validation.',
+    },
+    {
+      name: 'pinnedVertexIds',
+      required: false,
+      kind: 'vertexIdList',
+      description:
+        'Optional 1-256 distinct vertex ids on the part that stay exactly fixed. Pinned vertices consume no stream draws; every other vertex draws x, y, z in stored mesh order.',
+    },
+  ],
+  description:
+    'Jitter one part\'s vertices with a repeatable seed (G01): vertices are visited in stored mesh order (stable), each unpinned vertex draws three mulberry32 samples (x, y then z) and moves by (2u-1) times the per-axis amplitude in part-local units, so displacements are bounded by the amplitudes and equal seed+input always reproduce identical positions. Pinned vertices remain exactly fixed and consume no draws. Topology, face loops, UVs, shading and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); pinned ids must exist on the part (unknown-vertex). A result that would collapse or invert any previously non-degenerate face rejects with collapsed-geometry and leaves the document unchanged. All-zero amplitudes are a no-op. One undo step.',
+}
+
+/** `taper-part`: transverse linear taper along one axis (G02). */
+export const TAPER_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'taper-part',
+  schemaName: 'taperPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'taper-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Axial direction along which the taper interpolates (part-local x, y or z). Axial coordinates are retained verbatim.',
+    },
+    {
+      name: 'startFactor',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Positive transverse scale at the minimum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor).',
+    },
+    {
+      name: 'endFactor',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Positive transverse scale at the maximum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor).',
+    },
+  ],
+  description:
+    'Taper one part along an axis (G02): each vertex keeps its axial coordinate; its normalized axial position t in [0,1] linearly interpolates the transverse scale factor between startFactor (at the minimum extreme) and endFactor (at the maximum), applied about the transverse bounds centre. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); factors must be finite and positive (invalid-taper-factor). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry leaving the document unchanged. Equal start/end factors of 1 are a no-op, as is a degenerate (zero-extent) axis. One undo step.',
+}
+
+/** `bend-part`: circular-arc bend along a longitudinal axis (G03). */
+export const BEND_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'bend-part',
+  schemaName: 'bendPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bend-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Longitudinal axis bent into the arc (part-local x, y or z). Arc length along this axis is preserved.',
+    },
+    {
+      name: 'transverseAxis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Transverse axis measured radially from the arc centerline; must differ from axis (invalid-axis). The third axis is unchanged.',
+    },
+    {
+      name: 'angleDegrees',
+      required: true,
+      kind: 'number',
+      minimum: -180,
+      maximum: 180,
+      description:
+        'Signed bend angle in degrees, finite with |angle| <= 180 (invalid-bend-angle). Radius is axial extent / |angle| in radians; zero is an explicit no-op.',
+    },
+  ],
+  description:
+    'Bend one part as a circular arc (G03): the longitudinal axis becomes an arc centred on the bounds midpoint with radius = axial extent / |angle|, the transverse axis becomes radial offset from the centerline, and the third axis is unchanged. Positive angles arch both longitudinal ends toward negative transverse. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); axes must be distinct (invalid-axis) and the angle bounded (invalid-bend-angle). A non-positive inner radius (radius not exceeding the transverse half-extent), a result that would collapse or invert any previously non-degenerate face, or a non-finite result rejects with collapsed-geometry leaving the document unchanged. Zero angle is a no-op returning the identical document. One undo step.',
+}
+
 /** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
 export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'pull-face',
@@ -2863,6 +3447,46 @@ export const CREATE_PAINT_SHEET_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Creates a fresh arbitrary-UV paint sheet (imported-image semantics: kind imported, null URI, clamp sampling, one owner part) filled with the background colour, and maps one solid face onto it as its first face. The face loop is projected with the atlas planar basis and fitted inside the sheet preserving aspect, centred in the leftover space, with UVs at pixel centres in upper-left-origin coordinates; the face keeps its baseColor and takes slot 0 on the new texture (imported-face convention), leaving every existing slot page untouched. partId must name an existing part (a group id rejects with unknown-part) and be unlocked (part-locked); faceId must name a solid face on that part (unknown-face for unknown/foreign faces, already-mapped for a mapped face); textureId must be unoccupied (duplicate-id). A face with zero projected area rejects with zero-projection-area. Sizes are capped in validation before allocation: each dimension 1-4096 and at most 8,388,608 pixels (invalid-sheet-size). Reports the part, face and new texture. One undo step.',
+}
+
+/** `allocate-face-region`: fresh variable-resolution sheet filled by one face (P07). */
+export const ALLOCATE_FACE_REGION_DECLARATION: EditCommandDeclaration = {
+  type: 'allocate-face-region',
+  schemaName: 'allocateFaceRegion',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'allocate-face-region' },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Stable id for the new region sheet texture; must not already exist in the document (duplicate-id).',
+    },
+    { name: 'name', required: true, kind: 'clipName' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    {
+      name: 'width',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_SHEET_DIMENSION,
+      description:
+        'Region width in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size).',
+    },
+    {
+      name: 'height',
+      required: true,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_SHEET_DIMENSION,
+      description:
+        'Region height in pixels, an integer from 1 to 4096; width × height must not exceed 8,388,608 pixels (invalid-sheet-size).',
+    },
+    { name: 'background', required: true, kind: 'color' },
+  ],
+  description:
+    'Allocates a fresh variable-resolution paint region for one solid planar face (P07): a new imported sheet of exactly width × height texels filled with the background colour, with the face projected over the ENTIRE rect (full-bleed stretch, unlike create-paint-sheet\'s aspect-preserving centred fit), so a 128×16 strip face gets 128×16 usable texels instead of a centred patch in a fixed slot. Fixed-slot atlas pages are untouched and the region survives archive and GLB export at its declared resolution. partId must name an existing unlocked part (unknown-part / part-locked) and faceId one solid unmapped face on it (unknown-face, already-mapped); textureId must be unoccupied (duplicate-id); sizes are capped in validation (each dimension 1-4096, at most 8,388,608 pixels; invalid-sheet-size). Reports the part, face and new texture. One undo step.',
 }
 
 /** Plane choices accepted by `project-uv`, as axis pairs in (u, v) order. */
@@ -3218,10 +3842,30 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       kind: 'nullableBoolean',
       description: 'Antialiasing at renderer construction; true (legacy default) or false. Null clears to the default.',
     },
+    {
+      name: 'outlines',
+      required: false,
+      kind: 'nullableBoolean',
+      description: 'Low-poly edge outlines in renders and the editor viewport (R13); false (legacy default) or true. Null clears to the default.',
+    },
+    {
+      name: 'ambient',
+      required: false,
+      kind: 'nullableAmbientLight',
+      description:
+        'Ambient light (M08): {color [r,g,b] integers 0-255, intensity finite >=0}; null clears to the legacy ambient floor. Resolved over the shared rig in viewport and physical renders.',
+    },
+    {
+      name: 'directional',
+      required: false,
+      kind: 'nullableDirectionalLight',
+      description:
+        'Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light.',
+    },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['ambient'], ['directional']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, ambient/directional lighting) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -3306,6 +3950,19 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   PAINT_PATTERN_DECLARATION,
   INDUSTRIAL_PANELS_DECLARATION,
   DUPLICATE_GROUP_DECLARATION,
+  INSTANCE_GROUP_DECLARATION,
+  MAKE_UNIQUE_DECLARATION,
+  REFRESH_INSTANCES_DECLARATION,
+  SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION,
+  ALLOCATE_FACE_REGION_DECLARATION,
+  RANDOMIZE_VERTICES_DECLARATION,
+  TAPER_PART_DECLARATION,
+  BEND_PART_DECLARATION,
+  CONNECT_POINTS_DECLARATION,
+  DISTRIBUTE_DETAILS_DECLARATION,
+  EXTRUDE_PROFILE_DECLARATION,
+  PANELIZE_QUAD_DECLARATION,
+  WRAP_AROUND_DECLARATION,
 ]
 
 /**
@@ -3616,11 +4273,11 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'create-material',
-    rule: 'materialId must be unused across materials (duplicate-material). Optional appearance fields (unlit/emissive/mapTint/alphaMode/alphaCutoff) validate as triples in [0,1], alphaMode enum and finite nonnegative cutoff; null/black/identity store absent. Resulting unlit+emissive or cutoff without MASK rejects with invalid-material-appearance.',
+    rule: 'materialId must be unused across materials (duplicate-material). Optional appearance fields (unlit/emissive/emissiveStrength/mapTint/alphaMode/alphaCutoff) validate as triples in [0,1], alphaMode enum and finite nonnegative cutoff; null/black/identity store absent. Resulting unlit+emissive, unlit+nonzero emissiveStrength, or cutoff without MASK rejects with invalid-material-appearance.',
   },
   {
     command: 'update-material',
-    rule: 'materialId must exist (unknown-material). At least one patchable field required; omitted fields preserved, explicit null resets that field (alphaCutoff reset falls back to the MASK default 0.5 at resolution). Resulting unlit+emissive or cutoff without MASK rejects with invalid-material-appearance; any referencing face on a locked part rejects with part-locked. An identical patch is a no-op.',
+    rule: 'materialId must exist (unknown-material). At least one patchable field required; omitted fields preserved, explicit null resets that field (alphaCutoff reset falls back to the MASK default 0.5 at resolution). Resulting unlit+emissive, unlit+nonzero emissiveStrength, or cutoff without MASK rejects with invalid-material-appearance; any referencing face on a locked part rejects with part-locked. An identical patch is a no-op.',
   },
   {
     command: 'set-metadata',
@@ -3669,6 +4326,58 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'duplicate-group',
     rule: 'The source root must be an existing group (unknown-group; a part id reports it is a part, not a group). A locked ancestor, subgroup or descendant part rejects part-locked; any authored key on a subtree part or group rejects keyed-subtree (copied parts start without animation tracks and keys are never silently dropped); any Shared Rig control in the subtree rejects duplicate-group-rig-member. Generated ids are ${idPrefix}-${sourceId} and must be unused and within the stable-id length (duplicate-id / invalid-id at idPrefix, preflighted). Subtree parts/faces/vertices are preflighted against the shared expansion budgets (expansion-budget-exceeded) before creation; nothing is created on failure.',
+  },
+  {
+    command: 'set-instance-material-override',
+    rule: 'copyRootId must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId. sourceMaterialId and (when non-null) replacementMaterialId must name existing named materials or reject unknown-material on the offending field before any write; null replacement clears the override. The override is stored on the link by source material id, applied immediately to this copy\'s faces (re-resolved from current source bindings) and re-applied last on refresh-instances; other copies and the source keep their bindings. One undo step.',
+  },
+  {
+    command: 'refresh-instances',
+    rule: 'copyRootId, when supplied, must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId; omitted refreshes every live link. Topology must be unchanged per link: the current source subtree node set must equal the correspondence keys, every mapped destination node must exist with matching kind, per-part vertex counts must match, the source face set must equal the face correspondence keys, and each mapped face loop must correspond by vertex index — any mismatch (including a missing source or destination) rejects topology-mismatch on copyRootId and preserves the whole pre-edit document. Refresh copies source-local transforms (all mapped nodes except the copy root, whose placement is kept) and vertex positions by index into the stable destination ids, propagates mapped slot pixels via face correspondence (rect sizes must match per mapped pair, destination UV placement preserved) and named-material bindings (unmapped pairs also take source baseColor), then advances the stored signature to the recomputed source signature (which also covers mapped paint). Locked destination nodes reject part-locked. Detached copies have no link and are never touched.',
+  },
+  {
+    command: 'make-unique',
+    rule: 'copyRootId must resolve to a live instance link (the copy root, or any mapped copy node/face id of that instance); unknown or unlinked targets reject unknown-instance on copyRootId and preserve the whole document. Detaching clears only that one link record: meshes, transforms, textures and other links are untouched, and one undo step restores the link. While a link is live, geometry/paint/animation edits to its descendants (and deletion of mapped source nodes) reject linked-instance with a make-unique hint; explicit root placement (transform-group/set-world-transform/pivot/rotate/align family on the copy root), material overrides (assign-material/detach-material) and make-unique itself stay allowed.',
+  },
+  {
+    command: 'instance-group',
+    rule: 'groupId must name an existing group in the working document (unknown-group; a part id is the wrong kind). linked, when supplied, must be a boolean (invalid-link-mode otherwise); true additionally records one source link per copy (node/face correspondence + source signature) persisted at manifest v18. placements is 1..64 named poses {id, position, rotation?, scale?, name?} with unique ids (duplicate-id at the later placements[i].id); the pose replaces each copy root transform (omitted rotation/scale keep source root values) and every generated id `${placementId}-${sourceId}` must be unused and within the stable-id length (duplicate-id / invalid-id at placements[i].id, preflighted across all placements before the first copy). Locks, authored keys and Shared Rig membership reject exactly as duplicate-group (part-locked / keyed-subtree / duplicate-group-rig-member on groupId); expansion budgets sum parts/faces/work over every placement (expansion-budget-exceeded on groupId). Any failure preserves the whole pre-edit document; the stamp is one undo step and affected ids list every copied group, part and face.',
+  },
+  {
+    command: 'randomize-vertices',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). seed must be a safe integer in 0..4294967295 (invalid-seed) feeding a mulberry32 stream (integer ops only; never Math.random): vertices are visited in stored mesh order, each unpinned vertex draws x, y, z in turn mapped to (2u-1)*amplitude[axis] with u = draw/4294967295, and pinned vertices (unknown-vertex when not on the part) stay fixed consuming no draws. amplitudes are strict finite {x,y,z} components >= 0 (invalid-amplitude); all-zero is a no-op after target validation. A displaced face whose normal collapses or inverts relative to its source normal (previously non-degenerate) rejects collapsed-geometry on amplitudes before anything is published. Topology, UVs and paint are preserved; affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'taper-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). startFactor/endFactor must be finite and > 0 (invalid-taper-factor; zero rejects). Each vertex keeps its axial coordinate; t is its normalized axial position over the part bounds extremes (factors interpolate linearly start->end) and the two transverse axes scale about their bounds centres. Topology, face ids, UVs and paint are preserved; only positions change. A degenerate zero-extent axis or start=end=1 is a no-op after target validation. A tapered face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on startFactor before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'distribute-details',
+    rule: 'partId must name an existing unlocked detail part (unknown-part; a group id is the wrong kind; part-locked, including locked ancestors). Exactly one target mode: faceIds (1..64 distinct stored ids) XOR selector; both rejects invalid-face-reference at selector, neither is missing-field. Resolved faces over 64 reject face-selector-too-large; unknown faces reject unknown-face at their index; faces on locked parts or locked ancestors reject part-locked. seed is a safe integer 0..4294967295 (invalid-seed) feeding the mulberry32 stream: per attempt draws face-by-world-area, then two barycentric samples (sqrt trick), and after acceptance one scale draw when scaleRange is present; equal seed+input reproduces identical anchors. count is 1..256 (invalid-count). minSeparation, when present, is finite >= 0 (invalid-separation) enforced in world space with at most 100 attempts per copy and 4096 per command; exhaustion rejects distribute-placement-failed on count leaving no copies. alignToNormal rotates +Y to the sampled face normal via the shortest-arc helper. Copies follow duplicate-part semantics under the source parent, preflighted against the shared expansion budgets summed over all copies (expansion-budget-exceeded on count).',
+  },
+  {
+    command: 'connect-points',
+    rule: 'primitive must be box or cylinder. from/to are strict finite world vec3 records; size must be finite and > 0 (invalid-dimensions); segments, when present, is 8/16/32 and pairs only with cylinder (invalid-segments); partId, when present, is a caller-supplied stable id unused across parts and groups (duplicate-id). The strut is posed by midpoint, shortest-arc signed-axis rotation from +Y to the normalized direction (deterministic roll), and scale transverse-size x length, so its ends land exactly on both endpoints. With parentGroupId the endpoints convert world->parent-local and the local transverse size divides by the parent uniform scale; a singular parent rejects singular-parent and a non-similarity (non-uniform scale/shear) parent world matrix rejects parent-shear on parentGroupId, as does a locked parent chain (part-locked). Coincident endpoints reject zero-extent on to. One undo step; affected reports the new part.',
+  },
+  {
+    command: 'bend-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis and transverseAxis are x|y|z and must differ (invalid-axis on transverseAxis). angleDegrees must be finite with |angle| <= 180 (invalid-bend-angle); zero is an explicit no-op returning the identical document after validation. The longitudinal axis maps to a circular arc centred on the bounds midpoint with radius = axial extent / |angle in radians|; the transverse axis is radial offset from the centerline (topology/UVs/paint preserved, third axis unchanged). Inner radius (radius minus max transverse deviation from centre) must be strictly positive, and a bent face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on angleDegrees before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'allocate-face-region',
+    rule: 'partId must name an existing unlocked part (unknown-part, part-locked); faceId must name a solid unmapped face on it (unknown-face, already-mapped); textureId must be unoccupied (duplicate-id). Width/height are integers 1-4096 with at most 8388608 pixels total (invalid-sheet-size, validated pre-allocation). The face is projected over the entire new sheet rect (full-bleed, no aspect padding); a zero-area projection rejects zero-projection-area. The new sheet is imported-kind with clamp sampling like create-paint-sheet; existing atlas pages and their pixels are never touched.',
+  },
+  {
+    command: 'wrap-around',
+    rule: 'detailPartId and cylinderPartId must each name an existing unlocked part (unknown-part with the offending field; a group id is the wrong kind; part-locked on the locked id field). The cylinder must expose at least five qualifying side facets (corners at one radius from its Y axis, outward normals perpendicular to the axis, one shared radius) or the command rejects incompatible-cylinder on cylinderPartId before creating anything. startAngleDegrees is finite (normalized mod 360) and sweepDegrees finite in (0, 360] (invalid-wrap-range); a facet is selected when its center angle offset from the start (mod 360) is within the sweep, and axialOffset (default 0) is finite (invalid-wrap-range). Copies follow duplicate-part semantics (fresh ids `${idPrefix}-${k}` in facet mesh order, independent paint, no animation tracks, generated-id collisions reject duplicate-id on idPrefix preflighted) and are placed parented like the cylinder: pivot at facet center plus axial offset along the cylinder axis, local +Y aligned to the outward facet normal. Copy counts preflight the shared expansion budgets (expansion-budget-exceeded on idPrefix); any failure preserves the whole pre-edit document. The cylinder and detail sources are never modified. One undo step.',
+  },
+  {
+    command: 'panelize-quad',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked) and faceId one of its faces (unknown-face, with a distinct message for a foreign face). The face must have exactly four corners forming a convex planar quad: warped (non-coplanar), non-convex or degenerate quads reject invalid-panel-quad on faceId before anything is created. rows/columns are integers 1..64 (invalid-panel-grid); gap is a finite cell fraction in [0, 0.5) (invalid-panel-gap); thickness is finite and >= 0 (invalid-panel-thickness). The source part is preserved byte-identically (only read); plates are new independent parts in the new output group (groupId and every derived plate id must be unused: duplicate-id on groupId, preflighted). Plate corners are bilinear inset rects of the quad loop raised along its normal; plate count/faces/work preflight the shared expansion budgets (expansion-budget-exceeded on rows) and a failure creates no group or plates. Affected reports the output group and every plate part. One undo step.',
+  },
+  {
+    command: 'extrude-profile',
+    rule: 'outline is a simple 2D polygon of 3..32 finite points validated by the shared sweep-section rules: duplicate consecutive points, zero signed area (degenerate-sweep-section) and self-intersecting outlines including bow ties (self-intersecting-sweep-section on outline) reject before creation; signed-area sign defines facing exactly as sweep-profile (CCW outward/positive volume, CW flipped). offset is a strict finite vec3 and must be nonzero (invalid-extrusion-offset). The mesh is the sweep builder over the two-station path [origin, offset] with caps on (one band per outline edge plus 2 cap ngons); generation preflights the shared expansion budgets (expansion-budget-exceeded on offset) and publishes nothing on failure. Position/rotation/scale follow add-part; placement ids are deterministic (`part-extrude-r{baseRevision}-{index}`).',
   },
 ]
 
@@ -3992,6 +4701,33 @@ function drawShapeListSchema(): Record<string, unknown> {
   }
 }
 
+/** Named placement list schema used by the `instance-group` placements field (I02). */
+function instancePlacementListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_INSTANCE_PLACEMENTS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id', 'position'],
+      properties: {
+        id: refSchema('stableId'),
+        position: refSchema('vec3'),
+        rotation: refSchema('quaternion'),
+        scale: refSchema('positiveScale'),
+        name: refSchema('clipName'),
+        materialOverrides: {
+          type: 'object',
+          additionalProperties: { type: 'string', minLength: 1 },
+          description:
+            'Per-instance named-material overrides (I07, linked placements only): source material id -> replacement material id, resolved after copying and on refresh.',
+        },
+      },
+    },
+  }
+}
+
 /** RGBA palette list schema used by the `paint-stripes` colors field. */
 function colorListSchema(): Record<string, unknown> {
   return {
@@ -4187,6 +4923,17 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'drawShapeList':
         schema = drawShapeListSchema()
         break
+      case 'instancePlacementList':
+        schema = instancePlacementListSchema()
+        break
+      case 'faceIdList':
+        schema = {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_DISTRIBUTE_FACES,
+          items: refSchema('referenceId'),
+        }
+        break
       case 'colorList':
         schema = colorListSchema()
         break
@@ -4230,6 +4977,53 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         schema = {
           oneOf: [
             { type: 'number', minimum: 0, maximum: 1 },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableEmissiveStrength':
+        schema = {
+          oneOf: [
+            { type: 'number', minimum: 0, maximum: 32 },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableAmbientLight':
+        schema = {
+          oneOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['color', 'intensity'],
+              properties: {
+                color: {
+                  type: 'array', minItems: 3, maxItems: 3,
+                  items: { type: 'integer', minimum: 0, maximum: 255 },
+                },
+                intensity: { type: 'number', minimum: 0 },
+              },
+            },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableDirectionalLight':
+        schema = {
+          oneOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['color', 'intensity', 'direction'],
+              properties: {
+                color: {
+                  type: 'array', minItems: 3, maxItems: 3,
+                  items: { type: 'integer', minimum: 0, maximum: 255 },
+                },
+                intensity: { type: 'number', minimum: 0 },
+                direction: refSchema('vec3'),
+              },
+            },
             { type: 'null' },
           ],
         }

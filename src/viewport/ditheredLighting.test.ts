@@ -9,6 +9,7 @@ import {
   bayer4x4Threshold,
   createDitheredLightingMaterial,
   createDitheredLightingState,
+  resolveLightingRig,
   ditherAxisScales,
   quantizeShadeBand,
   shadeFactorForBand,
@@ -18,6 +19,109 @@ import {
 import { createPart, createProject } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { DocumentScene } from './sceneObjects'
+
+describe('resolved lighting rig (M08)', () => {
+  it('legacy defaults resolve to the fixed rig', () => {
+    const rig = resolveLightingRig(undefined)
+    expect(rig.ambientIntensity).toBe(0)
+    expect(rig.directionalIntensity).toBe(1)
+    expect(rig.ambientFloor).toBe(DITHER_AMBIENT_FLOOR)
+    expect(rig.directionalColor).toEqual([1, 1, 1])
+    expect(rig.ambientColor).toEqual([1, 1, 1])
+    const len = Math.hypot(...rig.lightDirection)
+    expect(len).toBeCloseTo(1, 12)
+    expect(rig.lightDirection[0]).toBeGreaterThan(0)
+  })
+
+  it('custom ambient/directional resolve normalized with linear colours', () => {
+    const rig = resolveLightingRig({
+      ambient: { color: [255, 128, 0], intensity: 0.5 },
+      directional: { color: [0, 128, 255], intensity: 2, direction: { x: 2, y: 0, z: 0 } },
+    })
+    expect(rig.lightDirection).toEqual([1, 0, 0])
+    expect(rig.directionalIntensity).toBe(2)
+    expect(rig.ambientIntensity).toBe(0.5)
+    // Ambient record replaces the legacy floor.
+    expect(rig.ambientFloor).toBe(0)
+    expect(rig.ambientColor[0]).toBe(1)
+    expect(rig.ambientColor[1]).toBeCloseTo(0.2158, 3)
+    expect(rig.ambientColor[2]).toBe(0)
+    expect(rig.directionalColor[2]).toBe(1)
+  })
+
+  it('relights a cube from opposite sides and both views share the rig uniforms', () => {
+    const shadeFor = (direction: { x: number; y: number; z: number }) => {
+      const rig = resolveLightingRig({
+        directional: { color: [255, 255, 255], intensity: 1, direction },
+      })
+      const lambert = Math.max(0, rig.lightDirection[0])
+      return shadeFactorForBand(quantizeShadeBand(lambert, 0), DITHER_BAND_COUNT, rig.ambientFloor)
+    }
+    expect(shadeFor({ x: 1, y: 0, z: 0 })).toBeGreaterThan(shadeFor({ x: -1, y: 0, z: 0 }))
+
+    // Viewport DocumentScene materials carry the same rig uniforms the
+    // physical turntable capture uses (both build through the shared
+    // dithered material + lighting state).
+    const doc = createProject({
+      id: 'p-light',
+      name: 'Light',
+      parts: [createPart({
+        id: 'part-cube',
+        name: 'Cube',
+        mesh: createBoxMesh({ idPrefix: 'part-cube' }),
+      })],
+      presentation: {
+        directional: { color: [255, 255, 255], intensity: 1, direction: { x: -4, y: 0, z: 0 } },
+      },
+    })
+    const scene = new DocumentScene({})
+    scene.sync(doc)
+    let directionUniform: [number, number, number] | null = null
+    scene.root.traverse((object) => {
+      const raw = (object as THREE.Mesh).material as
+        | THREE.Material
+        | readonly THREE.Material[]
+        | undefined
+      const materials = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]
+      for (const material of materials) {
+        const value = (material as THREE.ShaderMaterial).uniforms
+          ?.uLightDirection?.value as THREE.Vector3 | undefined
+        if (value !== undefined) {
+          directionUniform = [value.x, value.y, value.z]
+        }
+      }
+    })
+    expect(directionUniform).toEqual([-1, 0, 0])
+  })
+
+  it('material uniforms take the rig with legacy defaults byte-identical', () => {
+    const lighting = createDitheredLightingState(true)
+    const make = () => createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    const legacy = make()
+    expect(legacy.uniforms.uAmbientIntensity.value).toBe(0)
+    expect(legacy.uniforms.uDirectionalIntensity.value).toBe(1)
+    expect(legacy.uniforms.uAmbientColor.value).toEqual(new THREE.Color(1, 1, 1))
+    expect(legacy.uniforms.uDirectionalColor.value).toEqual(new THREE.Color(1, 1, 1))
+    lighting.setRig(resolveLightingRig({
+      ambient: { color: [255, 0, 0], intensity: 0.25 },
+      directional: { color: [255, 255, 255], intensity: 2, direction: { x: 0, y: 3, z: 4 } },
+    }))
+    const rigged = make()
+    const dir = rigged.uniforms.uLightDirection.value as THREE.Vector3
+    expect(dir.x).toBeCloseTo(0, 12)
+    expect(dir.y).toBeCloseTo(0.6, 12)
+    expect(dir.z).toBeCloseTo(0.8, 12)
+    expect(rigged.uniforms.uAmbientIntensity.value).toBe(0.25)
+    expect(rigged.uniforms.uDirectionalIntensity.value).toBe(2)
+  })
+})
 
 describe('ordered dither thresholds', () => {
   it('maps the 4x4 Bayer matrix into stable half-step thresholds', () => {

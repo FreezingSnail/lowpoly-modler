@@ -15,6 +15,7 @@ import type {
   PartRecord,
   ProjectDocument,
   TextureRecord,
+  Vec3,
 } from '../editor/document'
 import {
   resolveAlphaCutoff,
@@ -27,6 +28,7 @@ import {
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
+  resolveLightingRig,
   type DitheredLightingState,
 } from './ditheredLighting'
 import {
@@ -42,6 +44,7 @@ import {
   createNodeLocalMatrix,
   createNodeWorldMatrix,
   createPartWorldMatrix,
+  polygonNormal,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
@@ -369,16 +372,24 @@ function createMaterial(
     name: info.key,
     color,
     // M2: stored triple is already linear — working-space components verbatim.
+    // M05: strength multiplies the triple exactly once here (preview);
+    // GLB export keeps the raw triple until M06 maps strength separately.
     emissive:
       info.emissive === null
         ? undefined
-        : new THREE.Color(info.emissive[0], info.emissive[1], info.emissive[2]),
+        : new THREE.Color(
+            info.emissive[0] * info.emissiveStrength,
+            info.emissive[1] * info.emissiveStrength,
+            info.emissive[2] * info.emissiveStrength,
+          ),
     mapTint:
       info.mapTint === null
         ? undefined
         : new THREE.Color(info.mapTint[0], info.mapTint[1], info.mapTint[2]),
     alphaMode: litAlpha.alphaMode,
     alphaCutoff: litAlpha.alphaCutoff,
+    metallic: info.metallic,
+    roughness: info.roughness,
     opacity: alpha,
     transparent: litAlpha.transparent,
     depthWrite: litAlpha.depthWrite,
@@ -575,6 +586,97 @@ function disposeObjectTree(root: THREE.Object3D): void {
  * face-material or texture-binding change (or a texture-object replacement)
  * rebuilds the mesh and releases its previous GPU objects.
  */
+/** Hard bound on outline line segments per capture (R11). */
+export const MAX_OUTLINE_SEGMENTS = 100_000
+
+/** Fold angle above which a shared edge is a crease (degrees). */
+const OUTLINE_CREASE_DEGREES = 30
+
+/**
+ * Collect outline segments (R11) over mesh face-loop edges only —
+ * never triangulation diagonals, which live inside stored face records:
+ * boundary edges (one adjacent face) plus crease edges whose adjacent
+ * face normals fold by more than 30°. Vertices are transformed by each
+ * part's posed world matrix, hidden parts are skipped, and collection
+ * stops deterministically at [`MAX_OUTLINE_SEGMENTS`].
+ */
+export function collectOutlineSegments(
+  document: ProjectDocument,
+  hiddenPartIds: ReadonlySet<string>,
+  poseOverrides?: PoseOverrideMap,
+): Array<{ x: number; y: number; z: number }> {
+  const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
+  const points: Array<{ x: number; y: number; z: number }> = []
+  for (const part of document.parts) {
+    if (hiddenPartIds.has(part.id)) {
+      continue
+    }
+    const world = createPartWorldMatrix(part, document, poseOverrides)
+    const toWorld = (vertexId: string) => {
+      const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
+      if (vertex === undefined) {
+        return null
+      }
+      const point = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(world)
+      return { x: point.x, y: point.y, z: point.z }
+    }
+    interface EdgeAccum {
+      readonly a: string
+      readonly b: string
+      readonly normals: Array<Vec3 | null>
+    }
+    const edges = new Map<string, EdgeAccum>()
+    for (const face of part.mesh.faces) {
+      const localPoints = face.vertexIds.map((vertexId) =>
+        part.mesh.vertices.find((candidate) => candidate.id === vertexId),
+      )
+      const normal = localPoints.every((vertex) => vertex !== undefined)
+        ? polygonNormal(localPoints.map((vertex) => vertex!.position))
+        : null
+      for (let index = 0; index < face.vertexIds.length; index += 1) {
+        const first = face.vertexIds[index]
+        const second = face.vertexIds[(index + 1) % face.vertexIds.length]
+        if (first === second) {
+          continue
+        }
+        const key = first < second ? `${first}\u0000${second}` : `${second}\u0000${first}`
+        const existing = edges.get(key)
+        if (existing === undefined) {
+          edges.set(key, {
+            a: first < second ? first : second,
+            b: first < second ? second : first,
+            normals: [normal],
+          })
+        } else {
+          existing.normals.push(normal)
+        }
+      }
+    }
+    for (const edge of edges.values()) {
+      const isCrease = edge.normals.length >= 2 && edge.normals.some((left, leftIndex) =>
+        edge.normals.slice(leftIndex + 1).some((right) =>
+          left === null || right === null
+            ? true
+            : left.x * right.x + left.y * right.y + left.z * right.z < creaseCosine))
+      if (edge.normals.length === 1 || isCrease) {
+        const a = toWorld(edge.a)
+        const b = toWorld(edge.b)
+        if (a !== null && b !== null) {
+          points.push(a, b)
+          if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
+            return points
+          }
+        }
+      }
+    }
+  }
+  return points
+}
+
 export class DocumentScene {
   readonly root = new THREE.Group()
   /**
@@ -583,6 +685,14 @@ export class DocumentScene {
    * exporter/renderer build their own scenes from the document.
    */
   readonly guidesRoot = new THREE.Group()
+  /**
+   * Editor-only R11 edge-outline overlay (R13). Sibling of `root` like
+   * `guidesRoot`: world-space segments rebuilt when poses change, so
+   * picking and document bounds (which traverse `root`) never see them.
+   */
+  readonly outlineRoot = new THREE.Group()
+  private outlineSignature = ''
+  private outlinesEnabled: boolean
   private guideSignature = ''
   private readonly parts = new Map<string, PartObject>()
   private readonly textures = new TextureCache()
@@ -592,6 +702,89 @@ export class DocumentScene {
   private previewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
   private previewGeneration = 0
   private syncedPreviewGeneration = -1
+  /**
+   * Visible world bounds cache (4yi.1): per-part world boxes keyed by
+   * render+transform keys (geometry scans happen only when a key
+   * changes), plus the published union. Camera gestures consume the
+   * cached union with zero per-part scans.
+   */
+  private readonly partWorldBounds = new Map<string, { key: string; box: THREE.Box3 }>()
+  private visibleBoundsCache: THREE.Box3 | null = null
+  private visibleBoundsDirty = true
+  private _boundsVersion = 0
+
+  /** Incremented whenever the published visible union actually changes. */
+  get boundsVersion(): number {
+    return this._boundsVersion
+  }
+
+  /** Union of visible part world bounds, or null when nothing is visible. */
+  visibleBounds(): THREE.Box3 | null {
+    if (this.visibleBoundsDirty) {
+      const union = new THREE.Box3()
+      let found = false
+      for (const entry of this.partWorldBounds.values()) {
+        if (entry.box.isEmpty()) continue
+        union.union(entry.box)
+        found = true
+      }
+      const next = found ? union : null
+      const changed =
+        (next === null) !== (this.visibleBoundsCache === null) ||
+        (next !== null &&
+          this.visibleBoundsCache !== null &&
+          !next.equals(this.visibleBoundsCache))
+      if (changed) {
+        this.visibleBoundsCache = next
+        this._boundsVersion += 1
+      }
+      this.visibleBoundsDirty = false
+    }
+    return this.visibleBoundsCache === null
+      ? null
+      : this.visibleBoundsCache.clone()
+  }
+
+  /** Cached world bounds of one synced part, or null when absent/hidden. */
+  getPartWorldBounds(partId: string): THREE.Box3 | null {
+    const entry = this.partWorldBounds.get(partId)
+    return entry === undefined ? null : entry.box.clone()
+  }
+
+  /**
+   * Refresh per-part world bounds from cached derived geometry boxes.
+   * Recomputes a part only when its render+transform key changed.
+   * Returns whether any entry changed.
+   */
+  private refreshPartBoundsCache(): boolean {
+    let changed = false
+    for (const [partId, partObject] of this.parts) {
+      const key = `${partObject.renderKey}|${partObject.transformKey}`
+      const cached = this.partWorldBounds.get(partId)
+      if (cached?.key === key) continue
+      const local = partObject.derived.geometry.boundingBox
+      if (local === null || local.isEmpty()) {
+        if (cached !== undefined) {
+          this.partWorldBounds.delete(partId)
+          changed = true
+        }
+        continue
+      }
+      const box = local.clone().applyMatrix4(partObject.object.matrixWorld)
+      this.partWorldBounds.set(partId, { key, box })
+      changed = true
+    }
+    for (const partId of [...this.partWorldBounds.keys()]) {
+      if (!this.parts.has(partId)) {
+        this.partWorldBounds.delete(partId)
+        changed = true
+      }
+    }
+    if (changed) {
+      this.visibleBoundsDirty = true
+    }
+    return changed
+  }
 
   constructor(
     options: {
@@ -604,8 +797,12 @@ export class DocumentScene {
        * their own scenes without this option and never see previews.
        */
       previewOverrides?: ReadonlyMap<string, THREE.Texture>
+      /** R13: show the R11 crease/boundary edge outlines in the viewport. */
+      outlines?: boolean
     } = {},
   ) {
+    this.outlinesEnabled = options.outlines ?? false
+    this.outlineRoot.name = 'DocumentOutlines'
     if (options.previewOverrides !== undefined) {
       this.previewOverrides = options.previewOverrides
     }
@@ -649,6 +846,54 @@ export class DocumentScene {
     this.lighting.setEnabled(enabled)
   }
 
+  /** Toggle the R11 edge-outline overlay; rebuilt on the next sync. */
+  setOutlinesEnabled(enabled: boolean): void {
+    this.outlinesEnabled = enabled
+  }
+
+  private refreshOutlines(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): boolean {
+    const signature = this.outlinesEnabled
+      ? document.parts
+          .filter((part) => !this.hiddenPartIds.has(part.id))
+          .map(
+            (part) =>
+              `${part.id}:${createPartWorldMatrix(part, document, poseOverrides).elements.join(',')}`,
+          )
+          .join('|')
+      : ''
+    if (signature === this.outlineSignature) {
+      return false
+    }
+    this.outlineSignature = signature
+    for (const child of [...this.outlineRoot.children]) {
+      this.outlineRoot.remove(child)
+      disposeObjectTree(child)
+    }
+    if (this.outlinesEnabled) {
+      const points = collectOutlineSegments(document, this.hiddenPartIds, poseOverrides)
+      if (points.length > 0) {
+        const positions = new Float32Array(points.length * 3)
+        points.forEach((point, index) => {
+          positions[index * 3] = point.x
+          positions[index * 3 + 1] = point.y
+          positions[index * 3 + 2] = point.z
+        })
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+        const lines = new THREE.LineSegments(
+          geometry,
+          new THREE.LineBasicMaterial({ color: 0x000000 }),
+        )
+        lines.name = 'DocumentOutlines'
+        this.outlineRoot.add(lines)
+      }
+    }
+    return true
+  }
+
   /** Toggle the animated-model vertex snap preview on every model material. */
   setVertexSnapEnabled(enabled: boolean): void {
     this.vertexSnap.setEnabled(enabled)
@@ -662,12 +907,17 @@ export class DocumentScene {
   /** Session-only hidden parts leave the rendered scene and picking. */
   setHiddenPartIds(ids: ReadonlySet<string>): void {
     this.hiddenPartIds = ids
+    this.visibleBoundsDirty = true
   }
 
   sync(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
   ): void {
+    // Shared resolved lighting rig (M08): presentation lights re-resolve
+    // on every sync into the shared shader uniforms, so viewport and
+    // physical-turntable captures relight identically.
+    this.lighting.setRig(resolveLightingRig(document.presentation))
     const texturesChanged =
       this.textures.sync(document.textures) ||
       this.previewGeneration !== this.syncedPreviewGeneration
@@ -735,10 +985,14 @@ export class DocumentScene {
     if (this.refreshSocketGuides(document, poseOverrides)) {
       sceneChanged = true
     }
+    if (this.refreshOutlines(document, poseOverrides)) {
+      sceneChanged = true
+    }
 
     if (sceneChanged) {
       this.root.updateMatrixWorld(true)
     }
+    this.refreshPartBoundsCache()
   }
 
   private refreshSocketGuides(
@@ -799,10 +1053,15 @@ export class DocumentScene {
     if (this.refreshSocketGuides(document, poseOverrides)) {
       changed = true
     }
+    if (this.refreshOutlines(document, poseOverrides)) {
+      changed = true
+    }
     if (changed) {
       this.root.updateMatrixWorld(true)
       this.guidesRoot.updateMatrixWorld(true)
+      this.outlineRoot.updateMatrixWorld(true)
     }
+    this.refreshPartBoundsCache()
   }
 
   dispose(): void {
@@ -815,6 +1074,14 @@ export class DocumentScene {
       this.guidesRoot.remove(child)
       disposeObjectTree(child)
     }
+    for (const child of [...this.outlineRoot.children]) {
+      this.outlineRoot.remove(child)
+      disposeObjectTree(child)
+    }
+    this.outlineSignature = ''
+    this.partWorldBounds.clear()
+    this.visibleBoundsCache = null
+    this.visibleBoundsDirty = true
     this.guideSignature = ''
     this.textures.dispose()
   }

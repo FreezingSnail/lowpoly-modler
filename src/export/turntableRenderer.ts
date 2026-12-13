@@ -16,8 +16,11 @@
 import * as THREE from 'three'
 import type { ProjectDocument, Vec3 } from '../editor/document'
 import {
+  collectOutlineSegments,
   DocumentScene,
 } from '../viewport/sceneObjects'
+
+export { collectOutlineSegments, MAX_OUTLINE_SEGMENTS } from '../viewport/sceneObjects'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import {
   normalizeTurntableSettings,
@@ -32,10 +35,7 @@ import {
   visiblePosedBounds,
   type TurntableFraming,
 } from './turntableFraming'
-import {
-  createPartWorldMatrix,
-  polygonNormal,
-} from '../scene/sceneMath'
+
 
 /** One exact-size RGBA frame in top-left row order. */
 export interface TurntableFrame {
@@ -464,97 +464,6 @@ function normalizePerspectiveCamera(
     'Turntable perspective camera',
   )
   return { fovDegrees: camera.fovDegrees, ...pose }
-}
-
-/** Hard bound on outline line segments per capture (R11). */
-export const MAX_OUTLINE_SEGMENTS = 100_000
-
-/** Fold angle above which a shared edge is a crease (degrees). */
-const OUTLINE_CREASE_DEGREES = 30
-
-/**
- * Collect outline segments (R11) over mesh face-loop edges only —
- * never triangulation diagonals, which live inside stored face records:
- * boundary edges (one adjacent face) plus crease edges whose adjacent
- * face normals fold by more than 30°. Vertices are transformed by each
- * part's posed world matrix, hidden parts are skipped, and collection
- * stops deterministically at [`MAX_OUTLINE_SEGMENTS`].
- */
-export function collectOutlineSegments(
-  document: ProjectDocument,
-  hiddenPartIds: ReadonlySet<string>,
-  poseOverrides?: PoseOverrideMap,
-): Array<{ x: number; y: number; z: number }> {
-  const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
-  const points: Array<{ x: number; y: number; z: number }> = []
-  for (const part of document.parts) {
-    if (hiddenPartIds.has(part.id)) {
-      continue
-    }
-    const world = createPartWorldMatrix(part, document, poseOverrides)
-    const toWorld = (vertexId: string) => {
-      const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
-      if (vertex === undefined) {
-        return null
-      }
-      const point = new THREE.Vector3(
-        vertex.position.x,
-        vertex.position.y,
-        vertex.position.z,
-      ).applyMatrix4(world)
-      return { x: point.x, y: point.y, z: point.z }
-    }
-    interface EdgeAccum {
-      readonly a: string
-      readonly b: string
-      readonly normals: Array<Vec3 | null>
-    }
-    const edges = new Map<string, EdgeAccum>()
-    for (const face of part.mesh.faces) {
-      const localPoints = face.vertexIds.map((vertexId) =>
-        part.mesh.vertices.find((candidate) => candidate.id === vertexId),
-      )
-      const normal = localPoints.every((vertex) => vertex !== undefined)
-        ? polygonNormal(localPoints.map((vertex) => vertex!.position))
-        : null
-      for (let index = 0; index < face.vertexIds.length; index += 1) {
-        const first = face.vertexIds[index]
-        const second = face.vertexIds[(index + 1) % face.vertexIds.length]
-        if (first === second) {
-          continue
-        }
-        const key = first < second ? `${first}\u0000${second}` : `${second}\u0000${first}`
-        const existing = edges.get(key)
-        if (existing === undefined) {
-          edges.set(key, {
-            a: first < second ? first : second,
-            b: first < second ? second : first,
-            normals: [normal],
-          })
-        } else {
-          existing.normals.push(normal)
-        }
-      }
-    }
-    for (const edge of edges.values()) {
-      const isCrease = edge.normals.length >= 2 && edge.normals.some((left, leftIndex) =>
-        edge.normals.slice(leftIndex + 1).some((right) =>
-          left === null || right === null
-            ? true
-            : left.x * right.x + left.y * right.y + left.z * right.z < creaseCosine))
-      if (edge.normals.length === 1 || isCrease) {
-        const a = toWorld(edge.a)
-        const b = toWorld(edge.b)
-        if (a !== null && b !== null) {
-          points.push(a, b)
-          if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
-            return points
-          }
-        }
-      }
-    }
-  }
-  return points
 }
 
 /**

@@ -534,6 +534,39 @@ export function projectFaceOntoSheet(
   }))
 }
 
+/**
+ * Project one solid face onto the FULL `width` × `height` pixel rect
+ * (P07 variable-resolution region): the face's planar AABB stretches to
+ * the whole rect at pixel centres, unlike {@link projectFaceOntoSheet}'s
+ * aspect-preserving centred fit. A long thin face on a 128×16 strip
+ * therefore uses every texel instead of a centred 16×16 patch. Same
+ * plane basis and centre convention as the sheet fit; a one-pixel axis
+ * collapses to its single centre (0.5).
+ */
+export function projectFaceOntoRect(
+  part: PartRecord,
+  face: SolidFace,
+  width: number,
+  height: number,
+): Uv[] {
+  if (
+    !Number.isSafeInteger(width) || width < 1 ||
+    !Number.isSafeInteger(height) || height < 1
+  ) {
+    throw new PaintAllocationError(
+      'Cannot project a face onto a rect smaller than one pixel',
+    )
+  }
+  const { planePoints, minX, minY, projWidth, projHeight } =
+    projectFacePlanePoints(part, face)
+  const spanX = width - 1
+  const spanY = height - 1
+  return planePoints.map((point) => ({
+    u: ((point.x - minX) / projWidth) * spanX / width + 0.5 / width,
+    v: ((point.y - minY) / projHeight) * spanY / height + 0.5 / height,
+  }))
+}
+
 function slotUvs(
   localUvs: readonly { x: number; y: number }[],
   location: PaintSlotLocation,

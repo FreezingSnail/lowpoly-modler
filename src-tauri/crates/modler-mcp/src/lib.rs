@@ -672,19 +672,19 @@ struct ReferenceRow {
 fn reference_category(name: &str) -> &'static str {
     match name {
         "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "distribute-along-axis" | "rotate-around-point" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
-        | "delete-part" | "duplicate-part" | "move-vertices" | "pull-face" | "inset-face"
+        | "delete-part" | "duplicate-part" | "move-vertices" | "randomize-vertices" | "taper-part" | "bend-part" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" => "part",
-        "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "set-group-pivot"
+        "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "instance-group" | "make-unique" | "refresh-instances" | "set-instance-material-override" | "set-group-pivot"
         | "group-parts" | "mirror-group" | "create-socket" | "attach-to-node" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
-        "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "recolor-faces"
+        "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "allocate-face-region" | "recolor-faces"
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "loft-profile" | "save-camera" => "creation",
+        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -725,6 +725,9 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "make-face-paintable" => "Allocates paint storage for one face.",
         "draw-face-shape" => "Draws a line or shape on one paintable face.",
         "draw-face-shapes" => "Draws 1-256 ordered shapes on one paintable face in sequence, preflighted before painting.",
+        "make-unique" => "Clears only the selected linked-instance record, leaving meshes, transforms and texels in place.",
+        "refresh-instances" => "Refreshes linked copies from their sources: transforms, vertex positions, mapped slot pixels and named-material bindings propagate, then signatures advance to current.",
+        "set-instance-material-override" => "Sets or clears one per-instance named-material override on a linked copy, applied immediately and re-applied last on refresh.",
         _ => "Applies the edit command.",
     }
 }
@@ -1509,7 +1512,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "textures",
             "textureBytes",
         ],
-        "materials" => vec!["kind", "revision", "items", "nextCursor"],
+        "materials" | "instances" => vec!["kind", "revision", "items", "nextCursor"],
         "changes" => vec![
             "kind",
             "revision",
@@ -3391,6 +3394,7 @@ mod tests {
                 "#/$defs/spatialQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
+                "#/$defs/instancesQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -3775,6 +3779,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("normalized"));
+        let instances_query = &defs["instancesQuery"];
+        assert_eq!(instances_query["properties"]["kind"]["const"], "instances");
+        assert_eq!(instances_query["additionalProperties"], false);
+        assert_eq!(
+            instances_query["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            instances_query["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(instances_query["description"]
+            .as_str()
+            .unwrap()
+            .contains("instances"));
         let face_paint_query = &defs["facePaintQuery"];
         assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
         assert_eq!(face_paint_query["additionalProperties"], false);
@@ -3966,7 +3985,20 @@ mod tests {
                 "draw-face-shapes",
                 "paint-pattern",
                 "industrial-panels",
-                "duplicate-group"
+                "duplicate-group",
+                "instance-group",
+                "make-unique",
+                "refresh-instances",
+                "set-instance-material-override",
+                "allocate-face-region",
+                "randomize-vertices",
+                "taper-part",
+                "bend-part",
+                "connect-points",
+                "distribute-details",
+                "extrude-profile",
+                "panelize-quad",
+                "wrap-around"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -3982,13 +4014,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 81 command defs.
+        // envelope and all 94 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 93);
+        assert_eq!(generated_defs.len(), 106);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -4019,6 +4051,33 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("animate-rotation-conflict"));
+        let set_presentation = &generated_defs["setPresentation"];
+        let ambient_variants = set_presentation["properties"]["ambient"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            ambient_variants[0]["required"].as_array().unwrap(),
+            &vec![json!("color"), json!("intensity")]
+        );
+        assert_eq!(ambient_variants[0]["additionalProperties"], json!(false));
+        assert_eq!(ambient_variants[1]["type"], json!("null"));
+        let directional_variants =
+            set_presentation["properties"]["directional"]["oneOf"]
+                .as_array()
+                .unwrap();
+        assert_eq!(
+            directional_variants[0]["required"].as_array().unwrap(),
+            &vec![json!("color"), json!("intensity"), json!("direction")]
+        );
+        assert_eq!(
+            directional_variants[0]["properties"]["direction"]["$ref"],
+            "#/$defs/vec3"
+        );
+        assert_eq!(directional_variants[1]["type"], json!("null"));
+        assert!(set_presentation["description"]
+            .as_str()
+            .unwrap()
+            .contains("ambient/directional lighting"));
         let animate_orbit = &generated_defs["animateOrbit"];
         assert_eq!(
             animate_orbit["properties"]["type"]["const"],
@@ -6354,7 +6413,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 81);
+        assert_eq!(expected.len(), 94);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

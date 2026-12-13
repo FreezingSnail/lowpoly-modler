@@ -21,11 +21,36 @@ export interface MaterialPatch {
   color?: Rgba
   unlit?: boolean | null
   emissive?: [number, number, number] | null
+  emissiveStrength?: number | null
   mapTint?: [number, number, number] | null
   alphaMode?: AlphaMode | null
   alphaCutoff?: number | null
   metallic?: number | null
   roughness?: number | null
+  doubleSided?: boolean | null
+}
+
+function sidednessFailure(
+  value: boolean | null | undefined,
+): { field: string; message: string } | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'boolean') {
+    return { field: 'doubleSided', message: 'doubleSided must be a boolean or null' }
+  }
+  return null
+}
+
+function emissiveStrengthFailure(
+  value: number | null | undefined,
+): { field: string; message: string } | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 32) {
+    return {
+      field: 'emissiveStrength',
+      message: 'emissiveStrength must be a finite number in [0, 32]',
+    }
+  }
+  return null
 }
 
 function unitScalarFailure(
@@ -83,6 +108,7 @@ function comboFailure(
   candidate: {
     unlit?: boolean
     emissive?: [number, number, number]
+    emissiveStrength?: number
     alphaMode?: AlphaMode
     alphaCutoff?: number
   },
@@ -91,6 +117,16 @@ function comboFailure(
     return {
       field: 'emissive',
       message: 'unlit materials cannot carry emissive',
+    }
+  }
+  if (
+    candidate.unlit === true &&
+    candidate.emissiveStrength !== undefined &&
+    candidate.emissiveStrength !== 0
+  ) {
+    return {
+      field: 'emissiveStrength',
+      message: 'unlit materials cannot carry emission strength',
     }
   }
   if (candidate.alphaCutoff !== undefined && candidate.alphaMode !== 'MASK') {
@@ -110,11 +146,13 @@ export function createMaterialDocument(
     color: Rgba
     unlit?: boolean | null
     emissive?: [number, number, number] | null
+    emissiveStrength?: number | null
     mapTint?: [number, number, number] | null
     alphaMode?: AlphaMode | null
     alphaCutoff?: number | null
     metallic?: number | null
     roughness?: number | null
+    doubleSided?: boolean | null
   },
 ): MaterialOpResult {
   const materials = document.materials ?? []
@@ -137,9 +175,18 @@ export function createMaterialDocument(
       return { ok: false, code: 'invalid-material-appearance', ...invalid }
     }
   }
+  const sidedInvalid = sidednessFailure(input.doubleSided)
+  if (sidedInvalid !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...sidedInvalid }
+  }
+  const strengthInvalid = emissiveStrengthFailure(input.emissiveStrength)
+  if (strengthInvalid !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...strengthInvalid }
+  }
   const combo = comboFailure({
     ...(input.unlit === true ? { unlit: true } : {}),
     ...(emissive === undefined ? {} : { emissive }),
+    ...(input.emissiveStrength == null ? {} : { emissiveStrength: input.emissiveStrength }),
     ...(alphaMode === undefined ? {} : { alphaMode }),
     ...(input.alphaCutoff != null && alphaMode !== 'MASK'
       ? { alphaCutoff: input.alphaCutoff }
@@ -156,11 +203,13 @@ export function createMaterialDocument(
     color: [...input.color] as Rgba,
     ...(input.unlit === true ? { unlit: true } : {}),
     ...(emissive === undefined ? {} : { emissive }),
+    ...(input.emissiveStrength == null ? {} : { emissiveStrength: input.emissiveStrength }),
     ...(mapTint === undefined ? {} : { mapTint }),
     ...(alphaMode === undefined ? {} : { alphaMode }),
     ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
     ...(input.metallic == null ? {} : { metallic: input.metallic }),
     ...(input.roughness == null ? {} : { roughness: input.roughness }),
+    ...(input.doubleSided == null ? {} : { doubleSided: input.doubleSided }),
   }
   return {
     ok: true,
@@ -230,10 +279,27 @@ export function patchMaterialDocument(
     patch.roughness === undefined
       ? material.roughness
       : (patch.roughness ?? undefined)
+  const sidedInvalid = sidednessFailure(patch.doubleSided)
+  if (sidedInvalid !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...sidedInvalid }
+  }
+  const doubleSided =
+    patch.doubleSided === undefined
+      ? material.doubleSided
+      : (patch.doubleSided ?? undefined)
+  const strengthInvalid = emissiveStrengthFailure(patch.emissiveStrength)
+  if (strengthInvalid !== null) {
+    return { ok: false, code: 'invalid-material-appearance', ...strengthInvalid }
+  }
+  const emissiveStrength =
+    patch.emissiveStrength === undefined
+      ? material.emissiveStrength
+      : (patch.emissiveStrength ?? undefined)
 
   const combo = comboFailure({
     ...(unlit === true ? { unlit: true } : {}),
     ...(emissive === undefined ? {} : { emissive }),
+    ...(emissiveStrength === undefined ? {} : { emissiveStrength }),
     ...(alphaMode === undefined ? {} : { alphaMode }),
     ...(alphaCutoff === undefined ? {} : { alphaCutoff }),
   })
@@ -249,11 +315,13 @@ export function patchMaterialDocument(
     color[3] !== material.color[3] ||
     unlit !== material.unlit ||
     !triplesEqual(emissive, normalizeEmissiveField(material.emissive)) ||
+    emissiveStrength !== material.emissiveStrength ||
     !triplesEqual(mapTint, normalizeMapTintField(material.mapTint)) ||
     alphaMode !== material.alphaMode ||
     alphaCutoff !== material.alphaCutoff ||
     metallic !== material.metallic ||
-    roughness !== material.roughness
+    roughness !== material.roughness ||
+    doubleSided !== material.doubleSided
   if (!changed) {
     return { ok: true, changed: false, document }
   }
@@ -278,6 +346,8 @@ export function patchMaterialDocument(
   else delete next.unlit
   if (emissive === undefined) delete next.emissive
   else next.emissive = emissive
+  if (emissiveStrength === undefined) delete next.emissiveStrength
+  else next.emissiveStrength = emissiveStrength
   if (mapTint === undefined) delete next.mapTint
   else next.mapTint = mapTint
   if (alphaMode === undefined) delete next.alphaMode
@@ -288,6 +358,8 @@ export function patchMaterialDocument(
   else next.metallic = metallic
   if (roughness === undefined) delete next.roughness
   else next.roughness = roughness
+  if (doubleSided === undefined) delete next.doubleSided
+  else next.doubleSided = doubleSided
 
   return {
     ok: true,

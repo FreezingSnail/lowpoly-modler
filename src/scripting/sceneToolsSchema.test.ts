@@ -577,6 +577,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/spatialQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
+      '#/$defs/instancesQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -945,6 +946,15 @@ describe('MCP scene tool schema', () => {
     expect(screenLayoutQuery.description).toContain('normalized')
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
+    const instancesQuery = object(definitions.instancesQuery)
+    expect(instancesQuery.required).toEqual(['kind'])
+    expect(instancesQuery.additionalProperties).toBe(false)
+    expect(object(object(instancesQuery.properties).kind).const).toBe('instances')
+    expect(Object.keys(object(instancesQuery.properties))).toEqual(['kind', 'cursor'])
+    expect(object(object(instancesQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(instancesQuery.description).toContain('instances')
     const simplifyPreviewQuery = object(definitions.simplifyPreviewQuery)
     expect(simplifyPreviewQuery.required).toEqual(['kind'])
     expect(simplifyPreviewQuery.additionalProperties).toBe(false)
@@ -1152,9 +1162,64 @@ describe('MCP scene tool schema', () => {
       'paintPattern',
       'industrialPanels',
       'duplicateGroup',
+      'instanceGroup',
+      'makeUnique',
+      'refreshInstances',
+      'setInstanceMaterialOverride',
+      'allocateFaceRegion',
+      'randomizeVertices',
+      'taperPart',
+      'bendPart',
+      'connectPoints',
+      'distributeDetails',
+      'extrudeProfile',
+      'panelizeQuad',
+      'wrapAround',
     ])
 
     const definitions = schemaDefinitions()
+    expect(object(definitions.refreshInstances).description).toContain(
+      'mapped slot pixels',
+    )
+    expect(object(definitions.refreshInstances).description).toContain(
+      'named-material bindings',
+    )
+    const placementItems = object(
+      object(object(definitions.instanceGroup).properties).placements,
+    ).items as Record<string, unknown>
+    expect(object(object(placementItems).properties).materialOverrides).toMatchObject({
+      type: 'object',
+    })
+    expect(
+      object(object(object(placementItems).properties).materialOverrides)
+        .additionalProperties,
+    ).toMatchObject({ type: 'string', minLength: 1 })
+    const setPresentation = object(definitions.setPresentation)
+    const setProps = object(setPresentation.properties)
+    expect(Object.keys(setProps)).toEqual([
+      'type',
+      'background',
+      'ditheredLighting',
+      'antialias',
+      'outlines',
+      'ambient',
+      'directional',
+    ])
+    const ambientVariants = object(setProps.ambient).oneOf as Array<Record<string, unknown>>
+    expect(object(ambientVariants[0]).required).toEqual(['color', 'intensity'])
+    expect(object(ambientVariants[0]).additionalProperties).toBe(false)
+    expect(object(ambientVariants[1])).toEqual({ type: 'null' })
+    const directionalVariants = object(setProps.directional).oneOf as Array<Record<string, unknown>>
+    expect(object(directionalVariants[0]).required).toEqual([
+      'color',
+      'intensity',
+      'direction',
+    ])
+    expect(object(object(directionalVariants[0]).properties).direction).toMatchObject({
+      $ref: '#/$defs/vec3',
+    })
+    expect(object(directionalVariants[1])).toEqual({ type: 'null' })
+    expect(setPresentation.description).toContain('ambient/directional lighting')
     const addPart = object(definitions.addPart)
     expect(addPart.required).toEqual(['type', 'primitive', 'position'])
     expect(object(object(addPart.properties).primitive).enum).toEqual([

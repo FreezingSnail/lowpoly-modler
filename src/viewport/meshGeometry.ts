@@ -32,8 +32,11 @@ import {
   resolveAlphaCutoff,
   resolveAlphaMode,
   resolveEmissive,
+  resolveEmissiveStrength,
   resolveFaceAppearanceColor,
   resolveMapTint,
+  resolveMetallic,
+  resolveRoughness,
   resolveUnlit,
   type AlphaMode,
 } from '../editor/document'
@@ -108,6 +111,12 @@ export interface DerivedMaterialInfo {
   unlit: boolean
   /** Resolved linear emissive triple (M2), or null when absent/black. */
   emissive: [number, number, number] | null
+  /**
+   * Resolved emission strength (M05): the bound record's stored value,
+   * else implicit 1. Preview multiplies the triple by this once;
+   * GLB export keeps the raw triple (M06 maps strength separately).
+   */
+  emissiveStrength: number
   /** Resolved linear map tint (M3, textured faces only), or null at identity. */
   mapTint: [number, number, number] | null
   /** Resolved explicit alpha mode (M4), or null when unspecified/legacy. */
@@ -122,6 +131,14 @@ export interface DerivedMaterialInfo {
    * stay keyed by `key` above.
    */
   materialId: string | null
+  /**
+   * Resolved physical metallic factor in [0,1] (M03): the bound record's
+   * stored value, else the matte default 0. Unlit surfaces keep the value
+   * for grouping/export symmetry but ignore it when shading.
+   */
+  metallic: number
+  /** Resolved physical roughness factor in [0,1] (M03); absent = matte 1. */
+  roughness: number
 }
 
 export interface DerivedPartGeometry {
@@ -188,6 +205,9 @@ function materialKeyForFace(
   mapTint: [number, number, number] | null,
   alphaMode: AlphaMode | null,
   alphaCutoff: number | undefined,
+  metallic: number,
+  roughness: number,
+  emissiveStrength: number,
 ): string {
   const base =
     face.textureId === null
@@ -209,6 +229,16 @@ function materialKeyForFace(
       alphaMode === 'MASK'
         ? `${key}:alphaMASK${alphaCutoff ?? 0.5}`
         : `${key}:alpha${alphaMode}`
+  }
+  // M03: only non-default physical factors gain a discriminator — plain
+  // (matte) keys stay byte-identical to the legacy derivation.
+  if (metallic !== 0 || roughness !== 1) {
+    key = `${key}:metal${metallic}:rough${roughness}`
+  }
+  // M05: strength splits bindings only when it changes visible emission
+  // (non-implicit strength on a non-black triple).
+  if (emissive !== null && emissiveStrength !== 1) {
+    key = `${key}:estr${emissiveStrength}`
   }
   return key
 }
@@ -277,6 +307,13 @@ export function derivePartGeometry(
       face.textureId === null ? null : resolveMapTint(materialDocument, face)
     const alphaMode = resolveAlphaMode(materialDocument, face)
     const alphaCutoff = resolveAlphaCutoff(materialDocument, face)
+    const boundRecord =
+      face.materialId === null || face.materialId === undefined
+        ? undefined
+        : materialDocument.materials.find((record) => record.id === face.materialId)
+    const metallic = resolveMetallic(boundRecord)
+    const roughness = resolveRoughness(boundRecord)
+    const emissiveStrength = resolveEmissiveStrength(boundRecord)
     const materialKey = materialKeyForFace(
       face,
       part.mesh,
@@ -286,6 +323,9 @@ export function derivePartGeometry(
       mapTint,
       alphaMode,
       alphaCutoff,
+      metallic,
+      roughness,
+      emissiveStrength,
     )
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {
@@ -300,6 +340,9 @@ export function derivePartGeometry(
         alphaMode,
         alphaCutoff,
         materialId: resolveBoundMaterialId(face, materialDocument.materials),
+        metallic,
+        roughness,
+        emissiveStrength,
       })
     }
 

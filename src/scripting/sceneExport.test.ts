@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { encode as encodePng } from 'fast-png'
+import validator from 'gltf-validator'
 import {
   createGroup,
   createIdentityTransform,
@@ -872,5 +873,70 @@ describe('export_scene modes', () => {
     ).resolves.toMatchObject({ ok: false, code: 'scene-too-large' })
     expect(session.revision).toBe(0)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('emissive strength GLB mapping (M06)', () => {
+  function lampDocument(strength: number | undefined): ProjectDocument {
+    const part = createPart({
+      id: 'part-lamp',
+      name: 'Lamp',
+      transform: createIdentityTransform(),
+      mesh: createBoxMesh({ idPrefix: 'part-lamp' }),
+    })
+    const document = createProject({
+      id: 'project-m06',
+      name: 'M06 lamp',
+      parts: [part],
+      materials: [{
+        id: 'mat-lamp',
+        name: 'LampGlow',
+        color: [255, 200, 120, 255],
+        emissive: [0.25, 0.5, 1],
+        ...(strength === undefined ? {} : { emissiveStrength: strength }),
+      }],
+    })
+    for (const face of document.parts[0].mesh.faces) {
+      face.materialId = 'mat-lamp'
+    }
+    return document
+  }
+
+  async function lampMaterial(strength: number | undefined) {
+    const session = new EditorSession(lampDocument(strength))
+    const api = createLiveEditorApi({ session })
+    const result = await api.exportScene({ baseRevision: 0 })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.message)
+    const bytes = decodeBase64(result.glb)
+    const { json } = parseGlb(bytes)
+    const material = json.materials.find(
+      (entry: Record<string, any>) => entry.name === 'LampGlow',
+    )!
+    return { bytes, json, material }
+  }
+
+  it('strength 3: factor clamped ≤1 in range, extension carries 3, effective == color×3, validator-clean', async () => {
+    const { bytes, json, material } = await lampMaterial(3)
+    expect(material.emissiveFactor).toEqual([0.25, 0.5, 1])
+    expect(material.emissiveFactor.every((c: number) => c >= 0 && c <= 1)).toBe(true)
+    expect(material.extensions.KHR_materials_emissive_strength.emissiveStrength).toBe(3)
+    expect(json.extensionsUsed).toContain('KHR_materials_emissive_strength')
+    const effective = material.emissiveFactor.map((c: number) => c * 3)
+    expect(effective).toEqual([0.75, 1.5, 3])
+    const validation = await validator.validateBytes(bytes, { maxIssues: 0 })
+    expect(validation.issues.numErrors).toBe(0)
+  })
+
+  it('unit strength (absent or explicit 1) emits no extension; zero emits strength 0', async () => {
+    for (const strength of [undefined, 1] as const) {
+      const { json, material } = await lampMaterial(strength)
+      expect(material.emissiveFactor).toEqual([0.25, 0.5, 1])
+      expect(material.extensions?.KHR_materials_emissive_strength).toBeUndefined()
+      expect(json.extensionsUsed ?? []).not.toContain('KHR_materials_emissive_strength')
+    }
+    const zero = await lampMaterial(0)
+    expect(zero.material.extensions.KHR_materials_emissive_strength.emissiveStrength).toBe(0)
+    expect(zero.material.emissiveFactor.map((c: number) => c * 0)).toEqual([0, 0, 0])
   })
 })

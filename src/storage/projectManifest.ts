@@ -23,7 +23,9 @@ import {
   type GroupRecord,
   type ImportedImageMetadata,
   type MaterialRecord,
+  cloneInstanceLinks,
   cloneProjectPresentation,
+  type InstanceLinkRecord,
   type ProjectPresentation,
   type Mesh,
   type NodeRecord,
@@ -77,14 +79,24 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * Version 13 adds physical metallic/roughness factors on material
  * records (M02); older versions omit and reject those fields explicitly.
  * Version 14 adds project presentation defaults (`presentation`, R12);
- * older versions omit and reject the field explicitly.
+ * older versions omit and reject the field explicitly. Version 15 adds
+ * optional material `doubleSided` (M12); older versions omit and reject
+ * the field explicitly. Version 16 adds optional material
+ * `emissiveStrength` (M05); older versions omit and reject the field
+ * explicitly. Version 17 adds presentation lighting (`ambient` /
+ * `directional` inside `presentation`, M08); older versions omit and
+ * reject those fields explicitly. Version 18 adds instance source
+ * links (`instanceLinks`, I03); older versions omit and reject the
+ * field explicitly. Version 19 adds per-instance material overrides
+ * (`materialOverrides` inside link records, I07); older versions omit
+ * and reject the field explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 14
+export const PROJECT_FORMAT_VERSION = 19
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -141,6 +153,12 @@ export interface ProjectManifest {
    * written by this codec carry it; older versions reject the field.
    */
   presentation?: ProjectPresentation
+  /**
+   * Source links for linked static copies (I03). Only version 18
+   * manifests written by this codec carry it; older versions reject
+   * the field explicitly.
+   */
+  instanceLinks?: InstanceLinkRecord[]
   /**
    * Imported glTF `asset.extras` source contract. Only version 7 manifests
    * written by this codec carry it; older versions reject the field.
@@ -843,6 +861,11 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 11 ||
     formatVersion === 12 ||
     formatVersion === 13 ||
+    formatVersion === 14 ||
+    formatVersion === 15 ||
+    formatVersion === 16 ||
+    formatVersion === 17 ||
+    formatVersion === 18 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -977,6 +1000,11 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 11 ||
     formatVersion === 12 ||
     formatVersion === 13 ||
+    formatVersion === 14 ||
+    formatVersion === 15 ||
+    formatVersion === 16 ||
+    formatVersion === 17 ||
+    formatVersion === 18 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1079,6 +1107,44 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           }
         }
       }
+      if (material.emissiveStrength !== undefined) {
+        if (knownFormatVersion && formatVersion < 16) {
+          pushIssue(
+            issues,
+            `${path}.emissiveStrength`,
+            `emissiveStrength materials require formatVersion 16, received ${formatVersion}`,
+          )
+        }
+        const strength = material.emissiveStrength
+        if (
+          typeof strength !== 'number' ||
+          !Number.isFinite(strength) ||
+          strength < 0 ||
+          strength > 32
+        ) {
+          pushIssue(
+            issues,
+            `${path}.emissiveStrength`,
+            'expected a finite number in [0, 32]',
+          )
+        }
+      }
+      if (material.doubleSided !== undefined) {
+        if (knownFormatVersion && formatVersion < 15) {
+          pushIssue(
+            issues,
+            `${path}.doubleSided`,
+            `doubleSided materials require formatVersion 15, received ${formatVersion}`,
+          )
+        }
+        if (typeof material.doubleSided !== 'boolean') {
+          pushIssue(
+            issues,
+            `${path}.doubleSided`,
+            'expected a boolean doubleSided flag',
+          )
+        }
+      }
       if (material.unlit !== undefined) {
         if (typeof material.unlit !== 'boolean') {
           pushIssue(issues, `${path}.unlit`, 'expected a boolean unlit flag')
@@ -1123,7 +1189,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           "expected 'transparent' or an [r, g, b] array of integers 0-255",
         )
       }
-      for (const field of ['ditheredLighting', 'antialias'] as const) {
+      for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
         if (
           presentation[field] !== undefined &&
           typeof presentation[field] !== 'boolean'
@@ -1131,6 +1197,126 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           pushIssue(issues, `presentation.${field}`, 'expected a boolean')
         }
       }
+      const validateManifestLight = (
+        light: unknown,
+        field: 'ambient' | 'directional',
+      ): void => {
+        if (light === undefined) return
+        const lightPath = `presentation.${field}`
+        if (knownFormatVersion && formatVersion < 17) {
+          pushIssue(
+            issues,
+            lightPath,
+            `presentation lighting requires formatVersion 17, received ${formatVersion}`,
+          )
+        }
+        if (!isRecord(light)) {
+          pushIssue(issues, lightPath, `expected a ${field} light object`)
+          return
+        }
+        if (
+          !Array.isArray(light.color) ||
+          light.color.length !== 3 ||
+          light.color.some(
+            (channel: unknown) =>
+              typeof channel !== 'number' ||
+              !Number.isSafeInteger(channel) ||
+              channel < 0 ||
+              channel > 255,
+          )
+        ) {
+          pushIssue(
+            issues,
+            `${lightPath}.color`,
+            'expected an [r, g, b] array of integers 0-255',
+          )
+        }
+        if (
+          typeof light.intensity !== 'number' ||
+          !Number.isFinite(light.intensity) ||
+          light.intensity < 0
+        ) {
+          pushIssue(
+            issues,
+            `${lightPath}.intensity`,
+            'expected a finite nonnegative intensity',
+          )
+        }
+        if (field === 'directional') {
+          const direction = light.direction
+          const valid =
+            isRecord(direction) &&
+            typeof direction.x === 'number' &&
+            Number.isFinite(direction.x) &&
+            typeof direction.y === 'number' &&
+            Number.isFinite(direction.y) &&
+            typeof direction.z === 'number' &&
+            Number.isFinite(direction.z) &&
+            Math.hypot(direction.x, direction.y, direction.z) > 0
+          if (!valid) {
+            pushIssue(
+              issues,
+              `${lightPath}.direction`,
+              'expected a finite nonzero direction vector',
+            )
+          }
+        }
+      }
+      validateManifestLight(presentation.ambient, 'ambient')
+      validateManifestLight(presentation.directional, 'directional')
+    }
+  }
+
+  if (value.instanceLinks !== undefined) {
+    if (knownFormatVersion && formatVersion < 18) {
+      pushIssue(
+        issues,
+        'instanceLinks',
+        `instance links require formatVersion 18, received ${formatVersion}`,
+      )
+    }
+    if (!Array.isArray(value.instanceLinks)) {
+      pushIssue(issues, 'instanceLinks', 'expected an instanceLinks array')
+    } else {
+      value.instanceLinks.forEach((link: unknown, linkIndex: number) => {
+        const path = `instanceLinks[${linkIndex}]`
+        if (!isRecord(link)) {
+          pushIssue(issues, path, 'expected an instance link object')
+          return
+        }
+        for (const field of ['sourceGroupId', 'copyRootId', 'signature'] as const) {
+          if (typeof link[field] !== 'string' || link[field].length === 0) {
+            pushIssue(issues, `${path}.${field}`, `expected a non-empty ${field} string`)
+          }
+        }
+        for (const field of ['nodeIds', 'faceIds'] as const) {
+          const map = link[field]
+          if (!isRecord(map)) {
+            pushIssue(issues, `${path}.${field}`, `expected a ${field} record`)
+          } else if (
+            Object.values(map).some((target) => typeof target !== 'string' || target.length === 0)
+          ) {
+            pushIssue(issues, `${path}.${field}`, 'expected string target ids')
+          }
+        }
+        if (link.materialOverrides !== undefined) {
+          if (knownFormatVersion && formatVersion < 19) {
+            pushIssue(
+              issues,
+              `${path}.materialOverrides`,
+              `material overrides require formatVersion 19, received ${formatVersion}`,
+            )
+          }
+          if (
+            !isRecord(link.materialOverrides) ||
+            Object.values(link.materialOverrides).some(
+              (target: unknown) => typeof target !== 'string' || target.length === 0,
+            )
+          ) {
+            pushIssue(issues, `${path}.materialOverrides`, 'expected a record of replacement material ids')
+          }
+        }
+      })
     }
   }
 
@@ -1378,13 +1564,43 @@ export function serializeProjectManifest(
     (material) => material.metallic !== undefined || material.roughness !== undefined,
   )
 
+  const hasDoubleSided = (document.materials ?? []).some(
+    (material) => material.doubleSided !== undefined,
+  )
+
+  const hasEmissiveStrength = (document.materials ?? []).some(
+    (material) => material.emissiveStrength !== undefined,
+  )
+
+  const hasLighting =
+    document.presentation?.ambient !== undefined ||
+    document.presentation?.directional !== undefined
+
   const hasPresentation =
     document.presentation !== undefined &&
     (document.presentation.background !== undefined ||
       document.presentation.ditheredLighting !== undefined ||
-      document.presentation.antialias !== undefined)
+      document.presentation.antialias !== undefined ||
+      document.presentation.outlines !== undefined ||
+      hasLighting)
 
-  const formatVersion: ProjectFormatVersion = hasPresentation
+  const hasInstanceLinks = (document.instanceLinks?.length ?? 0) > 0
+
+  const hasMaterialOverrides = (document.instanceLinks ?? []).some(
+    (link) => link.materialOverrides !== undefined && Object.keys(link.materialOverrides).length > 0,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasMaterialOverrides
+    ? 19
+    : hasInstanceLinks
+    ? 18
+    : hasLighting
+    ? 17
+    : hasEmissiveStrength
+    ? 16
+    : hasDoubleSided
+    ? 15
+    : hasPresentation
     ? 14
     : hasPhysicalFactors
     ? 13
@@ -1484,7 +1700,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1501,19 +1717,24 @@ export function serializeProjectManifest(
             !(material.mapTint[0] === 1 && material.mapTint[1] === 1 && material.mapTint[2] === 1)
               ? { mapTint: [...material.mapTint] as [number, number, number] }
               : {}),
+            ...(material.emissiveStrength === undefined ? {} : { emissiveStrength: material.emissiveStrength }),
             ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
             ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
+            ...(material.doubleSided === undefined ? {} : { doubleSided: material.doubleSided }),
           })),
         }
       : {}),
     ...(formatVersion >= 7 && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
-    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14
+    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19
       ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
       : {}),
-    ...(formatVersion === 14 && document.presentation !== undefined
+    ...(formatVersion >= 14 && document.presentation !== undefined
       ? { presentation: cloneProjectPresentation(document.presentation) }
+      : {}),
+    ...(formatVersion >= 18 && document.instanceLinks !== undefined
+      ? { instanceLinks: cloneInstanceLinks(document.instanceLinks) }
       : {}),
   }
 }
@@ -1614,8 +1835,10 @@ export function parseProjectManifest(
         : { mapTint: [...material.mapTint] as [number, number, number] }),
       ...(material.alphaMode === undefined ? {} : { alphaMode: material.alphaMode }),
       ...(material.alphaCutoff === undefined ? {} : { alphaCutoff: material.alphaCutoff }),
+      ...(material.emissiveStrength === undefined ? {} : { emissiveStrength: material.emissiveStrength }),
       ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
       ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
+      ...(material.doubleSided === undefined ? {} : { doubleSided: material.doubleSided }),
     })),
     textures,
     textureSize: {
@@ -1637,6 +1860,9 @@ export function parseProjectManifest(
     ...(manifest.presentation === undefined
       ? {}
       : { presentation: cloneProjectPresentation(manifest.presentation) }),
+    ...(manifest.instanceLinks === undefined
+      ? {}
+      : { instanceLinks: cloneInstanceLinks(manifest.instanceLinks) }),
   }
 
   const documentIssues = validateProjectDocument(document)

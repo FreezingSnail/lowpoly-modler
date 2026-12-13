@@ -15,10 +15,15 @@ import { APP_ID, APP_NAME } from './appInfo'
 import type {
   PartRecord,
   ProjectDocument,
+  ProjectPresentationPatch,
   Rgba,
   Vec3,
 } from './editor/document'
-import { createGroup, findLayoutViolations } from './editor/document'
+import {
+  createGroup,
+  findLayoutViolations,
+  patchProjectPresentation,
+} from './editor/document'
 import {
   canTransformNode,
   editableBlockReason,
@@ -581,7 +586,31 @@ export default function App() {
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
   const [vertexSnapEnabled, setVertexSnapEnabled] = useState(false)
-  const [ditheredLighting, setDitheredLighting] = useState(true)
+  // Saved presentation (R12/R13): display controls read/write the
+  // committed presentation record; absence means legacy defaults.
+  const presentation = document.presentation
+  const ditheredLighting = presentation?.ditheredLighting ?? true
+  const presentationAntialias = presentation?.antialias ?? true
+  const presentationOutlines = presentation?.outlines ?? false
+  const presentationBackground = presentation?.background
+  const presentationBackgroundValue =
+    presentationBackground === undefined || presentationBackground === 'transparent'
+      ? 'transparent'
+      : presentationBackground[0] === 0 &&
+          presentationBackground[1] === 0 &&
+          presentationBackground[2] === 0
+        ? 'black'
+        : presentationBackground[0] === 255 &&
+            presentationBackground[1] === 255 &&
+            presentationBackground[2] === 255
+          ? 'white'
+          : 'custom'
+  const presentationBackgroundHex =
+    presentationBackground !== undefined && presentationBackground !== 'transparent'
+      ? `#${presentationBackground
+          .map((channel) => channel.toString(16).padStart(2, '0'))
+          .join('')}`
+      : '#000000'
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
   // Dirty is derived from the lifecycle's saved snapshot at render time:
@@ -1584,6 +1613,12 @@ export default function App() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Action failed')
     }
+  }
+
+  const patchPresentation = (patch: ProjectPresentationPatch): void => {
+    applyAction(() => {
+      session.apply((current) => patchProjectPresentation(current, patch))
+    })
   }
 
   const handleAdd = (kind: PrimitiveKind, label: string): void => {
@@ -5799,6 +5834,9 @@ export default function App() {
       data-paint-brush-size={paintBrushSize}
       data-texture-size={`${currentTextureSize.width}x${currentTextureSize.height}`}
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
+      data-antialias={presentationAntialias ? 'true' : 'false'}
+      data-outlines={presentationOutlines ? 'true' : 'false'}
+      data-presentation-background={presentationBackgroundValue}
       data-importing={importing ? 'true' : 'false'}
       data-import-phase={importPhase ?? ''}
       data-animation-active-clip-id={animation.activeClipId ?? ''}
@@ -6142,10 +6180,78 @@ export default function App() {
               type="button"
               aria-pressed={ditheredLighting}
               data-dithered-lighting-toggle=""
-              onClick={() => setDitheredLighting((enabled) => !enabled)}
+              disabled={session.isEditing}
+              onClick={() =>
+                patchPresentation({ ditheredLighting: !ditheredLighting })
+              }
             >
               Dithered lighting
             </button>
+            <button
+              type="button"
+              aria-pressed={presentationAntialias}
+              data-antialias-toggle=""
+              disabled={session.isEditing}
+              onClick={() =>
+                patchPresentation({ antialias: !presentationAntialias })
+              }
+            >
+              Antialias
+            </button>
+            <button
+              type="button"
+              aria-pressed={presentationOutlines}
+              data-outlines-toggle=""
+              disabled={session.isEditing}
+              onClick={() =>
+                patchPresentation({ outlines: !presentationOutlines })
+              }
+            >
+              Outlines
+            </button>
+            <label>
+              Background{' '}
+              <select
+                aria-label="Project background"
+                data-background-select=""
+                disabled={session.isEditing}
+                value={presentationBackgroundValue}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (value === 'transparent') {
+                    patchPresentation({ background: 'transparent' })
+                  } else if (value === 'black') {
+                    patchPresentation({ background: [0, 0, 0] })
+                  } else if (value === 'white') {
+                    patchPresentation({ background: [255, 255, 255] })
+                  }
+                }}
+              >
+                <option value="transparent">Transparent</option>
+                <option value="black">Black</option>
+                <option value="white">White</option>
+                <option value="custom">Custom</option>
+              </select>
+              {presentationBackgroundValue === 'custom' && (
+                <input
+                  type="color"
+                  aria-label="Custom background color"
+                  data-background-color=""
+                  disabled={session.isEditing}
+                  value={presentationBackgroundHex}
+                  onChange={(event) => {
+                    const hex = event.target.value
+                    patchPresentation({
+                      background: [
+                        parseInt(hex.slice(1, 3), 16),
+                        parseInt(hex.slice(3, 5), 16),
+                        parseInt(hex.slice(5, 7), 16),
+                      ],
+                    })
+                  }}
+                />
+              )}
+            </label>
             <div
               className="toolbar-group camera-group"
               role="group"
@@ -6439,6 +6545,9 @@ export default function App() {
             onBlockedPaint={handleBlockedPaint}
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
+            background={presentationBackground}
+            antialias={presentationAntialias}
+            outlines={presentationOutlines}
           />
           {editorMode === 'paint' && (
             <TextureCanvas

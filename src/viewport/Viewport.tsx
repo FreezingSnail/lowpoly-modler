@@ -1,9 +1,12 @@
 /**
  * Three.js editor viewport.
  *
- * One WebGL renderer and scene live for the component's lifetime. The plain
- * project document is synchronised into a `DocumentScene`, while the camera
- * rig owns orbit, pan, zoom and the orthographic named views. Pointer gestures
+ * One WebGL renderer and scene live per resolved antialias value: AA is a
+ * context-creation attribute, so changing it recreates the renderer (fresh
+ * canvas/context) and rebuilds the scene from props, while the camera rig
+ * is retained across the recreation. The plain project document is
+ * synchronised into a `DocumentScene`, while the camera rig owns orbit,
+ * pan, zoom and the orthographic named views. Pointer gestures
  * distinguish a click from a drag so selecting a part never changes the
  * camera, and a background drag without movement only clears the selection.
  */
@@ -61,6 +64,10 @@ import {
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import { DocumentScene } from './sceneObjects'
+import {
+  editorRendererCreationOptions,
+  resolveEditorAntialias,
+} from './editorRenderer'
 import {
   gestureSnapSteps,
   type SnapSettings,
@@ -285,6 +292,20 @@ export interface ViewportProps {
   onCameraViewChange?: (view: ActiveCameraView) => void
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
   ditheredLighting: boolean
+  /**
+   * Saved presentation (R13): clear colour (`transparent` = legacy
+   * transparent clear). Omitted = transparent.
+   */
+  background?: readonly [number, number, number] | 'transparent'
+  /**
+   * Saved presentation (R13): renderer antialiasing. A creation-time GL
+   * attribute, so changing it recreates the renderer with a fresh context
+   * (camera rig retained; scene/selection re-pushed from props). Omitted =
+   * true (legacy), equivalent to explicit true.
+   */
+  antialias?: boolean
+  /** Saved presentation (R13): R11 edge-outline overlay. Omitted = false. */
+  outlines?: boolean
 }
 
 interface DragState {
@@ -321,6 +342,25 @@ interface ViewportRuntime {
   clearShapeHover: () => void
   setDitheredLighting: (enabled: boolean) => void
   setVertexSnap: (enabled: boolean) => void
+  setBackground: (background: readonly [number, number, number] | 'transparent' | undefined) => void
+  setOutlines: (enabled: boolean) => void
+}
+
+function applyClearColor(
+  renderer: THREE.WebGLRenderer,
+  background: readonly [number, number, number] | 'transparent' | undefined,
+): void {
+  if (background === undefined || background === 'transparent') {
+    renderer.setClearColor(0x000000, 0)
+    return
+  }
+  const color = new THREE.Color().setRGB(
+    background[0] / 255,
+    background[1] / 255,
+    background[2] / 255,
+    THREE.SRGBColorSpace,
+  )
+  renderer.setClearColor(color, 1)
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -388,6 +428,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onBlockedPaintRef = useRef(props.onBlockedPaint)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
   const ditheredLightingRef = useRef(props.ditheredLighting)
+  // Retained across antialias renderer recreations so the user's camera
+  // (including orthographic named-view state) survives a fresh GL context.
+  const cameraRigRef = useRef<ViewportCamera | null>(null)
+  // Resolved creation attribute; the mount effect below is keyed on this.
+  const antialiasKey = resolveEditorAntialias(props.antialias)
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -603,19 +648,25 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.vertexSnap])
 
   useEffect(() => {
+    runtimeRef.current?.setBackground(props.background)
+  }, [props.background])
+
+  useEffect(() => {
+    runtimeRef.current?.setOutlines(props.outlines ?? false)
+  }, [props.outlines])
+
+  useEffect(() => {
     const host = hostRef.current
     if (host === null) {
       return
     }
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    })
+    const renderer = new THREE.WebGLRenderer(
+      editorRendererCreationOptions(props.antialias),
+    )
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
-    renderer.setClearColor(0x000000, 0)
+    applyClearColor(renderer, props.background)
     renderer.domElement.setAttribute('aria-label', '3D viewport')
     renderer.domElement.style.touchAction = 'none'
     host.appendChild(renderer.domElement)
@@ -641,9 +692,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       vertexSnap: props.vertexSnap === true,
       vertexSnapAspect: host.clientWidth / Math.max(host.clientHeight, 1),
       previewOverrides: props.previewOverrides,
+      outlines: props.outlines ?? false,
     })
     scene.add(documentScene.root)
     scene.add(documentScene.guidesRoot)
+    scene.add(documentScene.outlineRoot)
 
     const shapeGroup = new THREE.Group()
     shapeGroup.name = 'ShapeOverlay'
@@ -658,7 +711,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     host.dataset.selectionOutlinePartIds = ''
     host.dataset.transformTargetPartIds = ''
 
-    const cameraRig = new ViewportCamera()
+    if (cameraRigRef.current === null) {
+      cameraRigRef.current = new ViewportCamera()
+    }
+    const cameraRig = cameraRigRef.current
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
 
     const notifyCameraView = (): void => {
@@ -2690,6 +2746,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.setVertexSnapEnabled(enabled)
         requestRender()
       },
+      setBackground(background): void {
+        applyClearColor(renderer, background)
+        requestRender()
+      },
+      setOutlines(enabled: boolean): void {
+        documentScene.setOutlinesEnabled(enabled)
+        requestRender()
+      },
     }
 
     return () => {
@@ -2731,6 +2795,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       documentScene.dispose()
       scene.remove(documentScene.root)
       scene.remove(documentScene.guidesRoot)
+      scene.remove(documentScene.outlineRoot)
 
       grid.geometry.dispose()
       grid.material.dispose()
@@ -2744,7 +2809,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.clear()
       runtimeRef.current = null
     }
-  }, [])
+    // Keyed on the resolved antialias: changing the saved value (toggle or
+    // reopening a project in the same session) recreates the renderer with
+    // a fresh context. The camera rig ref survives; the document-sync
+    // effect below re-pushes scene/selection/overlays from props.
+  }, [antialiasKey])
 
   useEffect(() => {
     const runtime = runtimeRef.current
@@ -2753,10 +2822,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
+    runtime.documentScene.setOutlinesEnabled(props.outlines ?? false)
     runtime.documentScene.setPreviewOverrides(
       props.previewOverrides ?? new Map(),
     )
     runtime.documentScene.sync(props.document, props.poseOverrides)
+    runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
         runtime.documentScene.root.children.length,
@@ -2795,10 +2866,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.selectedFaceId,
     props.selectedFaceIds,
     props.selectedCornerIds,
+    props.outlines,
     props.cutFacePreview,
     props.bevelPreview,
     props.pointEditing,
     props.previewOverrides,
+    // Re-pushes the freshly recreated (antialias-keyed) scene/selection.
+    antialiasKey,
   ])
 
   // Scrubs and playback only move existing objects. Geometry, materials and
@@ -2813,6 +2887,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       props.document,
       props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
     )
+    runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
     runtime.setSelection(
       props.selectedPartIds,
       props.selectedPartId,
@@ -2821,7 +2896,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.setIntersectionHighlight(props.intersectionPair ?? null)
     runtime.syncTransform()
     runtime.requestRender()
-  }, [props.poseOverrides])
+    // antialiasKey: re-apply poses to a freshly recreated editor surface.
+  }, [props.poseOverrides, antialiasKey])
 
   useImperativeHandle(
     ref,
@@ -2862,21 +2938,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           primaryPartId: selectedPartIdRef.current,
         })
 
-        let box = combinePartBounds(partIds, (partId) => {
-          const partObject = runtime.documentScene.getPartObject(partId)
-          if (partObject === undefined) {
-            return null
-          }
-          partObject.object.updateMatrixWorld(true)
-          return new THREE.Box3().setFromObject(partObject.object)
-        })
+        let box = combinePartBounds(partIds, (partId) =>
+          runtime.documentScene.getPartWorldBounds(partId),
+        )
 
         if (
           box === null &&
           groupId === null &&
           runtime.documentScene.root.children.length > 0
         ) {
-          box = new THREE.Box3().setFromObject(runtime.documentScene.root)
+          box = runtime.documentScene.visibleBounds()
         }
 
         runtime.cameraRig.frame(box)
@@ -2888,14 +2959,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
 
-        const box = combinePartBounds(partIds, (partId) => {
-          const partObject = runtime.documentScene.getPartObject(partId)
-          if (partObject === undefined) {
-            return null
-          }
-          partObject.object.updateMatrixWorld(true)
-          return new THREE.Box3().setFromObject(partObject.object)
-        })
+        const box = combinePartBounds(partIds, (partId) =>
+          runtime.documentScene.getPartWorldBounds(partId),
+        )
 
         if (box === null) {
           return

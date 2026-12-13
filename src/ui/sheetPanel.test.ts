@@ -17,11 +17,17 @@ import {
   imagePointToDisplayPoint,
 } from './textureCanvasGeometry'
 import {
+  PATTERN_PRESETS,
+  applyPatternPreset,
   applySheetRequest,
+  buildPatternPresetCommand,
   computeSheetPreview,
+  previewPatternPreset,
+  sheetFaceResolution,
   sheetPanelAvailability,
   type SheetPanelRequest,
 } from './sheetPanelModel'
+import { SheetOpError } from '../paint/sheetOps'
 import SheetUvPanel from './SheetUvPanel'
 
 function sheetTexture(id = 'sheet-main'): TextureRecord {
@@ -379,6 +385,132 @@ describe('GUI == MCP equivalence demo', () => {
     })
 
     expect(guiDoc).toEqual(session.document)
+  })
+})
+
+describe('rectangular allocation and face resolution (P08)', () => {
+  const stripRequest: SheetPanelRequest = {
+    kind: 'create',
+    fill: true,
+    textureId: 'sheet-strip',
+    name: 'Strip Sheet',
+    partId: 'part-panel',
+    faceId: 'part-panel-face-front',
+    width: 256,
+    height: 8,
+    background: [32, 64, 128, 255],
+  }
+
+  it('UI fill allocation reports the typed texel dimensions', () => {
+    const guiDoc = applySheetRequest(panelDocument(), stripRequest)
+    const resolution = sheetFaceResolution(guiDoc, 'part-panel-face-front')
+    expect(resolution).toMatchObject({
+      textureId: 'sheet-strip',
+      paintBounds: { x: 0, y: 0, width: 256, height: 8 },
+    })
+    // Unmapped face reports no texture/bounds.
+    expect(sheetFaceResolution(guiDoc, 'part-panel-face-back')).toMatchObject({
+      textureId: null,
+      paintBounds: null,
+    })
+  })
+
+  it('UI allocation shares size validation with the editor action', () => {
+    expect(() => applySheetRequest(panelDocument(), {
+      ...stripRequest,
+      width: 4097,
+    })).toThrowError(expect.objectContaining({
+      name: 'SheetOpError',
+      code: 'invalid-sheet-size',
+    }))
+    try {
+      applySheetRequest(panelDocument(), { ...stripRequest, width: 4097 })
+      expect.unreachable('expected invalid-sheet-size')
+    } catch (error) {
+      expect(error).toBeInstanceOf(SheetOpError)
+      expect((error as SheetOpError).code).toBe('invalid-sheet-size')
+      expect((error as SheetOpError).subject).toBe('width')
+    }
+  })
+
+  it('panel markup exposes the selected face resolution', () => {
+    const guiDoc = applySheetRequest(panelDocument(), stripRequest)
+    const markup = renderToStaticMarkup(
+      createElement(SheetUvPanel, {
+        document: guiDoc,
+        partId: 'part-panel',
+        partIds: ['part-panel'],
+        faceIds: ['part-panel-face-front'],
+        viewState: view(),
+        onCommit: () => true,
+      }),
+    )
+    expect(markup).toContain('data-sheet-face-resolution')
+    expect(markup).toContain('256 × 8')
+  })
+})
+
+describe('pattern presets (P09)', () => {
+  it('builds editable preset commands for every pattern family', () => {
+    expect(PATTERN_PRESETS.map((preset) => preset.id)).toEqual([
+      'window-grid', 'vent', 'grille', 'hazard-bands', 'dotted-lights', 'industrial-panels',
+    ])
+    const colorA: [number, number, number, number] = [200, 30, 30, 255]
+    const colorB: [number, number, number, number] = [30, 30, 200, 255]
+    expect(buildPatternPresetCommand('window-grid', 'face-x', { colorA })).toMatchObject({
+      type: 'paint-pattern', faceId: 'face-x', pattern: 'window-grid', color: colorA,
+    })
+    expect(buildPatternPresetCommand('grille', 'face-x', { colorA })).toMatchObject({
+      type: 'paint-pattern', pattern: 'grille', pitch: 16,
+    })
+    expect(buildPatternPresetCommand('industrial-panels', 'face-x', {
+      seed: 7, colorA, colorB,
+    })).toMatchObject({
+      type: 'industrial-panels', faceId: 'face-x', seed: 7, palette: [colorA, colorB],
+    })
+  })
+
+  it('preview leaves the document untouched; apply paints the pane', () => {
+    const doc = panelDocument()
+    const before = doc.textures[0]
+    const pixelsBefore = Uint8Array.from(before.pixels)
+    const command = buildPatternPresetCommand('window-grid', 'part-panel-face-top', {
+      colorA: [200, 30, 30, 255],
+    })
+    const preview = previewPatternPreset(doc, view(), command)
+    expect(preview.ok).toBe(true)
+    expect(doc.textures[0].pixels).toEqual(pixelsBefore)
+    expect(doc.textures[0].pixels).toBe(before.pixels)
+    if (!preview.ok) return
+    const previewPixels = Array.from(
+      preview.document.textures.find((t) => t.id === before.id)!.pixels,
+    )
+    expect(previewPixels).not.toEqual(Array.from(pixelsBefore))
+
+    const applied = applyPatternPreset(doc, view(), command)
+    expect(Array.from(
+      applied.textures.find((t) => t.id === before.id)!.pixels,
+    )).toEqual(previewPixels)
+    expect(doc.textures[0].pixels).toEqual(pixelsBefore)
+  })
+
+  it('panel markup offers the preset control with seed and palette', () => {
+    const markup = renderToStaticMarkup(
+      createElement(SheetUvPanel, {
+        document: panelDocument(),
+        partId: 'part-panel',
+        partIds: ['part-panel'],
+        faceIds: ['part-panel-face-top'],
+        viewState: view(),
+        onCommit: () => true,
+      }),
+    )
+    expect(markup).toContain('data-sheet-pattern-preset')
+    expect(markup).toContain('data-sheet-pattern-seed')
+    expect(markup).toContain('data-sheet-pattern-color-a')
+    expect(markup).toContain('data-sheet-pattern-color-b')
+    expect(markup).toContain('data-sheet-pattern-preview')
+    expect(markup).toContain('data-sheet-pattern-apply')
   })
 })
 

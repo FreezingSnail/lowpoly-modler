@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 93 defs', () => {
+  it('is the full published apply schema, envelope and all 106 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 81 command defs, in declaration order after the shared set.
+    // 12 shared defs + 94 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -373,6 +373,19 @@ describe('generated MCP apply_edits schema', () => {
       'paint-pattern',
       'industrial-panels',
       'duplicate-group',
+      'instance-group',
+      'make-unique',
+      'refresh-instances',
+      'set-instance-material-override',
+      'allocate-face-region',
+      'randomize-vertices',
+      'taper-part',
+      'bend-part',
+      'connect-points',
+      'distribute-details',
+      'extrude-profile',
+      'panelize-quad',
+      'wrap-around',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1499,6 +1512,100 @@ describe('generated MCP apply_edits schema', () => {
           groupId: 'vehicle-root',
           idPrefix: 'dup',
         },
+        {
+          type: 'instance-group',
+          groupId: 'vehicle-root',
+          placements: [{ id: 'stamp-1', position: { x: 0, y: 0, z: 0 } }],
+        },
+        {
+          type: 'make-unique',
+          copyRootId: 'vehicle-root',
+        },
+        {
+          type: 'refresh-instances',
+          copyRootId: 'vehicle-root',
+        },
+        {
+          type: 'set-instance-material-override',
+          copyRootId: 'vehicle-root',
+          sourceMaterialId: 'mat-wall',
+          replacementMaterialId: 'mat-wall',
+        },
+        {
+          type: 'allocate-face-region',
+          textureId: 'sheet-strip-rep',
+          name: 'Strip Rep',
+          partId: 'part-wall',
+          faceId: 'face-wall-front',
+          width: 128,
+          height: 16,
+          background: [32, 64, 128, 255],
+        },
+        {
+          type: 'randomize-vertices',
+          partId: 'part-wall',
+          seed: 42,
+          amplitudes: { x: 0.1, y: 0.05, z: 0.02 },
+        },
+        {
+          type: 'taper-part',
+          partId: 'part-wall',
+          axis: 'z',
+          startFactor: 1,
+          endFactor: 0.5,
+        },
+        {
+          type: 'bend-part',
+          partId: 'part-wall',
+          axis: 'z',
+          transverseAxis: 'x',
+          angleDegrees: 45,
+        },
+        {
+          type: 'connect-points',
+          primitive: 'box',
+          from: { x: 0, y: 0, z: 0 },
+          to: { x: 1, y: 1, z: 1 },
+          size: 0.1,
+        },
+        {
+          type: 'extrude-profile',
+          position: { x: 0, y: 0, z: 0 },
+          outline: [
+            { x: 0, y: 0 },
+            { x: 2, y: 0.3 },
+            { x: 3, y: 1 },
+            { x: 1, y: 1.6 },
+            { x: -0.5, y: 0.8 },
+          ],
+          offset: { x: 0, y: 0, z: 2 },
+        },
+        {
+          type: 'panelize-quad',
+          partId: 'part-wall',
+          faceId: 'face-wall-front',
+          groupId: 'panels-rep',
+          rows: 2,
+          columns: 3,
+          gap: 0.25,
+          thickness: 0.1,
+        },
+        {
+          type: 'distribute-details',
+          partId: 'part-wall',
+          idPrefix: 'dist',
+          faceIds: ['face-wall-front'],
+          seed: 42,
+          count: 4,
+        },
+        {
+          type: 'wrap-around',
+          detailPartId: 'part-wall',
+          cylinderPartId: 'part-wall',
+          idPrefix: 'wrap',
+          startAngleDegrees: 0,
+          sweepDegrees: 360,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -1508,7 +1615,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 81
+    // The generated catalog describes the same batch: the demo covers all 94
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

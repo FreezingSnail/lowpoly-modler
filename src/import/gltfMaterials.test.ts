@@ -86,6 +86,7 @@ function materialMetadata(
     alphaCutoffExplicit: false,
     alphaCutoff: 0.5,
     emissiveFactor: null,
+    emissiveStrength: 1,
     doubleSided: false,
     unlit: false,
     metallicFactor: 1,
@@ -470,5 +471,88 @@ describe('importGltfMaterials', () => {
     expect(result.warnings.some((warning) =>
       warning.message.includes('without UVs'),
     )).toBe(true)
+  })
+})
+
+describe('physical factors on imported named materials (M03)', () => {
+  it('stores metallic/roughness factors on the created record', async () => {
+    const scene = new Group()
+    scene.name = 'Scene'
+    scene.add(triangleMesh('Body', 'Body'))
+    const metadata = metadataFor(
+      [],
+      [{
+        ...materialMetadata(0, 'Body', [0.5, 0.25, 0.125, 1], null),
+        metallicFactor: 0.9,
+        roughnessFactor: 0.25,
+      }],
+    )
+    const result = await importScene(scene, metadata, 'import-physical')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.materials).toHaveLength(1)
+    expect(result.materials[0]).toMatchObject({ metallic: 0.9, roughness: 0.25 })
+  })
+
+  it('glTF default factors (metallic 1, roughness 1) store metallic only', async () => {
+    const scene = new Group()
+    scene.name = 'Scene'
+    scene.add(triangleMesh('Body', 'Body'))
+    const metadata = metadataFor(
+      [],
+      [materialMetadata(0, 'Body', [0.5, 0.25, 0.125, 1], null)],
+    )
+    const result = await importScene(scene, metadata, 'import-physical-default')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.materials[0]).toMatchObject({ metallic: 1 })
+    expect(result.materials[0]).not.toHaveProperty('roughness')
+  })
+})
+
+describe('emissive strength import inverse (M06)', () => {
+  it('extension strength folds back to record emissiveStrength; absent extension stores none', async () => {
+    const scene = new Group()
+    scene.name = 'Scene'
+    scene.add(triangleMesh('Body', 'Body'))
+    const metadata = metadataFor(
+      [],
+      [{
+        ...materialMetadata(0, 'Body', [0.5, 0.25, 0.125, 1], null),
+        emissiveFactor: [0.25, 0.5, 1],
+        emissiveStrength: 3,
+      }],
+    )
+    const result = await importScene(scene, metadata, 'import-strength')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.materials[0]).toMatchObject({ emissive: [0.25, 0.5, 1], emissiveStrength: 3 })
+
+    const plain = await importScene(scene, metadataFor(
+      [],
+      [materialMetadata(0, 'Body', [0.5, 0.25, 0.125, 1], null)],
+    ), 'import-strength-plain')
+    expect(plain.ok).toBe(true)
+    if (!plain.ok) return
+    expect(plain.materials[0]).not.toHaveProperty('emissiveStrength')
+  })
+
+  it('unlit source materials do not store strength (M05 combo preserved)', async () => {
+    const scene = new Group()
+    scene.name = 'Scene'
+    scene.add(triangleMesh('Body', 'Body'))
+    const metadata = metadataFor(
+      [],
+      [{
+        ...materialMetadata(0, 'Body', [0.5, 0.25, 0.125, 1], null),
+        unlit: true,
+        emissiveStrength: 3,
+      }],
+    )
+    const result = await importScene(scene, metadata, 'import-strength-unlit')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.materials[0]).toMatchObject({ unlit: true })
+    expect(result.materials[0]).not.toHaveProperty('emissiveStrength')
   })
 })

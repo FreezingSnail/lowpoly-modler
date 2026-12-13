@@ -1104,6 +1104,96 @@ describe('named cameras (R06)', () => {
   })
 })
 
+describe('presentation lighting (M08)', () => {
+  it('round-trips ambient/directional at version 17 and rejects zero direction', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      ambient: { color: [255, 128, 0], intensity: 0.5 },
+      directional: { color: [255, 255, 255], intensity: 2, direction: { x: -4, y: 0, z: 0 } },
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(17)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual(document.presentation)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    const zeroed = JSON.parse(JSON.stringify(manifest))
+    zeroed.presentation.directional.direction = { x: 0, y: 0, z: 0 }
+    expect(() => parseProjectManifest(zeroed, () => signPixels()))
+      .toThrowError(/direction/)
+  })
+
+  it('legacy presentation without lighting stays version 14', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { background: [0, 0, 0] }
+    expect(serializeProjectManifest(document).formatVersion).toBe(14)
+  })
+
+  it('round-trips instance links at version 18; broken links load with geometry intact', () => {
+    const document = createRoundTripDocument()
+    document.instanceLinks = [{
+      sourceGroupId: 'group-wing',
+      copyRootId: 'wing-a-group-wing',
+      signature: 'a'.repeat(64),
+      nodeIds: { 'group-wing': 'wing-a-group-wing', 'part-keel': 'wing-a-part-keel' },
+      faceIds: { 'face-keel': 'wing-a-face-keel' },
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(18)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.instanceLinks).toEqual(document.instanceLinks)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    // A link whose source is gone still loads; ordinary geometry survives.
+    const broken = parseProjectManifest(
+      JSON.parse(JSON.stringify({
+        ...manifest,
+        instanceLinks: [{
+          sourceGroupId: 'group-missing',
+          copyRootId: 'wing-a-group-wing',
+          signature: 'b'.repeat(64),
+          nodeIds: {},
+          faceIds: {},
+        }],
+      })),
+      () => signPixels(),
+    )
+    expect(broken.instanceLinks?.[0].sourceGroupId).toBe('group-missing')
+    expect(broken.parts.length).toBe(document.parts.length)
+  })
+
+  it('round-trips material overrides at version 19 (I07)', () => {
+    const document = createRoundTripDocument()
+    document.instanceLinks = [{
+      sourceGroupId: 'group-wing',
+      copyRootId: 'wing-a-group-wing',
+      signature: 'c'.repeat(64),
+      nodeIds: { 'group-wing': 'wing-a-group-wing' },
+      faceIds: {},
+      materialOverrides: { 'mat-source': 'mat-teal' },
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(19)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.instanceLinks).toEqual(document.instanceLinks)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    const atV18 = JSON.parse(JSON.stringify(manifest))
+    atV18.formatVersion = 18
+    expect(() => parseProjectManifest(atV18, () => signPixels()))
+      .toThrowError(/materialOverrides.*19|formatVersion 19/)
+  })
+})
+
 describe('project presentation (R12)', () => {
   it('round-trips presentation at version 14 and re-serializes identically', () => {
     const document = createRoundTripDocument()
@@ -1127,6 +1217,29 @@ describe('project presentation (R12)', () => {
     expect(serializeProjectManifest(parsed)).toEqual(manifest)
   })
 
+  it('round-trips outlines presentation (R13) and reads legacy v14 without it', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { outlines: true }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(14)
+    expect(manifest.presentation).toEqual({ outlines: true })
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ outlines: true })
+
+    const legacy = createRoundTripDocument()
+    legacy.presentation = { background: [0, 0, 0] }
+    const legacyManifest = serializeProjectManifest(legacy) as unknown as Record<string, unknown>
+    const legacyParsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(legacyManifest)),
+      () => signPixels(),
+    )
+    expect(legacyParsed.presentation).toEqual({ background: [0, 0, 0] })
+    expect(legacyParsed.presentation).not.toHaveProperty('outlines')
+  })
+
   it('keeps camera-less presentation-less projects below version 14', () => {
     const manifest = serializeProjectManifest(createRoundTripDocument())
     expect(manifest).not.toHaveProperty('presentation')
@@ -1144,6 +1257,47 @@ describe('project presentation (R12)', () => {
     expect(validateProjectManifest(manifest).length).toBeGreaterThan(0)
     expect(() =>
       parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+})
+
+describe('emission strength (M05)', () => {
+  it('round-trips emissiveStrength at version 16 and re-serializes identically', () => {
+    const document = createRoundTripDocument()
+    document.materials = [{
+      id: 'mat-lamp', name: 'Lamp', color: [255, 200, 120, 255],
+      emissive: [0.25, 0.5, 1], emissiveStrength: 3,
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(16)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.materials![0]).toMatchObject({ emissiveStrength: 3 })
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps strength-less documents at version 15 and rejects the field below 16', () => {
+    const document = createRoundTripDocument()
+    document.materials = [{
+      id: 'mat-lamp', name: 'Lamp', color: [255, 200, 120, 255],
+      emissive: [0.25, 0.5, 1],
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBeLessThan(16)
+    expect(manifest.materials![0]).not.toHaveProperty('emissiveStrength')
+
+    const strengthened = createRoundTripDocument()
+    strengthened.materials = [{
+      id: 'mat-lamp', name: 'Lamp', color: [255, 200, 120, 255],
+      emissive: [0.25, 0.5, 1], emissiveStrength: 3,
+    }]
+    const lowered = serializeProjectManifest(strengthened) as unknown as Record<string, unknown>
+    lowered.formatVersion = 15
+    expect(validateProjectManifest(lowered).length).toBeGreaterThan(0)
+    expect(() =>
+      parseProjectManifest(lowered, () => signPixels()),
     ).toThrow(ProjectManifestValidationError)
   })
 })

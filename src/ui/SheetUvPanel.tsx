@@ -15,12 +15,17 @@ import type { ProjectDocument } from '../editor/document'
 import type { PartViewState } from '../editor/editability'
 import { SheetOpError } from '../paint/sheetOps'
 import {
+  PATTERN_PRESETS,
   applySheetRequest,
+  buildPatternPresetCommand,
   computeSheetPreview,
+  previewPatternPreset,
+  sheetFaceResolution,
   sheetLockControl,
   sheetPanelAvailability,
   sheetWarningsFor,
   uniqueSheetTextureId,
+  type PatternPresetId,
   type SheetPanelRequest,
   type SheetPreview,
 } from './sheetPanelModel'
@@ -69,11 +74,23 @@ export interface SheetUvPanelProps {
   decodePng?: PngDecoder
 }
 
-type PreviewKind = 'project' | 'transform'
+type PreviewKind = 'project' | 'transform' | 'pattern'
 
 function numberOr(value: string, fallback: number): number {
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function hexToRgba(hexColor: string): [number, number, number, number] {
+  const hex = /^#([0-9a-f]{6})$/i.exec(hexColor)
+  return hex
+    ? [
+        parseInt(hex[1].slice(0, 2), 16),
+        parseInt(hex[1].slice(2, 4), 16),
+        parseInt(hex[1].slice(4, 6), 16),
+        255,
+      ]
+    : [200, 30, 30, 255]
 }
 
 export default function SheetUvPanel({
@@ -94,6 +111,7 @@ export default function SheetUvPanel({
   const [createWidth, setCreateWidth] = useState('1024')
   const [createHeight, setCreateHeight] = useState('512')
   const [createBg, setCreateBg] = useState('#2080ff')
+  const [createFill, setCreateFill] = useState(false)
   const [projectTextureId, setProjectTextureId] = useState('')
   const [plane, setPlane] = useState<'XY' | 'XZ' | 'ZY'>('XY')
   const [rectX, setRectX] = useState('0')
@@ -111,6 +129,10 @@ export default function SheetUvPanel({
   const [offsetY, setOffsetY] = useState('0')
   const [previewKind, setPreviewKind] = useState<PreviewKind | null>(null)
   const [commitError, setCommitError] = useState<string | null>(null)
+  const [patternPresetId, setPatternPresetId] = useState<PatternPresetId>('window-grid')
+  const [patternSeed, setPatternSeed] = useState('1')
+  const [patternColorA, setPatternColorA] = useState('#c81e1e')
+  const [patternColorB, setPatternColorB] = useState('#46505a')
 
   const availability = useMemo(
     () =>
@@ -331,6 +353,21 @@ export default function SheetUvPanel({
 
   const createEnabled = availability.createEnabled && partId !== null
   const onlyFaceId = faceIds.length === 1 ? faceIds[0] : null
+  const faceResolution = onlyFaceId === null
+    ? null
+    : sheetFaceResolution(document, onlyFaceId)
+  const patternCommand = onlyFaceId === null
+    ? null
+    : buildPatternPresetCommand(patternPresetId, onlyFaceId, {
+        seed: Math.trunc(numberOr(patternSeed, 1)),
+        colorA: hexToRgba(patternColorA),
+        colorB: hexToRgba(patternColorB),
+      })
+  const patternPreview = useMemo(() => {
+    if (previewKind !== 'pattern' || patternCommand === null) return null
+    return previewPatternPreset(document, viewState, patternCommand)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewKind, document, onlyFaceId, patternPresetId, patternSeed, patternColorA, patternColorB])
 
   return (
     <div className="sheet-uv-panel" data-sheet-panel="">
@@ -374,6 +411,16 @@ export default function SheetUvPanel({
             disabled={!createEnabled}
           />
         </label>
+        <label>
+          Fill whole sheet
+          <input
+            type="checkbox"
+            data-sheet-create-fill=""
+            checked={createFill}
+            onChange={(event) => setCreateFill(event.target.checked)}
+            disabled={!createEnabled}
+          />
+        </label>
         <button
           type="button"
           data-sheet-create-apply=""
@@ -391,6 +438,7 @@ export default function SheetUvPanel({
               : [32, 64, 128, 255]
             commit({
               kind: 'create',
+              fill: createFill,
               textureId: uniqueSheetTextureId(document, createName),
               name: createName,
               partId,
@@ -549,6 +597,87 @@ export default function SheetUvPanel({
         )}
       </div>
 
+      <div className="sheet-uv-section" data-sheet-pattern="">
+        <h4>Pattern preset</h4>
+        <label>
+          Preset
+          <select
+            data-sheet-pattern-preset=""
+            value={patternPresetId}
+            onChange={(event) => setPatternPresetId(event.target.value as PatternPresetId)}
+            disabled={onlyFaceId === null}
+          >
+            {PATTERN_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Seed
+          <input
+            data-sheet-pattern-seed=""
+            inputMode="numeric"
+            value={patternSeed}
+            onChange={(event) => setPatternSeed(event.target.value)}
+            disabled={onlyFaceId === null}
+          />
+        </label>
+        <label>
+          Color A
+          <input
+            type="color"
+            data-sheet-pattern-color-a=""
+            value={patternColorA}
+            onChange={(event) => setPatternColorA(event.target.value)}
+            disabled={onlyFaceId === null}
+          />
+        </label>
+        <label>
+          Color B
+          <input
+            type="color"
+            data-sheet-pattern-color-b=""
+            value={patternColorB}
+            onChange={(event) => setPatternColorB(event.target.value)}
+            disabled={onlyFaceId === null}
+          />
+        </label>
+        <button
+          type="button"
+          data-sheet-pattern-preview=""
+          disabled={onlyFaceId === null}
+          onClick={() => setPreviewKind('pattern')}
+        >
+          Preview preset
+        </button>
+        <button
+          type="button"
+          data-sheet-pattern-apply=""
+          disabled={
+            previewKind !== 'pattern' || patternPreview === null || !patternPreview.ok
+          }
+          onClick={() => {
+            if (patternPreview !== null && patternPreview.ok && onCommit(patternPreview.document)) {
+              setPreviewKind(null)
+            }
+          }}
+        >
+          Apply preset
+        </button>
+        {previewKind === 'pattern' && patternPreview !== null && !patternPreview.ok && (
+          <span className="sheet-uv-error" data-sheet-pattern-error="" role="alert">
+            {patternPreview.error}
+          </span>
+        )}
+        {previewKind === 'pattern' && patternPreview !== null && patternPreview.ok && (
+          <span className="sheet-uv-notice" data-sheet-pattern-notice="">
+            Preview — not applied
+          </span>
+        )}
+      </div>
+
       {previewKind !== null && preview !== null && !preview.ok && (
         <div className="sheet-uv-error" data-sheet-preview-error="" role="alert">
           {preview.error}
@@ -681,6 +810,16 @@ export default function SheetUvPanel({
             </span>
           )}
         </div>
+      )}
+      {faceResolution !== null && (
+        <span className="sheet-uv-face-resolution" data-sheet-face-resolution="">
+          Face resolution:{' '}
+          {faceResolution.textureId === null
+            ? 'unmapped'
+            : faceResolution.paintBounds === null
+              ? `${faceResolution.textureId} (no paint bounds)`
+              : `${faceResolution.paintBounds.width} × ${faceResolution.paintBounds.height} texels (${faceResolution.textureId})`}
+        </span>
       )}
       <span className="sheet-uv-target" data-sheet-target="">
         {availability.sheetTextureId ?? availability.targetTextureIds[0] ?? 'no sheet'}

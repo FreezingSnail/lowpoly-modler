@@ -157,6 +157,8 @@ import {
   type Rgba,
   type SheetRegionRect,
   type TextureLayout,
+  type AmbientPresentationLight,
+  type DirectionalPresentationLight,
   type Vec3,
 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
@@ -185,6 +187,7 @@ import {
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
   CREATE_PAINT_SHEET_DECLARATION,
+  ALLOCATE_FACE_REGION_DECLARATION,
   PROJECT_UV_DECLARATION,
   PROJECT_UV_PLANE_VALUES,
   TRANSFORM_UV_DECLARATION,
@@ -231,6 +234,9 @@ import {
   RECOLOR_FACES_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
+  EXTRUDE_PROFILE_DECLARATION,
+  PANELIZE_QUAD_DECLARATION,
+  WRAP_AROUND_DECLARATION,
   MAX_LATHE_PROFILE_POINTS,
   MAX_LATHE_SEGMENTS,
   MIN_LATHE_PROFILE_POINTS,
@@ -263,6 +269,11 @@ import {
   MAKE_FACE_PAINTABLE_DECLARATION,
   MIRROR_GROUP_DECLARATION,
   DUPLICATE_GROUP_DECLARATION,
+  INSTANCE_GROUP_DECLARATION,
+  MAKE_UNIQUE_DECLARATION,
+  REFRESH_INSTANCES_DECLARATION,
+  SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION,
+  MAX_INSTANCE_PLACEMENTS,
   SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
@@ -302,6 +313,13 @@ import {
   MIN_RESIZE_FACTOR,
   MOVE_KEY_DECLARATION,
   MOVE_VERTICES_DECLARATION,
+  RANDOMIZE_VERTICES_DECLARATION,
+  TAPER_PART_DECLARATION,
+  BEND_PART_DECLARATION,
+  CONNECT_POINTS_DECLARATION,
+  DISTRIBUTE_DETAILS_DECLARATION,
+  MAX_DISTRIBUTE_FACES,
+  CONNECT_PRIMITIVE_VALUES,
   PULL_FACE_DECLARATION,
   INSET_FACE_DECLARATION,
   PRIMITIVE_KIND_VALUES,
@@ -1029,6 +1047,12 @@ export interface SetPresentationCommand {
   ditheredLighting?: boolean | null
   /** Antialiasing; null clears to the legacy default (true). */
   antialias?: boolean | null
+  /** Low-poly edge outlines; null clears to the legacy default (false). */
+  outlines?: boolean | null
+  /** Ambient light (M08); null clears to the legacy ambient floor. */
+  ambient?: AmbientPresentationLight | null
+  /** Directional light (M08); null clears to the legacy fixed key light. */
+  directional?: DirectionalPresentationLight | null
 }
 
 export interface SetPartCommand {
@@ -1422,6 +1446,8 @@ export interface PaintPatternCommand {
   border?: boolean
   /** Vent/grille only: paint the perpendicular cross grid. Defaults to true for grille, false for vent. */
   cross?: boolean
+  /** Hazard-bands/dotted-lights only: band width / dot diameter in texels, 1..pitch. Defaults to ceil(pitch/2). */
+  width?: number
 }
 
 /**
@@ -1450,6 +1476,14 @@ export interface IndustrialPanelsCommand {
   palette: Rgba[]
   /** Texel-grid pitch (panel cell size), 1..1024 texels. Defaults to 16. */
   pitch?: number
+  /** Optional seam colour: one-texel lines along panel cell edges, painted after panels (P06). */
+  seamColor?: Rgba
+  /** Optional seeded edge-wear (chip) colour on panel perimeters only (P06). */
+  wearColor?: Rgba
+  /** Chip probability per perimeter texel, finite in [0, 1]; requires wearColor. Defaults to 0.25. */
+  wearDensity?: number
+  /** Subtle seeded per-panel tone variation in [0, 1]; omitted/0 keeps palette exact (P06). */
+  toneVariation?: number
 }
 
 /**
@@ -1541,6 +1575,124 @@ export interface MoveVerticesCommand {
   vertexIds: string[]
   /** Finite part-local offset added to every selected vertex position. */
   delta: Vec3
+}
+
+/**
+ * Seeded per-vertex jitter in stored mesh order (G01): each unpinned
+ * vertex draws x, y, z from a mulberry32 stream seeded by `seed` and
+ * moves by (2u-1) * amplitudes[axis] (part-local units). Pinned vertices
+ * stay fixed and consume no draws.
+ */
+export interface RandomizeVerticesCommand {
+  type: 'randomize-vertices'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Unsigned 32-bit mulberry32 seed, 0..4294967295. */
+  seed: number
+  /** Per-axis displacement bound in part-local units, finite and >= 0. */
+  amplitudes: Vec3
+  /** Optional distinct vertex ids on the part that stay exactly fixed. */
+  pinnedVertexIds?: string[]
+}
+
+/**
+ * Taper one part along an axis (G02): transverse scale factors
+ * interpolate linearly between `startFactor` (minimum axial extreme)
+ * and `endFactor` (maximum) over normalized axial position, applied
+ * about the transverse bounds centres. Axial coordinates, topology,
+ * face ids and UVs are retained; only transverse positions change.
+ */
+export interface TaperPartCommand {
+  type: 'taper-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Axial direction (part-local). */
+  axis: EditAxis
+  /** Positive transverse scale at the minimum axial extreme. */
+  startFactor: number
+  /** Positive transverse scale at the maximum axial extreme. */
+  endFactor: number
+}
+
+/**
+ * Bend one part along a circular arc (G03): the longitudinal `axis`
+ * becomes an arc centred on the bounds midpoint (radius = axial
+ * extent / |angle|), `transverseAxis` becomes radial offset, and the
+ * third axis is unchanged. Topology, face ids and UVs are retained.
+ */
+/** Primitive kinds accepted by `connect-points` (G06). */
+export type ConnectPrimitiveKind = (typeof CONNECT_PRIMITIVE_VALUES)[number]
+const CONNECT_PRIMITIVE_KINDS: readonly ConnectPrimitiveKind[] =
+  CONNECT_PRIMITIVE_VALUES
+
+/**
+ * Connect two world endpoints with one sized box/cylinder strut (G06):
+ * posed by midpoint, signed-axis rotation from +Y to the normalized
+ * direction, and scale = transverse size × length, so both ends land
+ * exactly on the endpoints. With `parentGroupId`, endpoints convert
+ * world→parent-local (non-similarity parents reject `parent-shear`).
+ */
+/**
+ * Distribute copies of one detail part across selected faces (G08):
+ * triangle-area sampling with barycentric anchors from the scatter
+ * mulberry32 stream, bounded separation retries, optional normal
+ * alignment, and the shared expansion budgets. Exactly one target
+ * mode: explicit `faceIds` or a bounded `selector` (≤64 faces).
+ */
+export interface DistributeDetailsCommand {
+  type: 'distribute-details'
+  /** Exact stored id of the detail part to copy. */
+  partId: string
+  /** Stable id base: copy k is `${idPrefix}-${k}`. */
+  idPrefix: string
+  /** Explicit surface face ids, 1..64 distinct. Mutually exclusive with selector. */
+  faceIds?: string[]
+  /** Bounded existing face selector. Mutually exclusive with faceIds. */
+  selector?: FaceSelector
+  /** Unsigned 32-bit mulberry32 seed, 0..4294967295. */
+  seed: number
+  /** Number of new copies, 1..256. */
+  count: number
+  /** Minimum world-space anchor separation, finite >= 0. */
+  minSeparation?: number
+  /** Rotate each copy's +Y onto the sampled face normal. */
+  alignToNormal?: boolean
+  /** Uniform scale range sampled per accepted copy. */
+  scaleRange?: ScatterScalarRange
+}
+
+export interface ConnectPointsCommand {
+  type: 'connect-points'
+  /** Strut primitive: box (square section) or cylinder (diameter = size). */
+  primitive: ConnectPrimitiveKind
+  /** Optional caller-supplied stable id for the new part. */
+  partId?: string
+  /** World-space start endpoint. */
+  from: Vec3
+  /** World-space end endpoint. */
+  to: Vec3
+  /** Transverse size in world units (box side / cylinder diameter), finite and > 0. */
+  size: number
+  /** Cylinder radial segments 8, 16 or 32 (cylinder only). */
+  segments?: number
+  /** Optional parent group; endpoints are world points converted into its local space. */
+  parentGroupId?: string | null
+  /** Optional nonblank display name. */
+  name?: string
+  /** Optional integer sRGB base colour. */
+  baseColor?: Rgba
+}
+
+export interface BendPartCommand {
+  type: 'bend-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Longitudinal axis bent into the arc. */
+  axis: EditAxis
+  /** Transverse (radial) axis; must differ from `axis`. */
+  transverseAxis: EditAxis
+  /** Signed bend angle in degrees, finite with |angle| <= 180; 0 is a no-op. */
+  angleDegrees: number
 }
 
 /**
@@ -1739,6 +1891,30 @@ export interface CreatePaintSheetCommand {
   /** Sheet height in pixels, integer 1..MAX_SHEET_DIMENSION. */
   height: number
   /** Solid RGBA fill every sheet texel starts with. */
+  background: Rgba
+}
+
+/**
+ * Variable-resolution paint region for one solid planar face (P07):
+ * a fresh sheet of exactly `width` × `height` texels with the face
+ * projected over the entire rect (full-bleed, unlike create-paint-sheet's
+ * aspect fit). Same identity/cap contract as create-paint-sheet.
+ */
+export interface AllocateFaceRegionCommand {
+  type: 'allocate-face-region'
+  /** Stable id for the new region sheet texture; must be unoccupied. */
+  textureId: string
+  /** Nonblank sheet name, carried as the imported source name. */
+  name: string
+  /** Exact stored id of an existing part (the sheet owner). */
+  partId: string
+  /** Exact stored id of a solid face on that part. */
+  faceId: string
+  /** Region width in pixels, integer 1..MAX_SHEET_DIMENSION. */
+  width: number
+  /** Region height in pixels, integer 1..MAX_SHEET_DIMENSION. */
+  height: number
+  /** Solid RGBA fill every region texel starts with. */
   background: Rgba
 }
 
@@ -2053,6 +2229,81 @@ export interface DuplicateGroupCommand {
   offset?: Vec3
 }
 
+/** One named stamped placement for `instance-group` (I02). */
+export interface InstancePlacement {
+  /** Stable placement id; copied node ids are `${id}-${sourceId}`. Must be unique within the command. */
+  id: string
+  /** Absolute parent-local copy-root position. */
+  position: Vec3
+  /** Copy-root rotation; omitted keeps the source root rotation. */
+  rotation?: Quaternion
+  /** Copy-root scale; omitted keeps the source root scale. */
+  scale?: Vec3
+  /** Display name for this copy root; defaults to `${source name} copy`. */
+  name?: string
+  /** Per-instance material overrides (I07, linked placements): source material id → replacement id. */
+  materialOverrides?: Record<string, string>
+}
+
+/**
+ * Stamp several static copies of one group at explicit poses (I02):
+ * `linked: false` materialized copies through the duplicate-group core,
+ * one per named placement, in one atomic command (one undo step).
+ * Duplicate placement ids or generated-id collisions, locks, authored
+ * keys, Shared Rig membership and summed expansion budgets preflight
+ * before the first copy, so any failure preserves the whole document.
+ */
+/**
+ * Detach one linked instance (I04, make-unique): clears only the
+ * selected link record; meshes, transforms and paint stay exactly in
+ * place. The copy root id (or any mapped copy node/face id of that
+ * instance) selects the link.
+ */
+/**
+ * Refresh linked instances from their sources (I05): copies
+ * source-local transforms and vertex positions into linked copies at
+ * unchanged topology, keeping each copy root's placement and stable
+ * destination ids. Omitted `copyRootId` refreshes every live link.
+ */
+/**
+ * Set or clear one per-instance named-material override on a linked
+ * copy (I07): faces of this copy whose source counterpart carries
+ * `sourceMaterialId` resolve to `replacementMaterialId` instead
+ * (null clears, restoring the source binding), immediately and on
+ * refresh. Persisted by source material id in the link record.
+ */
+export interface SetInstanceMaterialOverrideCommand {
+  type: 'set-instance-material-override'
+  /** Copy root id (or any mapped copy node/face id) of the instance. */
+  copyRootId: string
+  /** Source named material to remap on this instance only. */
+  sourceMaterialId: string
+  /** Replacement named material, or null to clear the override. */
+  replacementMaterialId: string | null
+}
+
+export interface RefreshInstancesCommand {
+  type: 'refresh-instances'
+  /** Optional single instance to refresh (copy root or any mapped copy node/face id). */
+  copyRootId?: string
+}
+
+export interface MakeUniqueCommand {
+  type: 'make-unique'
+  /** Copy root group id (or any mapped copy node/face id) of the instance to detach. */
+  copyRootId: string
+}
+
+export interface InstanceGroupCommand {
+  type: 'instance-group'
+  /** Exact stored id of an existing group (or one created earlier in the batch). */
+  groupId: string
+  /** Link mode; must be false when supplied (linked instances are a later release). */
+  linked?: boolean
+  /** Ordered named placements, 1..MAX_INSTANCE_PLACEMENTS entries. */
+  placements: InstancePlacement[]
+}
+
 /** Parent-local axis-aligned box: an inclusive {min, max} range per axis. */
 export interface ScatterBounds {
   min: Vec3
@@ -2271,6 +2522,82 @@ export interface LatheProfileCommand {
  * faces outward. `smoothShading` (default flat) tags band faces smooth.
  * Generation is preflighted against the shared expansion budgets.
  */
+/**
+ * One planar outline extruded as a two-station straight sweep (G04):
+ * the outline ring at the origin plus an identical ring translated by
+ * `offset`, capped at both ends (sweep builder semantics).
+ */
+/**
+ * Bounded inset plates from one convex planar quad face (G05): the
+ * source part is preserved and a new output group holds rows×columns
+ * independent raised plates (bilinear inset corners, normal raise).
+ */
+/**
+ * Copies of one detail part placed flush around a faceted cylinder
+ * (G07): one copy per qualifying side facet whose center angle falls
+ * in the sweep, pivot at the facet center (+ axial offset), local +Y
+ * aligned to the outward facet normal.
+ */
+export interface WrapAroundCommand {
+  type: 'wrap-around'
+  /** Exact stored id of the detail part to copy. */
+  detailPartId: string
+  /** Exact stored id of the faceted cylinder target part. */
+  cylinderPartId: string
+  /** Stable id base for copies: copy k is `${idPrefix}-${k}`. */
+  idPrefix: string
+  /** Display name base for copies; defaults to the detail name. */
+  name?: string
+  /** Angular range start around the cylinder Y axis in degrees. */
+  startAngleDegrees: number
+  /** Angular sweep in degrees, finite in (0, 360]. */
+  sweepDegrees: number
+  /** Offset along the cylinder axis added to each placement; defaults to 0. */
+  axialOffset?: number
+}
+
+export interface PanelizeQuadCommand {
+  type: 'panelize-quad'
+  /** Exact stored id of an existing part (the preserved source). */
+  partId: string
+  /** Exact stored id of a four-corner face on that part. */
+  faceId: string
+  /** Stable id for the new output group; must be unused. */
+  groupId: string
+  /** Display name for the output group; defaults to "Panels". */
+  groupName?: string
+  /** Grid rows along the quad second parameter, integer 1..64. */
+  rows: number
+  /** Grid columns along the quad first parameter, integer 1..64. */
+  columns: number
+  /** Cell inset gap as a fraction of the cell, finite in [0, 0.5). */
+  gap: number
+  /** Plate raise along the quad normal, finite and >= 0. */
+  thickness: number
+}
+
+export interface ExtrudeProfileCommand {
+  type: 'extrude-profile'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Extrusion". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Simple 2D outline polygon, 3..32 points; see declaration. */
+  outline: SweepSectionPoint[]
+  /** Straight extrusion vector in part-local units; finite and nonzero. */
+  offset: Vec3
+  /** Smooth band faces (cap ngons flat); defaults to flat. */
+  smoothShading?: boolean
+}
+
 export interface SweepProfileCommand {
   type: 'sweep-profile'
   /** Local pivot position in the parent's space (required, as add-part). */
@@ -2502,6 +2829,8 @@ export interface CreateMaterialCommand {
   unlit?: boolean | null
   /** Linear emissive triple in [0,1] (M5); null/black stores absent. */
   emissive?: [number, number, number] | null
+  /** Emission strength multiplier (M05), finite in [0,32]; absent = implicit 1. */
+  emissiveStrength?: number | null
   /** Linear map tint triple in [0,1] (M5); null/identity stores absent. */
   mapTint?: [number, number, number] | null
   /** Explicit alpha mode (M5); null = unspecified. */
@@ -2512,6 +2841,8 @@ export interface CreateMaterialCommand {
   metallic?: number | null
   /** Physical roughness factor (M02), finite in [0,1]; absent = matte default 1. */
   roughness?: number | null
+  /** Explicit sidedness (M12): stored verbatim incl. false; null/absent = unspecified. */
+  doubleSided?: boolean | null
 }
 
 /**
@@ -2531,6 +2862,8 @@ export interface UpdateMaterialCommand {
   unlit?: boolean | null
   /** Patch emissive (M5): omitted preserves, null/black clears. */
   emissive?: [number, number, number] | null
+  /** Patch emission strength (M05): omitted preserves, null clears to implicit 1. */
+  emissiveStrength?: number | null
   /** Patch mapTint (M5): omitted preserves, null/identity clears. */
   mapTint?: [number, number, number] | null
   /** Patch alphaMode (M5): omitted preserves, null returns to unspecified. */
@@ -2541,6 +2874,8 @@ export interface UpdateMaterialCommand {
   metallic?: number | null
   /** Patch roughness (M02): omitted preserves, null clears to matte default 1. */
   roughness?: number | null
+  /** Patch sidedness (M12): omitted preserves, null clears to unspecified; false stores explicit single-sided. */
+  doubleSided?: boolean | null
 }
 
 /**
@@ -2718,10 +3053,17 @@ export type EditCommand =
   | RadialArrayCommand
   | MirrorGroupCommand
   | DuplicateGroupCommand
+  | InstanceGroupCommand
+  | MakeUniqueCommand
+  | RefreshInstancesCommand
+  | SetInstanceMaterialOverrideCommand
   | ScatterPartsCommand
   | CreateArcCommand
   | LatheProfileCommand
   | SweepProfileCommand
+  | ExtrudeProfileCommand
+  | PanelizeQuadCommand
+  | WrapAroundCommand
   | LoftProfileCommand
   | RecolorFacesCommand
   | PaintGradientCommand
@@ -2738,11 +3080,17 @@ export type EditCommand =
   | SimplifyPartsCommand
   | SetPrimitiveSegmentsCommand
   | MoveVerticesCommand
+  | RandomizeVerticesCommand
+  | TaperPartCommand
+  | BendPartCommand
+  | ConnectPointsCommand
+  | DistributeDetailsCommand
   | PullFaceCommand
   | InsetFaceCommand
   | AlignPartsCommand
   | SetDimensionsCommand
   | CreatePaintSheetCommand
+  | AllocateFaceRegionCommand
   | ProjectUvCommand
   | TransformUvCommand
   | SetSheetLayoutCommand
@@ -3371,6 +3719,33 @@ export interface SpatialPageCursor {
 export interface MaterialsInspectionQuery {
   kind: 'materials'
   cursor?: SceneInspectionCursor
+}
+
+/** Paged linked-instance inspection sorted by copy root id (I03). */
+export interface InstancesInspectionQuery {
+  kind: 'instances'
+  cursor?: SceneInspectionCursor
+}
+
+/** One linked-instance row with its current/stale/broken status (I03). */
+export interface InstanceInspectionRow {
+  copyRootId: string
+  sourceGroupId: string
+  status: 'current' | 'stale' | 'broken'
+  /** Stored source signature from stamp time. */
+  signature: string
+  /** Correspondence size (source nodes mapped to copy nodes). */
+  nodeCount: number
+  /** Correspondence size (source faces mapped to copy faces). */
+  faceCount: number
+}
+
+/** Result of an instances inspection query. */
+export interface InstancesInspectionResult {
+  kind: 'instances'
+  revision: ProjectRevision
+  items: InstanceInspectionRow[]
+  nextCursor: SceneInspectionCursor | null
 }
 
 /** Scoped geometry totals, counted over the scoped parts on every page. */
@@ -4066,6 +4441,7 @@ export type SceneInspectionQuery =
   | SpatialInspectionQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
+  | InstancesInspectionQuery
   | SimplifyPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
@@ -4348,6 +4724,8 @@ export interface MaterialInspectionRow {
   color: Rgba
   unlit: boolean
   emissive: [number, number, number] | null
+  /** Effective emission strength (M05): stored value, else implicit 1. */
+  emissiveStrength: number
   mapTint: [number, number, number] | null
   alphaMode: AlphaMode | null
   /** Effective cutoff: MASK ? (stored ?? 0.5) : (stored ?? null). */
@@ -4356,6 +4734,8 @@ export interface MaterialInspectionRow {
   metallic: number
   /** Effective roughness factor (M02): stored value, else matte default 1. */
   roughness: number
+  /** Stored sidedness (M12): explicit true/false, else null (unspecified). */
+  doubleSided: boolean | null
   faceCount: number
   partCount: number
 }
@@ -4526,6 +4906,7 @@ export type SceneInspectionQueryResult =
   | SpatialInspectionResult
   | SpatialRowsInspectionResult
   | MaterialsInspectionResult
+  | InstancesInspectionResult
   | SimplifyPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
@@ -4647,6 +5028,7 @@ export type EditDslIssueCode =
   | 'invalid-paint-pattern'
   | 'invalid-density'
   | 'invalid-palette'
+  | 'invalid-tone-variation'
   | 'invalid-coordinate-space'
   | 'invalid-pixel-coordinate'
   | 'unknown-primitive'
@@ -4684,6 +5066,13 @@ export type EditDslIssueCode =
   | 'invalid-vertex-pair'
   | 'invalid-vertex-ids'
   | 'invalid-delta'
+  | 'invalid-amplitude'
+  | 'invalid-taper-factor'
+  | 'invalid-bend-angle'
+  | 'parent-shear'
+  | 'invalid-separation'
+  | 'distribute-placement-failed'
+  | 'collapsed-geometry'
   | 'invalid-distance'
   | 'unsupported-geometry'
   | 'invalid-dimensions'
@@ -4734,6 +5123,10 @@ export type EditDslIssueCode =
   | 'expansion-budget-exceeded'
   | 'mirror-group-rig-member'
   | 'duplicate-group-rig-member'
+  | 'invalid-link-mode'
+  | 'linked-instance'
+  | 'unknown-instance'
+  | 'topology-mismatch'
   | 'invalid-seed'
   | 'invalid-bounds'
   | 'invalid-rotation-range'
@@ -4754,6 +5147,13 @@ export type EditDslIssueCode =
   | 'degenerate-sweep-path'
   | 'reversed-sweep-path'
   | 'invalid-sweep-section'
+  | 'invalid-extrusion-offset'
+  | 'invalid-panel-quad'
+  | 'invalid-wrap-range'
+  | 'incompatible-cylinder'
+  | 'invalid-panel-gap'
+  | 'invalid-panel-grid'
+  | 'invalid-panel-thickness'
   | 'degenerate-sweep-section'
   | 'self-intersecting-sweep-section'
   | 'invalid-sweep-closure'
@@ -4787,6 +5187,11 @@ export type EditDslIssueCode =
   | 'invalid-node-ids'
   | 'invalid-direction'
   | 'invalid-amplitude'
+  | 'invalid-taper-factor'
+  | 'invalid-bend-angle'
+  | 'parent-shear'
+  | 'invalid-separation'
+  | 'distribute-placement-failed'
   | 'invalid-pulse-amplitude'
   | 'invalid-align-rotation'
   | 'invalid-motion-conflict'
@@ -4932,6 +5337,21 @@ const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
 )
 const SET_PRIMITIVE_SEGMENTS_FIELDS =
   SET_PRIMITIVE_SEGMENTS_DECLARATION.fields.map((field) => field.name)
+const DISTRIBUTE_DETAILS_FIELDS = DISTRIBUTE_DETAILS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CONNECT_POINTS_FIELDS = CONNECT_POINTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BEND_PART_FIELDS = BEND_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const TAPER_PART_FIELDS = TAPER_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const MOVE_VERTICES_FIELDS = MOVE_VERTICES_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -4948,6 +5368,9 @@ const SET_DIMENSIONS_FIELDS = SET_DIMENSIONS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ALLOCATE_FACE_REGION_FIELDS = ALLOCATE_FACE_REGION_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_PAINT_SHEET_FIELDS = CREATE_PAINT_SHEET_DECLARATION.fields.map(
@@ -5018,6 +5441,18 @@ const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
 const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_INSTANCE_MATERIAL_OVERRIDE_FIELDS =
+  SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION.fields.map((field) => field.name)
+const REFRESH_INSTANCES_FIELDS = REFRESH_INSTANCES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MAKE_UNIQUE_FIELDS = MAKE_UNIQUE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const INSTANCE_GROUP_FIELDS = INSTANCE_GROUP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const INSTANCE_PLACEMENT_FIELDS = ['id', 'position', 'rotation', 'scale', 'name', 'materialOverrides']
 const DUPLICATE_GROUP_FIELDS = DUPLICATE_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -5028,6 +5463,15 @@ const CREATE_ARC_FIELDS = CREATE_ARC_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const WRAP_AROUND_FIELDS = WRAP_AROUND_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PANELIZE_QUAD_FIELDS = PANELIZE_QUAD_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const EXTRUDE_PROFILE_FIELDS = EXTRUDE_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SWEEP_PROFILE_FIELDS = SWEEP_PROFILE_DECLARATION.fields.map(
@@ -7439,7 +7883,7 @@ function validateSetPresentation(
       )
     }
   }
-  for (const field of ['ditheredLighting', 'antialias'] as const) {
+  for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
     if (field in command) {
       present = true
       if (command[field] !== null && typeof command[field] !== 'boolean') {
@@ -7455,6 +7899,68 @@ function validateSetPresentation(
       }
     }
   }
+  const validateLightField = (
+    field: 'ambient' | 'directional',
+    withDirection: boolean,
+  ): void => {
+    if (!(field in command)) return
+    present = true
+    const light = command[field]
+    if (light === null) return
+    const failLight = (suffix: string, message: string): void => {
+      issues.push(
+        issue(
+          'invalid-presentation',
+          `${path}.${field}${suffix}`,
+          commandIndex,
+          field,
+          message,
+        ),
+      )
+    }
+    if (!isRecord(light)) {
+      failLight('', `expected a ${field} light object or null`)
+      return
+    }
+    const color = light.color
+    if (
+      !Array.isArray(color) ||
+      color.length !== 3 ||
+      color.some(
+        (channel: unknown) =>
+          typeof channel !== 'number' ||
+          !Number.isSafeInteger(channel) ||
+          channel < 0 ||
+          channel > 255,
+      )
+    ) {
+      failLight('.color', 'expected an [r, g, b] array of integers 0-255')
+    }
+    if (
+      typeof light.intensity !== 'number' ||
+      !Number.isFinite(light.intensity) ||
+      light.intensity < 0
+    ) {
+      failLight('.intensity', 'expected a finite nonnegative intensity')
+    }
+    if (withDirection) {
+      const direction = light.direction
+      const valid =
+        isRecord(direction) &&
+        typeof direction.x === 'number' &&
+        Number.isFinite(direction.x) &&
+        typeof direction.y === 'number' &&
+        Number.isFinite(direction.y) &&
+        typeof direction.z === 'number' &&
+        Number.isFinite(direction.z) &&
+        Math.hypot(direction.x, direction.y, direction.z) > 0
+      if (!valid) {
+        failLight('.direction', 'expected a finite nonzero direction vector')
+      }
+    }
+  }
+  validateLightField('ambient', false)
+  validateLightField('directional', true)
   if (!present) {
     issues.push(
       issue(
@@ -7462,7 +7968,7 @@ function validateSetPresentation(
         path,
         commandIndex,
         'background',
-        'set-presentation requires at least one of background, ditheredLighting, antialias',
+        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, ambient, directional',
       ),
     )
   }
@@ -8872,7 +9378,9 @@ function validatePaintPattern(
   validatePaintPatternGridField(command, path, commandIndex, 'columns', issues)
   validatePaintPatternGridField(command, path, commandIndex, 'rows', issues)
 
-  if ('phase' in command) {
+  // Parity phase is window-grid only; hazard/dotted phase is a texel
+  // offset validated in the pattern-family block below.
+  if ('phase' in command && command.pattern === 'window-grid') {
     const phase = command.phase
     if (typeof phase !== 'number' || !Number.isSafeInteger(phase) || (phase !== 0 && phase !== 1)) {
       issues.push(
@@ -8892,7 +9400,7 @@ function validatePaintPattern(
   // rejects by name instead of being silently ignored.
   const patternName = typeof command.pattern === 'string' ? command.pattern : undefined
   if (patternName === 'window-grid') {
-    for (const field of ['pitch', 'axis', 'border', 'cross'] as const) {
+    for (const field of ['pitch', 'axis', 'border', 'cross', 'width'] as const) {
       if (field in command) {
         issues.push(
           issue(
@@ -8905,8 +9413,77 @@ function validatePaintPattern(
         )
       }
     }
+  } else if (patternName === 'hazard-bands' || patternName === 'dotted-lights') {
+    for (const field of ['columns', 'rows', 'axis', 'border', 'cross'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} does not apply to ${patternName} patterns`,
+          ),
+        )
+      }
+    }
+    let effectivePitch = 16
+    if ('pitch' in command) {
+      const pitch = command.pitch
+      if (
+        typeof pitch !== 'number'
+        || !Number.isSafeInteger(pitch)
+        || pitch < 1
+        || pitch > MAX_INDUSTRIAL_PANEL_PITCH
+      ) {
+        issues.push(
+          issue(
+            'invalid-count',
+            `${path}.pitch`,
+            commandIndex,
+            'pitch',
+            `expected a safe integer pitch in the 1-${MAX_INDUSTRIAL_PANEL_PITCH} range`,
+          ),
+        )
+      } else {
+        effectivePitch = pitch
+      }
+    }
+    if ('width' in command) {
+      const width = command.width
+      if (
+        typeof width !== 'number'
+        || !Number.isSafeInteger(width)
+        || width < 1
+        || width > effectivePitch
+      ) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.width`,
+            commandIndex,
+            'width',
+            `expected a safe integer width in the 1-${effectivePitch} range (at most pitch)`,
+          ),
+        )
+      }
+    }
+    if ('phase' in command) {
+      const phase = command.phase
+      if (typeof phase !== 'number' || !Number.isSafeInteger(phase) || phase < 0) {
+        issues.push(
+          issue(
+            'invalid-paint-pattern',
+            `${path}.phase`,
+            commandIndex,
+            'phase',
+            'expected a nonnegative safe-integer texel phase offset',
+          ),
+        )
+      }
+    }
   } else if (patternName === 'vent' || patternName === 'grille') {
-    for (const field of ['columns', 'rows', 'phase'] as const) {
+    for (const field of ['columns', 'rows', 'phase', 'width'] as const) {
       if (field in command) {
         issues.push(
           issue(
@@ -9091,6 +9668,61 @@ function validateIndustrialPanels(
           commandIndex,
           'pitch',
           `expected a safe integer pitch in the 1-${MAX_INDUSTRIAL_PANEL_PITCH} range`,
+        ),
+      )
+    }
+  }
+
+  if ('seamColor' in command) {
+    validateColor(command.seamColor, `${path}.seamColor`, commandIndex, issues)
+  }
+  if ('wearColor' in command) {
+    validateColor(command.wearColor, `${path}.wearColor`, commandIndex, issues)
+  }
+  if ('wearDensity' in command) {
+    const wearDensity = command.wearDensity
+    if (
+      typeof wearDensity !== 'number'
+      || !Number.isFinite(wearDensity)
+      || wearDensity < 0
+      || wearDensity > 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-density',
+          `${path}.wearDensity`,
+          commandIndex,
+          'wearDensity',
+          'expected a finite wear density in the 0-1 range',
+        ),
+      )
+    } else if (!('wearColor' in command)) {
+      issues.push(
+        issue(
+          'invalid-density',
+          `${path}.wearDensity`,
+          commandIndex,
+          'wearDensity',
+          'wearDensity requires wearColor',
+        ),
+      )
+    }
+  }
+  if ('toneVariation' in command) {
+    const toneVariation = command.toneVariation
+    if (
+      typeof toneVariation !== 'number'
+      || !Number.isFinite(toneVariation)
+      || toneVariation < 0
+      || toneVariation > 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-tone-variation',
+          `${path}.toneVariation`,
+          commandIndex,
+          'toneVariation',
+          'expected a finite tone variation in the 0-1 range',
         ),
       )
     }
@@ -9444,6 +10076,499 @@ function validateMoveVertices(
   validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
   validateMoveVertexIds(command, path, commandIndex, issues)
   validateMoveDelta(command, path, commandIndex, issues)
+}
+
+function validateDistributeDetails(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DISTRIBUTE_DETAILS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.idPrefix`, commandIndex, 'idPrefix', 'missing idPrefix'),
+    )
+  } else {
+    validateStableId(command.idPrefix, `${path}.idPrefix`, commandIndex, 'idPrefix', issues)
+  }
+
+  const hasFaceIds = 'faceIds' in command
+  const hasSelector = 'selector' in command
+  if (hasFaceIds && hasSelector) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        `${path}.selector`,
+        commandIndex,
+        'selector',
+        'selector is mutually exclusive with faceIds; supply exactly one target mode',
+      ),
+    )
+  } else if (hasSelector) {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  } else if (hasFaceIds) {
+    const faceIds = command.faceIds
+    if (!Array.isArray(faceIds) || faceIds.length < 1 || faceIds.length > MAX_DISTRIBUTE_FACES) {
+      issues.push(
+        issue(
+          'invalid-count',
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          `expected between 1 and ${MAX_DISTRIBUTE_FACES} face ids`,
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      faceIds.forEach((faceId, faceIndex) => {
+        validateReferenceId(faceId, `${path}.faceIds[${faceIndex}]`, commandIndex, 'faceIds', issues)
+        if (typeof faceId === 'string') {
+          if (seen.has(faceId)) {
+            issues.push(
+              issue(
+                'duplicate-id',
+                `${path}.faceIds[${faceIndex}]`,
+                commandIndex,
+                'faceIds',
+                `duplicate face id "${faceId}"`,
+              ),
+            )
+          }
+          seen.add(faceId)
+        }
+      })
+    }
+  } else {
+    issues.push(
+      issue('missing-field', `${path}.faceIds`, commandIndex, 'faceIds', 'missing faceIds'),
+    )
+  }
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.seed`, commandIndex, 'seed', 'missing seed'),
+    )
+  } else if (
+    !Number.isSafeInteger(command.seed) ||
+    (command.seed as number) < 0 ||
+    (command.seed as number) > MAX_SCATTER_SEED
+  ) {
+    issues.push(
+      issue(
+        'invalid-seed',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        `expected a safe integer seed in the 0-${MAX_SCATTER_SEED} range`,
+      ),
+    )
+  }
+
+  if (!('count' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.count`, commandIndex, 'count', 'missing count'),
+    )
+  } else if (
+    !Number.isSafeInteger(command.count) ||
+    (command.count as number) < MIN_EXPANSION_STEPS ||
+    (command.count as number) > MAX_EXPANSION_STEPS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        `expected a safe integer count in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+      ),
+    )
+  }
+
+  if ('minSeparation' in command) {
+    const minSeparation = command.minSeparation
+    if (
+      typeof minSeparation !== 'number' ||
+      !Number.isFinite(minSeparation) ||
+      minSeparation < 0
+    ) {
+      issues.push(
+        issue(
+          'invalid-separation',
+          `${path}.minSeparation`,
+          commandIndex,
+          'minSeparation',
+          'expected a finite nonnegative minSeparation',
+        ),
+      )
+    }
+  }
+
+  if ('alignToNormal' in command && typeof command.alignToNormal !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-separation',
+        `${path}.alignToNormal`,
+        commandIndex,
+        'alignToNormal',
+        'expected a boolean alignToNormal',
+      ),
+    )
+  }
+
+  if ('scaleRange' in command) {
+    validateScatterScalarRange(
+      command.scaleRange,
+      `${path}.scaleRange`,
+      commandIndex,
+      'scaleRange',
+      'invalid-scale-range',
+      (min, max) =>
+        min > 0 && min <= max ? null : 'expected 0 < min <= max',
+      issues,
+    )
+  }
+}
+
+function validateConnectPoints(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CONNECT_POINTS_FIELDS, path, commandIndex, issues)
+
+  if (!('primitive' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.primitive`, commandIndex, 'primitive', 'missing primitive'),
+    )
+  } else if (
+    typeof command.primitive !== 'string' ||
+    !CONNECT_PRIMITIVE_KINDS.includes(command.primitive as ConnectPrimitiveKind)
+  ) {
+    issues.push(
+      issue(
+        'unknown-primitive',
+        `${path}.primitive`,
+        commandIndex,
+        'primitive',
+        'expected "box" or "cylinder"',
+      ),
+    )
+  }
+
+  if ('partId' in command) {
+    validateStableId(command.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+  for (const field of ['from', 'to'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else {
+      validateStrictVec3(command[field], `${path}.${field}`, commandIndex, field, issues)
+    }
+  }
+
+  if (!('size' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.size`, commandIndex, 'size', 'missing size'),
+    )
+  } else if (
+    typeof command.size !== 'number' ||
+    !Number.isFinite(command.size) ||
+    command.size <= 0
+  ) {
+    issues.push(
+      issue(
+        'invalid-dimensions',
+        `${path}.size`,
+        commandIndex,
+        'size',
+        'expected size to be a finite positive number',
+      ),
+    )
+  }
+
+  if ('segments' in command) {
+    const validValue =
+      command.segments === 8 || command.segments === 16 || command.segments === 32
+    if (!validValue || command.primitive !== 'cylinder') {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          'expected segments 8, 16 or 32 on a cylinder only',
+        ),
+      )
+    }
+  }
+
+  if ('parentGroupId' in command && command.parentGroupId !== null) {
+    validateReferenceId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues)
+  }
+}
+
+function validateBendPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BEND_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  const validateAxisField = (field: 'axis' | 'transverseAxis'): void => {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      typeof command[field] !== 'string' ||
+      !EDIT_AXES.includes(command[field] as EditAxis)
+    ) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          'expected "x", "y" or "z"',
+        ),
+      )
+    }
+  }
+  validateAxisField('axis')
+  validateAxisField('transverseAxis')
+  if (
+    typeof command.axis === 'string' &&
+    command.axis === command.transverseAxis &&
+    EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.transverseAxis`,
+        commandIndex,
+        'transverseAxis',
+        'transverseAxis must differ from axis',
+      ),
+    )
+  }
+
+  if (!('angleDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.angleDegrees`,
+        commandIndex,
+        'angleDegrees',
+        'missing angleDegrees',
+      ),
+    )
+  } else if (
+    typeof command.angleDegrees !== 'number' ||
+    !Number.isFinite(command.angleDegrees) ||
+    Math.abs(command.angleDegrees) > 180
+  ) {
+    issues.push(
+      issue(
+        'invalid-bend-angle',
+        `${path}.angleDegrees`,
+        commandIndex,
+        'angleDegrees',
+        'expected a finite angleDegrees with absolute value at most 180',
+      ),
+    )
+  }
+}
+
+function validateTaperPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TAPER_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected "x", "y" or "z"',
+      ),
+    )
+  }
+
+  for (const field of ['startFactor', 'endFactor'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      typeof command[field] !== 'number' ||
+      !Number.isFinite(command[field]) ||
+      (command[field] as number) <= 0
+    ) {
+      issues.push(
+        issue(
+          'invalid-taper-factor',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a finite positive number`,
+        ),
+      )
+    }
+  }
+}
+
+function validateRandomizeVertices(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, RANDOMIZE_VERTICES_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.seed`, commandIndex, 'seed', 'missing seed'),
+    )
+  } else if (
+    !Number.isSafeInteger(command.seed) ||
+    (command.seed as number) < 0 ||
+    (command.seed as number) > MAX_SCATTER_SEED
+  ) {
+    issues.push(
+      issue(
+        'invalid-seed',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        `expected a safe integer seed in the 0-${MAX_SCATTER_SEED} range`,
+      ),
+    )
+  }
+
+  if (!('amplitudes' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.amplitudes`,
+        commandIndex,
+        'amplitudes',
+        'missing amplitudes',
+      ),
+    )
+  } else if (!isRecord(command.amplitudes)) {
+    issues.push(
+      issue(
+        'invalid-amplitude',
+        `${path}.amplitudes`,
+        commandIndex,
+        'amplitudes',
+        'expected an { x, y, z } amplitudes object',
+      ),
+    )
+  } else {
+    const amplitudes = command.amplitudes
+    for (const key of Object.keys(amplitudes)) {
+      if (!['x', 'y', 'z'].includes(key)) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.amplitudes.${key}`,
+            commandIndex,
+            'amplitudes',
+            `unknown field "${key}"`,
+          ),
+        )
+      }
+    }
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const value = amplitudes[axis]
+      if (!isFiniteNumber(value) || value < 0) {
+        issues.push(
+          issue(
+            'invalid-amplitude',
+            `${path}.amplitudes.${axis}`,
+            commandIndex,
+            'amplitudes',
+            `expected amplitudes.${axis} to be a finite nonnegative number`,
+          ),
+        )
+      }
+    }
+  }
+
+  if ('pinnedVertexIds' in command) {
+    const value = command.pinnedVertexIds
+    if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MOVE_VERTICES) {
+      issues.push(
+        issue(
+          'invalid-vertex-ids',
+          `${path}.pinnedVertexIds`,
+          commandIndex,
+          'pinnedVertexIds',
+          `expected 1-${MAX_MOVE_VERTICES} distinct stored vertex id strings`,
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      value.forEach((vertexId, vertexIndex) => {
+        validateReferenceId(
+          vertexId,
+          `${path}.pinnedVertexIds[${vertexIndex}]`,
+          commandIndex,
+          'pinnedVertexIds',
+          issues,
+        )
+        if (typeof vertexId === 'string') {
+          if (seen.has(vertexId)) {
+            issues.push(
+              issue(
+                'invalid-vertex-ids',
+                `${path}.pinnedVertexIds[${vertexIndex}]`,
+                commandIndex,
+                'pinnedVertexIds',
+                `duplicate vertex id "${vertexId}"`,
+              ),
+            )
+          }
+          seen.add(vertexId)
+        }
+      })
+    }
+  }
 }
 
 function validatePullFace(
@@ -10419,6 +11544,184 @@ function validateMirrorGroup(
   // time against the working document (invalid-id on idPrefix).
 }
 
+function validateSetInstanceMaterialOverride(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_INSTANCE_MATERIAL_OVERRIDE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'copyRootId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'sourceMaterialId', issues)
+  if (!('replacementMaterialId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.replacementMaterialId`,
+        commandIndex,
+        'replacementMaterialId',
+        'missing replacementMaterialId',
+      ),
+    )
+  } else if (command.replacementMaterialId !== null) {
+    validateReferenceId(
+      command.replacementMaterialId,
+      `${path}.replacementMaterialId`,
+      commandIndex,
+      'replacementMaterialId',
+      issues,
+    )
+  }
+}
+
+function validateRefreshInstances(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REFRESH_INSTANCES_FIELDS, path, commandIndex, issues)
+  if ('copyRootId' in command) {
+    validateReferenceId(command.copyRootId, `${path}.copyRootId`, commandIndex, 'copyRootId', issues)
+  }
+}
+
+function validateMakeUnique(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MAKE_UNIQUE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'copyRootId', issues)
+}
+
+function validateInstanceGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, INSTANCE_GROUP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if ('linked' in command && typeof command.linked !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-link-mode',
+        `${path}.linked`,
+        commandIndex,
+        'linked',
+        'expected a boolean linked flag',
+      ),
+    )
+  }
+
+  if (!('placements' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.placements`, commandIndex, 'placements', 'missing placements'),
+    )
+    return
+  }
+  const placements = command.placements
+  if (!Array.isArray(placements) || placements.length < 1 || placements.length > MAX_INSTANCE_PLACEMENTS) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.placements`,
+        commandIndex,
+        'placements',
+        `expected between 1 and ${MAX_INSTANCE_PLACEMENTS} placements`,
+      ),
+    )
+    return
+  }
+
+  const seenIds = new Set<string>()
+  placements.forEach((placement, placementIndex) => {
+    const entryPath = `${path}.placements[${placementIndex}]`
+    if (!isRecord(placement)) {
+      issues.push(
+        issue(
+          'invalid-count',
+          entryPath,
+          commandIndex,
+          'placements',
+          'expected a placement object with id and position',
+        ),
+      )
+      return
+    }
+    validateKnownFields(placement, INSTANCE_PLACEMENT_FIELDS, entryPath, commandIndex, issues)
+
+    if (!('id' in placement)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.id`, commandIndex, 'id', 'missing id'),
+      )
+    } else {
+      validateStableId(placement.id, `${entryPath}.id`, commandIndex, 'id', issues)
+      if (typeof placement.id === 'string') {
+        if (seenIds.has(placement.id)) {
+          issues.push(
+            issue(
+              'duplicate-id',
+              `${entryPath}.id`,
+              commandIndex,
+              'id',
+              `duplicate placement id "${placement.id}"`,
+            ),
+          )
+        }
+        seenIds.add(placement.id)
+      }
+    }
+
+    if (!('position' in placement)) {
+      issues.push(
+        issue('missing-field', `${entryPath}.position`, commandIndex, 'position', 'missing position'),
+      )
+    } else {
+      validateStrictVec3(placement.position, `${entryPath}.position`, commandIndex, 'position', issues)
+    }
+
+    if ('rotation' in placement) {
+      validateStrictQuaternion(
+        placement.rotation,
+        `${entryPath}.rotation`,
+        commandIndex,
+        'rotation',
+        issues,
+      )
+    }
+    if ('scale' in placement) {
+      validateScale(placement.scale, `${entryPath}.scale`, commandIndex, issues)
+    }
+    if ('name' in placement) {
+      validateName(placement.name, `${entryPath}.name`, commandIndex, issues)
+    }
+    if ('materialOverrides' in placement) {
+      const overrides = placement.materialOverrides
+      if (
+        !isRecord(overrides) ||
+        Object.values(overrides).some(
+          (target) => typeof target !== 'string' || target.trim().length === 0,
+        ) ||
+        Object.keys(overrides).some((key) => key.trim().length === 0)
+      ) {
+        issues.push(
+          issue(
+            'invalid-material-appearance',
+            `${entryPath}.materialOverrides`,
+            commandIndex,
+            'materialOverrides',
+            'expected a record of source material id to replacement material id strings',
+          ),
+        )
+      }
+    }
+  })
+}
+
 function validateDuplicateGroup(
   command: Record<string, unknown>,
   path: string,
@@ -11285,6 +12588,312 @@ function validateSweepProfile(
   }
 }
 
+function validateWrapAround(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, WRAP_AROUND_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'detailPartId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cylinderPartId', issues)
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.idPrefix`, commandIndex, 'idPrefix', 'missing idPrefix'),
+    )
+  } else {
+    validateStableId(command.idPrefix, `${path}.idPrefix`, commandIndex, 'idPrefix', issues)
+  }
+
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  if (!('startAngleDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.startAngleDegrees`,
+        commandIndex,
+        'startAngleDegrees',
+        'missing startAngleDegrees',
+      ),
+    )
+  } else if (!isFiniteNumber(command.startAngleDegrees)) {
+    issues.push(
+      issue(
+        'invalid-wrap-range',
+        `${path}.startAngleDegrees`,
+        commandIndex,
+        'startAngleDegrees',
+        'expected startAngleDegrees to be a finite number',
+      ),
+    )
+  }
+
+  if (!('sweepDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        'missing sweepDegrees',
+      ),
+    )
+  } else if (
+    !isFiniteNumber(command.sweepDegrees) ||
+    command.sweepDegrees <= 0 ||
+    command.sweepDegrees > 360
+  ) {
+    issues.push(
+      issue(
+        'invalid-wrap-range',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        'expected sweepDegrees to be a finite number in (0, 360]',
+      ),
+    )
+  }
+
+  if ('axialOffset' in command && !isFiniteNumber(command.axialOffset)) {
+    issues.push(
+      issue(
+        'invalid-wrap-range',
+        `${path}.axialOffset`,
+        commandIndex,
+        'axialOffset',
+        'expected axialOffset to be a finite number',
+      ),
+    )
+  }
+}
+
+function validatePanelizeQuad(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PANELIZE_QUAD_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  if (!('groupId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.groupId`, commandIndex, 'groupId', 'missing groupId'),
+    )
+  } else {
+    validateStableId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+  if ('groupName' in command) {
+    const groupName = command.groupName
+    if (
+      typeof groupName !== 'string' ||
+      groupName.trim().length === 0 ||
+      [...groupName].length > 120
+    ) {
+      issues.push(
+        issue(
+          'invalid-name',
+          `${path}.groupName`,
+          commandIndex,
+          'groupName',
+          'expected a nonblank groupName of at most 120 code points',
+        ),
+      )
+    }
+  }
+
+  for (const field of ['rows', 'columns'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      !Number.isSafeInteger(command[field]) ||
+      (command[field] as number) < 1 ||
+      (command[field] as number) > 64
+    ) {
+      issues.push(
+        issue(
+          'invalid-panel-grid',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be an integer in the 1-64 range`,
+        ),
+      )
+    }
+  }
+
+  if (!('gap' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.gap`, commandIndex, 'gap', 'missing gap'),
+    )
+  } else if (!isFiniteNumber(command.gap) || command.gap < 0 || command.gap >= 0.5) {
+    issues.push(
+      issue(
+        'invalid-panel-gap',
+        `${path}.gap`,
+        commandIndex,
+        'gap',
+        'expected gap to be a finite cell fraction in [0, 0.5)',
+      ),
+    )
+  }
+
+  if (!('thickness' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.thickness`, commandIndex, 'thickness', 'missing thickness'),
+    )
+  } else if (!isFiniteNumber(command.thickness) || command.thickness < 0) {
+    issues.push(
+      issue(
+        'invalid-panel-thickness',
+        `${path}.thickness`,
+        commandIndex,
+        'thickness',
+        'expected thickness to be a finite nonnegative number',
+      ),
+    )
+  }
+}
+
+function validateExtrudeProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, EXTRUDE_PROFILE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  if (!('outline' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.outline`, commandIndex, 'outline', 'missing outline'),
+    )
+  } else {
+    const outlineIssue = validateSweepSectionPoints(command.outline)
+    if (outlineIssue !== null) {
+      const codeByReason = {
+        'invalid-section': 'invalid-sweep-section',
+        'degenerate-section': 'degenerate-sweep-section',
+        'self-intersecting-section': 'self-intersecting-sweep-section',
+      } as const
+      let issuePath = `${path}.outline`
+      let issueField = 'outline'
+      if (outlineIssue.pointIndex !== undefined) {
+        if (outlineIssue.reason === 'invalid-section' && outlineIssue.coordinate !== undefined) {
+          issuePath = `${path}.outline[${outlineIssue.pointIndex}].${outlineIssue.coordinate}`
+          issueField = `outline[${outlineIssue.pointIndex}].${outlineIssue.coordinate}`
+        } else {
+          issuePath = `${path}.outline[${outlineIssue.pointIndex}]`
+          issueField = `outline[${outlineIssue.pointIndex}]`
+        }
+      }
+      issues.push(
+        issue(codeByReason[outlineIssue.reason], issuePath, commandIndex, issueField, outlineIssue.message),
+      )
+    }
+  }
+
+  if (!('offset' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.offset`, commandIndex, 'offset', 'missing offset'),
+    )
+  } else if (!isRecord(command.offset)) {
+    issues.push(
+      issue(
+        'invalid-extrusion-offset',
+        `${path}.offset`,
+        commandIndex,
+        'offset',
+        'expected an { x, y, z } offset object',
+      ),
+    )
+  } else {
+    const offset = command.offset
+    for (const key of Object.keys(offset)) {
+      if (!['x', 'y', 'z'].includes(key)) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.offset.${key}`,
+            commandIndex,
+            'offset',
+            `unknown field "${key}"`,
+          ),
+        )
+      }
+    }
+    let nonzero = false
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const value = offset[axis]
+      if (!isFiniteNumber(value)) {
+        issues.push(
+          issue(
+            'invalid-extrusion-offset',
+            `${path}.offset.${axis}`,
+            commandIndex,
+            'offset',
+            `expected offset.${axis} to be a finite number`,
+          ),
+        )
+      } else if (value !== 0) {
+        nonzero = true
+      }
+    }
+    if (!nonzero && ['x', 'y', 'z'].every((axis) => isFiniteNumber(offset[axis]))) {
+      issues.push(
+        issue(
+          'invalid-extrusion-offset',
+          `${path}.offset`,
+          commandIndex,
+          'offset',
+          'expected a nonzero extrusion offset',
+        ),
+      )
+    }
+  }
+
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue('invalid-smooth-shading', `${path}.smoothShading`, commandIndex, 'smoothShading', 'expected a boolean smoothShading value'),
+    )
+  }
+}
+
 function validateCreatePaintSheet(
   command: Record<string, unknown>,
   path: string,
@@ -11360,6 +12969,83 @@ function validateCreatePaintSheet(
     validateColor(command.background, `${path}.background`, commandIndex, issues, 'background')
   }
 }
+
+function validateAllocateFaceRegion(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ALLOCATE_FACE_REGION_FIELDS, path, commandIndex, issues)
+
+  if (!('textureId' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.textureId`, commandIndex, 'textureId', 'missing textureId'),
+    )
+  } else {
+    validateStableId(command.textureId, `${path}.textureId`, commandIndex, 'textureId', issues)
+  }
+
+  if (!('name' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.name`, commandIndex, 'name', 'missing name'),
+    )
+  } else {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+
+  const dimensionValid = { width: false, height: false }
+  for (const field of ['width', 'height'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      !Number.isSafeInteger(command[field]) ||
+      (command[field] as number) < 1 ||
+      (command[field] as number) > MAX_SHEET_DIMENSION
+    ) {
+      issues.push(
+        issue(
+          'invalid-sheet-size',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be an integer in the 1-${MAX_SHEET_DIMENSION} range`,
+        ),
+      )
+    } else {
+      dimensionValid[field] = true
+    }
+  }
+  if (
+    dimensionValid.width &&
+    dimensionValid.height &&
+    (command.width as number) * (command.height as number) > MAX_SHEET_PIXELS
+  ) {
+    issues.push(
+      issue(
+        'invalid-sheet-size',
+        `${path}.height`,
+        commandIndex,
+        'height',
+        `expected width × height to be at most ${MAX_SHEET_PIXELS} pixels`,
+      ),
+    )
+  }
+
+  if (!('background' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.background`, commandIndex, 'background', 'missing background'),
+    )
+  } else {
+    validateColor(command.background, `${path}.background`, commandIndex, issues, 'background')
+  }
+}
+
 
 function validateProjectUv(
   command: Record<string, unknown>,
@@ -12548,6 +14234,41 @@ function validateMaterialAppearanceFields(
       }
     }
   }
+  if ('emissiveStrength' in command) {
+    present = true
+    const value = command.emissiveStrength
+    if (
+      value !== null &&
+      (typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > 32)
+    ) {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}.emissiveStrength`,
+          commandIndex,
+          'emissiveStrength',
+          'expected a finite number in [0, 32] or null',
+        ),
+      )
+    }
+  }
+  if ('doubleSided' in command) {
+    present = true
+    if (command.doubleSided !== null && typeof command.doubleSided !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-material-appearance',
+          `${path}.doubleSided`,
+          commandIndex,
+          'doubleSided',
+          'expected a boolean doubleSided or null',
+        ),
+      )
+    }
+  }
   return present
 }
 
@@ -12613,6 +14334,22 @@ function validateCreateMaterial(
     )
   }
   if (
+    command.unlit === true &&
+    'emissiveStrength' in command &&
+    typeof command.emissiveStrength === 'number' &&
+    command.emissiveStrength !== 0
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.emissiveStrength`,
+        commandIndex,
+        'emissiveStrength',
+        'unlit materials cannot carry emission strength',
+      ),
+    )
+  }
+  if (
     'alphaCutoff' in command &&
     command.alphaCutoff !== null &&
     command.alphaMode !== 'MASK'
@@ -12665,6 +14402,22 @@ function validateUpdateMaterial(
         commandIndex,
         'emissive',
         'unlit materials cannot carry emissive',
+      ),
+    )
+  }
+  if (
+    command.unlit === true &&
+    'emissiveStrength' in command &&
+    typeof command.emissiveStrength === 'number' &&
+    command.emissiveStrength !== 0
+  ) {
+    issues.push(
+      issue(
+        'invalid-material-appearance',
+        `${path}.emissiveStrength`,
+        commandIndex,
+        'emissiveStrength',
+        'unlit materials cannot carry emission strength',
       ),
     )
   }
@@ -12890,6 +14643,21 @@ function validateCommand(
     case 'set-primitive-segments':
       validateSetPrimitiveSegments(value, path, index, issues)
       return
+    case 'randomize-vertices':
+      validateRandomizeVertices(value, path, index, issues)
+      return
+    case 'taper-part':
+      validateTaperPart(value, path, index, issues)
+      return
+    case 'bend-part':
+      validateBendPart(value, path, index, issues)
+      return
+    case 'connect-points':
+      validateConnectPoints(value, path, index, issues)
+      return
+    case 'distribute-details':
+      validateDistributeDetails(value, path, index, issues)
+      return
     case 'move-vertices':
       validateMoveVertices(value, path, index, issues)
       return
@@ -12910,6 +14678,9 @@ function validateCommand(
       return
     case 'create-paint-sheet':
       validateCreatePaintSheet(value, path, index, issues)
+      return
+    case 'allocate-face-region':
+      validateAllocateFaceRegion(value, path, index, issues)
       return
     case 'project-uv':
       validateProjectUv(value, path, index, issues)
@@ -12980,6 +14751,18 @@ function validateCommand(
     case 'duplicate-group':
       validateDuplicateGroup(value, path, index, issues)
       return
+    case 'instance-group':
+      validateInstanceGroup(value, path, index, issues)
+      return
+    case 'make-unique':
+      validateMakeUnique(value, path, index, issues)
+      return
+    case 'refresh-instances':
+      validateRefreshInstances(value, path, index, issues)
+      return
+    case 'set-instance-material-override':
+      validateSetInstanceMaterialOverride(value, path, index, issues)
+      return
     case 'scatter-parts':
       validateScatterParts(value, path, index, issues)
       return
@@ -12988,6 +14771,15 @@ function validateCommand(
       return
     case 'lathe-profile':
       validateLatheProfile(value, path, index, issues)
+      return
+    case 'wrap-around':
+      validateWrapAround(value, path, index, issues)
+      return
+    case 'panelize-quad':
+      validatePanelizeQuad(value, path, index, issues)
+      return
+    case 'extrude-profile':
+      validateExtrudeProfile(value, path, index, issues)
       return
     case 'sweep-profile':
       validateSweepProfile(value, path, index, issues)
@@ -13455,6 +15247,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'materials': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'instances': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'cursor'].includes(field)) {
           issues.push(
@@ -14354,6 +16163,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   spatial: ['kind', 'nodeId', 'includeDescendants'],
   'asset-check': ['kind', 'rootGroupId', 'limits'],
   materials: ['kind', 'cursor'],
+  instances: ['kind', 'cursor'],
 }
 
 const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([

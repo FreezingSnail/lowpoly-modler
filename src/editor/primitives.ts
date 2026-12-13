@@ -2159,6 +2159,343 @@ export function createSweepMesh(options: SweepMeshOptions): Mesh {
   return { vertices, faces }
 }
 
+/** Options for {@link createExtrudeMesh} (G04). */
+export interface ExtrudeMeshOptions {
+  /** Unique id prefix; use the owning part id (as `createPrimitivePart` does). */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /** Simple 2D outline polygon (3..32 points); see {@link validateSweepSectionPoints}. */
+  outline: readonly SweepSectionPoint[]
+  /** Straight extrusion vector in part-local units; must be finite and nonzero. */
+  offset: Vec3
+  /** When true, band faces are tagged smooth (caps stay flat). Defaults to flat. */
+  smoothShading?: boolean
+}
+
+/**
+ * Extrude one planar outline into a capped two-station sweep (G04): the
+ * outline ring at the origin and an identical ring translated by
+ * `offset`, built entirely by {@link createSweepMesh} with the two-point
+ * path `[origin, offset]`, so winding, caps and frame conventions match
+ * `sweep-profile` exactly (for a +Z offset the outline's +Y maps to
+ * world -Y under the sweep frame). Self-intersecting outlines (bow ties)
+ * and zero/non-finite offsets throw before any geometry is built.
+ */
+export function createExtrudeMesh(options: ExtrudeMeshOptions): Mesh {
+  const { offset } = options
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (typeof offset[axis] !== 'number' || !Number.isFinite(offset[axis])) {
+      throw new Error(`Cannot extrude profile: offset.${axis} must be a finite number`)
+    }
+  }
+  if (offset.x === 0 && offset.y === 0 && offset.z === 0) {
+    throw new Error('Cannot extrude profile: offset must be nonzero')
+  }
+  const sectionIssue = validateSweepSectionPoints(options.outline)
+  if (sectionIssue !== null) {
+    throw new Error(`Cannot extrude profile: ${sectionIssue.message}`)
+  }
+  return createSweepMesh({
+    idPrefix: options.idPrefix,
+    baseColor: options.baseColor,
+    path: [{ x: 0, y: 0, z: 0 }, { ...offset }],
+    section: options.outline,
+    closed: false,
+    caps: true,
+    smoothShading: options.smoothShading,
+  })
+}
+
+export interface CreateExtrudePartOptions extends Omit<ExtrudeMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/** Build a document part whose mesh is one extruded outline. See {@link createExtrudeMesh}. */
+export function createExtrudePart(options: CreateExtrudePartOptions): PartRecord {
+  const mesh = createExtrudeMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    outline: options.outline,
+    offset: options.offset,
+    smoothShading: options.smoothShading,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
+}
+
+/**
+ * Validate a panelize source quad (G05): exactly four finite corners,
+ * planar (fourth corner on the plane of the first three), convex and
+ * non-degenerate in its own frame. Returns a human message or null.
+ */
+export function validatePanelQuad(
+  corners: readonly Vec3[],
+): string | null {
+  if (corners.length !== 4) {
+    return `expected exactly 4 quad corners; got ${corners.length}`
+  }
+  for (const [index, corner] of corners.entries()) {
+    if (
+      !Number.isFinite(corner.x) ||
+      !Number.isFinite(corner.y) ||
+      !Number.isFinite(corner.z)
+    ) {
+      return `quad corner ${index} must be finite`
+    }
+  }
+  const [c0, c1, c2, c3] = corners
+  const u = swSub(c1, c0)
+  const w = swSub(c3, c0)
+  const normal = swCross(u, w)
+  const normalLength = Math.hypot(normal.x, normal.y, normal.z)
+  const edgeScale = Math.max(
+    Math.hypot(u.x, u.y, u.z),
+    Math.hypot(w.x, w.y, w.z),
+    Math.hypot(c2.x - c1.x, c2.y - c1.y, c2.z - c1.z),
+    Math.hypot(c2.x - c3.x, c2.y - c3.y, c2.z - c3.z),
+  )
+  if (!(normalLength > 0)) {
+    return 'quad is degenerate (zero-area frame)'
+  }
+  const distance =
+    Math.abs(swDot(normal, swSub(c2, c0))) / normalLength
+  if (distance > 1e-9 * Math.max(1, edgeScale)) {
+    return 'quad is warped (corners are not coplanar)'
+  }
+  const uAxis = swScale(u, 1 / Math.hypot(u.x, u.y, u.z))
+  const vAxis = swNorm(swSub(w, swScale(uAxis, swDot(w, uAxis))))
+  const projected = corners.map((corner) => {
+    const d = swSub(corner, c0)
+    return { x: swDot(d, uAxis), y: swDot(d, vAxis) }
+  })
+  let sign = 0
+  for (let i = 0; i < 4; i += 1) {
+    const a = projected[i]
+    const b = projected[(i + 1) % 4]
+    const c = projected[(i + 2) % 4]
+    const cross =
+      (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+    if (cross === 0) {
+      return 'quad is degenerate (collinear corners)'
+    }
+    const nextSign = cross > 0 ? 1 : -1
+    if (sign === 0) sign = nextSign
+    else if (nextSign !== sign) {
+      return 'quad is not convex'
+    }
+  }
+  return null
+}
+
+/** Unit normal of a validated panel quad (frame u × v direction). */
+export function panelQuadNormal(corners: readonly Vec3[]): Vec3 {
+  const [c0, c1, , c3] = corners
+  return swNorm(swCross(swSub(c1, c0), swSub(c3, c0)))
+}
+
+/** Bilinear point on a quad at parameters (s, t) in [0, 1]². */
+export function panelQuadPoint(
+  corners: readonly Vec3[],
+  s: number,
+  t: number,
+): Vec3 {
+  const [c0, c1, c2, c3] = corners
+  const bottom = swAdd(c0, swScale(swSub(c1, c0), s))
+  const top = swAdd(c3, swScale(swSub(c2, c3), s))
+  return swAdd(bottom, swScale(swSub(top, bottom), t))
+}
+
+export interface PanelPlateMeshOptions {
+  /** Unique id prefix; use the owning part id. */
+  idPrefix: string
+  /** Overrides the default face colours. */
+  baseColor?: Rgba
+  /** Bottom quad corners in loop order (inset bilinear corners). */
+  corners: readonly Vec3[]
+  /** Unit plate normal (raised direction for the top ring). */
+  normal: Vec3
+  /** Raise distance along `normal` for the top ring; finite and >= 0. */
+  thickness: number
+}
+
+/**
+ * One raised inset plate (G05): an 8-vertex prism over a bottom quad,
+ * top ring offset by `normal * thickness`. Faces: top quad,
+ * reversed bottom quad, one side quad per edge — outward winding for a
+ * CCW bottom loop seen from `normal`; CW loops flip every facing
+ * consistently (the sweep convention). Vertex ids are
+ * `${idPrefix}-vertex-bottom-{j}` / `-vertex-top-{j}`; face ids
+ * `-face-top`, `-face-bottom`, `-face-side-{j}`.
+ */
+export function createPanelPlateMesh(options: PanelPlateMeshOptions): Mesh {
+  const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
+  if (options.corners.length !== 4) {
+    throw new Error(
+      `Cannot create panel plate: expected exactly 4 corners; got ${options.corners.length}`,
+    )
+  }
+  if (!Number.isFinite(options.thickness) || options.thickness < 0) {
+    throw new Error('Cannot create panel plate: thickness must be finite and >= 0')
+  }
+  const normalLength = Math.hypot(
+    options.normal.x,
+    options.normal.y,
+    options.normal.z,
+  )
+  if (!(normalLength > 0)) {
+    throw new Error('Cannot create panel plate: normal must be nonzero')
+  }
+  const unit = swScale(options.normal, 1 / normalLength)
+  const vertices: MeshVertex[] = []
+  const bottomIds: string[] = []
+  const topIds: string[] = []
+  options.corners.forEach((corner, j) => {
+    const bottomId = `${idPrefix}-vertex-bottom-${j}`
+    bottomIds.push(bottomId)
+    vertices.push(makeVertex(bottomId, corner.x, corner.y, corner.z))
+  })
+  options.corners.forEach((corner, j) => {
+    const topId = `${idPrefix}-vertex-top-${j}`
+    topIds.push(topId)
+    const p = swAdd(corner, swScale(unit, options.thickness))
+    vertices.push(makeVertex(topId, p.x, p.y, p.z))
+  })
+  const faces: SolidFace[] = [
+    makeFace(`${idPrefix}-face-top`, [...topIds], baseColor),
+    makeFace(`${idPrefix}-face-bottom`, [...bottomIds].reverse(), baseColor),
+  ]
+  for (let j = 0; j < 4; j += 1) {
+    const next = (j + 1) % 4
+    faces.push(
+      makeFace(
+        `${idPrefix}-face-side-${j}`,
+        [bottomIds[j], bottomIds[next], topIds[next], topIds[j]],
+        baseColor,
+      ),
+    )
+  }
+  return { vertices, faces }
+}
+
+export interface CreatePanelPlatePartOptions extends Omit<PanelPlateMeshOptions, 'idPrefix'> {
+  id: string
+  name: string
+  parentGroupId?: string | null
+  /** Override the default ground-resting placement. */
+  transform?: Transform
+}
+
+/** Build a document part whose mesh is one raised inset plate. See {@link createPanelPlateMesh}. */
+export function createPanelPlatePart(options: CreatePanelPlatePartOptions): PartRecord {
+  const mesh = createPanelPlateMesh({
+    idPrefix: options.id,
+    baseColor: options.baseColor,
+    corners: options.corners,
+    normal: options.normal,
+    thickness: options.thickness,
+  })
+  return createPart({
+    id: options.id,
+    name: options.name,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: options.transform ?? groundTransform(mesh),
+    mesh,
+  })
+}
+
+/** One qualifying cylinder side facet (G05/G07 wrap placement). */
+export interface CylinderSideFacet {
+  faceId: string
+  /** Part-local face centroid. */
+  center: Vec3
+  /** Unit outward geometric normal (part-local). */
+  normal: Vec3
+  /** Centroid angle around the Y axis: atan2(z, x) in degrees, [-180, 180]. */
+  angleDegrees: number
+}
+
+/**
+ * Detect the side facets of a faceted Y-axis cylinder part (G07):
+ * faces whose corners all lie at one radius from the Y axis, whose
+ * Newell normal is perpendicular to Y and points outward, sharing one
+ * radius across facets. Returns facets in mesh order, or null when the
+ * part is not a compatible faceted cylinder (fewer than five qualifying
+ * facets — a box prism's four sides do not qualify — or inconsistent
+ * radii). Caps (normal ±Y) and inward faces (tube bore) never qualify.
+ */
+export function cylinderSideFacets(part: PartRecord): CylinderSideFacet[] | null {
+  const byId = new Map(part.mesh.vertices.map((v) => [v.id, v.position] as const))
+  const facets: CylinderSideFacet[] = []
+  let radius: number | null = null
+  for (const face of part.mesh.faces) {
+    const corners: Vec3[] = []
+    let complete = true
+    for (const vertexId of face.vertexIds) {
+      const position = byId.get(vertexId)
+      if (position === undefined) {
+        complete = false
+        break
+      }
+      corners.push(position)
+    }
+    if (!complete || corners.length < 3) continue
+    const center = {
+      x: corners.reduce((sum, p) => sum + p.x, 0) / corners.length,
+      y: corners.reduce((sum, p) => sum + p.y, 0) / corners.length,
+      z: corners.reduce((sum, p) => sum + p.z, 0) / corners.length,
+    }
+    const centerRadius = Math.hypot(center.x, center.z)
+    if (!(centerRadius > 0)) continue
+    const cornerRadius = Math.hypot(corners[0].x, corners[0].z)
+    if (
+      corners.some(
+        (corner) =>
+          Math.abs(Math.hypot(corner.x, corner.z) - cornerRadius) >
+          1e-9 * (1 + cornerRadius),
+      )
+    ) {
+      continue
+    }
+    let nx = 0
+    let ny = 0
+    let nz = 0
+    for (let i = 0; i < corners.length; i += 1) {
+      const a = corners[i]
+      const b = corners[(i + 1) % corners.length]
+      nx += a.y * b.z - a.z * b.y
+      ny += a.z * b.x - a.x * b.z
+      nz += a.x * b.y - a.y * b.x
+    }
+    const length = Math.hypot(nx, ny, nz)
+    if (!(length > 0)) continue
+    const normal = { x: nx / length, y: ny / length, z: nz / length }
+    if (Math.abs(normal.y) > 1e-9) continue
+    if (normal.x * center.x + normal.z * center.z <= 0) continue
+    if (radius === null) {
+      radius = cornerRadius
+    } else if (Math.abs(cornerRadius - radius) > 1e-9 * (1 + radius)) {
+      return null
+    }
+    facets.push({
+      faceId: face.id,
+      center,
+      normal,
+      angleDegrees: (Math.atan2(center.z, center.x) * 180) / Math.PI,
+    })
+  }
+  return facets.length >= 5 ? facets : null
+}
+
 /** Build a document part whose mesh is one swept section. See {@link createSweepMesh}. */
 export function createSweepPart(options: CreateSweepPartOptions): PartRecord {
   const mesh = createSweepMesh({

@@ -2725,6 +2725,38 @@ describe('project presentation resolution (R12)', () => {
     )
     expect(cornerOf(again.png)).toEqual([0, 0, 0, 255])
   })
+
+  it('saved outlines presentation renders outlines by default; explicit false wins; legacy stays off', async () => {
+    stubCanvas()
+    const doc = shellDocument()
+    doc.presentation = { outlines: true }
+    const renderer = new FrameRenderer()
+    const factory = () => renderer as unknown as THREE.WebGLRenderer
+
+    const saved = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: factory },
+    )
+    expect(saved.outline).toBe(true)
+    expect(renderer.lineSegments.length).toBeGreaterThan(0)
+
+    const override = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32, outline: false }),
+      { rendererFactory: factory },
+    )
+    expect(override.outline).toBe(false)
+    expect(doc.presentation).toEqual({ outlines: true })
+
+    const legacy = shellDocument()
+    const plain = await renderScenePng(
+      legacy, 0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 32, height: 32 }),
+      { rendererFactory: factory },
+    )
+    expect(plain.outline).toBe(false)
+  })
 })
 
 describe('visible pixel counting (V09)', () => {

@@ -27,6 +27,7 @@ import type {
 import {
   PaintAllocationError,
   isProjectAtlasTexture,
+  projectFaceOntoRect,
   projectFaceOntoSheet,
 } from './allocateUv'
 import {
@@ -93,6 +94,9 @@ export interface CreatePaintSheetParams {
   height: number
   background: Rgba
 }
+
+/** P07 variable-resolution region: same shape as a paint-sheet creation. */
+export type AllocateFaceRegionParams = CreatePaintSheetParams
 
 export interface ProjectUvParams {
   partId: string
@@ -238,6 +242,123 @@ export function createPaintSheetDocument(
       'unsupported-geometry',
       'faceId',
       message || 'failed to project the face onto the sheet',
+    )
+  }
+
+  const pixels = new Uint8Array(params.width * params.height * 4)
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    pixels[offset] = params.background[0]
+    pixels[offset + 1] = params.background[1]
+    pixels[offset + 2] = params.background[2]
+    pixels[offset + 3] = params.background[3]
+  }
+  const sheet: TextureRecord = {
+    id: params.textureId,
+    ownerPartId: part.id,
+    width: params.width,
+    height: params.height,
+    pixels,
+    kind: 'imported',
+    source: {
+      name: params.name,
+      uri: null,
+      mimeType: 'image/png',
+      width: params.width,
+      height: params.height,
+      wrap: 'clamp',
+    },
+  }
+
+  const nextPart: PartRecord = {
+    ...part,
+    mesh: {
+      ...part.mesh,
+      faces: part.mesh.faces.map((candidate) =>
+        candidate.id === face.id
+          ? { ...candidate, textureId: params.textureId, slot: 0, uvs }
+          : candidate,
+      ),
+    },
+  }
+
+  return {
+    document: {
+      ...replacePart(working, nextPart),
+      textures: [...working.textures, sheet],
+    },
+    partId: part.id,
+    faceId: face.id,
+    textureId: params.textureId,
+  }
+}
+
+/**
+ * Allocate a variable-resolution paint region for one solid planar face
+ * (P07): a fresh `width` × `height` sheet (same imported semantics and
+ * size caps as {@link createPaintSheetDocument}) with the face stretched
+ * over the ENTIRE rect via {@link projectFaceOntoRect} — no aspect
+ * padding — so a 128×16 strip face gets 128×16 usable texels instead of
+ * a centred patch in a fixed slot. Fixed-slot atlases are untouched.
+ * Lock policy stays with callers, exactly like sheet creation.
+ */
+export function allocateFaceRegionDocument(
+  working: ProjectDocument,
+  params: AllocateFaceRegionParams,
+): { document: ProjectDocument; partId: string; faceId: string; textureId: string } {
+  const part = resolvePart(working, params.partId)
+  const face = resolveFaceOnPart(working, part, params.faceId, 'faceId')
+
+  if (face.textureId !== null) {
+    throw new SheetOpError(
+      'already-mapped',
+      'faceId',
+      `face "${params.faceId}" is already mapped to texture "${face.textureId}"`,
+    )
+  }
+
+  if (working.textures.some((texture) => texture.id === params.textureId)) {
+    throw new SheetOpError(
+      'duplicate-id',
+      'textureId',
+      `texture id "${params.textureId}" is already used`,
+    )
+  }
+
+  for (const field of ['width', 'height'] as const) {
+    const value = params[field]
+    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_SHEET_DIMENSION) {
+      throw new SheetOpError(
+        'invalid-sheet-size',
+        field,
+        `expected ${field} to be an integer in the 1-${MAX_SHEET_DIMENSION} range`,
+      )
+    }
+  }
+  if (params.width * params.height > MAX_SHEET_PIXELS) {
+    throw new SheetOpError(
+      'invalid-sheet-size',
+      'height',
+      `expected width × height to be at most ${MAX_SHEET_PIXELS} pixels`,
+    )
+  }
+
+  let uvs: Uv[]
+  try {
+    uvs = projectFaceOntoRect(part, face, params.width, params.height)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (
+      error instanceof PaintAllocationError &&
+      (message.includes('projected area') ||
+        message.includes('no usable normal') ||
+        message.includes('no usable tangent'))
+    ) {
+      throw new SheetOpError('zero-projection-area', 'faceId', message)
+    }
+    throw new SheetOpError(
+      'unsupported-geometry',
+      'faceId',
+      message || 'failed to project the face onto the region',
     )
   }
 

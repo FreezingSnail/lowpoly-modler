@@ -157,6 +157,8 @@ export interface GltfSourceMaterialMetadata {
   alphaCutoff: number
   /** Validated emissiveFactor triple (linear, [0,1]); null when absent/invalid/black-normalized downstream. */
   emissiveFactor: readonly [number, number, number] | null
+  /** KHR_materials_emissive_strength value (M06); 1 when absent/invalid. */
+  emissiveStrength: number
   doubleSided: boolean
   unlit: boolean
   metallicFactor: number
@@ -2227,6 +2229,24 @@ export function parseEmissiveFactor(
   return components as [number, number, number]
 }
 
+/**
+ * KHR_materials_emissive_strength inverse (M06): finite nonnegative
+ * strength clamped to the record range [0, 32]; absent/invalid → 1.
+ */
+export function parseEmissiveStrength(material: JsonObject): number {
+  const extensions = isRecord(material.extensions)
+    ? material.extensions
+    : undefined
+  const strengthExtension = extensions?.KHR_materials_emissive_strength
+  const raw = isRecord(strengthExtension)
+    ? strengthExtension.emissiveStrength
+    : undefined
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return 1
+  }
+  return Math.min(32, raw)
+}
+
 function readMaterials(
   json: JsonObject,
   images: readonly GltfSourceImageMetadata[],
@@ -2287,6 +2307,7 @@ function readMaterials(
         ? (material.alphaCutoff as number)
         : 0.5,
       emissiveFactor: parseEmissiveFactor(material.emissiveFactor),
+      emissiveStrength: parseEmissiveStrength(material),
       doubleSided: material.doubleSided === true,
       unlit:
         isRecord(material.extensions) &&
