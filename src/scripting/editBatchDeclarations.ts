@@ -470,6 +470,8 @@ export type EditFieldSchemaKind =
   | 'nullableAmbientLight'
   | 'nullableDirectionalLight'
   | 'nullablePointLightList'
+  | 'nullableGrain'
+  | 'nullableDirectionSpace'
   | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
@@ -3867,7 +3869,21 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       required: false,
       kind: 'nullableDirectionalLight',
       description:
-        'Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light.',
+        'Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light and also clears directionSpace unless directionSpace is supplied.',
+    },
+    {
+      name: 'grain',
+      required: false,
+      kind: 'nullableGrain',
+      description:
+        'Complete grain profile (M02): {cellPx finite 1-6, strength finite 0-1, bands integer 2-16}; supplied record replaces the whole profile, null clears to the legacy shading path without forcing ditheredLighting off/on.',
+    },
+    {
+      name: 'directionSpace',
+      required: false,
+      kind: 'nullableDirectionSpace',
+      description:
+        "Directional direction basis (M02): 'camera' stores camera-relative space (requires a directional record in the candidate; rejected when the same patch clears directional), 'world' canonicalizes to absent (world), null clears to world/absent.",
     },
     {
       name: 'pointLights',
@@ -3884,9 +3900,9 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
         'Startup (default) named camera id (R08), applied once on project open; must name an existing saved camera (unknown ids reject unknown-camera). Null clears to the legacy default startup view.',
     },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['pointLights'], ['defaultCameraId']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -4330,7 +4346,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'set-presentation',
-    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution. pointLights (M09) replaces the whole bounded set (at most 8 records, unique ids; invalid entries reject invalid-point-lights naming the entry field) and is reconciled by id in the shared rig, disposing removed lights.',
+    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution. pointLights (M09) replaces the whole bounded set (at most 8 records, unique ids; invalid entries reject invalid-point-lights naming the entry field) and is reconciled by id in the shared rig, disposing removed lights. grain (M02) is a complete {cellPx 1-6, strength 0-1, bands integer 2-16} record replacing the whole profile; null clears it without forcing ditheredLighting. directionSpace (M02) is world|camera|null: camera requires a directional record in the candidate (existing or supplied in the same patch; clearing directional in the same patch while asking camera rejects invalid-presentation at directionSpace), world/null canonicalize to absent, clearing directional without a space clears the space, and a new directional without a space inherits the current space.',
   },
   {
     command: 'draw-face-shapes',
@@ -5071,6 +5087,31 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
                 },
               },
             },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableGrain':
+        schema = {
+          oneOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['cellPx', 'strength', 'bands'],
+              properties: {
+                cellPx: { type: 'number', minimum: 1, maximum: 6 },
+                strength: { type: 'number', minimum: 0, maximum: 1 },
+                bands: { type: 'integer', minimum: 2, maximum: 16 },
+              },
+            },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullableDirectionSpace':
+        schema = {
+          oneOf: [
+            { enum: ['world', 'camera'] },
             { type: 'null' },
           ],
         }

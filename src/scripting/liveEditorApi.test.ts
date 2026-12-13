@@ -14578,6 +14578,288 @@ describe('set-presentation glow (M10)', () => {
   })
 })
 
+describe('set-presentation grain/directionSpace (M02)', () => {
+  const pointA = {
+    id: 'point-a', color: [255, 180, 90] as [number, number, number],
+    position: { x: 1, y: 2, z: 3 }, intensity: 1.5, range: 12,
+  }
+  const pointB = {
+    id: 'point-b', color: [90, 160, 255] as [number, number, number],
+    position: { x: -4, y: 5, z: -6 }, intensity: 0.75, range: 9,
+  }
+  const keyLight = {
+    color: [255, 244, 230] as [number, number, number], intensity: 0.9,
+    direction: { x: 0, y: 3, z: 4 },
+  }
+
+  it('demo: moves second light and changes shading in one revision-pinned edit, sibling unchanged, one undo', () => {
+    const start = createProject({
+      id: 'project-m02-demo', name: 'M02 demo',
+      presentation: { ditheredLighting: true, pointLights: [pointA, pointB] },
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const movedB = { ...pointB, position: { x: 7, y: 8, z: 9 } }
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{
+        type: 'set-presentation',
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        directional: keyLight,
+        directionSpace: 'camera',
+        pointLights: [pointA, movedB],
+      }],
+    })
+    expect(result.ok).toBe(true)
+    expect(session.revision).toBe(1)
+    expect(session.document.presentation).toEqual({
+      ditheredLighting: true,
+      grain: { cellPx: 2, strength: 0.65, bands: 4 },
+      directional: keyLight,
+      directionSpace: 'camera',
+      pointLights: [pointA, movedB],
+    })
+    // Sibling unchanged (same record values)
+    expect(session.document.presentation?.pointLights?.[0]).toEqual(pointA)
+    const reread = detail<LightingInspectionResult>(api.inspectDetails({ kind: 'lighting' }))
+    expect(reread.authored.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(reread.authored.directionSpace).toBe('camera')
+    expect(reread.effective.space).toBe('camera')
+    expect(reread.authored.pointLights).toEqual([pointA, movedB])
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation).toEqual(start.presentation)
+    expect(session.revision).toBe(2)
+  })
+
+  it('first failing case: invalid nested strength + valid point move rejects whole batch at nested field, revision unchanged', () => {
+    const start = createProject({
+      id: 'project-m02-atomic', name: 'M02 atomic',
+      presentation: { pointLights: [pointA, pointB] },
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const movedB = { ...pointB, position: { x: 7, y: 8, z: 9 } }
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [
+        { type: 'set-presentation', grain: { cellPx: 2, strength: 2, bands: 4 } },
+        { type: 'set-presentation', pointLights: [pointA, movedB] },
+      ],
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues.some((i) => i.path === 'commands[0].grain.strength' && i.code === 'invalid-presentation')).toBe(true)
+    }
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+
+  it('rejects invalid grain sizes/bands/missing/unknown and unknown directionSpace atomically', () => {
+    const start = createProject({ id: 'project-m02-bad', name: 'M02 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ grain: { cellPx: 0, strength: 0.5, bands: 4 } }, 'commands[0].grain.cellPx'],
+      [{ grain: { cellPx: 7, strength: 0.5, bands: 4 } }, 'commands[0].grain.cellPx'],
+      [{ grain: { cellPx: 2, strength: -0.1, bands: 4 } }, 'commands[0].grain.strength'],
+      [{ grain: { cellPx: 2, strength: 0.5 } }, 'commands[0].grain.bands'],
+      [{ grain: { strength: 0.5, bands: 4 } }, 'commands[0].grain.cellPx'],
+      [{ grain: { cellPx: 2, strength: 0.5, bands: 1 } }, 'commands[0].grain.bands'],
+      [{ grain: { cellPx: 2, strength: 0.5, bands: 17 } }, 'commands[0].grain.bands'],
+      [{ grain: { cellPx: 2, strength: 0.5, bands: 2.5 } }, 'commands[0].grain.bands'],
+      [{ grain: { cellPx: 2, strength: 0.5, bands: 4, extra: 1 } }, 'commands[0].grain'],
+      [{ grain: 'fine' }, 'commands[0].grain'],
+      [{ grain: { cellPx: Number.NaN, strength: 0.5, bands: 4 } }, 'commands[0].grain.cellPx'],
+      [{ directionSpace: 'side' }, 'commands[0].directionSpace'],
+      [{ directionSpace: 1 }, 'commands[0].directionSpace'],
+      [{ pointLights: [{ ...pointA, position: { x: Number.NaN, y: 0, z: 0 } }] }, 'commands[0].pointLights[0].position'],
+    ]
+    for (const [patch, fieldPath] of cases) {
+      const result = api.execute({
+        dslVersion: 1, baseRevision: 0,
+        commands: [{ type: 'set-presentation', ...patch } as never],
+      })
+      expect(result.ok, fieldPath).toBe(false)
+      if (!result.ok) {
+        expect(result.issues.some((i) => i.path === fieldPath), fieldPath).toBe(true)
+      }
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+    // stale revision atomic for otherwise legal grain/space
+    const stale = api.execute({
+      dslVersion: 1, baseRevision: 99,
+      commands: [{ type: 'set-presentation', grain: { cellPx: 2, strength: 0.5, bands: 4 } }],
+    })
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.code).toBe('stale-revision')
+    expect(session.document).toBe(start)
+  })
+
+  it('validates complete grain and replaces wholesale; null clears without forcing enabled; identical is no-op', () => {
+    const start = createProject({ id: 'project-m02-grain', name: 'M02 grain' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', ditheredLighting: false, grain: { cellPx: 3, strength: 1, bands: 3 } }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({
+      ditheredLighting: false, grain: { cellPx: 3, strength: 1, bands: 3 },
+    })
+    // identical patch: no revision bump (patchProjectPresentation same-ref)
+    const rev = session.revision
+    const docBefore = session.document
+    expect(api.execute({
+      dslVersion: 1, baseRevision: rev,
+      commands: [{ type: 'set-presentation', grain: { cellPx: 3, strength: 1, bands: 3 } }],
+    }).ok).toBe(true)
+    expect(session.revision).toBe(rev)
+    expect(session.document).toBe(docBefore)
+    // replace wholesale
+    expect(api.execute({
+      dslVersion: 1, baseRevision: rev,
+      commands: [{ type: 'set-presentation', grain: { cellPx: 1.25, strength: 0.4, bands: 6 } }],
+    }).ok).toBe(true)
+    expect(session.document.presentation?.grain).toEqual({ cellPx: 1.25, strength: 0.4, bands: 6 })
+    // null clears grain, preserves enabled=false
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', grain: null }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ ditheredLighting: false })
+    const reread = detail<LightingInspectionResult>(api.inspectDetails({ kind: 'lighting' }))
+    expect(reread.authored.grain).toBeUndefined()
+    expect(reread.effective.grain).toBeNull()
+    expect(reread.effective.enabled).toBe(false)
+  })
+
+  it('resolves directionSpace/clear semantics against candidate including existing records', () => {
+    const start = createProject({ id: 'project-m02-space', name: 'M02 space' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    // camera without any directional rejects at directionSpace, atomic
+    const noDir = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', directionSpace: 'camera' }],
+    })
+    expect(noDir.ok).toBe(false)
+    if (!noDir.ok) expect(noDir.issues.some((i) => i.path === 'commands[0].directionSpace' && i.code === 'invalid-presentation')).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+
+    // camera + supplied directional in same patch succeeds
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', directional: keyLight, directionSpace: 'camera' }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ directional: keyLight, directionSpace: 'camera' })
+
+    // camera + clearing directional in same patch rejects
+    const docBefore = session.document
+    const revBefore = session.revision
+    const clash = api.execute({
+      dslVersion: 1, baseRevision: revBefore,
+      commands: [{ type: 'set-presentation', directional: null, directionSpace: 'camera' }],
+    })
+    expect(clash.ok).toBe(false)
+    if (!clash.ok) expect(clash.issues.some((i) => i.path === 'commands[0].directionSpace')).toBe(true)
+    expect(session.document).toBe(docBefore)
+    expect(session.revision).toBe(revBefore)
+
+    // new directional without space inherits camera
+    const key2 = { ...keyLight, intensity: 1.2 }
+    expect(api.execute({
+      dslVersion: 1, baseRevision: revBefore,
+      commands: [{ type: 'set-presentation', directional: key2 }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ directional: key2, directionSpace: 'camera' })
+
+    // world canonicalizes to absent, keeps directional
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', directionSpace: 'world' }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ directional: key2 })
+
+    // camera via existing directional (space-only patch) succeeds
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', directionSpace: 'camera' }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ directional: key2, directionSpace: 'camera' })
+
+    // clearing directional alone clears space too
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', directional: null }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+
+    // null directionSpace clears to world/absent (with directional present)
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', directional: keyLight, directionSpace: 'camera' }],
+    }).ok).toBe(true)
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', directionSpace: null }],
+    }).ok).toBe(true)
+    expect(session.document.presentation).toEqual({ directional: keyLight })
+  })
+
+  it('re-reads after set, null-clear, undo and archive reload; old commands still work', () => {
+    const start = createProject({ id: 'project-m02-reload', name: 'M02 reload' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{
+        type: 'set-presentation',
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        directional: keyLight, directionSpace: 'camera',
+        pointLights: [pointA, pointB],
+      }],
+    }).ok).toBe(true)
+    let reread = detail<LightingInspectionResult>(api.inspectDetails({ kind: 'lighting' }))
+    expect(reread.authored.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(reread.effective.space).toBe('camera')
+
+    // archive reload round-trip preserves grain+space
+    const decoded = decodeProjectArchive(encodeProjectArchive(session.document))
+    expect(decoded.presentation?.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(decoded.presentation?.directionSpace).toBe('camera')
+    const reloadedApi = createLiveEditorApi({ session: new EditorSession(decoded) })
+    const rr = detail<LightingInspectionResult>(reloadedApi.inspectDetails({ kind: 'lighting' }))
+    expect(rr.authored.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(rr.effective.space).toBe('camera')
+
+    // null clear + undo
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', grain: null, directionSpace: null }],
+    }).ok).toBe(true)
+    reread = detail<LightingInspectionResult>(api.inspectDetails({ kind: 'lighting' }))
+    expect(reread.authored.grain).toBeUndefined()
+    expect(reread.effective.space).toBe('world')
+    expect(reread.authored.directional).toEqual(keyLight)
+    expect(session.undo()).toBe(true)
+    reread = detail<LightingInspectionResult>(api.inspectDetails({ kind: 'lighting' }))
+    expect(reread.authored.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(reread.effective.space).toBe('camera')
+
+    // old command shape (no grain/space) still works and preserves them
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', background: [1, 2, 3] }],
+    }).ok).toBe(true)
+    expect(session.document.presentation?.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(session.document.presentation?.directionSpace).toBe('camera')
+  })
+})
+
 describe('geometry and intersections share one group lookup (F06)', () => {
   const ROT_Y_30 = { x: 0, y: 0.2588190451, z: 0, w: 0.9659258263 }
   const ROT_Z_45 = { x: 0, y: 0, z: 0.3826834324, w: 0.9238795325 }

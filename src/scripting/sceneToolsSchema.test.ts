@@ -1219,6 +1219,8 @@ describe('MCP scene tool schema', () => {
       'glow',
       'ambient',
       'directional',
+      'grain',
+      'directionSpace',
       'pointLights',
       'defaultCameraId',
     ])
@@ -1236,6 +1238,18 @@ describe('MCP scene tool schema', () => {
       $ref: '#/$defs/vec3',
     })
     expect(object(directionalVariants[1])).toEqual({ type: 'null' })
+    const grainVariants = object(setProps.grain).oneOf as Array<Record<string, unknown>>
+    expect(object(grainVariants[0]).required).toEqual(['cellPx', 'strength', 'bands'])
+    expect(object(grainVariants[0]).additionalProperties).toBe(false)
+    expect(object(object(grainVariants[0]).properties).cellPx).toMatchObject({ type: 'number', minimum: 1, maximum: 6 })
+    expect(object(object(grainVariants[0]).properties).strength).toMatchObject({ type: 'number', minimum: 0, maximum: 1 })
+    expect(object(object(grainVariants[0]).properties).bands).toMatchObject({ type: 'integer', minimum: 2, maximum: 16 })
+    expect(object(grainVariants[1])).toEqual({ type: 'null' })
+    const spaceVariants = object(setProps.directionSpace).oneOf as Array<Record<string, unknown>>
+    expect(object(spaceVariants[0]).enum).toEqual(['world', 'camera'])
+    expect(object(spaceVariants[1])).toEqual({ type: 'null' })
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['grain'])
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['directionSpace'])
     expect(setPresentation.description).toContain('ambient/directional lighting')
     const addPart = object(definitions.addPart)
     expect(addPart.required).toEqual(['type', 'primitive', 'position'])

@@ -4095,6 +4095,26 @@ mod tests {
             "#/$defs/vec3"
         );
         assert_eq!(directional_variants[1]["type"], json!("null"));
+        let grain_variants = set_presentation["properties"]["grain"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            grain_variants[0]["required"].as_array().unwrap(),
+            &vec![json!("cellPx"), json!("strength"), json!("bands")]
+        );
+        assert_eq!(grain_variants[0]["additionalProperties"], json!(false));
+        assert_eq!(grain_variants[0]["properties"]["cellPx"]["minimum"], json!(1));
+        assert_eq!(grain_variants[0]["properties"]["cellPx"]["maximum"], json!(6));
+        assert_eq!(grain_variants[0]["properties"]["strength"]["maximum"], json!(1));
+        assert_eq!(grain_variants[0]["properties"]["bands"]["type"], json!("integer"));
+        assert_eq!(grain_variants[0]["properties"]["bands"]["minimum"], json!(2));
+        assert_eq!(grain_variants[0]["properties"]["bands"]["maximum"], json!(16));
+        assert_eq!(grain_variants[1]["type"], json!("null"));
+        let space_variants = set_presentation["properties"]["directionSpace"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(space_variants[0]["enum"], json!(["world", "camera"]));
+        assert_eq!(space_variants[1]["type"], json!("null"));
         assert!(set_presentation["description"]
             .as_str()
             .unwrap()

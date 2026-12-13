@@ -4660,7 +4660,55 @@
                 "type": "null"
               }
             ],
-            "description": "Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light."
+            "description": "Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light and also clears directionSpace unless directionSpace is supplied."
+          },
+          "grain": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "cellPx",
+                  "strength",
+                  "bands"
+                ],
+                "properties": {
+                  "cellPx": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "strength": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "bands": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 16
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Complete grain profile (M02): {cellPx finite 1-6, strength finite 0-1, bands integer 2-16}; supplied record replaces the whole profile, null clears to the legacy shading path without forcing ditheredLighting off/on."
+          },
+          "directionSpace": {
+            "oneOf": [
+              {
+                "enum": [
+                  "world",
+                  "camera"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Directional direction basis (M02): 'camera' stores camera-relative space (requires a directional record in the candidate; rejected when the same patch clears directional), 'world' canonicalizes to absent (world), null clears to world/absent."
           },
           "pointLights": {
             "oneOf": [
@@ -4761,6 +4809,16 @@
           },
           {
             "required": [
+              "grain"
+            ]
+          },
+          {
+            "required": [
+              "directionSpace"
+            ]
+          },
+          {
+            "required": [
               "pointLights"
             ]
           },
@@ -4770,7 +4828,7 @@
             ]
           }
         ],
-        "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+        "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
       },
       "drawFaceShapes": {
         "type": "object",

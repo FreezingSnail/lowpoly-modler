@@ -1058,6 +1058,10 @@ export interface SetPresentationCommand {
   ambient?: AmbientPresentationLight | null
   /** Directional light (M08); null clears to the legacy fixed key light. */
   directional?: DirectionalPresentationLight | null
+  /** Complete grain profile (M02); null clears to legacy shading, never forces ditheredLighting. */
+  grain?: GrainRecord | null
+  /** Direction basis (M02): 'camera' requires candidate directional, 'world'/null canonicalize to absent. */
+  directionSpace?: 'world' | 'camera' | null
   /** Bounded point lights (M09), at most 8; the array replaces the whole set, null clears all. */
   pointLights?: PointLightRecord[] | null
   /** Startup (default) named camera id (R08); planner requires an existing record. Null clears to legacy startup. */
@@ -8049,6 +8053,75 @@ function validateSetPresentation(
   }
   validateLightField('ambient', false)
   validateLightField('directional', true)
+  if ('grain' in command) {
+    present = true
+    const grain = command.grain
+    if (grain !== null) {
+      const failGrain = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.grain${suffix}`,
+            commandIndex,
+            'grain',
+            message,
+          ),
+        )
+      }
+      if (!isRecord(grain)) {
+        failGrain('', 'expected a complete grain object {cellPx, strength, bands} or null')
+      } else {
+        for (const key of Object.keys(grain)) {
+          if (!['cellPx', 'strength', 'bands'].includes(key)) {
+            failGrain('', `unknown field "${key}" on grain`)
+          }
+        }
+        if (
+          typeof grain.cellPx !== 'number' ||
+          !Number.isFinite(grain.cellPx) ||
+          grain.cellPx < 1 ||
+          grain.cellPx > 6
+        ) {
+          failGrain('.cellPx', 'expected a finite grain cell size in [1, 6]')
+        }
+        if (
+          typeof grain.strength !== 'number' ||
+          !Number.isFinite(grain.strength) ||
+          grain.strength < 0 ||
+          grain.strength > 1
+        ) {
+          failGrain('.strength', 'expected a finite grain strength in [0, 1]')
+        }
+        if (
+          typeof grain.bands !== 'number' ||
+          !Number.isSafeInteger(grain.bands) ||
+          grain.bands < 2 ||
+          grain.bands > 16
+        ) {
+          failGrain('.bands', 'expected an integer grain band count in [2, 16]')
+        }
+      }
+    }
+  }
+  if ('directionSpace' in command) {
+    present = true
+    const directionSpace = command.directionSpace
+    if (
+      directionSpace !== null &&
+      directionSpace !== 'world' &&
+      directionSpace !== 'camera'
+    ) {
+      issues.push(
+        issue(
+          'invalid-presentation',
+          `${path}.directionSpace`,
+          commandIndex,
+          'directionSpace',
+          "expected 'world', 'camera', or null",
+        ),
+      )
+    }
+  }
   if ('pointLights' in command) {
     present = true
     const lights = command.pointLights
@@ -8171,7 +8244,7 @@ function validateSetPresentation(
         path,
         commandIndex,
         'background',
-        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, pointLights, defaultCameraId',
+        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, grain, directionSpace, pointLights, defaultCameraId',
       ),
     )
   }

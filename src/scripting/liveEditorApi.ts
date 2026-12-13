@@ -12380,7 +12380,26 @@ function applySetPresentation(
       ),
     )
   }
-  return patchProjectPresentation(working, command)
+  const candidate = patchProjectPresentation(working, command)
+  // M02 cross-field: camera space requires a directional in the candidate
+  // (existing or supplied this patch). patchProjectPresentation already
+  // canonicalizes world/null to absent, clears space when directional is
+  // cleared without a space, and inherits space for a new directional.
+  if (
+    candidate.presentation?.directionSpace === 'camera' &&
+    candidate.presentation.directional === undefined
+  ) {
+    fail(
+      issue(
+        'invalid-presentation',
+        `commands[${index}].directionSpace`,
+        index,
+        'directionSpace',
+        'camera direction space requires an authored directional light',
+      ),
+    )
+  }
+  return candidate
 }
 
 /**
