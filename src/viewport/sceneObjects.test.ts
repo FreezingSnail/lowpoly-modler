@@ -7,11 +7,14 @@ import {
   createPart,
   createProject,
   type MappedFace,
+  type Mesh,
+  type MeshVertex,
   type PartRecord,
   type TextureRecord,
 } from '../editor/document'
 import {
   createBoxMesh,
+  createCylinderMesh,
   createPlaneMesh,
   createTubeMesh,
 } from '../editor/primitives'
@@ -24,7 +27,9 @@ import { setNodeLocalTransform } from './partTransform'
 import {
   DocumentScene,
   TextureCache,
+  collectOutlineSegments,
   createPartObject,
+  outlineStats,
   partRenderKey,
 } from './sceneObjects'
 
@@ -874,6 +879,217 @@ describe('DocumentScene outlines overlay (R13)', () => {
     scene.sync(document)
     expect(scene.outlineRoot.children).toHaveLength(0)
     scene.dispose()
+  })
+
+  const outlinePositions = (scene: DocumentScene): number[] => {
+    const lines = scene.outlineRoot.children[0] as THREE.LineSegments | undefined
+    return lines === undefined
+      ? []
+      : Array.from(lines.geometry.getAttribute('position').array as ArrayLike<number>)
+  }
+
+  const flatPoints = (points: readonly { x: number; y: number; z: number }[]): number[] =>
+    points.flatMap((point) => [point.x, point.y, point.z])
+
+  const expectCloseToFlat = (actual: readonly number[], expected: readonly number[]) => {
+    expect(actual.length).toBe(expected.length)
+    actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 6))
+  }
+
+  it('indexes vertices once per mesh instead of scanning per corner/endpoint', () => {
+    const mesh = createCylinderMesh({ segments: 32, idPrefix: 'outline-cyl' })
+    const part = createPart({ id: 'outline-cyl-part', name: 'Cylinder', mesh })
+    const document = createProject({ parts: [part] })
+    let finds = 0
+    let checks = 0
+    const originalFind = mesh.vertices.find.bind(mesh.vertices)
+    mesh.vertices.find = ((predicate: (vertex: MeshVertex) => unknown) => {
+      finds += 1
+      return originalFind((vertex) => {
+        checks += 1
+        return predicate(vertex)
+      })
+    }) as MeshVertex[]['find']
+    try {
+      const buildsBefore = outlineStats.topologyBuilds
+      const points = collectOutlineSegments(document, new Set())
+      expect(points).toHaveLength(128)
+      expect(finds).toBe(0)
+      expect(checks).toBe(0)
+      expect(outlineStats.topologyBuilds).toBe(buildsBefore + 1)
+
+      // Same immutable mesh object: local topology is reused, not rebuilt.
+      const warm = collectOutlineSegments(document, new Set())
+      expect(warm).toEqual(points)
+      expect(finds).toBe(0)
+      expect(outlineStats.topologyBuilds).toBe(buildsBefore + 1)
+
+      // A new mesh object (even sharing the same arrays) is a new identity
+      // and rebuilds topology once, producing identical points.
+      const replaced = createProject({
+        parts: [createPart({ id: part.id, name: part.name, mesh: { ...mesh } })],
+      })
+      expect(collectOutlineSegments(replaced, new Set())).toEqual(points)
+      expect(outlineStats.topologyBuilds).toBe(buildsBefore + 2)
+      expect(finds).toBe(0)
+    } finally {
+      mesh.vertices.find = originalFind
+    }
+  })
+
+  it('refreshes the overlay on a same-transform mesh edit to match cold construction', () => {
+    const part = boxPart('outline-edit-part')
+    const document = createProject({ parts: [part] })
+    const scene = new DocumentScene({ outlines: true })
+    scene.sync(document)
+    const before = outlinePositions(scene)
+    expect(before.length).toBeGreaterThan(0)
+    expectCloseToFlat(before, flatPoints(collectOutlineSegments(document, new Set())))
+
+    // Same part id and unchanged transforms, doubled local X positions.
+    const editedPart: PartRecord = {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        vertices: part.mesh.vertices.map((vertex) => ({
+          ...vertex,
+          position: { ...vertex.position, x: vertex.position.x * 2 },
+        })),
+      },
+    }
+    const edited = createProject({ parts: [editedPart] })
+    const buildsBefore = outlineStats.topologyBuilds
+    scene.sync(edited)
+    const after = outlinePositions(scene)
+    expect(outlineStats.topologyBuilds).toBe(buildsBefore + 1)
+    expect(after).not.toEqual(before)
+    // Capture extractor and a cold scene agree with the refreshed overlay.
+    expectCloseToFlat(after, flatPoints(collectOutlineSegments(edited, new Set())))
+    const cold = new DocumentScene({ outlines: true })
+    cold.sync(edited)
+    expect(outlinePositions(cold)).toEqual(after)
+    cold.dispose()
+
+    // Undo-style return to the original mesh object restores its outline.
+    scene.sync(document)
+    expect(outlinePositions(scene)).toEqual(before)
+    scene.dispose()
+  })
+
+  it('keeps the overlay object on unchanged sync and reuses topology on pose-only changes', () => {
+    const part = boxPart('outline-pose-part')
+    const document = createProject({ parts: [part] })
+    const scene = new DocumentScene({ outlines: true })
+    scene.sync(document)
+    const lines = scene.outlineRoot.children[0]
+    const before = outlinePositions(scene)
+    scene.sync(document)
+    expect(scene.outlineRoot.children[0]).toBe(lines)
+    expect(outlinePositions(scene)).toEqual(before)
+
+    let finds = 0
+    const originalFind = part.mesh.vertices.find.bind(part.mesh.vertices)
+    part.mesh.vertices.find = ((predicate: (vertex: MeshVertex) => unknown) => {
+      finds += 1
+      return originalFind(predicate)
+    }) as MeshVertex[]['find']
+    try {
+      const buildsBefore = outlineStats.topologyBuilds
+      scene.applyPose(
+        document,
+        new Map([
+          [
+            part.id,
+            {
+              position: { x: 100, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              scale: { x: 1, y: 1, z: 1 },
+            },
+          ],
+        ]),
+      )
+      expect(outlineStats.topologyBuilds).toBe(buildsBefore)
+      expect(finds).toBe(0)
+      const moved = outlinePositions(scene)
+      expect(moved.length).toBe(before.length)
+      expect(Math.min(...moved.filter((_, index) => index % 3 === 0))).toBeGreaterThan(90)
+    } finally {
+      part.mesh.vertices.find = originalFind
+    }
+    scene.dispose()
+  })
+
+  it('tracks hidden membership and rebuilds after disposal', () => {
+    const a = boxPart('outline-visible-a')
+    const b = boxPart('outline-visible-b')
+    b.position = { x: 10, y: 0, z: 0 }
+    const document = createProject({ parts: [a, b] })
+    const scene = new DocumentScene({ outlines: true })
+    scene.sync(document)
+    const all = outlinePositions(scene)
+    expectCloseToFlat(all, flatPoints(collectOutlineSegments(document, new Set())))
+
+    scene.setHiddenPartIds(new Set([b.id]))
+    scene.sync(document)
+    const visibleOnly = outlinePositions(scene)
+    expect(visibleOnly.length).toBeLessThan(all.length)
+    expectCloseToFlat(
+      visibleOnly,
+      flatPoints(collectOutlineSegments(document, new Set([b.id]))),
+    )
+
+    scene.setHiddenPartIds(new Set())
+    scene.sync(document)
+    expect(outlinePositions(scene)).toEqual(all)
+
+    scene.dispose()
+    expect(scene.outlineRoot.children).toHaveLength(0)
+    scene.sync(document)
+    expect(outlinePositions(scene)).toEqual(all)
+    scene.dispose()
+  })
+
+  it('preserves missing-vertex and null-normal crease behavior', () => {
+    const base = boxPart('outline-manual-part').mesh
+    const [v0, v1, v2, v3] = base.vertices
+    const meshWithFaces = (cornerLists: readonly string[][]): Mesh => ({
+      vertices: base.vertices,
+      faces: cornerLists.map((vertexIds, index) => ({
+        ...base.faces[0],
+        id: `outline-face-${index}`,
+        vertexIds: [...vertexIds],
+      })),
+    })
+    const partWithMesh = (mesh: Mesh): PartRecord =>
+      createPart({ id: 'outline-manual-part', name: 'Manual', mesh })
+
+    // Boundary edge of a face with a missing corner: only the resolvable
+    // endpoint pair is emitted, matching the sorted edge endpoint order.
+    const missing = meshWithFaces([[v0.id, v1.id, 'missing-vertex']])
+    const [first, second] = v0.id < v1.id ? [v0, v1] : [v1, v0]
+    expect(collectOutlineSegments(createProject({ parts: [partWithMesh(missing)] }), new Set())).toEqual([
+      first.position, second.position,
+    ])
+
+    // A null normal beside a real normal across a shared edge counts as a
+    // crease: faces [a,b,c] and [a,b,missing] emit shared edge a-b plus the
+    // two resolvable boundary edges of the first face, nothing via missing.
+    const shared = meshWithFaces([
+      [v0.id, v1.id, v2.id],
+      [v0.id, v1.id, 'missing-vertex'],
+    ])
+    const points = collectOutlineSegments(
+      createProject({ parts: [partWithMesh(shared)] }),
+      new Set(),
+    )
+    const sortedPair = (left: typeof v0, right: typeof v0) =>
+      left.id < right.id ? [left.position, right.position] : [right.position, left.position]
+    expect(points).toEqual([
+      ...sortedPair(v0, v1),
+      ...sortedPair(v1, v2),
+      ...sortedPair(v2, v0),
+    ])
+    expect(v3.id).toBeTruthy()
   })
 })
 

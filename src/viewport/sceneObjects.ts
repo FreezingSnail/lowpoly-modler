@@ -614,12 +614,116 @@ export const MAX_OUTLINE_SEGMENTS = 100_000
 const OUTLINE_CREASE_DEGREES = 30
 
 /**
+ * Diagnostic counter for outline topology extraction (test/diagnostic
+ * only, mirroring `sceneMathStats`): incremented once per cache miss.
+ * A pose-only refresh reuses cached local segments and never increments
+ * this; a new mesh object (even under the same part id) increments it
+ * exactly once for that mesh.
+ */
+export const outlineStats = { topologyBuilds: 0 }
+
+/** One boundary/crease edge in mesh-local positions. */
+interface LocalOutlineSegment {
+  readonly a: Vec3
+  readonly b: Vec3
+}
+
+/**
+ * Local outline segments cached by immutable mesh identity with weak
+ * ownership. Documents are immutable snapshots (see `EditorSession`):
+ * a geometry edit presents a new mesh object, so a cache hit means the
+ * exact mesh the segments were built from, while any presented new
+ * mesh — including a same-part-id replacement — rebuilds once. Local
+ * segments are pose-independent; pose changes only re-transform them.
+ * Endpoint positions reference the source mesh's vertex positions, so
+ * in-place mutation of a mesh would not be observed (same immutability
+ * assumption as the `partRenderKey` weak cache above).
+ */
+const localOutlineSegmentsByMesh = new WeakMap<Mesh, readonly LocalOutlineSegment[]>()
+
+/**
+ * Build (or reuse) the local boundary/crease endpoint pairs of one
+ * mesh: boundary edges (one adjacent face) plus crease edges whose
+ * adjacent face normals fold by more than 30°, in first-encounter edge
+ * order. Each mesh is resolved through a single vertex-id map (first
+ * record wins for duplicate ids, matching `Array.find` semantics) —
+ * no vertex-array scans inside corner or endpoint loops. Edges with a
+ * missing endpoint vertex are dropped, a null face normal beside any
+ * other normal counts as a crease, and nonmanifold edges keep every
+ * adjacent normal, exactly as the uncached extractor behaved.
+ */
+function localOutlineSegmentsForMesh(mesh: Mesh): readonly LocalOutlineSegment[] {
+  const cached = localOutlineSegmentsByMesh.get(mesh)
+  if (cached !== undefined) {
+    return cached
+  }
+  outlineStats.topologyBuilds += 1
+  const positionById = new Map<string, Vec3>()
+  for (const vertex of mesh.vertices) {
+    if (!positionById.has(vertex.id)) {
+      positionById.set(vertex.id, vertex.position)
+    }
+  }
+  const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
+  interface EdgeAccum {
+    readonly a: string
+    readonly b: string
+    readonly normals: Array<Vec3 | null>
+  }
+  const edges = new Map<string, EdgeAccum>()
+  for (const face of mesh.faces) {
+    const localPositions = face.vertexIds.map((vertexId) => positionById.get(vertexId))
+    const normal = localPositions.every((position) => position !== undefined)
+      ? polygonNormal(localPositions as Vec3[])
+      : null
+    for (let index = 0; index < face.vertexIds.length; index += 1) {
+      const first = face.vertexIds[index]
+      const second = face.vertexIds[(index + 1) % face.vertexIds.length]
+      if (first === second) {
+        continue
+      }
+      const key = first < second ? `${first}\u0000${second}` : `${second}\u0000${first}`
+      const existing = edges.get(key)
+      if (existing === undefined) {
+        edges.set(key, {
+          a: first < second ? first : second,
+          b: first < second ? second : first,
+          normals: [normal],
+        })
+      } else {
+        existing.normals.push(normal)
+      }
+    }
+  }
+  const segments: LocalOutlineSegment[] = []
+  for (const edge of edges.values()) {
+    const isCrease = edge.normals.length >= 2 && edge.normals.some((left, leftIndex) =>
+      edge.normals.slice(leftIndex + 1).some((right) =>
+        left === null || right === null
+          ? true
+          : left.x * right.x + left.y * right.y + left.z * right.z < creaseCosine))
+    if (edge.normals.length === 1 || isCrease) {
+      const a = positionById.get(edge.a)
+      const b = positionById.get(edge.b)
+      if (a !== undefined && b !== undefined) {
+        segments.push({ a, b })
+      }
+    }
+  }
+  localOutlineSegmentsByMesh.set(mesh, segments)
+  return segments
+}
+
+/**
  * Collect outline segments (R11) over mesh face-loop edges only —
  * never triangulation diagonals, which live inside stored face records:
  * boundary edges (one adjacent face) plus crease edges whose adjacent
- * face normals fold by more than 30°. Vertices are transformed by each
- * part's posed world matrix, hidden parts are skipped, and collection
- * stops deterministically at [`MAX_OUTLINE_SEGMENTS`].
+ * face normals fold by more than 30°. Local endpoint pairs come from
+ * the shared per-mesh extractor above (also used by the viewport
+ * overlay via `refreshOutlines`, so capture and overlay agree);
+ * vertices are transformed by each part's posed world matrix, hidden
+ * parts are skipped, and collection stops deterministically at
+ * [`MAX_OUTLINE_SEGMENTS`].
  */
 export function collectOutlineSegments(
   document: ProjectDocument,
@@ -627,72 +731,20 @@ export function collectOutlineSegments(
   poseOverrides?: PoseOverrideMap,
   groupsById: ReadonlyMap<string, GroupRecord> = buildGroupLookup(document),
 ): Array<{ x: number; y: number; z: number }> {
-  const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
   const points: Array<{ x: number; y: number; z: number }> = []
+  const point = new THREE.Vector3()
   for (const part of document.parts) {
     if (hiddenPartIds.has(part.id)) {
       continue
     }
     const world = createPartWorldMatrix(part, document, poseOverrides, groupsById)
-    const toWorld = (vertexId: string) => {
-      const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
-      if (vertex === undefined) {
-        return null
-      }
-      const point = new THREE.Vector3(
-        vertex.position.x,
-        vertex.position.y,
-        vertex.position.z,
-      ).applyMatrix4(world)
-      return { x: point.x, y: point.y, z: point.z }
-    }
-    interface EdgeAccum {
-      readonly a: string
-      readonly b: string
-      readonly normals: Array<Vec3 | null>
-    }
-    const edges = new Map<string, EdgeAccum>()
-    for (const face of part.mesh.faces) {
-      const localPoints = face.vertexIds.map((vertexId) =>
-        part.mesh.vertices.find((candidate) => candidate.id === vertexId),
-      )
-      const normal = localPoints.every((vertex) => vertex !== undefined)
-        ? polygonNormal(localPoints.map((vertex) => vertex!.position))
-        : null
-      for (let index = 0; index < face.vertexIds.length; index += 1) {
-        const first = face.vertexIds[index]
-        const second = face.vertexIds[(index + 1) % face.vertexIds.length]
-        if (first === second) {
-          continue
-        }
-        const key = first < second ? `${first}\u0000${second}` : `${second}\u0000${first}`
-        const existing = edges.get(key)
-        if (existing === undefined) {
-          edges.set(key, {
-            a: first < second ? first : second,
-            b: first < second ? second : first,
-            normals: [normal],
-          })
-        } else {
-          existing.normals.push(normal)
-        }
-      }
-    }
-    for (const edge of edges.values()) {
-      const isCrease = edge.normals.length >= 2 && edge.normals.some((left, leftIndex) =>
-        edge.normals.slice(leftIndex + 1).some((right) =>
-          left === null || right === null
-            ? true
-            : left.x * right.x + left.y * right.y + left.z * right.z < creaseCosine))
-      if (edge.normals.length === 1 || isCrease) {
-        const a = toWorld(edge.a)
-        const b = toWorld(edge.b)
-        if (a !== null && b !== null) {
-          points.push(a, b)
-          if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
-            return points
-          }
-        }
+    for (const segment of localOutlineSegmentsForMesh(part.mesh)) {
+      point.set(segment.a.x, segment.a.y, segment.a.z).applyMatrix4(world)
+      points.push({ x: point.x, y: point.y, z: point.z })
+      point.set(segment.b.x, segment.b.y, segment.b.z).applyMatrix4(world)
+      points.push({ x: point.x, y: point.y, z: point.z })
+      if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
+        return points
       }
     }
   }
@@ -713,7 +765,22 @@ export class DocumentScene {
    * picking and document bounds (which traverse `root`) never see them.
    */
   readonly outlineRoot = new THREE.Group()
-  private outlineSignature = ''
+  /**
+   * Inputs the current overlay was built from: enabled flag plus, per
+   * visible part in document order, its mesh identity and posed world
+   * transform key. Comparing by mesh identity (not just part id +
+   * transform) makes a same-transform mesh edit — and same-id mesh
+   * replacements — refresh the overlay, while an unchanged sync is a
+   * no-op and a pose-only change reuses cached local topology.
+   */
+  private outlineInputs: {
+    readonly enabled: boolean
+    readonly entries: ReadonlyArray<{
+      readonly partId: string
+      readonly mesh: Mesh
+      readonly transformKey: string
+    }>
+  } = { enabled: false, entries: [] }
   private outlinesEnabled: boolean
   private guideSignature = ''
   private readonly parts = new Map<string, PartObject>()
@@ -878,19 +945,32 @@ export class DocumentScene {
     poseOverrides?: PoseOverrideMap,
     groupsById?: ReadonlyMap<string, GroupRecord>,
   ): boolean {
-    const signature = this.outlinesEnabled
+    const entries = this.outlinesEnabled
       ? document.parts
           .filter((part) => !this.hiddenPartIds.has(part.id))
-          .map(
-            (part) =>
-              `${part.id}:${createPartWorldMatrix(part, document, poseOverrides, groupsById).elements.join(',')}`,
-          )
-          .join('|')
-      : ''
-    if (signature === this.outlineSignature) {
+          .map((part) => ({
+            partId: part.id,
+            mesh: part.mesh,
+            transformKey: createPartWorldMatrix(part, document, poseOverrides, groupsById)
+              .elements.join(','),
+          }))
+      : []
+    const previous = this.outlineInputs
+    if (
+      previous.enabled === this.outlinesEnabled &&
+      previous.entries.length === entries.length &&
+      entries.every((entry, index) => {
+        const prior = previous.entries[index]
+        return (
+          prior.partId === entry.partId &&
+          prior.mesh === entry.mesh &&
+          prior.transformKey === entry.transformKey
+        )
+      })
+    ) {
       return false
     }
-    this.outlineSignature = signature
+    this.outlineInputs = { enabled: this.outlinesEnabled, entries }
     for (const child of [...this.outlineRoot.children]) {
       this.outlineRoot.remove(child)
       disposeObjectTree(child)
@@ -1108,7 +1188,7 @@ export class DocumentScene {
       this.outlineRoot.remove(child)
       disposeObjectTree(child)
     }
-    this.outlineSignature = ''
+    this.outlineInputs = { enabled: false, entries: [] }
     this.partWorldBounds.clear()
     this.visibleBoundsCache = null
     this.visibleBoundsDirty = true
