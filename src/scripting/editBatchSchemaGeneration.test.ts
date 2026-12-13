@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 106 defs', () => {
+  it('is the full published apply schema, envelope and all 108 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 95 command defs, in declaration order after the shared set.
+    // 12 shared defs + 96 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -387,6 +387,7 @@ describe('generated MCP apply_edits schema', () => {
       'panelize-quad',
       'wrap-around',
       'add-mesh',
+      'create-shape',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1617,6 +1618,19 @@ describe('generated MCP apply_edits schema', () => {
           ],
           faces: [{ indices: [0, 1, 2] }],
         },
+        {
+          type: 'create-shape',
+          position: { x: 0, y: 0, z: 0 },
+          shape: 'superellipsoid',
+          width: 2,
+          height: 3,
+          depth: 4,
+          latitudeExponent: 0.5,
+          longitudeExponent: 2,
+          segments: 8,
+          rings: 6,
+          smoothShading: true,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -1626,7 +1640,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 95
+    // The generated catalog describes the same batch: the demo covers all 96
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

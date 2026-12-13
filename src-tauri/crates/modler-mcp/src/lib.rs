@@ -684,7 +684,7 @@ fn reference_category(name: &str) -> &'static str {
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "save-camera" => "creation",
+        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -4030,7 +4030,8 @@ mod tests {
                 "extrude-profile",
                 "panelize-quad",
                 "wrap-around",
-                "add-mesh"
+                "add-mesh",
+                "create-shape"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -4046,13 +4047,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 95 command defs.
+        // envelope and all 96 command defs.
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 107);
+        assert_eq!(generated_defs.len(), 108);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6465,7 +6466,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 95);
+        assert_eq!(expected.len(), 96);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

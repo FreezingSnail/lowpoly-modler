@@ -104,6 +104,11 @@
  *   swept along an XZ-plane arc about +Y) with explicit segment budgets,
  *   fan caps and add-part placement; its topology is preflighted against
  *   the shared expansion budgets before anything is created.
+ * - `create-shape` creates one editable parametric solid through a
+ *   strict `shape` discriminator (v1: `superellipsoid`, a signed-power
+ *   surface with independent latitude/longitude roundness, shared poles
+ *   and a wrapped seam) with add-part placement and count-first budget
+ *   preflight; exponent 1 is a plain ellipsoid.
  * - `lathe-profile` revolves one `(radius, height)` profile polyline
  *   about local +Y into a single editable lathed part (stepped tubular
  *   silhouettes and hollow cups), with axis-pole fans, optional closure
@@ -224,6 +229,14 @@ import {
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
   CREATE_ARC_DECLARATION,
+  CREATE_SHAPE_DECLARATION,
+  CREATE_SHAPE_VALUES,
+  MAX_SUPERELLIPSOID_EXPONENT,
+  MAX_SUPERELLIPSOID_RINGS,
+  MAX_SUPERELLIPSOID_SEGMENTS,
+  MIN_SUPERELLIPSOID_EXPONENT,
+  MIN_SUPERELLIPSOID_RINGS,
+  MIN_SUPERELLIPSOID_SEGMENTS,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -394,6 +407,10 @@ export {
   MAX_ARC_SEGMENTS,
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
+  CREATE_SHAPE_VALUES,
+  MAX_SUPERELLIPSOID_EXPONENT,
+  MAX_SUPERELLIPSOID_RINGS,
+  MAX_SUPERELLIPSOID_SEGMENTS,
   MAX_LATHE_PROFILE_POINTS,
   MAX_LATHE_SEGMENTS,
   MAX_LOFT_POINTS,
@@ -432,6 +449,9 @@ export {
   MAX_STABLE_ID_LENGTH,
   MIN_ARC_SEGMENTS,
   MIN_ARC_TUBE_SEGMENTS,
+  MIN_SUPERELLIPSOID_EXPONENT,
+  MIN_SUPERELLIPSOID_RINGS,
+  MIN_SUPERELLIPSOID_SEGMENTS,
   MIN_COLOR_CHANNEL,
   MIN_EXPANSION_STEPS,
   MIN_GRADIENT_STOPS,
@@ -2483,6 +2503,73 @@ export interface CreateArcCommand {
 }
 
 /**
+ * Create one editable parametric solid through the strict `shape`
+ * discriminator (D03). The only v1 variant is `superellipsoid`: a
+ * signed-power surface about local +Y with independent horizontal and
+ * vertical roundness, which a stock sphere cannot express.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-shape-r{baseRevision}-{index}`) unless a caller-supplied
+ * `partId` is given, and element ids derive from it through the
+ * generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
+ *
+ * Geometry: latitude phi in `rings` intervals from -90 to 90 degrees,
+ * longitude theta in `segments` intervals (0 at +Z, x = sin / z = cos as
+ * the stock sphere). With half-dimensions a = width/2, b = depth/2,
+ * c = height/2 and signed powers sp(v, e) = sign(v)|v|^e:
+ * x = a·sp(cos phi, latitudeExponent)·sp(sin theta, longitudeExponent),
+ * z = b·sp(cos phi, latitudeExponent)·sp(cos theta, longitudeExponent),
+ * y = c·sp(sin phi, latitudeExponent). One shared vertex at each pole,
+ * `rings - 1` intermediate rings, triangle pole fans, quad bands, and a
+ * modular wrapped seam (no duplicated seam ring). Both exponents at 1
+ * (the defaults) yield a plain ellipsoid; below 1 squares the silhouette
+ * off. `smoothShading` (default flat) tags every face smooth. Counts:
+ * vertices `2 + (rings - 1) * segments`, faces `rings * segments`.
+ * Generation is preflighted from arithmetic counts against the shared
+ * expansion budgets before anything is allocated.
+ */
+export interface CreateShapeCommand {
+  type: 'create-shape'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the generated
+   * id (`part-shape-r{baseRevision}-{index}`).
+   */
+  partId?: string
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Superellipsoid". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Strict shape discriminator; the only v1 value. */
+  shape: 'superellipsoid'
+  /** Full X extent: finite, > 0. */
+  width: number
+  /** Full pole-to-pole Y extent: finite, > 0. */
+  height: number
+  /** Full Z extent: finite, > 0. */
+  depth: number
+  /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
+  latitudeExponent?: number
+  /** Horizontal signed-power roundness in [0.25, 4]; defaults to 1. */
+  longitudeExponent?: number
+  /** Longitude intervals around +Y: integer 3..32. */
+  segments: number
+  /** Latitude intervals pole-to-pole: integer 2..64. */
+  rings: number
+  /** Smooth every face; defaults to flat. */
+  smoothShading?: boolean
+}
+
+/**
  * Create one editable lathed part: a `(radius, height)` profile polyline
  * revolved about local +Y through the part origin, as a single part.
  *
@@ -3194,6 +3281,7 @@ export type EditCommand =
   | SetInstanceMaterialOverrideCommand
   | ScatterPartsCommand
   | CreateArcCommand
+  | CreateShapeCommand
   | LatheProfileCommand
   | SweepProfileCommand
   | ExtrudeProfileCommand
@@ -5353,6 +5441,7 @@ export type EditDslIssueCode =
   | 'invalid-arc-tube-radius'
   | 'invalid-arc-span'
   | 'invalid-arc-caps'
+  | 'invalid-exponent'
   | 'invalid-lathe-profile'
   | 'invalid-lathe-radius'
   | 'invalid-lathe-height'
@@ -5692,6 +5781,9 @@ const CREATE_ARC_FIELDS = CREATE_ARC_DECLARATION.fields.map(
   (field) => field.name,
 )
 const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_SHAPE_FIELDS = CREATE_SHAPE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const WRAP_AROUND_FIELDS = WRAP_AROUND_DECLARATION.fields.map(
@@ -12730,6 +12822,142 @@ function validateCreateArc(
   }
 }
 
+function validateCreateShape(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_SHAPE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  // Strict discriminator: variant fields are validated only for the
+  // selected shape, so a field belonging to another variant surfaces as
+  // unknown-field above and a bad discriminator rejects here.
+  let shape: string | null = null
+  if (!('shape' in command)) {
+    issues.push(issue('missing-field', `${path}.shape`, commandIndex, 'shape', 'missing shape'))
+  } else if (
+    typeof command.shape !== 'string' ||
+    !(CREATE_SHAPE_VALUES as readonly string[]).includes(command.shape)
+  ) {
+    issues.push(
+      issue(
+        'invalid-shape',
+        `${path}.shape`,
+        commandIndex,
+        'shape',
+        `expected shape to be one of ${CREATE_SHAPE_VALUES.join(', ')}`,
+      ),
+    )
+  } else {
+    shape = command.shape
+  }
+
+  if (shape === 'superellipsoid') {
+    for (const field of ['width', 'height', 'depth'] as const) {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+      } else if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number greater than 0`,
+          ),
+        )
+      }
+    }
+    for (const field of ['latitudeExponent', 'longitudeExponent'] as const) {
+      if (field in command) {
+        const value = command[field]
+        if (
+          !isFiniteNumber(value) ||
+          (value as number) < MIN_SUPERELLIPSOID_EXPONENT ||
+          (value as number) > MAX_SUPERELLIPSOID_EXPONENT
+        ) {
+          issues.push(
+            issue(
+              'invalid-exponent',
+              `${path}.${field}`,
+              commandIndex,
+              field,
+              `expected ${field} to be a finite number in the ${MIN_SUPERELLIPSOID_EXPONENT}-${MAX_SUPERELLIPSOID_EXPONENT} range`,
+            ),
+          )
+        }
+      }
+    }
+    const resolutionFields: ReadonlyArray<readonly [string, number, number]> = [
+      ['segments', MIN_SUPERELLIPSOID_SEGMENTS, MAX_SUPERELLIPSOID_SEGMENTS],
+      ['rings', MIN_SUPERELLIPSOID_RINGS, MAX_SUPERELLIPSOID_RINGS],
+    ]
+    for (const [field, minimum, maximum] of resolutionFields) {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+      } else if (
+        typeof command[field] !== 'number' ||
+        !Number.isSafeInteger(command[field]) ||
+        (command[field] as number) < minimum ||
+        (command[field] as number) > maximum
+      ) {
+        issues.push(
+          issue(
+            'invalid-segments',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a safe integer in the ${minimum}-${maximum} range`,
+          ),
+        )
+      }
+    }
+  }
+
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-smooth-shading',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'expected a boolean smoothShading value',
+      ),
+    )
+  }
+}
+
 function validateLatheProfile(
   command: Record<string, unknown>,
   path: string,
@@ -15502,6 +15730,9 @@ function validateCommand(
       return
     case 'create-arc':
       validateCreateArc(value, path, index, issues)
+      return
+    case 'create-shape':
+      validateCreateShape(value, path, index, issues)
       return
     case 'lathe-profile':
       validateLatheProfile(value, path, index, issues)

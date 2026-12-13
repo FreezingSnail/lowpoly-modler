@@ -232,6 +232,11 @@ import {
   resolveCreationPartId,
   usedNodeIds,
 } from '../editor/procedural/creationIds'
+import {
+  countSuperellipsoidGeometry,
+  createSuperellipsoidPart,
+  normalizeSuperellipsoidSpec,
+} from '../editor/procedural/superellipsoid'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -1004,6 +1009,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'duplicate-group',
   'scatter-parts',
   'create-arc',
+  'create-shape',
   'lathe-profile',
   'sweep-profile',
   'extrude-profile',
@@ -5046,6 +5052,132 @@ function applyCreateArc(
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
   })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+/**
+ * `create-shape` (D03): the strict `shape` discriminator's planner path.
+ * Only the `superellipsoid` variant exists in v1; the DSL validator has
+ * already checked the variant fields, so normalization here only resolves
+ * the exponent defaults. Counts are arithmetic-only and preflighted
+ * against the shared expansion budgets BEFORE any vertex/face array is
+ * allocated; the part itself is built through the generatedMesh gate
+ * (same validation and element-id discipline as add-mesh).
+ */
+function applyCreateShape(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-shape' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'shape', baseRevision, index, commandPath,
+  )
+  const spec = normalizeSuperellipsoidSpec({
+    width: command.width,
+    height: command.height,
+    depth: command.depth,
+    latitudeExponent: command.latitudeExponent,
+    longitudeExponent: command.longitudeExponent,
+    segments: command.segments,
+    rings: command.rings,
+  })
+  const counts = countSuperellipsoidGeometry(spec)
+  // Preflight the shared expansion budgets before creating anything:
+  // this command's faces against the per-command cap, and its generated
+  // part/faces/work summed with earlier batch commands against the batch
+  // caps. accountGeneratedExpansion re-posts the same totals afterwards.
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `create-shape would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        exceeded,
+      ),
+    )
+  }
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  // Element ids (`${id}-vN` / `${id}-fN`) must be globally safe: seed the
+  // builder with every id namespace in the working document so any
+  // candidate collision suffix-shifts the whole prefix deterministically.
+  const occupiedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of part.mesh.faces) occupiedIds.add(face.id)
+  }
+  const built = createSuperellipsoidPart({
+    id,
+    name: command.name ?? 'Superellipsoid',
+    parentGroupId,
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : undefined,
+    scale: command.scale ? cloneVec3(command.scale) : undefined,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    width: spec.width,
+    height: spec.height,
+    depth: spec.depth,
+    latitudeExponent: spec.latitudeExponent,
+    longitudeExponent: spec.longitudeExponent,
+    segments: spec.segments,
+    rings: spec.rings,
+    smoothShading: command.smoothShading,
+    occupiedIds,
+    path: commandPath,
+  })
+  if (!built.ok) {
+    const first = built.issues[0]
+    const code = first.reason === 'invalid-topology'
+      ? 'invalid-topology'
+      : first.reason === 'expansion-budget-exceeded'
+        ? 'expansion-budget-exceeded'
+        : 'invalid-mesh'
+    const field =
+      first.path === commandPath
+        ? 'shape'
+        : first.path.startsWith(`${commandPath}.`)
+          ? first.path.slice(commandPath.length + 1)
+          : first.path
+    fail(issue(code, first.path, index, field, first.message))
+  }
+  const part = built.part
   recordAffected(affected, 'part', part.id)
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
@@ -18529,6 +18661,7 @@ function linkedInstanceGuard(
     case 'create-socket':
     case 'connect-points':
     case 'create-arc':
+    case 'create-shape':
     case 'lathe-profile':
     case 'sweep-profile':
     case 'loft-profile':
@@ -19456,6 +19589,8 @@ function applyPlannedCommand(
       return applyScatterParts(working, command, index, viewState, affected)
     case 'create-arc':
       return applyCreateArc(working, command, index, baseRevision, affected)
+    case 'create-shape':
+      return applyCreateShape(working, command, index, baseRevision, affected)
     case 'lathe-profile':
       return applyCreateLathe(working, command, index, baseRevision, affected)
     case 'sweep-profile':
@@ -19602,6 +19737,8 @@ function accountGeneratedExpansion(
         ? 'count'
         : command.type === 'create-arc'
           ? 'arcSegments'
+          : command.type === 'create-shape'
+            ? 'segments'
           : command.type === 'lathe-profile'
             ? 'segments'
             : command.type === 'sweep-profile'
@@ -19921,6 +20058,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'create-group',
   'add-mesh',
   'create-arc',
+  'create-shape',
   'lathe-profile',
   'extrude-profile',
   'sweep-profile',
@@ -19991,7 +20129,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
       )
     }
   }

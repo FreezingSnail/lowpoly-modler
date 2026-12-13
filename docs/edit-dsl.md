@@ -1497,6 +1497,82 @@ one undo step. Its faces are ordinary editable faces: allocate paint
 with `make-face-paintable` and paint with `fill-face` /
 `draw-face-shape` in later commands, exactly like primitive faces.
 
+### `create-shape`
+
+Create one editable parametric solid through the strict `shape`
+discriminator (D03) — the extensible creation path for new primitive
+families, kept out of the Add menu and `add-part`. The only v1 variant
+is `superellipsoid`: a signed-power surface about local +Y whose
+horizontal and vertical roundness vary independently, which a stock
+`sphere` cannot express. Placement follows `add-part` exactly:
+`position` is required and `rotation` (identity), `scale` (unit),
+`name` (`Superellipsoid` for this variant), `baseColor` and
+`parentGroupId` are optional, and the part id is deterministic
+(`part-shape-r{baseRevision}-{index}`, collision-suffixed
+deterministically) unless an optional caller-chosen `partId` is
+supplied (D01, see `add-mesh`). Element ids derive from the part id
+through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
+
+```json
+{
+  "type": "create-shape",
+  "shape": "superellipsoid",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "width": 4,
+  "height": 2,
+  "depth": 6,
+  "latitudeExponent": 0.5,
+  "longitudeExponent": 0.5,
+  "segments": 16,
+  "rings": 8,
+  "smoothShading": true
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Superellipsoid` for the superellipsoid variant; a non-null parent must name an existing group). |
+| `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
+| `shape` | Required strict discriminator. The only v1 value is `"superellipsoid"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant is `unknown-field`. |
+| `width` / `height` / `depth` | Required full extents along X / Y (pole to pole) / Z: finite and > 0, otherwise `invalid-dimensions` on the field. |
+| `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. |
+| `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. |
+| `segments` | Required longitude intervals around +Y: a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. |
+| `rings` | Required latitude intervals pole-to-pole: a safe integer from 2 to 64, otherwise `invalid-segments` on `rings`. |
+| `smoothShading` | Optional: when true, every face (pole fans included) is tagged smooth, the stock sphere convention. Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+
+**Geometry.** Latitude φ runs over `rings` intervals from −90° to 90°;
+longitude θ wraps over `segments` intervals about +Y (θ = 0 at +Z,
+`x = sin θ`, `z = cos θ`, as the stock sphere). With half-dimensions
+`a = width/2`, `b = depth/2`, `c = height/2` and signed powers
+`sp(v, e) = sign(v)·|v|^e` over snapped trig values:
+`x = a·sp(cos φ, latitudeExponent)·sp(sin θ, longitudeExponent)`,
+`z = b·sp(cos φ, latitudeExponent)·sp(cos θ, longitudeExponent)`,
+`y = c·sp(sin φ, latitudeExponent)`. Both exponents at 1 yield a plain
+ellipsoid. Topology: one shared vertex at each pole (+Y/−Y),
+`rings − 1` intermediate rings, triangle pole fans and quad bands, and
+a modular wrapped seam — never a duplicated seam ring. Faces wind
+outward (positive signed volume); inspect pole incidence with
+`part-topology` (each pole vertex sits in exactly `segments` fan
+faces).
+
+**Counts (exact).** Vertices `2 + (rings − 1) * segments`; faces
+`rings * segments`; corners `segments * (4 * rings − 2)`.
+
+**Budgets.** Counts are arithmetic-only and preflighted before any
+vertex or face array is allocated, against the shared expansion
+budgets: this command's faces against the per-command cap (4,096),
+and generated parts (512), faces (8,192) and work (32,768), summed
+with every earlier command in the batch. Over-budget input rejects
+with `expansion-budget-exceeded` on `segments` and publishes nothing
+— document, revision and undo history untouched. The shape is built
+through the generated-mesh validation gate, commits as one undo step,
+and is previewable via `previewBatch` on the same terms as the profile
+creators. Its faces are ordinary editable faces: allocate paint with
+`make-face-paintable` and paint with `fill-face` / `draw-face-shape`
+in later commands, exactly like primitive faces.
+
 ### `lathe-profile`
 
 Create one editable lathed part — a `(radius, height)` profile polyline
@@ -1834,8 +1910,9 @@ revision, history, selection, dirty state and change journal untouched
 on success and failure. Pass the returned `previewDigest` to
 `apply_edits` with the identical batch to commit exactly what was
 previewed (one undo step); a changed batch rejects `digest-mismatch`.
-The profile creators (`create-arc`, `lathe-profile`, `extrude-profile`,
-`sweep-profile`, `loft-profile`) are previewable on the same terms
+The profile creators (`create-arc`, `create-shape`, `lathe-profile`,
+`extrude-profile`, `sweep-profile`, `loft-profile`) are previewable on
+the same terms
 (D01): each only counts its geometry against the expansion budgets and
 builds one fresh solid part on the working copy, so a named loft plus a
 same-batch `transform-part` previews, applies with its digest, and

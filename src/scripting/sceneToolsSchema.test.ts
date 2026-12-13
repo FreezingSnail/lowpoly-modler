@@ -1194,6 +1194,7 @@ describe('MCP scene tool schema', () => {
       'panelizeQuad',
       'wrapAround',
       'addMesh',
+      'createShape',
     ])
 
     const definitions = schemaDefinitions()

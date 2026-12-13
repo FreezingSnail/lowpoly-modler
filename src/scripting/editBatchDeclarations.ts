@@ -231,6 +231,24 @@ export const MIN_LATHE_PROFILE_POINTS = 2
 export const MAX_LATHE_PROFILE_POINTS = 64
 
 /**
+ * `create-shape` superellipsoid budgets (D03). Mirrors
+ * `MIN_SUPERELLIPSOID_*` / `MAX_SUPERELLIPSOID_*` in
+ * `src/editor/procedural/superellipsoid.ts` (kept dependency-free here so
+ * the generator can evaluate this module); `superellipsoid.test.ts` pins
+ * the two sets equal. Exponents are the signed-power roundness controls:
+ * 1 is a plain ellipsoid, below 1 squares the silhouette off.
+ */
+export const MIN_SUPERELLIPSOID_EXPONENT = 0.25
+export const MAX_SUPERELLIPSOID_EXPONENT = 4
+export const MIN_SUPERELLIPSOID_SEGMENTS = 3
+export const MAX_SUPERELLIPSOID_SEGMENTS = 32
+export const MIN_SUPERELLIPSOID_RINGS = 2
+export const MAX_SUPERELLIPSOID_RINGS = 64
+
+/** Shape variants accepted by `create-shape` (the strict discriminator). */
+export const CREATE_SHAPE_VALUES = ['superellipsoid'] as const
+
+/**
  * `sweep-profile` budgets (lowpoly-modler-1p3.11). Mirrors
  * `MIN_SWEEP_PATH_POINTS` / `MAX_SWEEP_PATH_POINTS` /
  * `MIN_SWEEP_SECTION_POINTS` / `MAX_SWEEP_SECTION_POINTS` /
@@ -2666,6 +2684,101 @@ export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable lathed part: a `(radius, height)` profile polyline revolved about local +Y (axis through the part origin; ring vertex j at angle 2*pi*j/segments, 0 = +X toward +Z, is (r*cos, height, r*sin)) as a single part with stable deterministic ids derived from the generated part id (`part-lathe-r{baseRevision}-{index}`: `-vertex-ring-{point}-{j}`, poles `-vertex-pole-start|end`, cap centres `-vertex-cap-start|end`, faces `-face-band-{band}-{j}`, closure fans `-face-cap-start|end-{j}`). Each consecutive profile pair is a band of `segments` faces with a welded seam (no duplicated seam ring); a band at a pole end (radius 0, allowed only as the first/last point) collapses to one pole vertex with a triangle fan. Winding follows the profile direction (upward outer walls face outward, downward inner walls face the cavity); reversing the profile reverses facing. `closed` (default false) fan-caps open ends at radius > 0 to (0, height, 0); pole ends stay pole-closed. Height-equal shoulders and non-monotonic heights (hollow cups) are legal; duplicate consecutive points, interior radius-0 points, negative radii and self-intersecting profiles reject. Position/rotation/scale follow add-part exactly. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole lathe is one undo step.',
 }
 
+/**
+ * `create-shape`: strict discriminated shape creation (D03). The only v1
+ * variant is `superellipsoid`; the field list is the union of the common
+ * creation fields and that variant's fields, and the runtime validator
+ * rejects fields that do not belong to the selected variant.
+ */
+export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
+  type: 'create-shape',
+  schemaName: 'createShape',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-shape' },
+    { name: 'position', required: true, kind: 'vec3' },
+    OPTIONAL_CREATION_PART_ID,
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'shape',
+      required: true,
+      kind: 'enum',
+      values: CREATE_SHAPE_VALUES,
+      description:
+        'Strict shape discriminator. The only v1 value is "superellipsoid"; any other value (or a non-string) is invalid-shape. Fields are validated against the selected variant only.',
+    },
+    {
+      name: 'width',
+      required: true,
+      kind: 'number',
+      description:
+        'Superellipsoid full X extent, in model units. Finite and greater than 0; otherwise invalid-dimensions. Required for shape "superellipsoid".',
+    },
+    {
+      name: 'height',
+      required: true,
+      kind: 'number',
+      description:
+        'Superellipsoid full Y extent (pole to pole), in model units. Finite and greater than 0; otherwise invalid-dimensions. Required for shape "superellipsoid".',
+    },
+    {
+      name: 'depth',
+      required: true,
+      kind: 'number',
+      description:
+        'Superellipsoid full Z extent, in model units. Finite and greater than 0; otherwise invalid-dimensions. Required for shape "superellipsoid".',
+    },
+    {
+      name: 'latitudeExponent',
+      required: false,
+      kind: 'number',
+      minimum: MIN_SUPERELLIPSOID_EXPONENT,
+      maximum: MAX_SUPERELLIPSOID_EXPONENT,
+      description:
+        'Latitude (vertical) signed-power roundness in [0.25, 4]. Defaults to 1 (a plain ellipsoid); below 1 squares the vertical silhouette off, above 1 pinches it. Non-finite or out-of-range is invalid-exponent.',
+    },
+    {
+      name: 'longitudeExponent',
+      required: false,
+      kind: 'number',
+      minimum: MIN_SUPERELLIPSOID_EXPONENT,
+      maximum: MAX_SUPERELLIPSOID_EXPONENT,
+      description:
+        'Longitude (horizontal) signed-power roundness in [0.25, 4], independent of latitudeExponent. Defaults to 1; below 1 squares the horizontal silhouette off, above 1 pinches it. Non-finite or out-of-range is invalid-exponent.',
+    },
+    {
+      name: 'segments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SUPERELLIPSOID_SEGMENTS,
+      maximum: MAX_SUPERELLIPSOID_SEGMENTS,
+      description:
+        'Longitude intervals around +Y, an integer from 3 to 32; otherwise invalid-segments. The seam is wrapped by index: no duplicated seam ring.',
+    },
+    {
+      name: 'rings',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SUPERELLIPSOID_RINGS,
+      maximum: MAX_SUPERELLIPSOID_RINGS,
+      description:
+        'Latitude intervals pole-to-pole, an integer from 2 to 64; otherwise invalid-segments. There are rings-1 intermediate rings plus one shared vertex at each pole.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, every face (pole fans included) is tagged smooth (the stock sphere convention for a closed surface). Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable parametric solid as a single part through the strict `shape` discriminator (v1: only "superellipsoid"). Surface: latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent), where sp is the signed power sign(v)*|v|^e over snapped trig values; theta 0 is +Z. Both exponents at 1 (the defaults) yield a plain ellipsoid; below 1 squares the silhouette off. Topology: one shared vertex at each pole (+Y/-Y), rings-1 intermediate rings, triangle pole fans and quad bands, and a modular wrapped seam (no duplicated seam vertices); faces wind outward. Counts: vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name "Superellipsoid" for the superellipsoid variant). Generation is preflighted with arithmetic counts before anything is allocated: this command\'s faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on segments and leaves the document unchanged. The whole shape is one undo step.',
+}
+
 /** `sweep-profile`: one editable section swept along a bounded 3D polyline path. */
 export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
   type: 'sweep-profile',
@@ -4073,6 +4186,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   PANELIZE_QUAD_DECLARATION,
   WRAP_AROUND_DECLARATION,
   ADD_MESH_DECLARATION,
+  CREATE_SHAPE_DECLARATION,
 ]
 
 /**
@@ -4308,6 +4422,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'lathe-profile',
     rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). profile is a required flat list of 2..64 {radius, height} points (exact records of finite numbers): radius < 0 or non-finite rejects with invalid-lathe-radius on profile[i].radius, non-finite height with invalid-lathe-height on profile[i].height, other shape/count problems with invalid-lathe-profile on profile (or profile[i].height/profile[i].bogus for a malformed point); radius 0 is allowed only as the first/last point (invalid-lathe-pole on profile[i].radius); duplicate consecutive points or a both-poles band reject with degenerate-lathe-segment; a self-intersecting polyline (proper crossing, touching/collinear-overlapping non-adjacent segments, or adjacent backtracking) rejects with self-intersecting-lathe-profile on profile. segments must be a safe integer in 3..256 (invalid-segments); closed, when present, must be a boolean defaulting to false (invalid-lathe-closure) and smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: axis is local +Y through the part origin, heights along Y, ring vertex j at angle 2*pi*j/segments (0 = +X toward +Z) is (r*cos, height, r*sin); the seam is welded, pole ends collapse to one vertex with triangle-fan bands, and closed=true fan-caps open ends at radius > 0 to (0, height, 0) while pole ends ignore closure. Winding follows the profile direction (reversing the profile reverses facing; no normalization). The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, and later commands in the batch may target the new part by it), otherwise generated exactly as add-part (`part-lathe-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it. Before creating anything the command preflights the shared expansion budgets: its face count (one `segments`-sized band per profile segment — quads or pole triangles — plus one `segments` cap fan per closed open end) against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on segments and publishes nothing.',
+  },
+  {
+    command: 'create-shape',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). shape is the strict discriminator: missing is missing-field, a non-string or any value other than "superellipsoid" is invalid-shape, and fields are validated against the selected variant only (a field belonging to another variant is unknown-field at runtime). For "superellipsoid": width/height/depth are required finite numbers > 0 (invalid-dimensions); latitudeExponent/longitudeExponent are optional finite numbers in [0.25, 4] defaulting to 1 (invalid-exponent); segments is a required safe integer in 3..32 and rings a required safe integer in 2..64 (invalid-segments); smoothShading, when present, must be a boolean defaulting to flat (invalid-smooth-shading). Geometry: signed-power superellipsoid about +Y with half-dimensions, one shared vertex at each pole, rings-1 intermediate rings, triangle pole fans, quad bands and a modular wrapped seam (no duplicated seam vertices); both exponents at 1 yield a plain ellipsoid and faces wind outward. The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, and later commands in the batch may target the new part by it), otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it through the generated-mesh builder. Before allocating anything the command preflights arithmetic counts (vertices 2+(rings-1)*segments, faces rings*segments) against the shared expansion budgets: its faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on segments and publishes nothing.',
   },
   {
     command: 'sweep-profile',
