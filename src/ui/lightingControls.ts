@@ -12,12 +12,17 @@ import {
   MAX_POINT_LIGHTS,
   type AmbientPresentationLight,
   type DirectionalPresentationLight,
+  type GrainRecord,
   type PointLightRecord,
   type ProjectPresentation,
   type ProjectPresentationPatch,
   type Vec3,
 } from '../editor/document'
-import { DITHER_LIGHT_DIRECTION } from '../viewport/ditheredLighting'
+import {
+  DITHER_LIGHT_DIRECTION,
+  GRAIN_CELL_PX_MAX,
+  GRAIN_CELL_PX_MIN,
+} from '../viewport/ditheredLighting'
 
 export interface DirectionalControlValues {
   color: readonly [number, number, number]
@@ -435,6 +440,215 @@ export function addPointLightPatch(
       range: placement.range,
     },
   ])
+}
+
+/* ------------------------------------------------------------------ */
+/* Shading looks + grain controls (P04, design P). The five looks are  */
+/* value patches over `ditheredLighting` + the complete grain record:  */
+/* Flat only disables (authored profile preserved on Off), Cel is hard */
+/* bands (strength 0), and Legacy is a distinct reset that explicitly  */
+/* enables lighting and clears grain. Custom is derived, never stored. */
+/* ------------------------------------------------------------------ */
+
+/** Editable shading preset ids (design P table), in display order. */
+export const SHADING_LOOK_PRESET_IDS = [
+  'flat',
+  'retro',
+  'balanced',
+  'fine',
+  'cel',
+] as const
+
+export type ShadingLookPresetId = (typeof SHADING_LOOK_PRESET_IDS)[number]
+
+/** Derived shading look: a preset, the legacy path, or divergent Custom. */
+export type ShadingLookId = ShadingLookPresetId | 'legacy' | 'custom'
+
+/** The Balanced grain base (also the edit base for absent legacy grain). */
+export const BALANCED_GRAIN: GrainRecord = { cellPx: 2, strength: 0.65, bands: 4 }
+
+/** Complete grain record written by each non-Flat preset (Flat preserves). */
+export const SHADING_LOOK_GRAIN: Readonly<
+  Record<Exclude<ShadingLookPresetId, 'flat'>, GrainRecord>
+> = {
+  retro: { cellPx: 3, strength: 1, bands: 3 },
+  balanced: { ...BALANCED_GRAIN },
+  fine: { cellPx: 1.25, strength: 0.4, bands: 6 },
+  cel: { cellPx: 2, strength: 0, bands: 4 },
+}
+
+/** Grain range bounds (P02 record): cellPx [1,6], strength [0,1], bands [2,16]. */
+export const GRAIN_CELL_PX_RANGE = { min: GRAIN_CELL_PX_MIN, max: GRAIN_CELL_PX_MAX }
+export const GRAIN_STRENGTH_PERCENT_RANGE = { min: 0, max: 100 }
+export const GRAIN_BANDS_RANGE = { min: 2, max: 16 }
+
+/** Current shading state a preset/edit patch is computed against. */
+export interface ShadingControlState {
+  enabled: boolean
+  grain: GrainRecord | null | undefined
+}
+
+/** Value equality for complete grain records. */
+export function grainRecordsEqual(
+  a: GrainRecord | null | undefined,
+  b: GrainRecord | null | undefined,
+): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return (a === null || a === undefined) && (b === null || b === undefined)
+  }
+  return a.cellPx === b.cellPx && a.strength === b.strength && a.bands === b.bands
+}
+
+/**
+ * Derive the displayed shading look from committed values. Disabled is
+ * Flat whatever the preserved profile; enabled without a grain record
+ * is Legacy; an exact preset record is that preset; anything else is
+ * Custom (presets are value patches, so divergence shows Custom).
+ */
+export function resolveShadingLook(
+  enabled: boolean,
+  grain: GrainRecord | null | undefined,
+): ShadingLookId {
+  if (!enabled) return 'flat'
+  if (grain === null || grain === undefined) return 'legacy'
+  for (const id of ['retro', 'balanced', 'fine', 'cel'] as const) {
+    if (grainRecordsEqual(grain, SHADING_LOOK_GRAIN[id])) return id
+  }
+  return 'custom'
+}
+
+/** Authored grain, or the Balanced base when editing a legacy profile. */
+export function effectiveGrain(
+  grain: GrainRecord | null | undefined,
+): GrainRecord {
+  return grain === null || grain === undefined
+    ? { ...BALANCED_GRAIN }
+    : { cellPx: grain.cellPx, strength: grain.strength, bands: grain.bands }
+}
+
+/**
+ * Immediate atomic preset patch (no gesture): Flat writes only the
+ * enabled flag (profile preserved); the others write enabled + the
+ * full grain record. Returns null when the current state already is
+ * that preset, so re-picking the same look records no history.
+ */
+export function shadingLookPatch(
+  id: ShadingLookPresetId,
+  current: ShadingControlState,
+): ProjectPresentationPatch | null {
+  if (id === 'flat') {
+    return current.enabled ? { ditheredLighting: false } : null
+  }
+  const grain = SHADING_LOOK_GRAIN[id]
+  if (current.enabled && grainRecordsEqual(current.grain, grain)) return null
+  return { ditheredLighting: true, grain: { ...grain } }
+}
+
+/**
+ * Distinct legacy reset (design P): explicitly enables lighting and
+ * clears the grain record, back to the legacy shading path. Null when
+ * already enabled-without-grain. Unrelated presentation fields are
+ * never part of the patch, so authored sun/ambient/points survive.
+ */
+export function legacyShadingPatch(
+  current: ShadingControlState,
+): ProjectPresentationPatch | null {
+  if (
+    current.enabled &&
+    (current.grain === null || current.grain === undefined)
+  ) {
+    return null
+  }
+  return { ditheredLighting: true, grain: null }
+}
+
+/** Finite grain cell size within the logical-px range [1, 6]. */
+export function isValidGrainCellPx(value: number): boolean {
+  return (
+    Number.isFinite(value) &&
+    value >= GRAIN_CELL_PX_RANGE.min &&
+    value <= GRAIN_CELL_PX_RANGE.max
+  )
+}
+
+/** Finite strength percentage within [0, 100] (the panel's display unit). */
+export function isValidGrainStrengthPercent(value: number): boolean {
+  return (
+    Number.isFinite(value) &&
+    value >= GRAIN_STRENGTH_PERCENT_RANGE.min &&
+    value <= GRAIN_STRENGTH_PERCENT_RANGE.max
+  )
+}
+
+/** Integer band count within [2, 16]. */
+export function isValidGrainBands(value: number): boolean {
+  return (
+    Number.isSafeInteger(value) &&
+    value >= GRAIN_BANDS_RANGE.min &&
+    value <= GRAIN_BANDS_RANGE.max
+  )
+}
+
+/** Unit strength [0,1] → display percent [0,100] (2dp, no float noise). */
+export function grainStrengthToPercent(strength: number): number {
+  return Math.round(strength * 100 * 100) / 100
+}
+
+/** Display percent → unit strength, or null outside [0, 100]. */
+export function grainStrengthFromPercent(percent: number): number | null {
+  return isValidGrainStrengthPercent(percent) ? percent / 100 : null
+}
+
+function isValidGrainRecord(grain: GrainRecord): boolean {
+  return (
+    isValidGrainCellPx(grain.cellPx) &&
+    Number.isFinite(grain.strength) &&
+    grain.strength >= 0 &&
+    grain.strength <= 1 &&
+    isValidGrainBands(grain.bands)
+  )
+}
+
+/**
+ * Grain edit patch from partial changes against the effective current
+ * record (Balanced base when legacy grain is absent), enabling
+ * lighting. Null for invalid values or a no-op edit, so invalid text,
+ * unchanged endpoints and cancelled edits record no history. Number
+ * fields and sliders share these builders, so their endpoints agree.
+ */
+export function grainPatch(
+  current: ShadingControlState,
+  changes: Partial<GrainRecord>,
+): ProjectPresentationPatch | null {
+  const next: GrainRecord = { ...effectiveGrain(current.grain), ...changes }
+  if (!isValidGrainRecord(next)) return null
+  if (current.enabled && grainRecordsEqual(next, current.grain)) return null
+  return { ditheredLighting: true, grain: next }
+}
+
+/** Grain size edit (logical px, fractional allowed in [1, 6]). */
+export function grainCellPxPatch(
+  current: ShadingControlState,
+  cellPx: number,
+): ProjectPresentationPatch | null {
+  return isValidGrainCellPx(cellPx) ? grainPatch(current, { cellPx }) : null
+}
+
+/** Grain strength edit from the percent display value ([0, 100]). */
+export function grainStrengthPercentPatch(
+  current: ShadingControlState,
+  percent: number,
+): ProjectPresentationPatch | null {
+  const strength = grainStrengthFromPercent(percent)
+  return strength === null ? null : grainPatch(current, { strength })
+}
+
+/** Grain band-count edit (integer in [2, 16]). */
+export function grainBandsPatch(
+  current: ShadingControlState,
+  bands: number,
+): ProjectPresentationPatch | null {
+  return isValidGrainBands(bands) ? grainPatch(current, { bands }) : null
 }
 
 /** `#rrggbb` → `[r,g,b]` bytes, or null when malformed. */

@@ -32,21 +32,50 @@
  * The L05 camera-lock toggle converts the saved vector with the
  * click-time camera quaternion only (one atomic patch); XYZ/angle
  * edits always maintain the direction in its saved basis.
+ *
+ * The Shading section also exposes the five shading looks (Flat,
+ * Retro, Balanced, Fine, Cel — P04): preset clicks are immediate
+ * atomic patches over the enabled flag + complete grain record
+ * (Flat writes only the flag, preserving the authored profile on
+ * Off), a distinct Legacy reset enables lighting and clears grain,
+ * and divergence from every preset derives Custom. Grain size
+ * (logical px), strength (percent) and bands edit through the same
+ * P03 gesture as the light sliders: number field and range slider
+ * share one patch builder per field, so keyboard and pointer agree
+ * at the endpoints; invalid text cancels on finish with no history.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { ProjectPresentationPatch } from '../editor/document'
+import type {
+  GrainRecord,
+  ProjectPresentationPatch,
+} from '../editor/document'
 import {
+  GRAIN_BANDS_RANGE,
+  GRAIN_CELL_PX_RANGE,
+  GRAIN_STRENGTH_PERCENT_RANGE,
+  SHADING_LOOK_PRESET_IDS,
   addPointLightPatch,
   ambientLightPatch,
   canAddPointLight,
   directionalLightPatch,
+  effectiveGrain,
+  grainBandsPatch,
+  grainCellPxPatch,
+  grainStrengthPercentPatch,
+  grainStrengthToPercent,
   hexToRgb,
   isLightingPanelEscapeKey,
+  isValidGrainBands,
+  isValidGrainCellPx,
+  isValidGrainStrengthPercent,
+  legacyShadingPatch,
   nextLightingPanelDisclosure,
   nextPointLightId,
   removePointLightPatch,
+  resolveShadingLook,
   rgbToHex,
+  shadingLookPatch,
   toggleGlowPatch,
   updatePointLightPatch,
   updatePointLightPositionPatch,
@@ -54,6 +83,8 @@ import {
   type LightingControlValues,
   type LightingPanelDisclosureState,
   type PointLightPlacementContext,
+  type ShadingLookId,
+  type ShadingLookPresetId,
 } from './lightingControls'
 import {
   parseLightGestureNumber,
@@ -71,6 +102,13 @@ export interface LightingPanelProps {
   values: LightingControlValues
   /** Dithered lighting master toggle (Shading section). */
   ditheredLighting: boolean
+  /**
+   * Authored grain profile (P04/P02), or null/omitted for the legacy
+   * shading path. The caller (App) owns the committed presentation
+   * and supplies `presentation.grain`; preset/derived-look state and
+   * the grain fields are computed from it here.
+   */
+  grain?: GrainRecord | null
   /** Session editing lock; disables every control when true. */
   disabled: boolean
   onPatch: (patch: ProjectPresentationPatch) => void
@@ -122,9 +160,20 @@ export interface LightingPanelProps {
   onSelectedPointLightChange?: (id: string | null) => void
 }
 
+const SHADING_LOOK_LABELS: Record<ShadingLookId, string> = {
+  flat: 'Flat',
+  retro: 'Retro',
+  balanced: 'Balanced',
+  fine: 'Fine',
+  cel: 'Cel',
+  legacy: 'Legacy',
+  custom: 'Custom',
+}
+
 export default function LightingPanel({
   values,
   ditheredLighting,
+  grain,
   disabled,
   onPatch,
   lightGesture,
@@ -143,6 +192,13 @@ export default function LightingPanel({
   const effectiveDirectionSpace: SunDirectionSpace =
     directionSpace ?? 'world'
   const sunLockedToCamera = effectiveDirectionSpace === 'camera'
+  // P04 shading state: derived look + the grain record the fields
+  // edit (Balanced base while legacy grain is absent). Grain fields
+  // are disabled on Flat (Off preserves the authored profile).
+  const shadingState = { enabled: ditheredLighting, grain: grain ?? null }
+  const shadingLook = resolveShadingLook(ditheredLighting, grain ?? null)
+  const shownGrain = effectiveGrain(grain ?? null)
+  const grainDisabled = disabled || !ditheredLighting
   const [disclosure, setDisclosure] = useState<LightingPanelDisclosureState>({
     open: initiallyOpen,
     returnFocus: false,
@@ -414,6 +470,55 @@ export default function LightingPanel({
     )
   }
 
+  /** Grain range slider bound to the same draft/gesture/patch builder as
+   *  its number field (P04), so keyboard and pointer agree at endpoints. */
+  const renderGrainSlider = (options: {
+    key: string
+    ariaLabel: string
+    sliderHook: string
+    min: number
+    max: number
+    step: number
+    committed: number
+    isValid: (value: number) => boolean
+    patchFor: (value: number) => ProjectPresentationPatch | null
+  }) => {
+    const { key, isValid, patchFor } = options
+    const draftValue = draftFor(key)
+    const parsedDraft =
+      draftValue === undefined ? null : parseLightGestureNumber(draftValue)
+    const shown = parsedDraft ?? options.committed
+    return (
+      <input
+        type="range"
+        aria-label={options.ariaLabel}
+        data-grain-slider={options.sliderHook}
+        min={options.min}
+        max={options.max}
+        step={options.step}
+        disabled={grainDisabled}
+        value={shown}
+        onChange={(event) => {
+          const value = parseLightGestureNumber(event.target.value)
+          continuousSample(
+            key,
+            value !== null && isValid(value) ? patchFor(value) : null,
+            event.target.value,
+          )
+        }}
+        onPointerUp={(event) =>
+          finishGesture(key, event.currentTarget.value, isValid)
+        }
+        onPointerCancel={() => cancelGesture(key)}
+        onLostPointerCapture={() => cancelGesture(key)}
+        onBlur={(event) =>
+          finishGesture(key, event.currentTarget.value, isValid)
+        }
+        onKeyDown={numericKeyDown(key, isValid)}
+      />
+    )
+  }
+
   return (
     <div className="lighting-panel" onKeyDown={handlePanelKeyDown}>
       <button
@@ -450,6 +555,165 @@ export default function LightingPanel({
             >
               Dithered lighting
             </button>
+            <span className="lighting-shading-looks" role="group" aria-label="Shading look">
+              {SHADING_LOOK_PRESET_IDS.map((id: ShadingLookPresetId) => {
+                const patch = shadingLookPatch(id, shadingState)
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={shadingLook === id}
+                    data-shading-look={id}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (patch !== null) patchDiscrete(patch)
+                    }}
+                  >
+                    {SHADING_LOOK_LABELS[id]}
+                  </button>
+                )
+              })}
+            </span>
+            <span data-shading-look-current="">
+              {SHADING_LOOK_LABELS[shadingLook]}
+            </span>
+            <button
+              type="button"
+              data-shading-legacy-reset=""
+              disabled={disabled}
+              onClick={() => {
+                const patch = legacyShadingPatch(shadingState)
+                if (patch !== null) patchDiscrete(patch)
+              }}
+            >
+              Legacy reset
+            </button>
+            <span className="lighting-grain-row">
+              <input
+                type="number"
+                aria-label="Grain size in logical pixels"
+                data-grain-cell-size=""
+                min={GRAIN_CELL_PX_RANGE.min}
+                max={GRAIN_CELL_PX_RANGE.max}
+                step={0.25}
+                disabled={grainDisabled}
+                value={draftFor('grain-cell-size') ?? shownGrain.cellPx}
+                onChange={(event) => {
+                  const value = parseLightGestureNumber(event.target.value)
+                  continuousSample(
+                    'grain-cell-size',
+                    value !== null && isValidGrainCellPx(value)
+                      ? grainCellPxPatch(shadingState, value)
+                      : null,
+                    event.target.value,
+                  )
+                }}
+                onBlur={(event) =>
+                  finishGesture(
+                    'grain-cell-size',
+                    event.currentTarget.value,
+                    isValidGrainCellPx,
+                  )
+                }
+                onKeyDown={numericKeyDown('grain-cell-size', isValidGrainCellPx)}
+              />
+              {renderGrainSlider({
+                key: 'grain-cell-size',
+                ariaLabel: 'Grain size',
+                sliderHook: 'cell-size',
+                min: GRAIN_CELL_PX_RANGE.min,
+                max: GRAIN_CELL_PX_RANGE.max,
+                step: 0.25,
+                committed: shownGrain.cellPx,
+                isValid: isValidGrainCellPx,
+                patchFor: (value) => grainCellPxPatch(shadingState, value),
+              })}
+              <input
+                type="number"
+                aria-label="Grain strength percent"
+                data-grain-strength=""
+                min={GRAIN_STRENGTH_PERCENT_RANGE.min}
+                max={GRAIN_STRENGTH_PERCENT_RANGE.max}
+                step={1}
+                disabled={grainDisabled}
+                value={
+                  draftFor('grain-strength') ??
+                  grainStrengthToPercent(shownGrain.strength)
+                }
+                onChange={(event) => {
+                  const value = parseLightGestureNumber(event.target.value)
+                  continuousSample(
+                    'grain-strength',
+                    value !== null && isValidGrainStrengthPercent(value)
+                      ? grainStrengthPercentPatch(shadingState, value)
+                      : null,
+                    event.target.value,
+                  )
+                }}
+                onBlur={(event) =>
+                  finishGesture(
+                    'grain-strength',
+                    event.currentTarget.value,
+                    isValidGrainStrengthPercent,
+                  )
+                }
+                onKeyDown={numericKeyDown(
+                  'grain-strength',
+                  isValidGrainStrengthPercent,
+                )}
+              />
+              <span aria-hidden="true">%</span>
+              {renderGrainSlider({
+                key: 'grain-strength',
+                ariaLabel: 'Grain strength',
+                sliderHook: 'strength',
+                min: GRAIN_STRENGTH_PERCENT_RANGE.min,
+                max: GRAIN_STRENGTH_PERCENT_RANGE.max,
+                step: 1,
+                committed: grainStrengthToPercent(shownGrain.strength),
+                isValid: isValidGrainStrengthPercent,
+                patchFor: (value) => grainStrengthPercentPatch(shadingState, value),
+              })}
+              <input
+                type="number"
+                aria-label="Grain bands"
+                data-grain-bands=""
+                min={GRAIN_BANDS_RANGE.min}
+                max={GRAIN_BANDS_RANGE.max}
+                step={1}
+                disabled={grainDisabled}
+                value={draftFor('grain-bands') ?? shownGrain.bands}
+                onChange={(event) => {
+                  const value = parseLightGestureNumber(event.target.value)
+                  continuousSample(
+                    'grain-bands',
+                    value !== null && isValidGrainBands(value)
+                      ? grainBandsPatch(shadingState, value)
+                      : null,
+                    event.target.value,
+                  )
+                }}
+                onBlur={(event) =>
+                  finishGesture(
+                    'grain-bands',
+                    event.currentTarget.value,
+                    isValidGrainBands,
+                  )
+                }
+                onKeyDown={numericKeyDown('grain-bands', isValidGrainBands)}
+              />
+              {renderGrainSlider({
+                key: 'grain-bands',
+                ariaLabel: 'Grain bands slider',
+                sliderHook: 'bands',
+                min: GRAIN_BANDS_RANGE.min,
+                max: GRAIN_BANDS_RANGE.max,
+                step: 1,
+                committed: shownGrain.bands,
+                isValid: isValidGrainBands,
+                patchFor: (value) => grainBandsPatch(shadingState, value),
+              })}
+            </span>
             <button
               type="button"
               aria-pressed={values.glow}

@@ -395,6 +395,20 @@
   text-transform: uppercase;
 }
 
+/* P04 shading looks + grain fields: presets wrap inside the panel. */
+.lighting-panel-body .lighting-shading-looks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.lighting-panel-body .lighting-grain-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 .lighting-panel-body .lighting-point-row {
   display: flex;
   flex-wrap: wrap;

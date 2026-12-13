@@ -6646,6 +6646,7 @@ export default function App() {
             <LightingPanel
               values={lightingValues}
               ditheredLighting={ditheredLighting}
+              grain={presentation?.grain ?? null}
               disabled={session.isEditing}
               onPatch={patchPresentation}
               lightGesture={lightGesture}

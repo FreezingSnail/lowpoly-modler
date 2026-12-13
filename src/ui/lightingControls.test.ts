@@ -3,8 +3,17 @@ import {
   createProject,
   patchProjectPresentation,
   validateProjectDocument,
+  type GrainRecord,
   type PointLightRecord,
+  type ProjectPresentationPatch,
 } from '../editor/document'
+import { EditorSession } from '../editor/session'
+import {
+  grainShadeFactor,
+  resolveGrainProfile,
+} from '../viewport/ditheredLighting'
+import { serializeProjectManifest } from '../storage/projectManifest'
+import { LightGestureController } from './lightGesture'
 import {
   FALLBACK_POINT_LIGHT_PLACEMENT,
   LIGHTING_PANEL_SECTION_IDS,
@@ -25,7 +34,22 @@ import {
   updatePointLightPatch,
   updatePointLightPositionPatch,
   withoutPointLightDrafts,
+  BALANCED_GRAIN,
+  SHADING_LOOK_PRESET_IDS,
+  effectiveGrain,
+  grainBandsPatch,
+  grainCellPxPatch,
+  grainStrengthFromPercent,
+  grainStrengthPercentPatch,
+  grainStrengthToPercent,
+  isValidGrainBands,
+  isValidGrainCellPx,
+  isValidGrainStrengthPercent,
+  legacyShadingPatch,
+  resolveShadingLook,
+  shadingLookPatch,
   type LightingControlValues,
+  type ShadingLookPresetId,
 } from './lightingControls'
 
 describe('lighting control values (M11)', () => {
@@ -408,5 +432,267 @@ describe('lighting control values (M11)', () => {
     expect(hexToRgb('#FFB45A')).toEqual([255, 180, 90])
     expect(hexToRgb('#zzz')).toBeNull()
     expect(hexToRgb('ffb45a')).toBeNull()
+  })
+})
+
+describe('shading looks and grain controls (P04)', () => {
+  const legacyPresentation = {
+    directional: {
+      color: [200, 210, 255] as [number, number, number], intensity: 2.5,
+      direction: { x: -1, y: 2, z: 3 },
+    },
+    ambient: { color: [255, 180, 90] as [number, number, number], intensity: 0.4 },
+    glow: true,
+    pointLights: [{
+      id: 'burst', color: [255, 180, 90] as [number, number, number],
+      position: { x: 2, y: 1, z: 0 }, intensity: 3, range: 6,
+    }],
+  }
+  const legacyState = { enabled: true, grain: null as GrainRecord | null }
+
+  function applyPatch(
+    session: EditorSession,
+    patch: ProjectPresentationPatch | null,
+  ): boolean {
+    if (patch === null) return false
+    return session.apply((current) => patchProjectPresentation(current, patch))
+  }
+
+  it('five presets wire full grain+enabled; Flat preserves, Legacy clears+enables', () => {
+    expect(SHADING_LOOK_PRESET_IDS).toEqual(['flat', 'retro', 'balanced', 'fine', 'cel'])
+    expect(BALANCED_GRAIN).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(shadingLookPatch('retro', legacyState)).toEqual({
+      ditheredLighting: true, grain: { cellPx: 3, strength: 1, bands: 3 },
+    })
+    expect(shadingLookPatch('balanced', legacyState)).toEqual({
+      ditheredLighting: true, grain: { cellPx: 2, strength: 0.65, bands: 4 },
+    })
+    expect(shadingLookPatch('fine', legacyState)).toEqual({
+      ditheredLighting: true, grain: { cellPx: 1.25, strength: 0.4, bands: 6 },
+    })
+    expect(shadingLookPatch('cel', legacyState)).toEqual({
+      ditheredLighting: true, grain: { cellPx: 2, strength: 0, bands: 4 },
+    })
+    // Flat: enabled flag only — authored grain profile is preserved (Off).
+    const authored: GrainRecord = { cellPx: 2.5, strength: 0.8, bands: 5 }
+    expect(shadingLookPatch('flat', { enabled: true, grain: authored })).toEqual({
+      ditheredLighting: false,
+    })
+    // Re-enabling via the master toggle keeps the preserved profile.
+    expect(resolveShadingLook(false, authored)).toBe('flat')
+    expect(resolveShadingLook(true, authored)).toBe('custom')
+    // Distinct legacy reset: enables + clears grain.
+    expect(legacyShadingPatch({ enabled: false, grain: authored })).toEqual({
+      ditheredLighting: true, grain: null,
+    })
+    expect(legacyShadingPatch(legacyState)).toBeNull()
+    expect(resolveShadingLook(true, null)).toBe('legacy')
+    expect(resolveShadingLook(true, undefined)).toBe('legacy')
+  })
+
+  it('derived look: exact presets, Custom on any divergence, same preset is null', () => {
+    const cases: Array<[ShadingLookPresetId, GrainRecord]> = [
+      ['retro', { cellPx: 3, strength: 1, bands: 3 }],
+      ['balanced', { cellPx: 2, strength: 0.65, bands: 4 }],
+      ['fine', { cellPx: 1.25, strength: 0.4, bands: 6 }],
+      ['cel', { cellPx: 2, strength: 0, bands: 4 }],
+    ]
+    for (const [id, grain] of cases) {
+      expect(resolveShadingLook(true, grain)).toBe(id)
+      expect(shadingLookPatch(id, { enabled: true, grain })).toBeNull()
+    }
+    // One-field divergence in any direction reads Custom, never the preset.
+    expect(resolveShadingLook(true, { cellPx: 2, strength: 0.8, bands: 4 })).toBe('custom')
+    expect(resolveShadingLook(true, { cellPx: 3, strength: 0.65, bands: 4 })).toBe('custom')
+    expect(resolveShadingLook(true, { cellPx: 2, strength: 0.65, bands: 5 })).toBe('custom')
+    // Same preset from a different state still patches (enables / rewrites).
+    expect(shadingLookPatch('flat', { enabled: false, grain: null })).toBeNull()
+    expect(shadingLookPatch('balanced', { enabled: false, grain: { ...BALANCED_GRAIN } }))
+      .toEqual({ ditheredLighting: true, grain: { cellPx: 2, strength: 0.65, bands: 4 } })
+  })
+
+  it('failing case: Balanced on legacy, adjust, undo, Legacy — unrelated intact', () => {
+    const session = new EditorSession(createProject({
+      presentation: { ...legacyPresentation },
+    }))
+    const state = () => ({
+      enabled: session.document.presentation?.ditheredLighting ?? true,
+      grain: session.document.presentation?.grain ?? null,
+    })
+    expect(resolveShadingLook(state().enabled, state().grain)).toBe('legacy')
+
+    expect(applyPatch(session, shadingLookPatch('balanced', state()))).toBe(true)
+    expect(session.document.presentation?.grain).toEqual(BALANCED_GRAIN)
+    expect(resolveShadingLook(state().enabled, state().grain)).toBe('balanced')
+
+    // Adjust one parameter (strength 65% -> 80%): diverges to Custom.
+    expect(applyPatch(session, grainStrengthPercentPatch(state(), 80))).toBe(true)
+    expect(session.document.presentation?.grain)
+      .toEqual({ cellPx: 2, strength: 0.8, bands: 4 })
+    expect(resolveShadingLook(state().enabled, state().grain)).toBe('custom')
+
+    // Undo returns to Balanced; undo again returns to the legacy file.
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.grain).toEqual(BALANCED_GRAIN)
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.grain).toBeUndefined()
+    expect(resolveShadingLook(state().enabled, state().grain)).toBe('legacy')
+
+    // Distinct legacy reset from Custom: grain cleared, lighting enabled,
+    // unrelated authored lighting untouched.
+    expect(applyPatch(session, shadingLookPatch('balanced', state()))).toBe(true)
+    expect(applyPatch(session, grainCellPxPatch(state(), 4))).toBe(true)
+    expect(applyPatch(session, legacyShadingPatch(state()))).toBe(true)
+    const presentation = session.document.presentation!
+    expect(presentation.grain).toBeUndefined()
+    expect(presentation.ditheredLighting).toBe(true)
+    expect(presentation.directional).toEqual(legacyPresentation.directional)
+    expect(presentation.ambient).toEqual(legacyPresentation.ambient)
+    expect(presentation.glow).toBe(true)
+    expect(presentation.pointLights).toEqual(legacyPresentation.pointLights)
+    expect(validateProjectDocument(session.document)).toEqual([])
+  })
+
+  it('same preset and invalid values add no history (null patches)', () => {
+    const session = new EditorSession(createProject({
+      presentation: {
+        ...legacyPresentation,
+        ditheredLighting: true,
+        grain: { ...BALANCED_GRAIN },
+      },
+    }))
+    const revision = session.revision
+    const state = { enabled: true, grain: { ...BALANCED_GRAIN } }
+    expect(shadingLookPatch('balanced', state)).toBeNull()
+    expect(applyPatch(session, shadingLookPatch('balanced', state))).toBe(false)
+    // Unchanged grain edits are likewise null.
+    expect(grainCellPxPatch(state, 2)).toBeNull()
+    expect(grainStrengthPercentPatch(state, 65)).toBeNull()
+    expect(grainBandsPatch(state, 4)).toBeNull()
+    // Invalid text values (out of range / non-integer / non-finite): null.
+    for (const bad of [0, 0.99, 6.01, 7, NaN, Infinity]) {
+      expect(grainCellPxPatch(state, bad)).toBeNull()
+      expect(isValidGrainCellPx(bad)).toBe(false)
+    }
+    for (const bad of [-1, 100.01, 101, NaN, Infinity]) {
+      expect(grainStrengthPercentPatch(state, bad)).toBeNull()
+      expect(isValidGrainStrengthPercent(bad)).toBe(false)
+    }
+    for (const bad of [1, 17, 3.5, NaN]) {
+      expect(grainBandsPatch(state, bad)).toBeNull()
+      expect(isValidGrainBands(bad)).toBe(false)
+    }
+    expect(session.revision).toBe(revision)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('cancelled grain gesture adds no history and restores committed preview', () => {
+    const session = new EditorSession(createProject({
+      presentation: {
+        ...legacyPresentation,
+        ditheredLighting: true,
+        grain: { ...BALANCED_GRAIN },
+      },
+    }))
+    const previews: Array<GrainRecord | null | undefined> = []
+    let commitCalls = 0
+    const controller = new LightGestureController({
+      getState: () => ({
+        revision: session.revision, generation: session.generation,
+        isEditing: session.isEditing,
+      }),
+      getCommittedPresentation: () => session.committedDocument.presentation,
+      onPreview: (p) => previews.push(p?.grain ?? null),
+      onCommit: (patch) => {
+        commitCalls += 1
+        return session.apply((c) => patchProjectPresentation(c, patch))
+          ? 'applied' : 'no-op'
+      },
+      requestFrame: () => 0,
+      cancelFrame: () => undefined,
+    })
+    const token = controller.begin('grain-strength')!
+    const patch = grainStrengthPercentPatch(
+      { enabled: true, grain: { ...BALANCED_GRAIN } }, 100,
+    )!
+    expect(controller.stage(token, patch)).toBe(true)
+    expect(controller.flushPreview(token)).toBe(true)
+    expect(controller.cancel(token)).toEqual({ outcome: 'cancelled', applied: false })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(commitCalls).toBe(0)
+    expect(session.document.presentation?.grain).toEqual(BALANCED_GRAIN)
+    // Preview restored to the committed (Balanced) grain on cancel.
+    expect(previews.at(-1)).toEqual(BALANCED_GRAIN)
+  })
+
+  it('keyboard and sliders agree at endpoints (one patch builder per field)', () => {
+    const state = { enabled: true, grain: { ...BALANCED_GRAIN } }
+    // Endpoints are valid and identical whichever control produced them.
+    expect(grainCellPxPatch(state, 1)?.grain).toEqual({ cellPx: 1, strength: 0.65, bands: 4 })
+    expect(grainCellPxPatch(state, 6)?.grain).toEqual({ cellPx: 6, strength: 0.65, bands: 4 })
+    expect(grainStrengthPercentPatch(state, 0)?.grain)
+      .toEqual({ cellPx: 2, strength: 0, bands: 4 })
+    expect(grainStrengthPercentPatch(state, 100)?.grain)
+      .toEqual({ cellPx: 2, strength: 1, bands: 4 })
+    expect(grainBandsPatch(state, 2)?.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 2 })
+    expect(grainBandsPatch(state, 16)?.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 16 })
+    for (const ok of [1, 6]) expect(isValidGrainCellPx(ok)).toBe(true)
+    for (const ok of [0, 100]) expect(isValidGrainStrengthPercent(ok)).toBe(true)
+    for (const ok of [2, 16]) expect(isValidGrainBands(ok)).toBe(true)
+    // Percent display conversion round-trips the preset strengths.
+    expect(grainStrengthToPercent(0.65)).toBe(65)
+    expect(grainStrengthToPercent(0.333)).toBe(33.3)
+    expect(grainStrengthFromPercent(65)).toBe(0.65)
+    expect(grainStrengthFromPercent(0)).toBe(0)
+    expect(grainStrengthFromPercent(100)).toBe(1)
+    expect(grainStrengthFromPercent(101)).toBeNull()
+    // Fractional cell sizes are allowed (design P).
+    expect(grainCellPxPatch(state, 1.25)?.grain?.cellPx).toBe(1.25)
+    // Editing from legacy (absent grain) starts from the Balanced base.
+    expect(effectiveGrain(null)).toEqual(BALANCED_GRAIN)
+    expect(grainBandsPatch(legacyState, 3)?.grain)
+      .toEqual({ cellPx: 2, strength: 0.65, bands: 3 })
+    expect(grainBandsPatch(legacyState, 3)?.ditheredLighting).toBe(true)
+  })
+
+  it('Cel is hard bands with no grain; Flat is unstepped; Retro differs from Legacy', () => {
+    const cel = shadingLookPatch('cel', legacyState)!.grain!
+    // Strength 0: shade factor is threshold-independent (no Bayer grain).
+    for (const lambert of [0.1, 0.5, 0.9]) {
+      const factors = [0, 0.25, 0.5, 0.99].map((t) => grainShadeFactor(lambert, t, cel))
+      expect(new Set(factors).size).toBe(1)
+    }
+    // Flat patch carries no grain/bands at all: consumers bypass stepping
+    // on the enabled flag, and the authored profile survives untouched.
+    const flat = shadingLookPatch('flat', { enabled: true, grain: cel })
+    expect(flat).toEqual({ ditheredLighting: false })
+    expect(Object.keys(flat!)).toEqual(['ditheredLighting'])
+    // Retro differs from Legacy: a grain record vs the absent legacy path.
+    const retro = shadingLookPatch('retro', legacyState)!.grain!
+    expect(retro).toEqual({ cellPx: 3, strength: 1, bands: 3 })
+    expect(resolveGrainProfile({ grain: retro })).toEqual(retro)
+    expect(resolveGrainProfile({})).toBeNull()
+    expect(resolveShadingLook(true, retro)).toBe('retro')
+    expect(resolveShadingLook(true, null)).toBe('legacy')
+  })
+
+  it('values survive the v23 manifest round trip (P02)', () => {
+    const document = createProject({
+      presentation: {
+        ...legacyPresentation,
+        ditheredLighting: true,
+        grain: { cellPx: 2.5, strength: 0.8, bands: 5 },
+      },
+    })
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(23)
+    expect(manifest.presentation?.grain).toEqual({ cellPx: 2.5, strength: 0.8, bands: 5 })
+    // Document-level round trip preserves the resolved look + unrelated rig.
+    const reopened = JSON.parse(JSON.stringify(document)) as typeof document
+    expect(validateProjectDocument(reopened)).toEqual([])
+    expect(reopened.presentation?.grain).toEqual({ cellPx: 2.5, strength: 0.8, bands: 5 })
+    expect(resolveShadingLook(true, reopened.presentation?.grain)).toBe('custom')
+    expect(reopened.presentation?.directional).toEqual(legacyPresentation.directional)
   })
 })

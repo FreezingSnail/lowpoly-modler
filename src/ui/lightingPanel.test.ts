@@ -233,6 +233,118 @@ describe('lighting panel (P01)', () => {
     expect(markup).toContain('data-point-add=""')
   })
 
+  it('five shading looks, Legacy reset and derived Custom label (P04)', () => {
+    const balanced = renderPanel({ grain: { cellPx: 2, strength: 0.65, bands: 4 } })
+    for (const id of ['flat', 'retro', 'balanced', 'fine', 'cel']) {
+      expect(balanced, id).toContain(`data-shading-look="${id}"`)
+    }
+    expect(balanced).toContain('data-shading-legacy-reset=""')
+    expect(balanced).toContain('Legacy reset')
+    expect(balanced).toContain('data-shading-look-current="">Balanced<')
+    expect(tag(balanced, 'data-shading-look="balanced"')).toContain('aria-pressed="true"')
+    expect(tag(balanced, 'data-shading-look="cel"')).toContain('aria-pressed="false"')
+    expect(balanced).toContain('>Cel<')
+
+    // Legacy file (no grain record): derived look is Legacy.
+    const legacy = renderPanel({ grain: null })
+    expect(legacy).toContain('data-shading-look-current="">Legacy<')
+    // Divergent authored profile: Custom, no preset pressed.
+    const custom = renderPanel({ grain: { cellPx: 2.5, strength: 0.8, bands: 5 } })
+    expect(custom).toContain('data-shading-look-current="">Custom<')
+    for (const id of ['flat', 'retro', 'balanced', 'fine', 'cel']) {
+      expect(tag(custom, `data-shading-look="${id}"`)).toContain('aria-pressed="false"')
+    }
+    // Flat (off): the preserved profile still derives Flat.
+    const flat = renderPanel({
+      ditheredLighting: false,
+      grain: { cellPx: 2, strength: 0.65, bands: 4 },
+    })
+    expect(flat).toContain('data-shading-look-current="">Flat<')
+    expect(tag(flat, 'data-shading-look="flat"')).toContain('aria-pressed="true"')
+  })
+
+  it('grain size/strength/bands fields + sliders share ranges and endpoints (P04)', () => {
+    const markup = renderPanel({ grain: { cellPx: 1.25, strength: 0.4, bands: 6 } })
+    expect(markup).toContain('data-grain-cell-size=""')
+    expect(markup).toContain('aria-label="Grain size in logical pixels"')
+    expect(tag(markup, 'data-grain-cell-size')).toContain('min="1"')
+    expect(tag(markup, 'data-grain-cell-size')).toContain('max="6"')
+    expect(tag(markup, 'data-grain-cell-size')).toContain('step="0.25"')
+    expect(tag(markup, 'data-grain-cell-size')).toContain('value="1.25"')
+
+    expect(markup).toContain('data-grain-strength=""')
+    expect(markup).toContain('aria-label="Grain strength percent"')
+    expect(tag(markup, 'data-grain-strength')).toContain('min="0"')
+    expect(tag(markup, 'data-grain-strength')).toContain('max="100"')
+    // Strength displays as percent: 0.4 -> 40.
+    expect(tag(markup, 'data-grain-strength')).toContain('value="40"')
+    expect(markup).toContain('>%<')
+
+    expect(markup).toContain('data-grain-bands=""')
+    expect(markup).toContain('aria-label="Grain bands"')
+    expect(tag(markup, 'data-grain-bands')).toContain('min="2"')
+    expect(tag(markup, 'data-grain-bands')).toContain('max="16"')
+    expect(tag(markup, 'data-grain-bands')).toContain('step="1"')
+    expect(tag(markup, 'data-grain-bands')).toContain('value="6"')
+
+    for (const hook of ['cell-size', 'strength', 'bands']) {
+      expect(markup, hook).toContain(`data-grain-slider="${hook}"`)
+    }
+    expect(tag(markup, 'data-grain-slider="cell-size"')).toContain('type="range"')
+    expect(tag(markup, 'data-grain-slider="cell-size"')).toContain('min="1"')
+    expect(tag(markup, 'data-grain-slider="cell-size"')).toContain('max="6"')
+    expect(tag(markup, 'data-grain-slider="strength"')).toContain('min="0"')
+    expect(tag(markup, 'data-grain-slider="strength"')).toContain('max="100"')
+    expect(tag(markup, 'data-grain-slider="bands"')).toContain('min="2"')
+    expect(tag(markup, 'data-grain-slider="bands"')).toContain('max="16"')
+    // Slider committed values agree with the number fields.
+    expect(tag(markup, 'data-grain-slider="cell-size"')).toContain('value="1.25"')
+    expect(tag(markup, 'data-grain-slider="strength"')).toContain('value="40"')
+    expect(tag(markup, 'data-grain-slider="bands"')).toContain('value="6"')
+  })
+
+  it('grain fields disable on Flat and while editing; presets disable too (P04)', () => {
+    const flat = renderPanel({
+      ditheredLighting: false,
+      grain: { cellPx: 2, strength: 0.65, bands: 4 },
+    })
+    for (const hook of [
+      'data-grain-cell-size',
+      'data-grain-strength',
+      'data-grain-bands',
+      'data-grain-slider="cell-size"',
+      'data-grain-slider="strength"',
+      'data-grain-slider="bands"',
+    ]) {
+      expect(tag(flat, hook), hook).toContain('disabled')
+    }
+    // Presets + legacy reset stay available on Flat (they re-enable).
+    expect(tag(flat, 'data-shading-look="balanced"')).not.toContain('disabled')
+    expect(tag(flat, 'data-shading-legacy-reset')).not.toContain('disabled')
+
+    const locked = renderPanel({
+      disabled: true,
+      grain: { cellPx: 2, strength: 0.65, bands: 4 },
+    })
+    for (const hook of [
+      'data-grain-cell-size',
+      'data-grain-strength',
+      'data-grain-bands',
+      'data-shading-look="flat"',
+      'data-shading-look="cel"',
+      'data-shading-legacy-reset',
+    ]) {
+      expect(tag(locked, hook), hook).toContain('disabled')
+    }
+  })
+
+  it('legacy (absent grain) fields show the Balanced edit base (P04)', () => {
+    const markup = renderPanel({ grain: null })
+    expect(tag(markup, 'data-grain-cell-size')).toContain('value="2"')
+    expect(tag(markup, 'data-grain-strength')).toContain('value="65"')
+    expect(tag(markup, 'data-grain-bands')).toContain('value="4"')
+  })
+
   it('session-only Helpers toggle defaults visible (L03 wiring)', () => {
     // Uncontrolled: panel-local session state starts visible.
     expect(tag(renderPanel(), 'data-lighting-helpers-toggle')).toContain(
