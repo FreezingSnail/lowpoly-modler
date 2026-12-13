@@ -6,6 +6,7 @@ import {
   createGroup,
   createPart,
   createProject,
+  patchProjectPresentation,
   type ProjectDocument,
 } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
@@ -707,5 +708,103 @@ describe('animation clip archives', () => {
 
     expect(manifest.formatVersion).toBe(1)
     expect(manifest).not.toHaveProperty('clips')
+  })
+})
+
+describe('shading profile archives (P02)', () => {
+  const grain = { cellPx: 2, strength: 0.65, bands: 4 }
+
+  function manifestOf(bytes: Uint8Array): ProjectManifest {
+    const entries = unzipSync(bytes)
+    return JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+  }
+
+  it('round-trips a profile-only archive at v23; clearing restores the plain version', () => {
+    const document = createFixtureDocument()
+    document.presentation = { grain: { ...grain } }
+    const archive = encodeProjectArchive(document)
+    expect(manifestOf(archive).formatVersion).toBe(23)
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded.presentation).toEqual({ grain })
+    expect(decoded.presentation?.grain).not.toBe(document.presentation?.grain)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+
+    const cleared = patchProjectPresentation(decoded, { grain: null })
+    expect(cleared.presentation).toBeUndefined()
+    const clearedArchive = encodeProjectArchive(cleared)
+    expect(manifestOf(clearedArchive).formatVersion).toBe(1)
+    expect(manifestOf(clearedArchive).formatVersion).toBe(
+      serializeProjectManifest(createFixtureDocument()).formatVersion,
+    )
+    expect(decodeProjectArchive(clearedArchive).presentation).toBeUndefined()
+  })
+
+  it('round-trips a fully lit archive at v23; clearing both additions downgrades to v22', () => {
+    const document = createFixtureDocument()
+    document.cameras = [{
+      id: 'camera-hero',
+      name: 'Hero',
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 55,
+    }]
+    document.presentation = {
+      ditheredLighting: true,
+      grain: { ...grain },
+      directionSpace: 'camera',
+      directional: {
+        color: [255, 244, 230],
+        intensity: 0.9,
+        direction: { x: 0, y: 0.6, z: 0.8 },
+      },
+      ambient: { color: [218, 232, 255], intensity: 0.24 },
+      pointLights: [{
+        id: 'burst',
+        color: [255, 180, 90],
+        position: { x: 2, y: 1, z: 0 },
+        intensity: 2,
+        range: 6,
+      }],
+      defaultCameraId: 'camera-hero',
+      glow: true,
+    }
+    const archive = encodeProjectArchive(document)
+    const manifest = manifestOf(archive)
+    expect(manifest.formatVersion).toBe(23)
+    expect(manifest.presentation?.pointLights).toHaveLength(1)
+    expect(manifest.presentation?.defaultCameraId).toBe('camera-hero')
+    expect(manifest.presentation?.glow).toBe(true)
+    expect(manifest.cameras).toHaveLength(1)
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded.presentation).toEqual(document.presentation)
+    expect(decoded.cameras).toEqual(document.cameras)
+
+    const cleared = patchProjectPresentation(decoded, {
+      grain: null,
+      directionSpace: null,
+    })
+    const clearedManifest = manifestOf(encodeProjectArchive(cleared))
+    expect(clearedManifest.formatVersion).toBe(22)
+    expect(clearedManifest.presentation?.grain).toBeUndefined()
+    expect(clearedManifest.presentation?.directionSpace).toBeUndefined()
+    expect(clearedManifest.presentation?.directional).toEqual(
+      document.presentation?.directional,
+    )
+    expect(clearedManifest.presentation?.glow).toBe(true)
+  })
+
+  it('old untouched archives retain their version (no migration on load/save)', () => {
+    const plain = createFixtureDocument()
+    const plainVersion = serializeProjectManifest(plain).formatVersion
+    const decoded = decodeProjectArchive(encodeProjectArchive(plain))
+    expect(manifestOf(encodeProjectArchive(decoded)).formatVersion).toBe(
+      plainVersion,
+    )
+    expect(decoded.presentation).toBeUndefined()
   })
 })

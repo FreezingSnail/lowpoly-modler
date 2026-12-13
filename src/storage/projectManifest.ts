@@ -95,14 +95,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * (default) camera id (`defaultCameraId` inside `presentation`, R08);
  * older versions omit and reject the field explicitly. Version 22 adds
  * the presentation glow toggle (`glow` inside `presentation`, M10);
- * older versions omit and reject the field explicitly.
+ * older versions omit and reject the field explicitly. Version 23 adds
+ * the optional shading profile (`grain` record and camera
+ * `directionSpace` inside `presentation`, P02); older versions omit
+ * and reject those fields explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 22
+export const PROJECT_FORMAT_VERSION = 23
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -875,6 +878,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 19 ||
     formatVersion === 20 ||
     formatVersion === 21 ||
+    formatVersion === 22 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1017,6 +1021,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 19 ||
     formatVersion === 20 ||
     formatVersion === 21 ||
+    formatVersion === 22 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1379,6 +1384,80 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           })
         }
       }
+      if (presentation.grain !== undefined) {
+        const grainPath = 'presentation.grain'
+        if (knownFormatVersion && formatVersion < 23) {
+          pushIssue(
+            issues,
+            grainPath,
+            `grain profile requires formatVersion 23, received ${formatVersion}`,
+          )
+        }
+        if (!isRecord(presentation.grain)) {
+          pushIssue(issues, grainPath, 'expected a grain object')
+        } else {
+          const grain = presentation.grain
+          if (
+            typeof grain.cellPx !== 'number' ||
+            !Number.isFinite(grain.cellPx) ||
+            grain.cellPx < 1 ||
+            grain.cellPx > 6
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.cellPx`,
+              'expected a finite grain cell size in [1, 6]',
+            )
+          }
+          if (
+            typeof grain.strength !== 'number' ||
+            !Number.isFinite(grain.strength) ||
+            grain.strength < 0 ||
+            grain.strength > 1
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.strength`,
+              'expected a finite grain strength in [0, 1]',
+            )
+          }
+          if (
+            typeof grain.bands !== 'number' ||
+            !Number.isSafeInteger(grain.bands) ||
+            grain.bands < 2 ||
+            grain.bands > 16
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.bands`,
+              'expected an integer grain band count in [2, 16]',
+            )
+          }
+        }
+      }
+      if (presentation.directionSpace !== undefined) {
+        const directionSpacePath = 'presentation.directionSpace'
+        if (knownFormatVersion && formatVersion < 23) {
+          pushIssue(
+            issues,
+            directionSpacePath,
+            `camera direction space requires formatVersion 23, received ${formatVersion}`,
+          )
+        }
+        if (presentation.directionSpace !== 'camera') {
+          pushIssue(
+            issues,
+            directionSpacePath,
+            'expected "camera"; omit the field for world space',
+          )
+        } else if (presentation.directional === undefined) {
+          pushIssue(
+            issues,
+            directionSpacePath,
+            'camera direction space requires an authored directional light',
+          )
+        }
+      }
       if (presentation.defaultCameraId !== undefined) {
         if (knownFormatVersion && formatVersion < 21) {
           pushIssue(
@@ -1714,6 +1793,8 @@ export function serializeProjectManifest(
     document.presentation !== undefined &&
     (document.presentation.background !== undefined ||
       document.presentation.ditheredLighting !== undefined ||
+      document.presentation.grain !== undefined ||
+      document.presentation.directionSpace !== undefined ||
       document.presentation.antialias !== undefined ||
       document.presentation.outlines !== undefined ||
       document.presentation.glow !== undefined ||
@@ -1732,7 +1813,13 @@ export function serializeProjectManifest(
 
   const hasGlow = document.presentation?.glow !== undefined
 
-  const formatVersion: ProjectFormatVersion = hasGlow
+  const hasShadingProfile =
+    document.presentation?.grain !== undefined ||
+    document.presentation?.directionSpace !== undefined
+
+  const formatVersion: ProjectFormatVersion = hasShadingProfile
+    ? 23
+    : hasGlow
     ? 22
     : hasStartupCamera
     ? 21
@@ -1848,7 +1935,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22 || formatVersion === 23
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1875,7 +1962,7 @@ export function serializeProjectManifest(
     ...(formatVersion >= 7 && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
-    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22
+    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22 || formatVersion === 23
       ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
       : {}),
     ...(formatVersion >= 14 && document.presentation !== undefined

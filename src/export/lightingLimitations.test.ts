@@ -55,6 +55,60 @@ describe('native-only lighting export summary (M11)', () => {
     for (const line of lines) expect(line).toContain('not exported')
   })
 
+  it('reports grain profile and camera direction space (P02) in fixed order', () => {
+    const lines = summarizeNativeOnlyLightingEffects(
+      docWith({
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        ambient: { color: [255, 180, 90], intensity: 0.4 },
+        directional: {
+          color: [255, 255, 255], intensity: 2,
+          direction: { x: -1, y: 2, z: 3 },
+        },
+        directionSpace: 'camera',
+        pointLights: [
+          { id: 'burst', color: [255, 180, 90], position: { x: 2, y: 1, z: 0 }, intensity: 3, range: 6 },
+        ],
+        glow: true,
+      }),
+    )
+    expect(lines).toHaveLength(7)
+    expect(lines[0].toLowerCase()).toContain('dithered')
+    expect(lines[1].toLowerCase()).toContain('grain')
+    expect(lines[2]).toContain('ambient')
+    expect(lines[3]).toContain('directional')
+    expect(lines[4].toLowerCase()).toContain('camera-relative')
+    expect(lines[5]).toContain('point light')
+    expect(lines[6]).toContain('Glow')
+    for (const line of lines) expect(line).toContain('not exported')
+
+    // Grain-only and camera-only profiles still report (authored effects).
+    expect(
+      summarizeNativeOnlyLightingEffects(
+        docWith({ grain: { cellPx: 1, strength: 0, bands: 2 } }),
+      ),
+    ).toEqual([expect.stringContaining('grain')])
+    const cameraOnly = summarizeNativeOnlyLightingEffects(
+      docWith({
+        directionSpace: 'camera',
+        directional: {
+          color: [255, 255, 255], intensity: 1,
+          direction: { x: 0, y: 1, z: 0 },
+        },
+      }),
+    )
+    expect(cameraOnly).toHaveLength(2)
+    expect(cameraOnly[1].toLowerCase()).toContain('camera-relative')
+
+    const extras = glbAssetExtrasForDocument(
+      docWith({ grain: { cellPx: 3, strength: 1, bands: 3 } }, { studio: 'x' }),
+    )
+    expect(extras?.studio).toBe('x')
+    expect(extras?.lightingLimitations).toEqual([
+      expect.stringContaining('grain'),
+    ])
+  })
+
   it('merges limitations into asset extras without clobbering authored keys', () => {
     const extras = glbAssetExtrasForDocument(
       docWith({ glow: true }, { studio: 'x', nested: { a: 1 } }),

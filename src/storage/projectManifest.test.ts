@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   ProjectDocumentValidationError,
+  cloneProjectPresentation,
   createGroup,
   createPart,
   createProject,
+  patchProjectPresentation,
   validateProjectDocument,
   type ProjectDocument,
   type ValidationIssue,
@@ -1425,5 +1427,330 @@ describe('presentation glow (M10)', () => {
     lowered.formatVersion = 21
     expect(validateProjectManifest(lowered).length).toBeGreaterThan(0)
     expect(() => parseProjectManifest(lowered, () => signPixels())).toThrow(ProjectManifestValidationError)
+  })
+})
+
+describe('shading profile (P02)', () => {
+  const grain = { cellPx: 2, strength: 0.65, bands: 4 }
+  const directional = {
+    color: [255, 244, 230] as [number, number, number],
+    intensity: 0.9,
+    direction: { x: 0, y: 0.6, z: 0.8 },
+  }
+  const heroCamera = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 55,
+  }
+
+  function fullyLitDocument(): ProjectDocument {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(heroCamera)]
+    document.presentation = {
+      ditheredLighting: true,
+      grain: { ...grain },
+      directionSpace: 'camera',
+      directional: structuredClone(directional),
+      ambient: { color: [218, 232, 255], intensity: 0.24 },
+      pointLights: [{
+        id: 'burst',
+        color: [255, 180, 90],
+        position: { x: 2, y: 1, z: 0 },
+        intensity: 2,
+        range: 6,
+      }],
+      defaultCameraId: 'camera-hero',
+      glow: true,
+    }
+    return document
+  }
+
+  it('round-trips a profile-only document at v23; clearing it restores the former minimum version', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { grain: { ...grain } }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(23)
+    expect(manifest.presentation).toEqual({ grain })
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ grain })
+    // Deep copies at every boundary: no shared grain record.
+    expect(parsed.presentation?.grain).not.toBe(document.presentation?.grain)
+    expect(manifest.presentation?.grain).not.toBe(document.presentation?.grain)
+    parsed.presentation!.grain!.cellPx = 6
+    expect(document.presentation?.grain?.cellPx).toBe(2)
+    expect(manifest.presentation?.grain?.cellPx).toBe(2)
+
+    const reparsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(reparsed)).toEqual(manifest)
+
+    const cleared = patchProjectPresentation(reparsed, { grain: null })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBe(
+      serializeProjectManifest(createRoundTripDocument()).formatVersion,
+    )
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(23)
+  })
+
+  it('v23 writer retains grain/camera space alongside v20 points, v21 camera and v22 glow', () => {
+    const document = fullyLitDocument()
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(23)
+    expect(manifest.presentation?.grain).toEqual(grain)
+    expect(manifest.presentation?.directionSpace).toBe('camera')
+    expect(manifest.presentation?.pointLights).toHaveLength(1)
+    expect(manifest.presentation?.defaultCameraId).toBe('camera-hero')
+    expect(manifest.presentation?.glow).toBe(true)
+    expect(manifest.cameras).toEqual([heroCamera])
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual(document.presentation)
+    expect(parsed.cameras).toEqual([heroCamera])
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    // directionSpace alone (grain cleared) still carries v23.
+    expect(
+      serializeProjectManifest(
+        patchProjectPresentation(parsed, { grain: null }),
+      ).formatVersion,
+    ).toBe(23)
+
+    // Clearing both P02 additions downgrades to the glow minimum (22).
+    const cleared = patchProjectPresentation(parsed, {
+      grain: null,
+      directionSpace: null,
+    })
+    expect(cleared.presentation?.grain).toBeUndefined()
+    expect(cleared.presentation?.directionSpace).toBeUndefined()
+    expect(cleared.presentation?.directional).toEqual(directional)
+    expect(serializeProjectManifest(cleared).formatVersion).toBe(22)
+  })
+
+  it('explicit v22 manifests still load when they carry no P02 fields', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { glow: true }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(22)
+    // Force the explicit version-22 writer path (no higher features).
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ glow: true })
+    expect(serializeProjectManifest(parsed).formatVersion).toBe(22)
+  })
+
+  it('rejects injected grain/directionSpace below v23 with exact paths (incl. explicit 22)', () => {
+    const document = fullyLitDocument()
+    const base = serializeProjectManifest(document) as unknown as {
+      formatVersion: number
+      presentation: Record<string, unknown>
+    }
+    for (const version of [1, 14, 17, 20, 21, 22]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const paths = validateProjectManifest(lowered).map((issue) => issue.path)
+      expect(paths).toContain('presentation.grain')
+      expect(paths).toContain('presentation.directionSpace')
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('rejects camera space without a directional record at presentation.directionSpace', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      grain: { ...grain },
+      directionSpace: 'camera',
+    }
+    expect(
+      validateProjectDocument(document).map((issue) => issue.path),
+    ).toContain('presentation.directionSpace')
+    expect(() => serializeProjectManifest(document)).toThrow(
+      ProjectDocumentValidationError,
+    )
+
+    const manifest = serializeProjectManifest(fullyLitDocument()) as unknown as {
+      presentation: Record<string, unknown>
+    }
+    delete manifest.presentation.directional
+    const paths = validateProjectManifest(manifest).map((issue) => issue.path)
+    expect(paths).toContain('presentation.directionSpace')
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+
+  it('rejects stored "world" directionSpace (only "camera" persists)', () => {
+    const document = fullyLitDocument()
+    const manifest = serializeProjectManifest(document) as unknown as {
+      presentation: Record<string, unknown>
+    }
+    manifest.presentation.directionSpace = 'world'
+    const paths = validateProjectManifest(manifest).map((issue) => issue.path)
+    expect(paths).toContain('presentation.directionSpace')
+
+    const docWorld = fullyLitDocument()
+    ;(docWorld.presentation as unknown as Record<string, unknown>).directionSpace =
+      'world'
+    expect(
+      validateProjectDocument(docWorld).map((issue) => issue.path),
+    ).toContain('presentation.directionSpace')
+  })
+
+  it('validates grain fields with exact paths at document and manifest level', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ cellPx: 0, strength: 0.5, bands: 4 }, 'presentation.grain.cellPx'],
+      [{ cellPx: 7, strength: 0.5, bands: 4 }, 'presentation.grain.cellPx'],
+      [
+        { cellPx: Number.NaN, strength: 0.5, bands: 4 },
+        'presentation.grain.cellPx',
+      ],
+      [{ cellPx: 2, strength: -0.1, bands: 4 }, 'presentation.grain.strength'],
+      [{ cellPx: 2, strength: 1.5, bands: 4 }, 'presentation.grain.strength'],
+      [{ cellPx: 2, strength: 0.5, bands: 1 }, 'presentation.grain.bands'],
+      [{ cellPx: 2, strength: 0.5, bands: 17 }, 'presentation.grain.bands'],
+      [{ cellPx: 2, strength: 0.5, bands: 2.5 }, 'presentation.grain.bands'],
+      [{ strength: 0.5, bands: 4 }, 'presentation.grain.cellPx'],
+      [42, 'presentation.grain'],
+    ]
+    for (const [badGrain, path] of cases) {
+      const document = createRoundTripDocument()
+      document.presentation = { grain: badGrain } as unknown as NonNullable<
+        ProjectDocument['presentation']
+      >
+      expect(
+        validateProjectDocument(document).map((issue) => issue.path),
+      ).toContain(path)
+
+      const manifest = serializeProjectManifest(fullyLitDocument()) as unknown as {
+        presentation: Record<string, unknown>
+      }
+      manifest.presentation.grain = badGrain
+      expect(
+        validateProjectManifest(manifest).map((issue) => issue.path),
+      ).toContain(path)
+    }
+  })
+
+  it('accepts grain boundary values (cellPx 1/6, strength 0/1, bands 2/16)', () => {
+    for (const boundary of [
+      { cellPx: 1, strength: 0, bands: 2 },
+      { cellPx: 6, strength: 1, bands: 16 },
+    ]) {
+      const document = createRoundTripDocument()
+      document.presentation = { grain: boundary }
+      const manifest = serializeProjectManifest(document)
+      expect(manifest.formatVersion).toBe(23)
+      const parsed = parseProjectManifest(
+        JSON.parse(JSON.stringify(manifest)),
+        () => signPixels(),
+      )
+      expect(parsed.presentation).toEqual({ grain: boundary })
+    }
+  })
+
+  it('cloneProjectPresentation deep-copies the grain record', () => {
+    const presentation = { grain: { ...grain }, directionSpace: 'camera' as const }
+    const clone = cloneProjectPresentation(presentation)
+    expect(clone).toEqual(presentation)
+    expect(clone.grain).not.toBe(presentation.grain)
+    clone.grain!.bands = 16
+    expect(presentation.grain.bands).toBe(4)
+  })
+
+  it('patch: equal grain/space patches preserve document identity', () => {
+    const document = fullyLitDocument()
+    expect(
+      patchProjectPresentation(document, {
+        grain: { ...grain },
+        directionSpace: 'camera',
+      }),
+    ).toBe(document)
+    expect(patchProjectPresentation(document, {})).toBe(document)
+  })
+
+  it('patch: "world" canonicalizes to absent and clearing direction clears space', () => {
+    const document = fullyLitDocument()
+    const world = patchProjectPresentation(document, { directionSpace: 'world' })
+    expect(world).not.toBe(document)
+    expect(world.presentation?.directionSpace).toBeUndefined()
+    expect(world.presentation?.directional).toEqual(directional)
+    // Already world: canonicalizing again is a no-op (same reference).
+    expect(patchProjectPresentation(world, { directionSpace: 'world' })).toBe(world)
+    expect(patchProjectPresentation(world, { directionSpace: null })).toBe(world)
+
+    const noDirection = patchProjectPresentation(document, { directional: null })
+    expect(noDirection.presentation?.directional).toBeUndefined()
+    expect(noDirection.presentation?.directionSpace).toBeUndefined()
+  })
+
+  it('patch: a new directional inherits the current camera space', () => {
+    const document = fullyLitDocument()
+    const replacement = {
+      color: [255, 255, 255] as [number, number, number],
+      intensity: 1.2,
+      direction: { x: 1, y: 2, z: 0 },
+    }
+    const patched = patchProjectPresentation(document, { directional: replacement })
+    expect(patched.presentation?.directional).toEqual(replacement)
+    expect(patched.presentation?.directionSpace).toBe('camera')
+
+    // Simultaneous camera space + new directional in one patch is valid.
+    const world = patchProjectPresentation(document, { directionSpace: 'world' })
+    const simultaneous = patchProjectPresentation(world, {
+      directional: replacement,
+      directionSpace: 'camera',
+    })
+    expect(simultaneous.presentation?.directionSpace).toBe('camera')
+    expect(validateProjectDocument(simultaneous)).toEqual([])
+    // The patched-in record is cloned, not aliased.
+    expect(patched.presentation?.directional).not.toBe(replacement)
+  })
+
+  it('patch: camera + clearing direction resolves against the candidate and rejects there', () => {
+    const document = fullyLitDocument()
+    const candidate = patchProjectPresentation(document, {
+      directional: null,
+      directionSpace: 'camera',
+    })
+    expect(candidate.presentation?.directional).toBeUndefined()
+    expect(candidate.presentation?.directionSpace).toBe('camera')
+    expect(
+      validateProjectDocument(candidate).map((issue) => issue.path),
+    ).toContain('presentation.directionSpace')
+    expect(() => serializeProjectManifest(candidate)).toThrow(
+      ProjectDocumentValidationError,
+    )
+  })
+
+  it('patch: clearing grain never forces the enabled flag, and empty elision removes the record', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { ditheredLighting: true, grain: { ...grain } }
+    const cleared = patchProjectPresentation(document, { grain: null })
+    expect(cleared.presentation).toEqual({ ditheredLighting: true })
+
+    const profileOnly = createRoundTripDocument()
+    profileOnly.presentation = { grain: { ...grain } }
+    const grainInput = { cellPx: 3, strength: 1, bands: 3 }
+    const patched = patchProjectPresentation(profileOnly, { grain: grainInput })
+    expect(patched.presentation?.grain).toEqual(grainInput)
+    expect(patched.presentation?.grain).not.toBe(grainInput)
+    expect(
+      patchProjectPresentation(patched, { grain: null }).presentation,
+    ).toBeUndefined()
   })
 })

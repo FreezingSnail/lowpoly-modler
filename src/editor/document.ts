@@ -889,11 +889,41 @@ export interface DirectionalPresentationLight {
   direction: Vec3
 }
 
+/**
+ * Complete authored grain (flat-dither) profile (P02). Absent on a
+ * presentation means the legacy UV-space grain path, even when
+ * `ditheredLighting` is enabled. Ranges: `cellPx` finite in [1, 6],
+ * `strength` finite in [0, 1], `bands` an integer in [2, 16].
+ */
+export interface GrainRecord {
+  /** Grain cell size in logical pixels, finite and in [1, 6]. */
+  cellPx: number
+  /** Bayer strength in [0, 1]; 0 gives hard deterministic bands. */
+  strength: number
+  /** Quantized diffuse band count, an integer in [2, 16]. */
+  bands: number
+}
+
+/** Short alias for {@link GrainRecord} (design P). */
+export type Grain = GrainRecord
+
 export interface ProjectPresentation {
   /** Opaque RGB clear color [r,g,b] 0-255, or explicit transparency. */
   background?: readonly [number, number, number] | 'transparent'
   /** PS1-style ordered dither lighting; absent = true (legacy). */
   ditheredLighting?: boolean
+  /**
+   * Authored grain profile (P02); absent = legacy shading path even
+   * when dithered lighting is enabled. Requires formatVersion 23.
+   */
+  grain?: GrainRecord
+  /**
+   * Directional light space (P02). Only `'camera'` is ever stored;
+   * absence means world space and patch input `'world'` canonicalizes
+   * to absent. Requires an authored `directional` record and
+   * formatVersion 23.
+   */
+  directionSpace?: 'camera'
   /** Antialiasing at renderer construction; absent = true (legacy). */
   antialias?: boolean
   /** Low-poly edge outlines (R11/R13); absent = false (legacy). */
@@ -1123,6 +1153,18 @@ export function cloneProjectPresentation(
     ...(presentation.ditheredLighting === undefined
       ? {}
       : { ditheredLighting: presentation.ditheredLighting }),
+    ...(presentation.grain === undefined
+      ? {}
+      : {
+          grain: {
+            cellPx: presentation.grain.cellPx,
+            strength: presentation.grain.strength,
+            bands: presentation.grain.bands,
+          },
+        }),
+    ...(presentation.directionSpace === undefined
+      ? {}
+      : { directionSpace: presentation.directionSpace }),
     ...(presentation.antialias === undefined
       ? {}
       : { antialias: presentation.antialias }),
@@ -1195,6 +1237,16 @@ function directionalLightEqual(
   )
 }
 
+function grainEqual(
+  a: GrainRecord | undefined,
+  b: GrainRecord | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.cellPx === b.cellPx && a.strength === b.strength && a.bands === b.bands
+  )
+}
+
 function pointLightsEqual(
   a: PointLightRecord[] | undefined,
   b: PointLightRecord[] | undefined,
@@ -1221,6 +1273,17 @@ function pointLightsEqual(
 export interface ProjectPresentationPatch {
   background?: readonly [number, number, number] | 'transparent' | null
   ditheredLighting?: boolean | null
+  /** Complete grain record (P02); null clears it (never forces enabled). */
+  grain?: GrainRecord | null
+  /**
+   * Directional space patch (P02): `'camera'` stores camera space,
+   * `'world'`/`null` canonicalize to absent (world). Clearing
+   * `directional` also clears the space unless this patch supplies a
+   * new directional record or explicitly asks for `'camera'` (the
+   * latter resolves against the candidate and rejects there when no
+   * directional record remains).
+   */
+  directionSpace?: 'world' | 'camera' | null
   antialias?: boolean | null
   outlines?: boolean | null
   glow?: boolean | null
@@ -1251,6 +1314,17 @@ export function patchProjectPresentation(
   if ('ditheredLighting' in patch) {
     if (patch.ditheredLighting === null) delete next.ditheredLighting
     else next.ditheredLighting = patch.ditheredLighting
+  }
+  if ('grain' in patch) {
+    const grain = patch.grain
+    if (grain === null || grain === undefined) delete next.grain
+    else {
+      next.grain = {
+        cellPx: grain.cellPx,
+        strength: grain.strength,
+        bands: grain.bands,
+      }
+    }
   }
   if ('antialias' in patch) {
     if (patch.antialias === null) delete next.antialias
@@ -1285,6 +1359,25 @@ export function patchProjectPresentation(
       }
     }
   }
+  // Direction space (P02) resolves against the candidate directional
+  // record: an explicit space wins ('world' canonicalizes to absent);
+  // otherwise clearing `directional` clears its space, while supplying
+  // a new directional inherits the current space. Asking for 'camera'
+  // in the same patch that clears (or without) a directional leaves a
+  // candidate that document validation rejects at
+  // `presentation.directionSpace`.
+  if ('directionSpace' in patch) {
+    if (patch.directionSpace === 'camera') {
+      next.directionSpace = 'camera'
+    } else {
+      delete next.directionSpace
+    }
+  } else if (
+    'directional' in patch &&
+    (patch.directional === null || patch.directional === undefined)
+  ) {
+    delete next.directionSpace
+  }
   if ('pointLights' in patch) {
     const pointLights = patch.pointLights
     if (pointLights === null || pointLights === undefined) delete next.pointLights
@@ -1308,6 +1401,8 @@ export function patchProjectPresentation(
   const unchanged =
     next.background === current?.background &&
     next.ditheredLighting === current?.ditheredLighting &&
+    grainEqual(next.grain, current?.grain) &&
+    next.directionSpace === current?.directionSpace &&
     next.antialias === current?.antialias &&
     next.outlines === current?.outlines &&
     next.glow === current?.glow &&
@@ -1319,6 +1414,8 @@ export function patchProjectPresentation(
   const presentation =
     next.background === undefined &&
     next.ditheredLighting === undefined &&
+    next.grain === undefined &&
+    next.directionSpace === undefined &&
     next.antialias === undefined &&
     next.outlines === undefined &&
     next.glow === undefined &&
@@ -2583,6 +2680,66 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
               )
             }
           })
+        }
+      }
+      if (presentation.grain !== undefined) {
+        const grainPath = `${presentationPath}.grain`
+        if (!isRecord(presentation.grain)) {
+          pushIssue(issues, grainPath, 'expected a grain object')
+        } else {
+          const grain = presentation.grain
+          if (
+            typeof grain.cellPx !== 'number' ||
+            !Number.isFinite(grain.cellPx) ||
+            grain.cellPx < 1 ||
+            grain.cellPx > 6
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.cellPx`,
+              'expected a finite grain cell size in [1, 6]',
+            )
+          }
+          if (
+            typeof grain.strength !== 'number' ||
+            !Number.isFinite(grain.strength) ||
+            grain.strength < 0 ||
+            grain.strength > 1
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.strength`,
+              'expected a finite grain strength in [0, 1]',
+            )
+          }
+          if (
+            typeof grain.bands !== 'number' ||
+            !Number.isSafeInteger(grain.bands) ||
+            grain.bands < 2 ||
+            grain.bands > 16
+          ) {
+            pushIssue(
+              issues,
+              `${grainPath}.bands`,
+              'expected an integer grain band count in [2, 16]',
+            )
+          }
+        }
+      }
+      if (presentation.directionSpace !== undefined) {
+        const directionSpacePath = `${presentationPath}.directionSpace`
+        if (presentation.directionSpace !== 'camera') {
+          pushIssue(
+            issues,
+            directionSpacePath,
+            'expected "camera"; omit the field for world space',
+          )
+        } else if (presentation.directional === undefined) {
+          pushIssue(
+            issues,
+            directionSpacePath,
+            'camera direction space requires an authored directional light',
+          )
         }
       }
       if (

@@ -20,7 +20,8 @@ import {
 /**
  * Deterministic limitation statements for the lighting effects authored
  * in this document's presentation, in fixed order: dithered lighting,
- * ambient, directional, point lights, glow.
+ * grain profile, ambient, directional, camera direction space, point
+ * lights, glow.
  */
 export function summarizeNativeOnlyLightingEffects(
   document: Pick<ProjectDocument, 'presentation'>,
@@ -33,6 +34,11 @@ export function summarizeNativeOnlyLightingEffects(
       'Dithered lighting (quantized banded shading) is native-only and is not exported; recreate the banded look in the runtime renderer.',
     )
   }
+  if (presentation.grain !== undefined) {
+    lines.push(
+      'Custom grain shading profile (cell size, strength and bands) is native-only and is not exported; recreate the grain profile in the runtime renderer.',
+    )
+  }
   if (presentation.ambient !== undefined) {
     lines.push(
       'Custom ambient light is native presentation and is not exported; recreate it in the runtime scene lighting.',
@@ -41,6 +47,11 @@ export function summarizeNativeOnlyLightingEffects(
   if (presentation.directional !== undefined) {
     lines.push(
       'Custom directional light is native presentation and is not exported; recreate its direction, color and intensity in the runtime scene lighting.',
+    )
+  }
+  if (presentation.directionSpace === 'camera') {
+    lines.push(
+      'Camera-relative directional light space is native presentation and is not exported; recreate the camera-relative direction in the runtime scene lighting.',
     )
   }
   const pointLights = presentation.pointLights ?? []
