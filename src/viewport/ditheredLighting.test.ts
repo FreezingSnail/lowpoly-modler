@@ -10,6 +10,7 @@ import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
   resolveLightingRig,
+  resolveViewLightDirection,
   applyGlowPass,
   resolveGlowEnabled,
   ditherAxisScales,
@@ -1310,6 +1311,242 @@ describe('grain frame and octave pitch (D03)', () => {
     // Inactive profile keeps legacy cells; frame data never enters the rig.
     expect(fragment).toContain('floor(clampedUv * uTextureSize)')
     expect(fragment).toContain('vDitherPosition.xz')
+  })
+})
+
+describe('camera-locked sun direction (L05)', () => {
+  const color: [number, number, number] = [255, 244, 230]
+  const worldDir = { x: 6, y: 10, z: 8 }
+
+  function pose(
+    position: readonly [number, number, number],
+    target: readonly [number, number, number] = [0, 0, 0],
+    up: readonly [number, number, number] = [0, 1, 0],
+    orthographic = false,
+  ): { camera: THREE.Camera; viewMatrix: THREE.Matrix4 } {
+    const camera = orthographic
+      ? new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000)
+      : new THREE.PerspectiveCamera(45, 1, 0.1, 1000)
+    camera.up.set(up[0], up[1], up[2])
+    camera.position.set(position[0], position[1], position[2])
+    camera.lookAt(target[0], target[1], target[2])
+    camera.updateMatrixWorld()
+    return { camera, viewMatrix: camera.matrixWorldInverse.clone() }
+  }
+
+  function angleBetween(
+    a: readonly [number, number, number],
+    b: { x: number; y: number; z: number },
+  ): number {
+    const dot =
+      (a[0] * b.x + a[1] * b.y + a[2] * b.z) /
+      (Math.hypot(...a) * Math.hypot(b.x, b.y, b.z))
+    return Math.acos(Math.min(1, Math.max(-1, dot)))
+  }
+
+  it('rig resolves world by default and camera only with a record', () => {
+    expect(resolveLightingRig(undefined).directionSpace).toBe('world')
+    expect(resolveLightingRig({}).directionSpace).toBe('world')
+    expect(resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+    }).directionSpace).toBe('world')
+    expect(resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+      directionSpace: 'camera',
+    }).directionSpace).toBe('camera')
+    // Camera space without a directional record is not persistable
+    // (P02); resolution defensively keeps the legacy world basis.
+    expect(resolveLightingRig({
+      directionSpace: 'camera',
+    }).directionSpace).toBe('world')
+  })
+
+  it('shared uniform flips with the rig and rides every material', () => {
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uDirectionSpaceCamera.value).toBe(0)
+    const make = () => createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    const material = make()
+    // Same uniform object, shared by all materials from this state.
+    expect(material.uniforms.uDirectionSpaceCamera).toBe(
+      lighting.uDirectionSpaceCamera,
+    )
+    lighting.setRig(resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+      directionSpace: 'camera',
+    }))
+    expect(lighting.uDirectionSpaceCamera.value).toBe(1)
+    expect(make().uniforms.uDirectionSpaceCamera.value).toBe(1)
+    lighting.setRig(resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+    }))
+    expect(lighting.uDirectionSpaceCamera.value).toBe(0)
+  })
+
+  it('shader transforms a world direction exactly once; locked used directly', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    const shader = material.fragmentShader
+    expect(shader).toContain('uniform float uDirectionSpaceCamera;')
+    expect(shader).toContain('normalize(uLightDirection)')
+    // Exactly one world→view transform of the key direction.
+    expect(shader.split('mat3(viewMatrix) * uLightDirection').length - 1).toBe(1)
+    const branch = shader.indexOf('uDirectionSpaceCamera > 0.5')
+    const direct = shader.indexOf('normalize(uLightDirection)')
+    const world = shader.indexOf('normalize(mat3(viewMatrix) * uLightDirection)')
+    expect(branch).toBeGreaterThanOrEqual(0)
+    expect(branch).toBeLessThan(direct)
+    expect(direct).toBeLessThan(world)
+    // Point lights stay world-based (translated by viewMatrix inside
+    // their own term, unchanged by the lock).
+    expect(shader).toContain('normalize(mat3(viewMatrix) * lightDirWorld)')
+    expect(shader).toContain('uPointPositions[i] - vWorldPosition')
+  })
+
+  it('CPU mirror: world uses view rotation once; locked is view-constant', () => {
+    const oblique = pose([8, 5, 9])
+    const orbited = pose([-9, 3, 4])
+    const worldRig = resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+    })
+    const lockedRig = resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+      directionSpace: 'camera',
+    })
+    // World mirror equals a direct transformDirection of the rig key.
+    const expected = new THREE.Vector3(...worldRig.lightDirection)
+      .transformDirection(oblique.viewMatrix)
+    const mirrored = resolveViewLightDirection(worldRig, oblique.viewMatrix)
+    expect(angleBetween(mirrored, { x: expected.x, y: expected.y, z: expected.z }))
+      .toBeLessThanOrEqual(1e-5)
+    // Locked mirror is the saved vector under every orbit.
+    for (const { viewMatrix } of [oblique, orbited]) {
+      const view = resolveViewLightDirection(lockedRig, viewMatrix)
+      expect(angleBetween(view, worldDir)).toBeLessThanOrEqual(1e-5)
+    }
+    // World mirror rotates under orbit.
+    expect(angleBetween(
+      resolveViewLightDirection(worldRig, oblique.viewMatrix),
+      (() => {
+        const v = resolveViewLightDirection(worldRig, orbited.viewMatrix)
+        return { x: v[0], y: v[1], z: v[2] }
+      })(),
+    )).toBeGreaterThan(0.1)
+  })
+
+  it('translation and zoom never rotate either basis (both projections)', () => {
+    const base = pose([8, 5, 9])
+    const panned = pose([13, 11, 14], [5, 6, 5])
+    const dollied = pose([4, 2.5, 4.5])
+    const ortho = pose([8, 5, 9], [0, 0, 0], [0, 1, 0], true)
+    const orthoCam = ortho.camera as THREE.OrthographicCamera
+    orthoCam.zoom = 2.5
+    orthoCam.updateProjectionMatrix()
+    const rigs = [
+      resolveLightingRig({ directional: { color, intensity: 1, direction: worldDir } }),
+      resolveLightingRig({
+        directional: { color, intensity: 1, direction: worldDir },
+        directionSpace: 'camera',
+      }),
+    ]
+    for (const rig of rigs) {
+      const reference = resolveViewLightDirection(rig, base.viewMatrix)
+      for (const moved of [panned, dollied, ortho]) {
+        const view = resolveViewLightDirection(rig, moved.viewMatrix)
+        expect(angleBetween(reference, { x: view[0], y: view[1], z: view[2] }))
+          .toBeLessThanOrEqual(1e-5)
+      }
+    }
+  })
+
+  it('non-default up: locked stays direct, world uses the rolled view', () => {
+    const rolled = pose([8, 5, 9], [0, 0, 0], [1, 0, 0])
+    const lockedRig = resolveLightingRig({
+      directional: { color, intensity: 1, direction: worldDir },
+      directionSpace: 'camera',
+    })
+    const view = resolveViewLightDirection(lockedRig, rolled.viewMatrix)
+    expect(angleBetween(view, worldDir)).toBeLessThanOrEqual(1e-5)
+    // Orthographic rolled pose resolves identically (projection-free).
+    const rolledOrtho = pose([8, 5, 9], [0, 0, 0], [1, 0, 0], true)
+    const orthoView = resolveViewLightDirection(lockedRig, rolledOrtho.viewMatrix)
+    expect(angleBetween(view, { x: orthoView[0], y: orthoView[1], z: orthoView[2] }))
+      .toBeLessThanOrEqual(1e-5)
+  })
+
+  it('DocumentScene sync + preview carry the basis through shared uniforms', () => {
+    const doc = createProject({
+      id: 'p-lock',
+      name: 'Lock',
+      parts: [createPart({
+        id: 'part-cube',
+        name: 'Cube',
+        mesh: createBoxMesh({ idPrefix: 'part-cube' }),
+      })],
+      presentation: {
+        directional: { color, intensity: 1, direction: { x: 0, y: 0, z: 5 } },
+        directionSpace: 'camera',
+        pointLights: [
+          {
+            id: 'point-1',
+            color: [255, 180, 90],
+            position: { x: 3, y: 1, z: -2 },
+            intensity: 2,
+            range: 12,
+          },
+        ],
+      },
+    })
+    const scene = new DocumentScene({})
+    scene.sync(doc)
+    const readUniforms = (): { space: number; dir: [number, number, number] } => {
+      let found: { space: number; dir: [number, number, number] } | null = null
+      scene.root.traverse((object) => {
+        const raw = (object as THREE.Mesh).material as
+          | THREE.Material
+          | readonly THREE.Material[]
+          | undefined
+        const materials = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]
+        for (const material of materials) {
+          const uniforms = (material as THREE.ShaderMaterial).uniforms
+          const dir = uniforms?.uLightDirection?.value as THREE.Vector3 | undefined
+          const space = uniforms?.uDirectionSpaceCamera?.value as number | undefined
+          if (dir !== undefined && space !== undefined) {
+            found = { space, dir: [dir.x, dir.y, dir.z] }
+          }
+        }
+      })
+      expect(found).not.toBeNull()
+      return found!
+    }
+    // Locked: saved camera-basis vector + space flag on the materials.
+    expect(readUniforms()).toEqual({ space: 1, dir: [0, 0, 1] })
+    // P03 preview (uniform-only) flips the basis without a resync.
+    scene.previewLightingRig(resolveLightingRig({
+      directional: { color, intensity: 1, direction: { x: 5, y: 0, z: 0 } },
+    }))
+    expect(readUniforms()).toEqual({ space: 0, dir: [1, 0, 0] })
+    // Point light ids/positions ride the rig unchanged by the lock.
+    const rig = resolveLightingRig(doc.presentation)
+    expect(rig.pointLights).toEqual([{
+      id: 'point-1',
+      color: rig.pointLights[0].color,
+      position: [3, 1, -2],
+      intensity: 2,
+      range: 12,
+    }])
   })
 })
 

@@ -6656,6 +6656,7 @@ export default function App() {
               getPointLightPlacementContext={() =>
                 viewportRef.current?.getPointLightPlacementContext() ?? null
               }
+              directionSpace={presentation?.directionSpace ?? 'world'}
             />
             <div
               className="toolbar-group camera-group"
@@ -7062,7 +7063,9 @@ export default function App() {
                 helpersVisible={helpersVisible}
                 lightGesture={lightGesture}
                 onPatch={patchPresentation}
-                onReset={() => patchPresentation({ directional: null })}
+                onReset={() =>
+                  patchPresentation({ directional: null, directionSpace: null })
+                }
               />
             }
           />

@@ -1,7 +1,9 @@
 /**
  * PS1-style stepped lighting for viewport model materials.
  *
- * The light has one fixed world-space direction and an ambient floor. Face
+ * The light has one fixed direction and an ambient floor (world-space
+ * by default; camera-locked directions, L05, are used directly in view
+ * space). Face
  * brightness is quantised into a few bands, and a 4x4 ordered threshold
  * alternates between adjacent bands. For a textured face the threshold cell is
  * one texel of the currently bound image: the same UVs and real width/height
@@ -742,6 +744,15 @@ export interface ResolvedLightingRig {
   directionalColor: [number, number, number]
   directionalIntensity: number
   lightDirection: [number, number, number]
+  /**
+   * Directional basis (P02/L05): `'world'` (absent `directionSpace`,
+   * the legacy default) transforms the saved direction by
+   * `mat3(viewMatrix)` exactly once in the shader; `'camera'` uses the
+   * saved vector directly in view space (+Z toward the viewer), so it
+   * follows orbit with no document writes. Point lights stay
+   * world-based either way.
+   */
+  directionSpace: 'world' | 'camera'
   ambientFloor: number
   /** Bounded world-space point lights (M09), colours linear. */
   pointLights: Array<{
@@ -809,8 +820,53 @@ export function resolveLightingRig(
         intensity: light.intensity,
         range: light.range,
       })),
+    // L05: 'camera' only with an authored directional record (P02
+    // persistence requires one); a stray space without a direction
+    // resolves to the legacy world basis rather than relighting the
+    // default key from camera coordinates.
+    directionSpace:
+      presentation?.directionSpace === 'camera' && directional !== undefined
+        ? 'camera'
+        : 'world',
     grain: resolveGrainProfile(presentation),
   }
+}
+
+/**
+ * CPU mirror of the shader's view-space key direction (L05): a world
+ * basis direction is transformed by `mat3(viewMatrix)` exactly once
+ * (`transformDirection` ignores translation, so pan/zoom never rotate
+ * it), while a camera basis direction is used directly (normalized
+ * only), so it is invariant under orbit, translation and zoom alike.
+ * Zero/nonfinite saved directions fall back to the legacy normalized
+ * key so the mirror stays finite like the resolved rig.
+ */
+export function resolveViewLightDirection(
+  rig: Pick<ResolvedLightingRig, 'lightDirection' | 'directionSpace'>,
+  viewMatrix: THREE.Matrix4,
+): [number, number, number] {
+  const saved = new THREE.Vector3(...rig.lightDirection)
+  if (
+    saved.lengthSq() <= 0 ||
+    !Number.isFinite(saved.x + saved.y + saved.z)
+  ) {
+    saved.set(...DITHER_LIGHT_DIRECTION).normalize()
+    return rig.directionSpace === 'camera'
+      ? [saved.x, saved.y, saved.z]
+      : toViewTuple(saved, viewMatrix)
+  }
+  saved.normalize()
+  return rig.directionSpace === 'camera'
+    ? [saved.x, saved.y, saved.z]
+    : toViewTuple(saved, viewMatrix)
+}
+
+function toViewTuple(
+  direction: THREE.Vector3,
+  viewMatrix: THREE.Matrix4,
+): [number, number, number] {
+  const view = direction.clone().transformDirection(viewMatrix)
+  return [view.x, view.y, view.z]
 }
 
 /**
@@ -872,6 +928,8 @@ export function pointLightDiffuseTerm(
 export interface DitheredLightingState {
   readonly uDitherEnabled: { value: number }
   readonly uLightDirection: { value: THREE.Vector3 }
+  /** L05: 1 = saved direction is camera-space (used directly); 0 = world. */
+  readonly uDirectionSpaceCamera: { value: number }
   readonly uAmbientColor: { value: THREE.Color }
   readonly uAmbientIntensity: { value: number }
   readonly uDirectionalColor: { value: THREE.Color }
@@ -928,6 +986,7 @@ export function createDitheredLightingState(
   const state: DitheredLightingState = {
     uDitherEnabled: { value: enabled ? 1 : 0 },
     uLightDirection: { value: new THREE.Vector3(...legacy.lightDirection) },
+    uDirectionSpaceCamera: { value: 0 },
     uAmbientColor: { value: new THREE.Color(...legacy.ambientColor) },
     uAmbientIntensity: { value: legacy.ambientIntensity },
     uDirectionalColor: { value: new THREE.Color(...legacy.directionalColor) },
@@ -956,6 +1015,10 @@ export function createDitheredLightingState(
       if (direction.lengthSq() > 0) {
         this.uLightDirection.value.copy(direction.normalize())
       }
+      // L05: basis rides the rig — committed syncs and P03 previews
+      // alike. Rigs resolved before this field existed read as world.
+      this.uDirectionSpaceCamera.value =
+        rig.directionSpace === 'camera' ? 1 : 0
       this.uAmbientFloor.value = rig.ambientFloor
       // D02: shared grain profile uniforms ride the rig (committed syncs
       // and P03 previews alike); absent grain deactivates the profile path
@@ -1093,6 +1156,9 @@ uniform float uGrainLogicalHeight;
 uniform float uGrainOrthographic;
 uniform float uGrainFrameValid;
 uniform vec3 uLightDirection;
+// L05 direction basis: 1 = uLightDirection is camera-space (used
+// directly in view space); 0 = world space (transformed once below).
+uniform float uDirectionSpaceCamera;
 uniform float uAmbientFloor;
 uniform vec3 uAmbientColor;
 uniform float uAmbientIntensity;
@@ -1173,7 +1239,14 @@ float grainLevelFactor(
 }
 
 void main() {
-  vec3 viewLightDirection = normalize(mat3(viewMatrix) * uLightDirection);
+  // L05: a world direction is transformed into view space exactly
+  // once (mat3(viewMatrix) ignores translation, so pan/zoom never
+  // rotate it); a camera-locked direction is already in view space
+  // (+Z toward the viewer) and used directly, so it follows orbit
+  // with no document writes. Point lights below stay world-based.
+  vec3 viewLightDirection = uDirectionSpaceCamera > 0.5
+    ? normalize(uLightDirection)
+    : normalize(mat3(viewMatrix) * uLightDirection);
   vec3 surfaceNormal = normalize(vViewNormal);
   if (!gl_FrontFacing) {
     surfaceNormal = -surfaceNormal;
@@ -1409,6 +1482,7 @@ export function createDitheredLightingMaterial(
     uAlphaCutoff: { value: options.alphaCutoff ?? 0.5 },
     uOpacity: { value: options.opacity },
     uLightDirection: options.lighting.uLightDirection,
+    uDirectionSpaceCamera: options.lighting.uDirectionSpaceCamera,
     uAmbientFloor: options.lighting.uAmbientFloor,
     uAmbientColor: options.lighting.uAmbientColor,
     uAmbientIntensity: options.lighting.uAmbientIntensity,

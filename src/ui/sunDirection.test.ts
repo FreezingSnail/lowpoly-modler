@@ -1,13 +1,21 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import {
+  cloneProjectPresentation,
   createProject,
   patchProjectPresentation,
   type ProjectPresentation,
   type Vec3,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
+import {
+  resolveLightingRig,
+  resolveViewLightDirection,
+  type ResolvedLightingRig,
+} from '../viewport/ditheredLighting'
+import LightingPanel from './LightingPanel'
 import SunControl from './SunControl'
 import { LightGestureController } from './lightGesture'
 import {
@@ -17,14 +25,19 @@ import {
 import {
   DEFAULT_SUN_ANGLES,
   DEFAULT_SUN_DIRECTION,
+  SUN_DIRECTION_RESET_PATCH,
+  directionCameraToWorld,
   directionFromSunAngles,
+  directionWorldToCamera,
   isValidSunDirection,
   normalizeSunDirection,
   sunAnglesFromDirection,
   sunAnglesFromDrag,
   sunAnglesFromKey,
+  sunDirectionSpaceTogglePatch,
   wrapAzimuthDegrees,
   type SunAngles,
+  type SunCameraQuaternion,
 } from './sunDirection'
 
 function expectVecClose(actual: Vec3 | null, expected: Vec3): void {
@@ -429,5 +442,425 @@ describe('SunControl', () => {
     const overlay = renderSun({ variant: 'overlay', disabled: true })
     expect(overlay.split('<button').find((t) => t.includes('data-sun-handle'))!)
       .toContain('disabled')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Camera-relative sun space (L05): conversion ONLY on toggle,        */
+/* atomic vector+space patch, no brightness jump, orbit follows       */
+/* with zero document writes. Real THREE cameras supply the pose     */
+/* (both projections, default and non-default up).                    */
+/* ------------------------------------------------------------------ */
+
+interface PoseCamera {
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera
+  quaternion: SunCameraQuaternion
+  viewMatrix: THREE.Matrix4
+}
+
+function poseCamera(
+  position: readonly [number, number, number],
+  target: readonly [number, number, number] = [0, 0, 0],
+  up: readonly [number, number, number] = [0, 1, 0],
+  orthographic = false,
+): PoseCamera {
+  const camera = orthographic
+    ? new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000)
+    : new THREE.PerspectiveCamera(45, 1, 0.1, 1000)
+  camera.up.set(up[0], up[1], up[2])
+  camera.position.set(position[0], position[1], position[2])
+  camera.lookAt(target[0], target[1], target[2])
+  camera.updateMatrixWorld()
+  const q = camera.quaternion
+  return {
+    camera,
+    quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
+    viewMatrix: camera.matrixWorldInverse.clone(),
+  }
+}
+
+/** Angle in radians between two vectors (either may be unnormalized). */
+function angleBetween(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+): number {
+  const dot = (a.x * b.x + a.y * b.y + a.z * b.z) /
+    (Math.hypot(a.x, a.y, a.z) * Math.hypot(b.x, b.y, b.z))
+  return Math.acos(Math.min(1, Math.max(-1, dot)))
+}
+
+function viewDirection(
+  rig: ResolvedLightingRig,
+  viewMatrix: THREE.Matrix4,
+): Vec3 {
+  const [x, y, z] = resolveViewLightDirection(rig, viewMatrix)
+  return { x, y, z }
+}
+
+/** Oblique editor pose used by most cases below (yaw + tilt, off-axis). */
+const OBLIQUE = poseCamera([8, 5, 9])
+const WORLD_DIR: Vec3 = normalizeSunDirection({ x: 6, y: 10, z: 8 })!
+const SUN_COLOR: [number, number, number] = [255, 244, 230]
+
+function worldPresentation(): ProjectPresentation {
+  return {
+    directional: {
+      color: SUN_COLOR,
+      intensity: 1.25,
+      direction: { ...WORLD_DIR },
+    },
+    pointLights: [
+      {
+        id: 'point-1',
+        color: [255, 180, 90],
+        position: { x: 3, y: 1, z: -2 },
+        intensity: 2,
+        range: 12,
+      },
+    ],
+  }
+}
+
+function lockedPresentation(from: PoseCamera = OBLIQUE): ProjectPresentation {
+  const cameraDir = directionWorldToCamera(WORLD_DIR, from.quaternion)!
+  return {
+    directional: {
+      color: SUN_COLOR,
+      intensity: 1.25,
+      direction: cameraDir,
+    },
+    directionSpace: 'camera',
+    pointLights: worldPresentation().pointLights,
+  }
+}
+
+describe('camera-relative sun space (L05)', () => {
+  it('enabling lock at an oblique camera preserves the first frame', () => {
+    // Failing case: world rig before, locked rig after — the resolved
+    // VIEW direction (what the shader dots with the view normal) must
+    // be identical at the toggle instant, so no brightness jump.
+    const before = resolveLightingRig(worldPresentation())
+    const cameraDir = directionWorldToCamera(WORLD_DIR, OBLIQUE.quaternion)!
+    const after = resolveLightingRig({
+      directional: { color: SUN_COLOR, intensity: 1.25, direction: cameraDir },
+      directionSpace: 'camera',
+    })
+    expect(after.directionSpace).toBe('camera')
+    const angle = angleBetween(
+      viewDirection(before, OBLIQUE.viewMatrix),
+      viewDirection(after, OBLIQUE.viewMatrix),
+    )
+    expect(angle).toBeLessThanOrEqual(1e-5)
+    // Locked view direction is the saved vector itself.
+    expectVecClose(viewDirection(after, OBLIQUE.viewMatrix), cameraDir)
+  })
+
+  it('round-trip space switches preserve the resolved angle within 1e-5', () => {
+    const poses = [
+      poseCamera([0, 0, 10]), // front, identity-ish
+      poseCamera([10, 0, 0]), // side
+      poseCamera([-6, -4, -8]), // below/behind
+      poseCamera([8, 5, 9]), // oblique
+      poseCamera([8, 5, 9], [0, 0, 0], [1, 0, 0]), // rolled up
+      poseCamera([8, 5, 9], [0, 0, 0], [0, 1, 0], true), // orthographic
+    ]
+    for (const pose of poses) {
+      const toCamera = directionWorldToCamera(WORLD_DIR, pose.quaternion)!
+      const backToWorld = directionCameraToWorld(toCamera, pose.quaternion)!
+      expect(angleBetween(WORLD_DIR, backToWorld)).toBeLessThanOrEqual(1e-5)
+
+      const toWorld = directionCameraToWorld(WORLD_DIR, pose.quaternion)!
+      const backToCamera = directionWorldToCamera(toWorld, pose.quaternion)!
+      expect(angleBetween(WORLD_DIR, backToCamera)).toBeLessThanOrEqual(1e-5)
+
+      // Resolved view direction is preserved at the switch instant.
+      const worldRig = resolveLightingRig(worldPresentation())
+      const cameraRig = resolveLightingRig({
+        directional: {
+          color: SUN_COLOR,
+          intensity: 1.25,
+          direction: toCamera,
+        },
+        directionSpace: 'camera',
+      })
+      expect(angleBetween(
+        viewDirection(worldRig, pose.viewMatrix),
+        viewDirection(cameraRig, pose.viewMatrix),
+      )).toBeLessThanOrEqual(1e-5)
+    }
+  })
+
+  it('toggle stores converted vector and space atomically (one patch, one undo)', () => {
+    const session = new EditorSession(
+      createProject({ presentation: worldPresentation() }),
+    )
+    const patch = sunDirectionSpaceTogglePatch(
+      { direction: WORLD_DIR, color: SUN_COLOR, intensity: 1.25 },
+      'world',
+      OBLIQUE.quaternion,
+    )
+    expect(patch).not.toBeNull()
+    // Atomic: the SAME patch carries both halves.
+    expect(patch!.directionSpace).toBe('camera')
+    expect(patch!.directional).toEqual({
+      color: SUN_COLOR,
+      intensity: 1.25,
+      direction: directionWorldToCamera(WORLD_DIR, OBLIQUE.quaternion),
+    })
+
+    expect(session.apply((current) =>
+      patchProjectPresentation(current, patch!),
+    )).toBe(true)
+    expect(session.revision).toBe(1)
+    const locked = session.document.presentation!
+    expect(locked.directionSpace).toBe('camera')
+    expect(locked.directional?.direction).toEqual(patch!.directional!.direction)
+    // Points untouched by the toggle.
+    expect(locked.pointLights).toEqual(worldPresentation().pointLights)
+
+    // One undo restores the world basis and vector together.
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.directionSpace).toBeUndefined()
+    expect(session.document.presentation?.directional?.direction)
+      .toEqual(WORLD_DIR)
+
+    // Unlock from a locked state at a differently orbited camera:
+    // space canonicalizes to absent and the resolved angle at that
+    // camera is preserved.
+    const orbited = poseCamera([-9, 3, 4])
+    const cameraDir = lockedPresentation().directional!.direction
+    const unlock = sunDirectionSpaceTogglePatch(
+      { direction: cameraDir, color: SUN_COLOR, intensity: 1.25 },
+      'camera',
+      orbited.quaternion,
+    )
+    expect(unlock!.directionSpace).toBe('world')
+    const unlockedDoc = patchProjectPresentation(
+      createProject({ presentation: lockedPresentation() }),
+      unlock!,
+    )
+    expect(unlockedDoc.presentation?.directionSpace).toBeUndefined()
+    const worldRig = resolveLightingRig(unlockedDoc.presentation)
+    const cameraRig = resolveLightingRig({
+      directional: { color: SUN_COLOR, intensity: 1.25, direction: cameraDir },
+      directionSpace: 'camera',
+    })
+    expect(angleBetween(
+      viewDirection(worldRig, orbited.viewMatrix),
+      viewDirection(cameraRig, orbited.viewMatrix),
+    )).toBeLessThanOrEqual(1e-5)
+  })
+
+  it('orbit after lock follows the camera with no document writes; unlock stops it', () => {
+    const session = new EditorSession(
+      createProject({ presentation: lockedPresentation() }),
+    )
+    const revisionBefore = session.revision
+    const snapshot = JSON.stringify(session.document.presentation)
+    const lockedRig = resolveLightingRig(session.document.presentation)
+    const saved = lockedRig.lightDirection
+
+    // Orbit: only the view matrix changes. The locked key stays glued
+    // to the camera (same view-space vector) and nothing is written.
+    for (const pose of [poseCamera([-9, 3, 4]), poseCamera([2, -7, 6])]) {
+      const view = viewDirection(lockedRig, pose.viewMatrix)
+      expect(angleBetween(view, { x: saved[0], y: saved[1], z: saved[2] }))
+        .toBeLessThanOrEqual(1e-5)
+    }
+    expect(session.revision).toBe(revisionBefore)
+    expect(JSON.stringify(session.document.presentation)).toBe(snapshot)
+    expect(session.document.presentation?.pointLights)
+      .toEqual(worldPresentation().pointLights)
+
+    // Contrast: a world key visibly rotates in view space under orbit.
+    const worldRig = resolveLightingRig(worldPresentation())
+    const a = viewDirection(worldRig, OBLIQUE.viewMatrix)
+    const b = viewDirection(worldRig, poseCamera([-9, 3, 4]).viewMatrix)
+    expect(angleBetween(a, b)).toBeGreaterThan(0.1)
+
+    // Unlock at the orbited camera, orbit again: the world key no
+    // longer follows (its view direction moves), points stay fixed.
+    const orbited = poseCamera([-9, 3, 4])
+    const unlock = sunDirectionSpaceTogglePatch(
+      {
+        direction: session.document.presentation!.directional!.direction,
+        color: SUN_COLOR,
+        intensity: 1.25,
+      },
+      'camera',
+      orbited.quaternion,
+    )!
+    expect(session.apply((current) =>
+      patchProjectPresentation(current, unlock),
+    )).toBe(true)
+    const unlockedRig = resolveLightingRig(session.document.presentation)
+    const atUnlock = viewDirection(unlockedRig, orbited.viewMatrix)
+    const afterOrbit = viewDirection(
+      unlockedRig,
+      poseCamera([2, -7, 6]).viewMatrix,
+    )
+    expect(angleBetween(atUnlock, afterOrbit)).toBeGreaterThan(0.1)
+    expect(session.document.presentation?.pointLights)
+      .toEqual(worldPresentation().pointLights)
+  })
+
+  it('translation and zoom do not rotate the light in either basis', () => {
+    // Same orientation, shifted position/target (pan) and a dolly
+    // along the view axis (zoom): view-matrix rotation is identical,
+    // so neither basis may rotate.
+    const base = poseCamera([8, 5, 9])
+    const panned = poseCamera([11, 9, 13], [3, 4, 4])
+    const dollied = poseCamera([4, 2.5, 4.5])
+    const orthoZoomed = poseCamera([8, 5, 9], [0, 0, 0], [0, 1, 0], true)
+    ;(orthoZoomed.camera as THREE.OrthographicCamera).zoom = 3
+    orthoZoomed.camera.updateProjectionMatrix()
+
+    const rigs = [
+      resolveLightingRig(worldPresentation()),
+      resolveLightingRig(lockedPresentation()),
+    ]
+    for (const rig of rigs) {
+      const reference = viewDirection(rig, base.viewMatrix)
+      for (const pose of [panned, dollied, orthoZoomed]) {
+        expect(angleBetween(reference, viewDirection(rig, pose.viewMatrix)))
+          .toBeLessThanOrEqual(1e-5)
+      }
+    }
+    // Pan/dolly quaternions match the base pose (rotation only changed
+    // via translation): conversion itself ignores translation.
+    expect(angleBetween(
+      directionWorldToCamera(WORLD_DIR, panned.quaternion)!,
+      directionWorldToCamera(WORLD_DIR, base.quaternion)!,
+    )).toBeLessThanOrEqual(1e-5)
+  })
+
+  it('non-default up and both projections convert identically', () => {
+    const perspRolled = poseCamera([8, 5, 9], [0, 0, 0], [1, 0, 0])
+    const orthoRolled = poseCamera([8, 5, 9], [0, 0, 0], [1, 0, 0], true)
+    const perspZUp = poseCamera([8, 5, 9], [0, 0, 0], [0, 0, 1])
+
+    // Same pose ⇒ same quaternion ⇒ same conversion, either projection.
+    const fromPersp = directionWorldToCamera(WORLD_DIR, perspRolled.quaternion)!
+    const fromOrtho = directionWorldToCamera(WORLD_DIR, orthoRolled.quaternion)!
+    expect(angleBetween(fromPersp, fromOrtho)).toBeLessThanOrEqual(1e-5)
+    expect(angleBetween(
+      viewDirection(resolveLightingRig(worldPresentation()), perspRolled.viewMatrix),
+      viewDirection(resolveLightingRig(worldPresentation()), orthoRolled.viewMatrix),
+    )).toBeLessThanOrEqual(1e-5)
+
+    // Rolled / Z-up poses really are different orientations, yet the
+    // round trip still preserves the resolved angle.
+    expect(angleBetween(fromPersp, directionWorldToCamera(WORLD_DIR, OBLIQUE.quaternion)!))
+      .toBeGreaterThan(0.01)
+    const zUpCamera = directionWorldToCamera(WORLD_DIR, perspZUp.quaternion)!
+    expect(angleBetween(
+      WORLD_DIR,
+      directionCameraToWorld(zUpCamera, perspZUp.quaternion)!,
+    )).toBeLessThanOrEqual(1e-5)
+  })
+
+  it('dragging maintains the direction in its saved (camera) basis', () => {
+    // SunControl/panel XYZ samples stage direction-only patches; the
+    // presentation inherits the space (P02), so angles always read
+    // the saved-basis vector directly.
+    const session = new EditorSession(
+      createProject({ presentation: lockedPresentation() }),
+    )
+    const savedDir = session.document.presentation!.directional!.direction
+    const angles = sunAnglesFromDirection(savedDir)!
+    const dragged = directionFromSunAngles(
+      angles.azimuthDegrees + 30,
+      angles.elevationDegrees + 10,
+    )!
+    const patch = directionalLightPatch({
+      color: SUN_COLOR,
+      intensity: 1.25,
+      direction: dragged,
+    })
+    // Direction-only patch: no space key, basis inherited.
+    expect('directionSpace' in patch).toBe(false)
+    expect(session.apply((current) =>
+      patchProjectPresentation(current, patch),
+    )).toBe(true)
+    const after = session.document.presentation!
+    expect(after.directionSpace).toBe('camera')
+    expect(after.directional?.direction).toEqual(dragged)
+    // And the dragged angles read back in the same saved basis.
+    const back = sunAnglesFromDirection(after.directional!.direction)
+    expect(back!.azimuthDegrees).toBeCloseTo(angles.azimuthDegrees + 30, 6)
+    expect(back!.elevationDegrees).toBeCloseTo(angles.elevationDegrees + 10, 6)
+  })
+
+  it('reset clears lock and vector together', () => {
+    const session = new EditorSession(
+      createProject({ presentation: lockedPresentation() }),
+    )
+    expect(session.apply((current) =>
+      patchProjectPresentation(current, SUN_DIRECTION_RESET_PATCH),
+    )).toBe(true)
+    const cleared = session.document.presentation
+    expect(cleared?.directional).toBeUndefined()
+    expect(cleared?.directionSpace).toBeUndefined()
+    // Resolved rig falls back to the legacy world default.
+    expect(resolveLightingRig(cleared).directionSpace).toBe('world')
+
+    // Clearing the directional alone also drops the space (P02 rule
+    // the explicit reset patch relies on).
+    const doc = createProject({ presentation: lockedPresentation() })
+    const clearedDoc = patchProjectPresentation(doc, { directional: null })
+    expect(clearedDoc.presentation?.directionSpace).toBeUndefined()
+  })
+
+  it('locked basis survives reopen (clone + resolve)', () => {
+    const stored = lockedPresentation()
+    const reopened = cloneProjectPresentation(stored)
+    expect(reopened.directionSpace).toBe('camera')
+    const rig = resolveLightingRig(reopened)
+    expect(rig.directionSpace).toBe('camera')
+    expect(rig.lightDirection[0]).toBeCloseTo(stored.directional!.direction.x, 12)
+    expect(rig.lightDirection[1]).toBeCloseTo(stored.directional!.direction.y, 12)
+    expect(rig.lightDirection[2]).toBeCloseTo(stored.directional!.direction.z, 12)
+  })
+
+  it('invalid toggle inputs patch nothing', () => {
+    const input = { direction: WORLD_DIR, color: SUN_COLOR, intensity: 1 }
+    expect(sunDirectionSpaceTogglePatch(input, 'world', null)).toBeNull()
+    expect(sunDirectionSpaceTogglePatch(input, 'world', undefined)).toBeNull()
+    expect(sunDirectionSpaceTogglePatch(
+      input, 'world', { x: 0, y: 0, z: 0, w: 0 },
+    )).toBeNull()
+    expect(sunDirectionSpaceTogglePatch(
+      input, 'world', { x: NaN, y: 0, z: 0, w: 1 },
+    )).toBeNull()
+    expect(sunDirectionSpaceTogglePatch(
+      { direction: { x: 0, y: 0, z: 0 }, color: SUN_COLOR, intensity: 1 },
+      'world',
+      OBLIQUE.quaternion,
+    )).toBeNull()
+    expect(directionWorldToCamera(WORLD_DIR, { x: 0, y: 0, z: 0, w: 0 })).toBeNull()
+    expect(directionCameraToWorld({ x: NaN, y: 0, z: 0 }, OBLIQUE.quaternion)).toBeNull()
+  })
+
+  it('panel shows the lock toggle pressed only in camera space', () => {
+    const values = resolveLightingControlValues(lockedPresentation())
+    const render = (space: 'world' | 'camera' | undefined): string =>
+      renderToStaticMarkup(createElement(LightingPanel, {
+        values,
+        ditheredLighting: true,
+        disabled: false,
+        onPatch: vi.fn(),
+        initiallyOpen: true,
+        ...(space === undefined ? {} : { directionSpace: space }),
+      }))
+    const locked = render('camera')
+    const lockButton = locked.split('<button').find((t) => t.includes('data-sun-camera-lock'))!
+    expect(lockButton).toContain('aria-pressed="true"')
+    expect(lockButton).toContain('Sun locked to camera')
+    const world = render('world')
+    expect(world.split('<button').find((t) => t.includes('data-sun-camera-lock'))!)
+      .toContain('aria-pressed="false"')
+    // Omitted prop defaults to the legacy world basis.
+    expect(render(undefined))
+      .toContain('aria-pressed="false"')
   })
 })

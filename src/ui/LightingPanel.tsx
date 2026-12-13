@@ -29,6 +29,9 @@
  * (azimuth/elevation inputs, L03) beside the legacy XYZ fields; both
  * write the same authored direction, and sun samples stage through
  * the same P03 gesture controller under the `sun-direction` owner.
+ * The L05 camera-lock toggle converts the saved vector with the
+ * click-time camera quaternion only (one atomic patch); XYZ/angle
+ * edits always maintain the direction in its saved basis.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
@@ -58,6 +61,11 @@ import {
   type LightGestureToken,
 } from './lightGesture'
 import SunControl from './SunControl'
+import {
+  SUN_DIRECTION_RESET_PATCH,
+  sunDirectionSpaceTogglePatch,
+  type SunDirectionSpace,
+} from './sunDirection'
 
 export interface LightingPanelProps {
   values: LightingControlValues
@@ -82,6 +90,18 @@ export interface LightingPanelProps {
     | PointLightPlacementContext
     | null
     | undefined
+  /**
+   * Authored directional basis (L05/P02): `'camera'` when the saved
+   * sun is camera-locked, else `'world'`. Omitted = `'world'` (the
+   * legacy absent field). The caller (App) owns the committed
+   * presentation, so it supplies this from
+   * `presentation.directionSpace`; the toggle itself converts with
+   * the camera quaternion read from
+   * `getPointLightPlacementContext` at click time (only on toggle —
+   * orbit never converts or writes the document) and stores the
+   * converted vector + space in one atomic patch.
+   */
+  directionSpace?: SunDirectionSpace
   /** Initial disclosure state (default closed). */
   initiallyOpen?: boolean
   /**
@@ -114,7 +134,15 @@ export default function LightingPanel({
   onHelpersVisibleChange,
   selectedPointLightId,
   onSelectedPointLightChange,
+  directionSpace,
 }: LightingPanelProps) {
+  // L05 basis: the saved direction vector is interpreted in this
+  // basis everywhere below (XYZ fields and SunControl angles edit the
+  // saved-basis components directly; direction-only patches inherit
+  // the space in `patchProjectPresentation`).
+  const effectiveDirectionSpace: SunDirectionSpace =
+    directionSpace ?? 'world'
+  const sunLockedToCamera = effectiveDirectionSpace === 'camera'
   const [disclosure, setDisclosure] = useState<LightingPanelDisclosureState>({
     open: initiallyOpen,
     returnFocus: false,
@@ -261,6 +289,28 @@ export default function LightingPanel({
   const patchDiscrete = (patch: ProjectPresentationPatch): void => {
     cancelGesture()
     onPatch(patch)
+  }
+
+  /**
+   * L05 lock toggle: convert the saved vector with the ACTIVE camera
+   * quaternion (read lazily — the camera moves without re-rendering
+   * the panel) and store vector + space atomically. No usable
+   * quaternion (viewport unmounted) patches nothing instead of
+   * storing a direction that would jump on the first locked frame.
+   */
+  const toggleSunCameraLock = (): void => {
+    const quaternion =
+      getPointLightPlacementContext?.()?.cameraQuaternion ?? null
+    const patch = sunDirectionSpaceTogglePatch(
+      {
+        direction: values.directional.direction,
+        color: values.directional.color,
+        intensity: values.directional.intensity,
+      },
+      effectiveDirectionSpace,
+      quaternion,
+    )
+    if (patch !== null) patchDiscrete(patch)
   }
 
   // Window blur / pointercancel / unmount abort the gesture and restore
@@ -537,12 +587,22 @@ export default function LightingPanel({
               lightGesture={lightGesture}
               onPatch={onPatch}
             />
-            {values.directional.customized && (
+            <button
+              type="button"
+              aria-pressed={sunLockedToCamera}
+              aria-label="Lock sun to camera"
+              data-sun-camera-lock=""
+              disabled={disabled}
+              onClick={toggleSunCameraLock}
+            >
+              {sunLockedToCamera ? 'Sun locked to camera' : 'Lock sun to camera'}
+            </button>
+            {(values.directional.customized || sunLockedToCamera) && (
               <button
                 type="button"
                 data-directional-reset=""
                 disabled={disabled}
-                onClick={() => patchDiscrete({ directional: null })}
+                onClick={() => patchDiscrete(SUN_DIRECTION_RESET_PATCH)}
               >
                 Reset dir
               </button>

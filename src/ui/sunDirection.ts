@@ -15,7 +15,10 @@
  * drag or key step is exactly one undo step.
  */
 
-import type { Vec3 } from '../editor/document'
+import type {
+  ProjectPresentationPatch,
+  Vec3,
+} from '../editor/document'
 import { DITHER_LIGHT_DIRECTION } from '../viewport/ditheredLighting'
 
 export interface SunAngles {
@@ -200,6 +203,169 @@ export const DEFAULT_SUN_DIRECTION: Vec3 = normalizeSunDirection({
 export const DEFAULT_SUN_ANGLES: SunAngles = sunAnglesFromDirection(
   DEFAULT_SUN_DIRECTION,
 ) as SunAngles
+
+/* ------------------------------------------------------------------ */
+/* Camera-relative direction space (L05, design §L + P02).            */
+/*                                                                     */
+/* The authored `direction` lives either in world space (absent      */
+/* `directionSpace`, the legacy default) or in camera space          */
+/* (`directionSpace: 'camera'`, v23). A world key uses the view      */
+/* rotation in the shader; a camera key is used directly in view     */
+/* space (+Z toward the viewer). Conversion happens ONLY on toggle,  */
+/* with the active camera quaternion (translation and scale are      */
+/* ignored, so pan/zoom never rotate the light); the converted       */
+/* vector and the new space are stored in one atomic patch. Orbit    */
+/* afterwards is a pure view-matrix change — no document writes —    */
+/* and the shader branch makes the locked direction follow it.       */
+/* Dragging (panel XYZ, SunControl angles) always edits the SAVED    */
+/* basis vector; `patchProjectPresentation` inherits the current     */
+/* space for direction-only patches, so no conversion is needed.     */
+/* ------------------------------------------------------------------ */
+
+/** Directional-light basis, as resolved from the presentation. */
+export type SunDirectionSpace = 'world' | 'camera'
+
+/** Camera world quaternion (camera-local → world), XYZW. */
+export interface SunCameraQuaternion {
+  x: number
+  y: number
+  z: number
+  w: number
+}
+
+/** Unit copy of a camera quaternion, or null for zero/nonfinite input. */
+export function normalizeSunCameraQuaternion(
+  quaternion: SunCameraQuaternion,
+): SunCameraQuaternion | null {
+  const norm = Math.hypot(quaternion.x, quaternion.y, quaternion.z, quaternion.w)
+  if (!Number.isFinite(norm) || norm <= 1e-8) return null
+  return {
+    x: quaternion.x / norm,
+    y: quaternion.y / norm,
+    z: quaternion.z / norm,
+    w: quaternion.w / norm,
+  }
+}
+
+/** Rotate `direction` by a (pre-normalized) quaternion via u = qvec × v. */
+function rotateSunDirectionByNormalizedQuaternion(
+  direction: Vec3,
+  quaternion: SunCameraQuaternion,
+): Vec3 {
+  const ux = quaternion.y * direction.z - quaternion.z * direction.y
+  const uy = quaternion.z * direction.x - quaternion.x * direction.z
+  const uz = quaternion.x * direction.y - quaternion.y * direction.x
+  // v' = v + 2·(w·u + qvec × u)
+  const cx = quaternion.y * uz - quaternion.z * uy
+  const cy = quaternion.z * ux - quaternion.x * uz
+  const cz = quaternion.x * uy - quaternion.y * ux
+  return {
+    x: direction.x + 2 * (quaternion.w * ux + cx),
+    y: direction.y + 2 * (quaternion.w * uy + cy),
+    z: direction.z + 2 * (quaternion.w * uz + cz),
+  }
+}
+
+/**
+ * `direction` (unit) rotated by the camera quaternion, or null when
+ * either input is invalid. `inverse` applies the conjugate first
+ * (world → camera); otherwise the quaternion itself (camera → world).
+ */
+function convertSunDirection(
+  direction: Vec3,
+  cameraQuaternion: SunCameraQuaternion,
+  inverse: boolean,
+): Vec3 | null {
+  const unit = normalizeSunDirection(direction)
+  const quaternion = normalizeSunCameraQuaternion(cameraQuaternion)
+  if (unit === null || quaternion === null) return null
+  const applied = inverse
+    ? {
+        x: -quaternion.x,
+        y: -quaternion.y,
+        z: -quaternion.z,
+        w: quaternion.w,
+      }
+    : quaternion
+  return normalizeSunDirection(
+    rotateSunDirectionByNormalizedQuaternion(unit, applied),
+  )
+}
+
+/**
+ * World-space direction → camera (view) space under the active camera
+ * quaternion: the inverse camera rotation, ignoring translation and
+ * scale. The result is the direction that, used directly in view
+ * space, reproduces the world's first frame exactly.
+ */
+export function directionWorldToCamera(
+  direction: Vec3,
+  cameraQuaternion: SunCameraQuaternion,
+): Vec3 | null {
+  return convertSunDirection(direction, cameraQuaternion, true)
+}
+
+/**
+ * Camera-space direction → world space under the active camera
+ * quaternion: the camera rotation itself, ignoring translation and
+ * scale. Used on unlock so the instant frame is preserved.
+ */
+export function directionCameraToWorld(
+  direction: Vec3,
+  cameraQuaternion: SunCameraQuaternion,
+): Vec3 | null {
+  return convertSunDirection(direction, cameraQuaternion, false)
+}
+
+/** Current authored sun (colour/intensity ride every toggle patch). */
+export interface SunDirectionToggleInput {
+  direction: Vec3
+  color: readonly [number, number, number]
+  intensity: number
+}
+
+/**
+ * Atomic lock/unlock patch (L05): the converted vector AND the new
+ * space in a single patch, so the saved basis can never disagree with
+ * its coordinates. Converting with the toggle-time camera quaternion
+ * preserves the resolved instant direction in both directions
+ * (world → camera uses the inverse, camera → world the quaternion).
+ * Returns null when the direction or quaternion is unusable — the
+ * toggle then patches nothing rather than storing a jumped frame.
+ * Unlocking writes `directionSpace: 'world'`, which canonicalizes to
+ * the legacy absent field on storage.
+ */
+export function sunDirectionSpaceTogglePatch(
+  current: SunDirectionToggleInput,
+  currentSpace: SunDirectionSpace,
+  cameraQuaternion: SunCameraQuaternion | null | undefined,
+): ProjectPresentationPatch | null {
+  if (cameraQuaternion === null || cameraQuaternion === undefined) return null
+  const converted =
+    currentSpace === 'camera'
+      ? directionCameraToWorld(current.direction, cameraQuaternion)
+      : directionWorldToCamera(current.direction, cameraQuaternion)
+  if (converted === null) return null
+  return {
+    directional: {
+      color: [...current.color] as [number, number, number],
+      intensity: current.intensity,
+      direction: converted,
+    },
+    directionSpace: currentSpace === 'camera' ? 'world' : 'camera',
+  }
+}
+
+/**
+ * Reset patch (L05): clears the authored vector AND the lock together.
+ * `directional: null` alone already clears the space in
+ * `patchProjectPresentation`; naming both keeps the contract explicit
+ * at every call site.
+ */
+export const SUN_DIRECTION_RESET_PATCH: ProjectPresentationPatch = {
+  directional: null,
+  directionSpace: null,
+}
 
 /** Display format: one decimal place, `-0` shown as `0`. */
 export function formatSunAngleDegrees(degrees: number): string {
