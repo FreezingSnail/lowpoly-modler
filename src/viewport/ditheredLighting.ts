@@ -279,6 +279,61 @@ export function resolveLightingRig(
   }
 }
 
+/**
+ * CPU mirror of one point-light diffuse term in the fragment shader (L01).
+ * The world offset (point position minus surface world position) is
+ * normalised in world space, rotated by `mat3(viewMatrix)` (via
+ * `transformDirection`, which ignores translation) and dotted with the
+ * view-space surface normal — both vectors undergo the same rotation, so
+ * the term is invariant under camera orbit at a fixed world point. Range
+ * attenuation stays world-space linear falloff, clamped to zero at range.
+ * The zero-distance guard falls back to world +Y (then rotated), keeping
+ * the term finite when the light sits exactly on the surface. Zero (or
+ * non-positive) intensity contributes exactly nothing, matching the
+ * shader's `intensity > 0` guard, so directional-only legacy rigs are
+ * untouched. Legacy coupling to the directional quantised factor is
+ * applied by the shader caller, not here.
+ */
+export function pointLightDiffuseTerm(
+  surfaceWorldPosition: SolidDitherPosition,
+  surfaceWorldNormal: SolidDitherPosition,
+  lightPosition: SolidDitherPosition,
+  lightColor: readonly [number, number, number],
+  intensity: number,
+  range: number,
+  viewMatrix: THREE.Matrix4,
+): [number, number, number] {
+  if (!(intensity > 0)) return [0, 0, 0]
+  const offset = {
+    x: lightPosition.x - surfaceWorldPosition.x,
+    y: lightPosition.y - surfaceWorldPosition.y,
+    z: lightPosition.z - surfaceWorldPosition.z,
+  }
+  const dist = Math.hypot(offset.x, offset.y, offset.z)
+  const attenuation = Math.min(
+    1,
+    Math.max(0, 1 - dist / Math.max(range, 0.0001)),
+  )
+  if (attenuation <= 0) return [0, 0, 0]
+  const worldDirection =
+    dist > 0.000001
+      ? { x: offset.x / dist, y: offset.y / dist, z: offset.z / dist }
+      : { x: 0, y: 1, z: 0 }
+  const viewDirection = new THREE.Vector3(
+    worldDirection.x,
+    worldDirection.y,
+    worldDirection.z,
+  ).transformDirection(viewMatrix)
+  const viewNormal = new THREE.Vector3(
+    surfaceWorldNormal.x,
+    surfaceWorldNormal.y,
+    surfaceWorldNormal.z,
+  ).transformDirection(viewMatrix)
+  const ndl = Math.min(1, Math.max(0, viewNormal.dot(viewDirection)))
+  const scale = intensity * attenuation * ndl
+  return [lightColor[0] * scale, lightColor[1] * scale, lightColor[2] * scale]
+}
+
 /** Shared uniforms; every model material points at the same toggle/rig state. */
 export interface DitheredLightingState {
   readonly uDitherEnabled: { value: number }
@@ -545,6 +600,10 @@ void main() {
 
   // M09 point lights: linear falloff to zero at range, Lambert term.
   // Zero-intensity slots (the absent/legacy case) contribute exactly 0.
+  // L01: surfaceNormal is view-space, so the normalised world offset is
+  // rotated by mat3(viewMatrix) before the dot; range/attenuation and the
+  // zero-distance guard stay world-space (was a mixed-space dot that
+  // changed under orbit).
   vec3 pointLightVec = vec3(0.0);
   for (int i = 0; i < ${MAX_POINT_LIGHTS}; i++) {
     float intensity = uPointParams[i].x;
@@ -553,7 +612,8 @@ void main() {
       float dist = length(toLight);
       float range = max(uPointParams[i].y, 0.0001);
       float attenuation = clamp(1.0 - dist / range, 0.0, 1.0);
-      vec3 lightDir = dist > 0.000001 ? toLight / dist : vec3(0.0, 1.0, 0.0);
+      vec3 lightDirWorld = dist > 0.000001 ? toLight / dist : vec3(0.0, 1.0, 0.0);
+      vec3 lightDir = normalize(mat3(viewMatrix) * lightDirWorld);
       float ndl = clamp(dot(surfaceNormal, lightDir), 0.0, 1.0);
       pointLightVec += uPointColors[i] * intensity * attenuation * ndl;
     }

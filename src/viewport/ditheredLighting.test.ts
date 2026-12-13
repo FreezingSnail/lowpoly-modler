@@ -15,6 +15,7 @@ import {
   ditherAxisScales,
   quantizeShadeBand,
   shadeFactorForBand,
+  pointLightDiffuseTerm,
   solidDitherCell,
   textureDitherCell,
 } from './ditheredLighting'
@@ -473,6 +474,142 @@ describe('point lights in the resolved rig (M09)', () => {
     expect(material.fragmentShader).toContain('uPointColors')
     expect(material.uniforms.uPointColors.value).toBe(lighting.uPointColors.value)
     expect(material.uniforms.uPointParams.value[0].x).toBe(2)
+  })
+})
+
+describe('point-light orbit math (L01)', () => {
+  const surface = { x: 0, y: 0, z: 0 }
+  const frontNormal = { x: 0, y: 0, z: 1 }
+  const lamp = { x: 1, y: 2, z: 4 }
+  const identity = new THREE.Matrix4()
+
+  it('shader rotates the world offset into view space before the dot', () => {
+    const lighting = createDitheredLightingState(true)
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    const shader = material.fragmentShader
+    const rotate = shader.indexOf('normalize(mat3(viewMatrix) * lightDirWorld)')
+    const dot = shader.indexOf('dot(surfaceNormal, lightDir)')
+    expect(rotate).toBeGreaterThan(-1)
+    expect(dot).toBeGreaterThan(rotate)
+    // Legacy guards retained: zero-intensity slots skip, world range falloff.
+    expect(shader).toContain('if (intensity > 0.0)')
+    expect(shader).toContain('clamp(1.0 - dist / range, 0.0, 1.0)')
+    expect(shader).toContain('dist > 0.000001 ? toLight / dist : vec3(0.0, 1.0, 0.0)')
+  })
+
+  it('point term is invariant under a 90-degree orbit at a fixed world point', () => {
+    const color: [number, number, number] = [1, 0.5, 0.25]
+    const front = pointLightDiffuseTerm(surface, frontNormal, lamp, color, 2, 10, identity)
+    // Camera orbited 90 degrees about +Y (plus a translation that must not
+    // affect a direction rotation).
+    const side90 = new THREE.Matrix4()
+      .makeRotationY(Math.PI / 2)
+      .setPosition(5, 2, 0)
+    const side = pointLightDiffuseTerm(surface, frontNormal, lamp, color, 2, 10, side90)
+    const tilted = new THREE.Matrix4().makeRotationFromEuler(
+      new THREE.Euler(0.4, -1.1, 0.2),
+    )
+    const tiltedTerm = pointLightDiffuseTerm(surface, frontNormal, lamp, color, 2, 10, tilted)
+    for (let channel = 0; channel < 3; channel++) {
+      expect(side[channel]).toBeCloseTo(front[channel]!, 12)
+      expect(tiltedTerm[channel]).toBeCloseTo(front[channel]!, 12)
+    }
+    // World-space ground truth: ndl = 4/sqrt(21), attenuation 1-sqrt(21)/10.
+    const dist = Math.hypot(1, 2, 4)
+    const expected = color.map(
+      (c) => c * 2 * (1 - dist / 10) * (4 / dist),
+    ) as [number, number, number]
+    expected.forEach((value, channel) => {
+      expect(front[channel]).toBeCloseTo(value, 12)
+    })
+    // The pre-L01 mixed-space dot (view normal · world direction) at the
+    // 90-degree orbit would have given ndl = 1/sqrt(21) instead of
+    // 4/sqrt(21): this case really did exercise the bug.
+    expect(Math.abs(1 / dist - 4 / dist)).toBeGreaterThan(0.5)
+  })
+
+  it('reaches zero at and beyond range, and stays finite at the origin', () => {
+    const color: [number, number, number] = [1, 0.5, 0.25]
+    // dist == range and dist > range both contribute nothing.
+    expect(pointLightDiffuseTerm(
+      surface, frontNormal, { x: 0, y: 0, z: 10 }, color, 2, 10, identity,
+    )).toEqual([0, 0, 0])
+    expect(pointLightDiffuseTerm(
+      surface, frontNormal, { x: 0, y: 0, z: 25 }, color, 2, 10, identity,
+    )).toEqual([0, 0, 0])
+    // Light exactly on the surface: zero-distance guard (+Y world, here
+    // aligned with the up normal) keeps the term finite, at full
+    // attenuation, under any orbit.
+    const upNormal = { x: 0, y: 1, z: 0 }
+    const atOrigin = pointLightDiffuseTerm(surface, upNormal, surface, color, 2, 10, identity)
+    atOrigin.forEach((value, channel) => {
+      expect(Number.isFinite(value)).toBe(true)
+      expect(value).toBeCloseTo(color[channel]! * 2, 12)
+    })
+    const orbited = pointLightDiffuseTerm(
+      surface, upNormal, surface, color, 2, 10,
+      new THREE.Matrix4().makeRotationY(Math.PI / 2),
+    )
+    orbited.forEach((value, channel) => {
+      expect(value).toBeCloseTo(atOrigin[channel]!, 12)
+    })
+  })
+
+  it('zero intensity contributes exactly nothing (legacy directional path)', () => {
+    const color: [number, number, number] = [1, 1, 1]
+    expect(pointLightDiffuseTerm(
+      surface, frontNormal, lamp, color, 0, 10, identity,
+    )).toEqual([0, 0, 0])
+    // Absent point lights resolve to all-zero slots, which the shader skips.
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined))
+    expect((lighting.uPointParams.value as THREE.Vector2[])
+      .every((p) => p.x === 0)).toBe(true)
+    expect(lighting.pointLightIds()).toEqual([])
+  })
+
+  it('two coloured points sum channel-wise; removing one zeroes only its slot', () => {
+    const view = new THREE.Matrix4().makeRotationY(Math.PI / 3)
+    const warm: [number, number, number] = [1, 0, 0]
+    const cool: [number, number, number] = [0, 0.5, 1]
+    const warmPos = { x: 0, y: 0, z: 4 }
+    const coolPos = { x: 4, y: 0, z: 4 }
+    const warmTerm = pointLightDiffuseTerm(surface, frontNormal, warmPos, warm, 2, 8, view)
+    const coolTerm = pointLightDiffuseTerm(surface, frontNormal, coolPos, cool, 1, 8, view)
+    // Warm: dist 4, attenuation 0.5, ndl 1 -> [1, 0, 0] under any orbit.
+    expect(warmTerm[0]).toBeCloseTo(1, 12)
+    expect(warmTerm[1]).toBe(0)
+    expect(warmTerm[2]).toBe(0)
+    // Cool: dist sqrt(32), ndl 4/sqrt(32), attenuation 1-sqrt(32)/8.
+    const coolScale = (1 - Math.hypot(4, 4) / 8) * (4 / Math.hypot(4, 4))
+    expect(coolTerm[0]).toBe(0)
+    expect(coolTerm[1]).toBeCloseTo(0.5 * coolScale, 12)
+    expect(coolTerm[2]).toBeCloseTo(coolScale, 12)
+
+    const lighting = createDitheredLightingState(true)
+    const warmRecord = {
+      id: 'warm', color: [255, 0, 0] as [number, number, number],
+      position: warmPos, intensity: 2, range: 8,
+    }
+    const coolRecord = {
+      id: 'cool', color: [0, 128, 255] as [number, number, number],
+      position: coolPos, intensity: 1, range: 8,
+    }
+    lighting.setRig(resolveLightingRig({ pointLights: [warmRecord, coolRecord] }))
+    expect(lighting.pointLightIds()).toEqual(['warm', 'cool'])
+    lighting.setRig(resolveLightingRig({ pointLights: [coolRecord] }))
+    expect(lighting.pointLightIds()).toEqual(['cool'])
+    const live = (lighting.uPointParams.value as THREE.Vector2[])
+      .filter((p) => p.x > 0)
+    expect(live).toHaveLength(1)
+    expect(live[0]!.x).toBe(1)
   })
 })
 
