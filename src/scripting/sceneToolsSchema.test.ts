@@ -2124,7 +2124,7 @@ describe('MCP scene tool schema', () => {
     const registry = modelingExamples as unknown as {
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBe(14)
+    expect(registry.examples.length).toBe(15)
     for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
@@ -2136,6 +2136,9 @@ describe('MCP scene tool schema', () => {
     )
     expect(registry.examples.map((example) => example.name)).toContain(
       'subdivide-bend-rail',
+    )
+    expect(registry.examples.map((example) => example.name)).toContain(
+      'native-hull-conduit',
     )
     const names = registry.examples.map((example) => example.name)
     expect(new Set(names).size).toBe(names.length)

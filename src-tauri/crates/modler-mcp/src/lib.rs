@@ -7249,7 +7249,7 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 14, "registry covers the required families");
+        assert_eq!(examples.len(), 15, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
@@ -7261,6 +7261,7 @@ mod tests {
         assert!(names.contains(&"translucent-glass"));
         assert!(names.contains(&"indexed-shell-panel"));
         assert!(names.contains(&"subdivide-bend-rail"));
+        assert!(names.contains(&"native-hull-conduit"));
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
@@ -7286,6 +7287,7 @@ mod tests {
             "add-part",
             "subdivide-part",
             "bend-part",
+            "twist-part",
         ] {
             assert!(covered.contains(required), "registry covers {required}");
         }
@@ -7397,6 +7399,60 @@ mod tests {
         assert_eq!(commands[2]["axis"], json!("x"));
         assert_eq!(commands[2]["transverseAxis"], json!("y"));
         assert_eq!(commands[2]["angleDegrees"], json!(60));
+        assert!(
+            example["description"]
+                .as_str()
+                .unwrap()
+                .contains("previewBatch"),
+            "recipe documents the preview path"
+        );
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_native_hull_conduit() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let fetched = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "native-hull-conduit" }),
+        )
+        .await;
+        assert_eq!(fetched.is_error, Some(false));
+        let example = structured(&fetched).clone();
+        assert_eq!(example["name"], "native-hull-conduit");
+        assert!(compact_json(&example).len() <= 16 * 1024, "{example}");
+        let batch = example["batch"].clone();
+        assert!(
+            compact_json(&batch).len() < 2048,
+            "main minified batch stays under 2 KiB, got {} bytes",
+            compact_json(&batch).len()
+        );
+        let commands = batch["commands"].as_array().unwrap();
+        let types: Vec<&str> = commands
+            .iter()
+            .map(|command| command["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["loft-profile", "sweep-profile", "twist-part"]);
+        let loft = &commands[0];
+        assert_eq!(loft["partId"], json!("hull"));
+        assert_eq!(loft["profileMode"], json!("parametric"));
+        assert_eq!(loft["segments"], json!(24));
+        assert_eq!(loft["subdivisions"], json!(12));
+        let stations = loft["stations"].as_array().unwrap();
+        assert_eq!(stations.len(), 5);
+        assert_eq!(stations[4]["width"], json!(4));
+        assert_eq!(stations[4]["offsetY"], json!(4));
+        let sweep = &commands[1];
+        assert_eq!(sweep["partId"], json!("conduit"));
+        assert_eq!(sweep["pathInterpolation"], json!("catmull-rom"));
+        assert_eq!(sweep["steps"], json!(24));
+        assert_eq!(sweep["section"].as_array().unwrap().len(), 6);
+        assert_eq!(commands[2]["partId"], json!("conduit"));
+        assert_eq!(commands[2]["axis"], json!("z"));
+        assert_eq!(commands[2]["angleDegrees"], json!(8));
+        // Compact authoring only: no expanded mesh arrays ride along.
+        let text = compact_json(&batch);
+        assert!(!text.contains("\"vertices\""), "{text}");
+        assert!(!text.contains("\"points\""), "{text}");
         assert!(
             example["description"]
                 .as_str()

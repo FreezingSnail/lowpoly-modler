@@ -1628,6 +1628,29 @@ once to remove the whole construction. Bending without the
 intermediate sections only moves the two end rings; the subdivided
 rail carries nine analytic rings.
 
+`native-hull-conduit` (S07) previews through the same copy-on-write
+planner as apply — all three command types (`loft-profile`,
+`sweep-profile`, `twist-part`) are audited previewable paths, so the
+paired forms draw exactly what the digest commits. Fetch the
+validated compact workflow with
+`{ "topic": "examples", "name": "native-hull-conduit" }`: one minified
+batch (1,185 bytes) creates a parametric superellipse hull
+(stable id `hull`: five authored stations, 12 subdivisions per gap,
+49 sampled rings × 24 segments = 1,176 vertices, at most 2,306 faces)
+and a spline-swept conduit (stable id `conduit`: 24 arc-spaced steps ×
+a six-point section = 150 vertices, 146 faces), then twists the
+conduit 8 degrees by its stable id in the same batch — no expanded
+mesh arrays are transferred. Replace the returned `baseRevision` with
+the inspected revision, preview it with `render_scene` `previewBatch`
+in front, side and three-quarter views, change a station, re-preview
+for a fresh `previewDigest` (the old digest rejects the changed batch
+with `digest-mismatch`), and commit the revised batch once. Read back
+elements with paged `part-topology` queries (reuse each `nextCursor`
+verbatim), undo once to remove both parts, and export GLB. The
+equal-sampling comparison control (the original 25×16 legacy-loft ring
+data, 400 vertices from a 19,813-byte expanded batch) is reported as
+input cost only, separately from this fixture's visual fidelity.
+
 #### Framing a close-up: targets, padding, zoom and named views
 
 Optional framing fields (all additive; omitting every one keeps the legacy

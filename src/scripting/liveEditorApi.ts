@@ -21187,7 +21187,13 @@ type PreviewOutcome =
  * all run on the working copy, only moved vertex objects are rebuilt
  * there, and topology, UVs, paint and materials are untouched — so a
  * preview can never leak bent positions into the session, and the
- * segmented arc previewed is exactly the arc apply commits. The preview digest
+ * segmented arc previewed is exactly the arc apply commits. S07 audit: the
+ * paired `native-hull-conduit` batch (parametric `loft-profile` hull,
+ * spline `sweep-profile` conduit, then `twist-part` on the conduit by its
+ * stable id within the same batch) needs no new preview registration —
+ * all three command types above are already audited copy-on-write paths,
+ * so the whole compact batch previews through the canonical planner and
+ * its digest commits exactly the forms that were drawn. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,

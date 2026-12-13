@@ -383,6 +383,53 @@
           "angleDegrees": 60
         }
       ]
+    },
+    {
+      "name": "native-hull-conduit",
+      "title": "Build a tapered hull and a twisted conduit in one compact batch",
+      "description": "Create a parametric superellipse hull (partId hull, 49 sampled rings) and a spline-swept six-sided conduit (partId conduit, 25 rings), then twist the conduit 8 degrees, all in one minified batch under 2 KiB with no expanded mesh arrays. Preview the whole batch with render_scene previewBatch (loft-profile, sweep-profile and twist-part are previewable) in front, side and three-quarter views, change a station and re-preview to get a fresh digest, then apply the identical batch with that returned previewDigest. Discover elements with part-topology queries, undo once to remove both parts, and export GLB.",
+      "commands": [
+        {
+          "type": "loft-profile",
+          "partId": "hull",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "profileMode": "parametric",
+          "axis": "z",
+          "segments": 24,
+          "interpolation": "catmull-rom",
+          "subdivisions": 12,
+          "smoothShading": true,
+          "stations": [
+            { "at": -90, "shape": "superellipse", "width": 24, "upperHeight": 6, "lowerHeight": 6, "offsetY": 0, "exponent": 0.75 },
+            { "at": -45, "shape": "superellipse", "width": 36, "upperHeight": 5, "lowerHeight": 10, "offsetY": 0, "exponent": 0.75 },
+            { "at": 0, "shape": "superellipse", "width": 32, "upperHeight": 5, "lowerHeight": 9, "offsetY": 0.5, "exponent": 0.75 },
+            { "at": 45, "shape": "superellipse", "width": 20, "upperHeight": 4, "lowerHeight": 6, "offsetY": 2, "exponent": 0.75 },
+            { "at": 90, "shape": "superellipse", "width": 4, "upperHeight": 2, "lowerHeight": 2, "offsetY": 4, "exponent": 0.75 }
+          ]
+        },
+        {
+          "type": "sweep-profile",
+          "partId": "conduit",
+          "position": { "x": 0, "y": 7, "z": 0 },
+          "path": [
+            { "x": 0, "y": 0, "z": -18 },
+            { "x": 0, "y": 1, "z": -6 },
+            { "x": 1, "y": 1, "z": 6 },
+            { "x": 1, "y": 0, "z": 18 }
+          ],
+          "pathInterpolation": "catmull-rom",
+          "steps": 24,
+          "section": [
+            { "x": 0.5, "y": 0 },
+            { "x": 0.25, "y": 0.43 },
+            { "x": -0.25, "y": 0.43 },
+            { "x": -0.5, "y": 0 },
+            { "x": -0.25, "y": -0.43 },
+            { "x": 0.25, "y": -0.43 }
+          ]
+        },
+        { "type": "twist-part", "partId": "conduit", "axis": "z", "angleDegrees": 8 }
+      ]
     }
   ]
 }

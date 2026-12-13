@@ -2361,6 +2361,32 @@ parametric lofts additionally charge their worst-case split faces;
 outline lofts additionally charge every cap ring, pole and cap face.)
 The loft commits as one undo step; its faces are ordinary editable faces.
 
+**Compact native hull + conduit workflow (S07).** The modeling example
+`native-hull-conduit` (fetch with
+`{ "topic": "examples", "name": "native-hull-conduit" }`) pairs the
+parametric hull above with the S04 spline conduit and an S05
+`twist-part` on the conduit's stable id, in a single 1,185-byte
+minified batch (well under the 2 KiB target) with **no expanded mesh
+arrays**: the hull expands locally to 49 rings × 24 segments = **1,176
+vertices** (1,152 side cells, two flat caps, at most 2,306 faces; knot
+widths 24 → 36 → 32 → 20 → 4 and `offsetY` 0 → 4 give the visible
+taper and asymmetric rise), and the conduit to 25 rings × 6 section
+points = **150 vertices** / 146 faces, twisted 8° about `z` so the
+first ring stays essentially pinned while the last ring carries the
+full twist. All three command types are previewable, so the paired
+forms preview in `render_scene` `previewBatch` (front, side and
+three-quarter views) through the same planner that applies them:
+change a station, re-preview for a fresh digest (the old digest
+rejects the changed batch as `digest-mismatch`), then commit the
+revised batch once with `apply_edits`. Opt in with
+`includeCompactResult: true` for bounded created-part/face counts
+instead of element lists; discover stored element ids with paged
+`part-topology` queries. The whole construction is one undo step. For
+cost comparison only (reported separately from visual fidelity), the
+equal-sampling control from the geometry research — 25 legacy stations
+× 16 authored ring points, 400 vertices / 386 faces — needs a
+19,813-byte expanded batch, about 16.7× the compact fixture's bytes.
+
 ### `add-mesh`
 
 Create one editable part from an externally authored indexed mesh —
