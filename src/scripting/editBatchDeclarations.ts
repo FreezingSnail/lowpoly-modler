@@ -3959,6 +3959,48 @@ export const TWIST_PART_DECLARATION: EditCommandDeclaration = {
     'Twist one part about an axis (S05): each vertex rotates in the plane transverse to axis about the transverse bounds centre by angleDegrees * normalized axial position (over the current part bounds extremes) * region weight, so the minimum-axial ring stays fixed and the maximum-axial ring takes the full signed angle. Positive angles are right-handed about the positive axis direction (in the S02 cyclic transverse order (u, v) for the axis — z: (x, y), x: (y, z), y: (z, x) — u\' = u cos - v sin, v\' = u sin + v cos). The optional shared falloff region {axis, min, max, falloff?} gates the angle by smoothstep weights (0 outside, 1 beyond the fade); omission means full weight. Axial coordinates, topology, face ids, UV corner order, paint and materials are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); the angle must be finite with |angle| <= 360 (invalid-twist-angle) and the region valid (invalid-twist-region). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on angleDegrees leaving the document unchanged — paint is never deleted to make a fold fit. Zero angle, a degenerate zero-extent axis and a fully pinned region are exact no-ops. One undo step.',
 }
 
+/** `shear-part`: displace one transverse axis by signed factor x distance from the axial midpoint (M03). */
+export const SHEAR_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'shear-part',
+  schemaName: 'shearPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'shear-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Axial direction (part-local x, y or z) measured from the bounds midpoint; opposite rings offset equally in opposite directions.',
+    },
+    {
+      name: 'transverseAxis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Axis displaced by the shear (part-local x, y or z); must differ from axis (invalid-axis).',
+    },
+    {
+      name: 'factor',
+      required: true,
+      kind: 'number',
+      description:
+        'Signed shear factor, finite (invalid-shear-factor). Delta along transverseAxis = factor x (axial - axial midpoint) x region weight. Zero is an exact no-op.',
+    },
+    {
+      name: 'region',
+      required: false,
+      kind: 'taperRegion',
+      description:
+        'Optional shared falloff region {axis, min, max, falloff?} in part-local units gating the shear by region weight (0 outside, smoothstep through each fade, 1 beyond); min < max and 0 <= falloff <= half the region span. Malformed regions reject invalid-shear-region.',
+    },
+  ],
+  description:
+    'Shear one part (M03): each vertex moves along transverseAxis by factor * (axial coordinate - axial bounds midpoint) * region weight, so opposite rings offset equally in opposite directions and the midpoint ring stays fixed; positive factor displaces the maximum-axial side toward positive transverseAxis. The optional shared falloff region {axis, min, max, falloff?} gates the displacement (0 outside, 1 beyond the fade); omission means full weight, so a region starting at the midpoint shears only the upper section. Axes must be distinct (invalid-axis) and factor finite (invalid-shear-factor); malformed regions reject invalid-shear-region. Part-local only: topology, face ids, UVs, paint, materials, part transform, pivot and parent are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on factor leaving the document unchanged. Zero factor, a zero-extent axis and a fully pinned region are exact no-ops. One undo step.',
+}
+
 /** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
 export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'pull-face',
@@ -4736,6 +4778,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   TAPER_PART_DECLARATION,
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
+  SHEAR_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -5160,6 +5203,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'twist-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). angleDegrees must be finite with |angle| <= 360 (invalid-twist-angle); zero is an explicit no-op returning the identical document after validation. Each vertex rotates in the plane transverse to axis about the transverse bounds centres by angleDegrees * normalized axial position over the current part bounds extremes * region weight (0 at the minimum axial extreme, full angle at the maximum), right-handed about the positive axis direction in the S02 cyclic transverse order (z:[x,y], x:[y,z], y:[z,x]: u\' = u cos - v sin, v\' = u sin + v cos). Optional region {axis,min,max,falloff?} gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-twist-region), zero falloff selects the inclusive interval, omission is full weight. Axial coordinates, topology, face ids, UV corner order, paint and materials are preserved; only positions change. A degenerate zero-extent axis or a fully pinned region is a no-op after target validation. A twisted face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on angleDegrees before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'shear-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis and transverseAxis are x|y|z and must differ (invalid-axis on transverseAxis). factor must be finite and signed (invalid-shear-factor); zero is an explicit no-op returning the identical document after validation. Each vertex moves along transverseAxis by factor * (axial coordinate - axial bounds midpoint) * region weight in part-local space, so opposite rings offset equally in opposite directions and the midpoint ring stays fixed. Optional region {axis,min,max,falloff?} gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-shear-region), zero falloff selects the inclusive interval, omission is full weight. Axial and third-axis coordinates, topology, face ids, UV corner order, paint, materials, part transform, pivot and parent are preserved; only part-local positions change. A degenerate zero-extent axis or a fully pinned region is a no-op after target validation. A sheared face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on factor before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
   },
   {
     command: 'subdivide-part',

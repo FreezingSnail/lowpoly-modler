@@ -911,6 +911,59 @@ previously non-degenerate face, or overflow to non-finite positions,
 rejects with `collapsed-geometry` on `angleDegrees` and leaves the
 document unchanged — paint is never deleted to make a fold fit.
 
+### `shear-part`
+
+Shear one part in stored mesh space (M03). Each vertex moves along
+`transverseAxis` by `factor × (axial coordinate − axial midpoint) ×
+region weight`, where the axial midpoint is the centre of the part's
+current bounds extremes along `axis` — so opposite rings offset
+equally in opposite directions and the midpoint ring stays fixed.
+Positive `factor` displaces the maximum-axial side toward positive
+`transverseAxis`. Axial and third-axis coordinates, topology, face
+ids, UV corner order, paint, materials, part transform, pivot and
+parent are preserved — only part-local positions change — and the
+change commits as one undo step reporting the part, moved vertices
+in mesh order and incident faces in mesh order. The command is
+previewable (`previewBatch`).
+
+An optional shared falloff `region` `{ axis, min, max, falloff? }`
+(part-local units, the M01 shape) gates the displacement by the
+vertex coordinate along `region.axis`: weight `0` outside
+`[min, max]`, `1` beyond the fade, smoothstep through each fade of
+length `falloff` (default `0`, which selects the inclusive interval;
+`0 ≤ falloff ≤` half the region span, and `min < max` is required).
+Omitting `region` means full weight.
+
+Upper-section recipe — shear only the top of a named rail while the
+lower rings stay put (the region starts at the axial midpoint, so
+the midpoint ring itself does not move):
+
+```json
+{
+  "type": "shear-part",
+  "partId": "rail",
+  "axis": "z",
+  "transverseAxis": "x",
+  "factor": 0.5,
+  "region": { "axis": "z", "min": 0, "max": 2, "falloff": 0 }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `axis` | Required: `"x"`, `"y"` or `"z"`, the part-local axial direction measured from its bounds midpoint (other values are `invalid-axis`). |
+| `transverseAxis` | Required: `"x"`, `"y"` or `"z"`, the displaced part-local direction; must differ from `axis` (`invalid-axis` on `transverseAxis`). |
+| `factor` | Required: signed shear factor, finite (`invalid-shear-factor` otherwise). Zero is an exact no-op. |
+| `region` | Optional: `{ axis, min, max, falloff? }` as above (`invalid-shear-region` at the indexed sub-path for a bad axis, nonfinite bound, `min ≥ max`, or a falloff outside `[0, half-span]`). |
+
+A zero factor, a degenerate zero-extent axis and a region that pins
+every vertex are exact no-ops (revision and history unchanged) after
+the checks above. A result that would collapse or invert any
+previously non-degenerate face, or overflow to non-finite positions,
+rejects with `collapsed-geometry` on `factor` and leaves the
+document unchanged — paint is never deleted to make a fold fit.
+
 ### `bend-part`
 
 Bend one part along a circular arc in stored mesh space (G03; preview

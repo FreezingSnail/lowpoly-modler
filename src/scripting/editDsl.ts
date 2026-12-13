@@ -224,6 +224,7 @@ import {
   type TaperRegion,
 } from '../editor/procedural/profileTaper'
 import { validateTwistAngle } from '../editor/procedural/twistPart'
+import { validateShearFactor } from '../editor/procedural/shearPart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
@@ -420,6 +421,7 @@ import {
   TAPER_PART_INTERPOLATION_VALUES,
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
+  SHEAR_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -1909,6 +1911,30 @@ export interface TwistPartCommand {
   axis: EditAxis
   /** Signed twist in degrees, finite with |angle| <= 360; 0 is a no-op. */
   angleDegrees: number
+  /** Optional shared falloff region; omission is full weight. */
+  region?: TaperRegionCommand
+}
+
+/**
+ * Shear one part (M03): each vertex moves along `transverseAxis` by
+ * `factor * (axial coordinate - axial bounds midpoint) * region
+ * weight`, so opposite rings offset equally in opposite directions
+ * and the midpoint ring stays fixed. Axes must be distinct. The
+ * optional shared falloff `region` (the M01 shape) gates the
+ * displacement; omission means full weight. Axial/third-axis
+ * coordinates, topology, face ids, UV correspondence, paint,
+ * materials, part transform, pivot and parent are retained.
+ */
+export interface ShearPartCommand {
+  type: 'shear-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Axial direction measured from its bounds midpoint (part-local). */
+  axis: EditAxis
+  /** Displaced axis; must differ from `axis` (part-local). */
+  transverseAxis: EditAxis
+  /** Signed shear factor, finite; 0 is a no-op. */
+  factor: number
   /** Optional shared falloff region; omission is full weight. */
   region?: TaperRegionCommand
 }
@@ -3844,6 +3870,7 @@ export type EditCommand =
   | TaperPartCommand
   | BendPartCommand
   | TwistPartCommand
+  | ShearPartCommand
   | SubdividePartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
@@ -6059,6 +6086,8 @@ export type EditDslIssueCode =
   | 'invalid-bend-angle'
   | 'invalid-twist-angle'
   | 'invalid-twist-region'
+  | 'invalid-shear-factor'
+  | 'invalid-shear-region'
   | 'parent-shear'
   | 'invalid-separation'
   | 'distribute-placement-failed'
@@ -6220,6 +6249,9 @@ const TAPER_PART_FIELDS = TAPER_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const TWIST_PART_FIELDS = TWIST_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SHEAR_PART_FIELDS = SHEAR_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
@@ -11794,6 +11826,101 @@ function validateTwistPart(
 
   if ('region' in command) {
     validateTwistRegionField(command.region, path, commandIndex, issues)
+  }
+}
+
+/** Shared falloff region validation for `shear-part`, remapped to its code. */
+function validateShearRegionField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const local: EditDslIssue[] = []
+  validateTaperRegionField(raw, path, commandIndex, local)
+  for (const found of local) {
+    issues.push(
+      found.code === 'invalid-taper-region'
+        ? { ...found, code: 'invalid-shear-region' }
+        : found,
+    )
+  }
+}
+
+function validateShearPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SHEAR_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  const validateAxisField = (field: 'axis' | 'transverseAxis'): void => {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else if (
+      typeof command[field] !== 'string' ||
+      !EDIT_AXES.includes(command[field] as EditAxis)
+    ) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          'expected "x", "y" or "z"',
+        ),
+      )
+    }
+  }
+  validateAxisField('axis')
+  validateAxisField('transverseAxis')
+  if (
+    typeof command.axis === 'string' &&
+    command.axis === command.transverseAxis &&
+    EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.transverseAxis`,
+        commandIndex,
+        'transverseAxis',
+        'transverseAxis must differ from axis',
+      ),
+    )
+  }
+
+  if (!('factor' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.factor`,
+        commandIndex,
+        'factor',
+        'missing factor',
+      ),
+    )
+  } else {
+    const found = validateShearFactor(command.factor as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-shear-factor',
+          `${path}.factor`,
+          commandIndex,
+          'factor',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if ('region' in command) {
+    validateShearRegionField(command.region, path, commandIndex, issues)
   }
 }
 
@@ -17808,6 +17935,9 @@ function validateCommand(
       break
     case 'twist-part':
       validateTwistPart(value, path, index, issues)
+      return
+    case 'shear-part':
+      validateShearPart(value, path, index, issues)
       return
     case 'subdivide-part':
       validateSubdividePart(value, path, index, issues)

@@ -316,6 +316,13 @@ import {
   validateTwistRegion,
 } from '../editor/procedural/twistPart'
 import {
+  ShearPartError,
+  planShear,
+  validateShearAxes,
+  validateShearFactor,
+  validateShearRegion,
+} from '../editor/procedural/shearPart'
+import {
   SubdividePartError,
   countSubdivision,
   planSubdivision,
@@ -16936,6 +16943,156 @@ function applyTwistPart(
 }
 
 /**
+ * `shear-part` (M03): displace one transverse axis in stored mesh
+ * space through the pure copy-on-write `planShear` pass (shared M01
+ * falloff/bounds helpers). Each vertex moves along `transverseAxis`
+ * by factor * (axial - axial bounds midpoint) * region weight, so
+ * opposite rings offset equally in opposite directions. Topology,
+ * face ids, UV order, paint, materials, part transform, pivot and
+ * parent are preserved — only part-local positions change. A face
+ * whose Newell normal collapses or inverts against its source
+ * normal, or a non-finite result, rejects with collapsed-geometry
+ * on `factor` before anything is published (paint is never deleted
+ * to make a fold fit). Zero factor, a zero-extent axis and a fully
+ * pinned region are exact no-ops returning the identical document.
+ */
+function applyShearPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'shear-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const axesFound = validateShearAxes(command.axis, command.transverseAxis)
+  if (axesFound) {
+    fail(
+      issue(
+        'invalid-axis',
+        `${commandPath}.${axesFound.path}`,
+        index,
+        axesFound.path,
+        axesFound.message,
+      ),
+    )
+  }
+  const factorFound = validateShearFactor(command.factor)
+  if (factorFound) {
+    fail(
+      issue(
+        'invalid-shear-factor',
+        `${commandPath}.factor`,
+        index,
+        'factor',
+        factorFound.message,
+      ),
+    )
+  }
+  if (command.region !== undefined) {
+    const regionFound = validateShearRegion(command.region)
+    if (regionFound) {
+      fail(
+        issue(
+          'invalid-shear-region',
+          `${commandPath}.${regionFound.path}`,
+          index,
+          'region',
+          regionFound.message,
+        ),
+      )
+    }
+  }
+
+  let plan
+  try {
+    plan = planShear(
+      part.mesh.vertices.map((vertex) => vertex.position),
+      {
+        axis: command.axis,
+        transverseAxis: command.transverseAxis,
+        factor: command.factor,
+        ...(command.region === undefined ? {} : { region: command.region }),
+      },
+    )
+  } catch (error) {
+    if (error instanceof ShearPartError) {
+      fail(
+        issue(
+          error.code === 'invalid-shear-factor'
+            ? 'invalid-shear-factor'
+            : error.code === 'invalid-axis'
+              ? 'invalid-axis'
+              : 'collapsed-geometry',
+          `${commandPath}.factor`,
+          index,
+          'factor',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+  if (plan.movedIndices.length === 0) {
+    return working
+  }
+
+  const moved = new Set(plan.movedIndices)
+  const vertices = part.mesh.vertices.map((vertex, vertexIndex) =>
+    moved.has(vertexIndex) ? { ...vertex, position: plan.positions[vertexIndex] } : vertex,
+  )
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const collapsedFaceId = findCollapsedFaceId(part.mesh.faces, beforeById, afterById)
+  if (collapsedFaceId !== null) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.factor`,
+        index,
+        'factor',
+        `shear would collapse or invert face "${collapsedFaceId}"`,
+      ),
+    )
+  }
+
+  const movedIds = new Set(
+    plan.movedIndices.map((vertexIndex) => part.mesh.vertices[vertexIndex].id),
+  )
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => movedIds.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexIndex of plan.movedIndices) {
+    recordAffected(affected, 'vertex', part.mesh.vertices[vertexIndex].id)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `subdivide-part` (M02): slice a straight extrusion at shared axial
  * planes through the pure `planSubdivision` pass. Eligibility, the
  * full replacement recount (generated-mesh caps) and the batch
@@ -19888,6 +20045,7 @@ function linkedInstanceGuard(
     case 'taper-part':
     case 'bend-part':
     case 'twist-part':
+    case 'shear-part':
     case 'subdivide-part':
     case 'duplicate-part':
     case 'set-edge-length':
@@ -20963,6 +21121,8 @@ function applyPlannedCommand(
       return applyBendPart(working, command, index, viewState, affected)
     case 'twist-part':
       return applyTwistPart(working, command, index, viewState, affected)
+    case 'shear-part':
+      return applyShearPart(working, command, index, viewState, affected)
     case 'subdivide-part':
       return applySubdividePart(working, command, index, viewState, affected)
     case 'connect-points':
@@ -21392,7 +21552,11 @@ type PreviewOutcome =
  * positions into the session. S05 audit: `twist-part` likewise plans
  * through the pure copy-on-write `planTwist` pass (shared M01 falloff
  * and bounds helpers) with lock, collapse and finite checks, so a
- * preview can never leak positions into the session. M02 audit:
+ * preview can never leak positions into the session. M03 audit:
+ * `shear-part` likewise plans through the pure copy-on-write
+ * `planShear` pass (shared M01 falloff and bounds helpers) with lock,
+ * collapse and finite checks, so a preview can never leak positions
+ * into the session. M02 audit:
  * `subdivide-part` likewise plans through the pure `planSubdivision`
  * pass — eligibility, full replacement recount and ledger preflight
  * run on the working copy, inserted vertices/strips are built only
@@ -21439,6 +21603,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'taper-part',
   'bend-part',
   'twist-part',
+  'shear-part',
   'subdivide-part',
   'fill-face',
   'draw-face-shape',
@@ -21506,7 +21671,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, subdivide-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, subdivide-part, paint and key commands only)`,
       )
     }
   }

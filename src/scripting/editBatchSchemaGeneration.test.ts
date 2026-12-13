@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 99 command defs, in declaration order after the shared set.
+    // 12 shared defs + 100 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -382,6 +382,7 @@ describe('generated MCP apply_edits schema', () => {
       'taper-part',
       'bend-part',
       'twist-part',
+      'shear-part',
       'subdivide-part',
       'connect-points',
       'distribute-details',
@@ -1634,6 +1635,13 @@ describe('generated MCP apply_edits schema', () => {
           angleDegrees: 45,
         },
         {
+          type: 'shear-part',
+          partId: 'part-wall',
+          axis: 'z',
+          transverseAxis: 'x',
+          factor: 0.5,
+        },
+        {
           type: 'subdivide-part',
           partId: 'part-wall',
           axis: 'z',
@@ -1737,7 +1745,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 98
+    // The generated catalog describes the same batch: the demo covers all 99
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
