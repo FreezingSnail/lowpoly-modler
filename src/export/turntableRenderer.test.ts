@@ -84,6 +84,15 @@ class FakeRenderer {
   readonly cameraPositions: number[][] = []
   readonly partIdsByFrame: string[][] = []
   readonly localMatricesByFrame: Array<Map<string, number[]>> = []
+  readonly grainFrames: Array<{
+    valid: number
+    logicalHeight: number
+    projectionScale: number
+    orthographic: number
+    directionSpaceCamera: number
+    grainProfileActive: number
+    ditherEnabled: number
+  } | null> = []
   readonly names = new Set<string>()
   clearCalls = 0
   renderCount = 0
@@ -130,6 +139,31 @@ class FakeRenderer {
         matrices.set(partId, [...object.matrix.elements])
       }
     })
+
+    // D04: record the shared grain-frame uniforms live at render time.
+    let grainFrame: (typeof this.grainFrames)[number] = null
+    scene.traverse((object) => {
+      if (grainFrame !== null || !(object instanceof THREE.Mesh)) return
+      const materials = Array.isArray(object.material)
+        ? object.material
+        : [object.material]
+      for (const candidate of materials) {
+        const uniforms = (candidate as THREE.ShaderMaterial).uniforms
+        if (uniforms?.uGrainFrameValid !== undefined) {
+          grainFrame = {
+            valid: uniforms.uGrainFrameValid.value as number,
+            logicalHeight: uniforms.uGrainLogicalHeight.value as number,
+            projectionScale: uniforms.uGrainProjectionScale.value as number,
+            orthographic: uniforms.uGrainOrthographic.value as number,
+            directionSpaceCamera: uniforms.uDirectionSpaceCamera.value as number,
+            grainProfileActive: uniforms.uGrainProfileActive.value as number,
+            ditherEnabled: uniforms.uDitherEnabled.value as number,
+          }
+          break
+        }
+      }
+    })
+    this.grainFrames.push(grainFrame)
 
     const pivot = scene.getObjectByName('TurntablePivot')
     this.pivotRotations.push(pivot?.rotation.y ?? Number.NaN)
@@ -483,6 +517,161 @@ describe('renderTurntableFrames', () => {
     expect(flipRgbaRowsTopLeft(new Uint8Array(8), 1, 2)).toEqual(
       new Uint8Array(8),
     )
+  })
+})
+
+describe('saved shading frame parity (D04)', () => {
+  it('pushes the legacy orthographic raster camera + cell height into every frame', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    const result = await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+    })
+
+    expect(fake.grainFrames).toHaveLength(4)
+    for (const frame of fake.grainFrames) {
+      expect(frame).not.toBeNull()
+      expect(frame!.valid).toBe(1)
+      // Individual cell height (48), never a sheet/device-pixel height.
+      expect(frame!.logicalHeight).toBe(48)
+      expect(frame!.orthographic).toBe(1)
+      expect(frame!.projectionScale).toBeCloseTo(
+        Math.abs(result.projectionMatrix[5]),
+        12,
+      )
+    }
+  })
+
+  it('pushes the physical perspective camera frame (fov-derived scale)', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      anglesDegrees: [30],
+      camera: {
+        fovDegrees: 60,
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+      },
+    })
+
+    expect(fake.grainFrames).toHaveLength(1)
+    const frame = fake.grainFrames[0]!
+    expect(frame.valid).toBe(1)
+    expect(frame.logicalHeight).toBe(48)
+    expect(frame.orthographic).toBe(0)
+    expect(frame.projectionScale).toBeCloseTo(1 / Math.tan(Math.PI / 6), 12)
+  })
+
+  it('pushes the fixed orthographic camera frame (orthoHeight-derived scale)', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+      anglesDegrees: [30],
+      fixedOrthographicCamera: {
+        height: 6,
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+      },
+    })
+
+    const frame = fake.grainFrames[0]!
+    expect(frame.valid).toBe(1)
+    expect(frame.logicalHeight).toBe(48)
+    expect(frame.orthographic).toBe(1)
+    expect(frame.projectionScale).toBeCloseTo(2 / 6, 12)
+  })
+
+  it('uses the requested cell height, so a taller cell pushes a taller frame', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    await renderTurntableFrames(
+      snapshot({
+        settings: {
+          shotCount: 2,
+          cellWidth: 32,
+          cellHeight: 96,
+          columns: 1,
+          gap: 0,
+          startAngleDegrees: 0,
+        },
+      }),
+      { rendererFactory: fakeFactory(fake) },
+    )
+    for (const frame of fake.grainFrames) {
+      expect(frame!.valid).toBe(1)
+      expect(frame!.logicalHeight).toBe(96)
+    }
+  })
+
+  it('keeps a camera-locked saved sun locked (directionSpaceCamera=1) with grain active', async () => {
+    stubCanvas()
+    const { document } = createOffsetFixture()
+    const locked = {
+      ...document,
+      presentation: {
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        directional: {
+          color: [255, 244, 230] as [number, number, number],
+          intensity: 0.9,
+          direction: { x: 0.3, y: 0.6, z: 0.8 },
+        },
+        directionSpace: 'camera' as const,
+      },
+    }
+    const fake = new FakeRenderer()
+    await renderTurntableFrames(snapshot({ document: locked }), {
+      rendererFactory: fakeFactory(fake),
+    })
+    for (const frame of fake.grainFrames) {
+      expect(frame!.directionSpaceCamera).toBe(1)
+      expect(frame!.grainProfileActive).toBe(1)
+      expect(frame!.ditherEnabled).toBe(1)
+      expect(frame!.valid).toBe(1)
+    }
+
+    // World-space saved sun and no grain profile read back as 0.
+    const worldPresentation = { ...locked.presentation }
+    delete (worldPresentation as { directionSpace?: string }).directionSpace
+    const world = new FakeRenderer()
+    await renderTurntableFrames(
+      snapshot({
+        document: { ...document, presentation: worldPresentation },
+        ditheredLighting: true,
+      }),
+      { rendererFactory: fakeFactory(world) },
+    )
+    for (const frame of world.grainFrames) {
+      expect(frame!.directionSpaceCamera).toBe(0)
+      expect(frame!.grainProfileActive).toBe(1)
+    }
+    const plain = new FakeRenderer()
+    await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(plain),
+    })
+    for (const frame of plain.grainFrames) {
+      expect(frame!.directionSpaceCamera).toBe(0)
+      expect(frame!.grainProfileActive).toBe(0)
+    }
+  })
+
+  it('explicit snapshot shading toggle wins over saved presentation', async () => {
+    stubCanvas()
+    const { document } = createOffsetFixture()
+    const savedOn = {
+      ...document,
+      presentation: { ditheredLighting: true },
+    }
+    const fake = new FakeRenderer()
+    await renderTurntableFrames(
+      snapshot({ document: savedOn, ditheredLighting: false }),
+      { rendererFactory: fakeFactory(fake) },
+    )
+    for (const frame of fake.grainFrames) {
+      expect(frame!.ditherEnabled).toBe(0)
+    }
   })
 })
 

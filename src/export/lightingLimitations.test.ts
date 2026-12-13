@@ -109,6 +109,41 @@ describe('native-only lighting export summary (M11)', () => {
     ])
   })
 
+  it('D04: locked grain shading reports native-only in GLB extras, guides/helpers never listed as exported', () => {
+    const presentation: ProjectDocument['presentation'] = {
+      ditheredLighting: true,
+      grain: { cellPx: 2, strength: 0.65, bands: 4 },
+      directional: {
+        color: [255, 244, 230], intensity: 0.9,
+        direction: { x: 0.3, y: 0.6, z: 0.8 },
+      },
+      directionSpace: 'camera',
+    }
+    const lines = summarizeNativeOnlyLightingEffects(docWith(presentation))
+    // Grain profile and camera-relative space are native renderer state:
+    // both must be reported as not exported, in the fixed order.
+    const grainLine = lines.find((line) => line.toLowerCase().includes('grain'))
+    const cameraLine = lines.find((line) =>
+      line.toLowerCase().includes('camera-relative'),
+    )
+    expect(grainLine).toContain('native-only')
+    expect(grainLine).toContain('not exported')
+    expect(cameraLine).toContain('native presentation')
+    expect(cameraLine).toContain('not exported')
+    expect(lines.indexOf(grainLine!)).toBeLessThan(lines.indexOf(cameraLine!))
+    // Nothing in the report claims editor guides/helpers ship in the GLB:
+    // guides are DocumentScene siblings built from editor state, never
+    // document/export data, so they are absent by construction.
+    for (const line of lines) {
+      expect(line.toLowerCase()).not.toContain('guide')
+      expect(line.toLowerCase()).not.toContain('helper')
+      expect(line.toLowerCase()).not.toContain('socket')
+    }
+
+    const extras = glbAssetExtrasForDocument(docWith(presentation))
+    expect(extras?.lightingLimitations).toEqual([...lines])
+  })
+
   it('merges limitations into asset extras without clobbering authored keys', () => {
     const extras = glbAssetExtrasForDocument(
       docWith({ glow: true }, { studio: 'x', nested: { a: 1 } }),

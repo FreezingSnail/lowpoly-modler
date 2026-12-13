@@ -44,6 +44,16 @@
  * regardless of zoom, UV density or part, and the light move must not
  * change any pitch value.
  *
+ * D04 additive parity demo: one posed frame (clip frame 8, mover moved)
+ * of a grain+camera-locked document rendered through the editor scene,
+ * the turntable capture, `renderScenePng` (MCP), a frames contact sheet
+ * and the GIF pre-palette capture (plus its orthographic editor twin).
+ * Same camera/dimensions, AA off, glow off; opaque interior pixels must
+ * match within 2 RGB bytes. Results ride in the top-level `parity`
+ * record (images, solid-panel crops, mask-diff image, metrics) written
+ * to `evidence/lowpoly-modler-krs.1.4/` by the runner. Existing
+ * captures/checks above are unchanged.
+ *
  * Missing WebGL reports status `skip` (never `pass`).
  */
 import * as THREE from 'three'
@@ -66,6 +76,23 @@ import {
   grainCellShadeFactor,
 } from '../../../src/viewport/ditheredLighting'
 import type { PoseOverrideMap } from '../../../src/scene/sceneMath'
+import type { AnimationClip } from '../../../src/editor/animationTypes'
+import {
+  resolveClipTracks,
+  sampleClipPose,
+} from '../../../src/editor/animationPose'
+import { renderTurntableFrames } from '../../../src/export/turntableRenderer'
+import { captureAnimationGifFrames } from '../../../src/export/gifRenderer'
+import { planGifExport } from '../../../src/export/gifPlan'
+import {
+  planTurntableFraming,
+  visiblePosedBounds,
+} from '../../../src/export/turntableFraming'
+import {
+  parseSceneRenderRequest,
+  renderScenePng,
+} from '../../../src/scripting/sceneRender'
+import { decode as decodePng, encode as encodePng } from 'fast-png'
 
 const WIDTH = 800
 const HEIGHT = 600
@@ -263,6 +290,10 @@ function buildDocument(options?: {
   grain?: GrainRecord
   coarseUvSpan?: { u0: number; v0: number; u1: number; v1: number }
   lightDirection?: { x: number; y: number; z: number }
+  /** D04: camera-locked saved sun (requires the directional below). */
+  directionSpace?: 'camera'
+  /** D04: authored clip for posed-frame parity captures. */
+  clips?: AnimationClip[]
 }): ProjectDocument {
   const parent = createGroup({
     id: 'parent-rotated',
@@ -299,11 +330,15 @@ function buildDocument(options?: {
       }),
       boxPart({ id: 'mover', name: 'Moving panel', position: MOVER_REST_POSITION, scale: MOVER_SCALE }),
     ],
+    ...(options?.clips === undefined ? {} : { clips: options.clips }),
     textures: [uniformTexture()],
     presentation: {
       background: [24, 24, 28],
       ditheredLighting: true,
       ...(options?.grain === undefined ? {} : { grain: options.grain }),
+      ...(options?.directionSpace === undefined
+        ? {}
+        : { directionSpace: options.directionSpace }),
       // Oblique midtone key: normalised z ~= 0.64, so the +Z front faces
       // sit between the first two legacy bands and mix both.
       directional: {
@@ -691,7 +726,504 @@ function grainFrameData(
   }
 }
 
-function run(): { captures: CaptureRecord[]; environment: Record<string, string> } {
+/** D04: editor vs offscreen-capture pixel parity for one posed frame. */
+async function captureParityDemo() {
+  const W = 400
+  const H = 300
+  const CAM_POS = { x: 5.2, y: 3.2, z: 10.5 }
+  const CAM_TARGET = { x: -0.4, y: -0.1, z: 0 }
+  const moverQuat = quatY(35)
+  const clip: AnimationClip = {
+    id: 'clip-parity',
+    name: 'Parity mover',
+    endFrame: 8,
+    loop: false,
+    tracks: [
+      {
+        nodeId: 'mover',
+        keys: [
+          {
+            frame: 0,
+            position: { x: MOVER_REST_POSITION[0], y: MOVER_REST_POSITION[1], z: MOVER_REST_POSITION[2] },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            scale: { x: MOVER_SCALE[0], y: MOVER_SCALE[1], z: MOVER_SCALE[2] },
+          },
+          {
+            frame: 8,
+            position: { x: MOVER_MOVED_POSITION[0], y: MOVER_MOVED_POSITION[1], z: MOVER_MOVED_POSITION[2] },
+            rotation: { x: moverQuat.x, y: moverQuat.y, z: moverQuat.z, w: moverQuat.w },
+            scale: { x: MOVER_SCALE[0], y: MOVER_SCALE[1], z: MOVER_SCALE[2] },
+          },
+        ],
+      },
+    ],
+  }
+  const doc = buildDocument({
+    grain: { cellPx: 2, strength: 1, bands: 3 },
+    directionSpace: 'camera',
+    clips: [clip],
+  })
+  const tracks = resolveClipTracks(doc, clip)
+  const pose8 = sampleClipPose(tracks, 8)
+
+  const sampleCanvas = document.createElement('canvas')
+  const readPixels = (
+    canvas: HTMLCanvasElement,
+    w: number,
+    h: number,
+  ): Uint8ClampedArray => {
+    sampleCanvas.width = w
+    sampleCanvas.height = h
+    const ctx = sampleCanvas.getContext('2d')!
+    ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(canvas, 0, 0)
+    return ctx.getImageData(0, 0, w, h).data
+  }
+  const pngDataUrl = (pixels: Uint8Array, w: number, h: number): string =>
+    `data:image/png;base64,${btoa(
+      String.fromCharCode(
+        ...encodePng({ width: w, height: h, data: pixels, channels: 4, depth: 8 }),
+      ),
+    )}`
+
+  // Editor side: direct DocumentScene render, AA off, glow absent.
+  const editorScene = new DocumentScene({ ditheredLighting: true })
+  const editorThree = new THREE.Scene()
+  editorThree.add(editorScene.root)
+  editorScene.sync(doc, pose8)
+  const editorRenderer = new THREE.WebGLRenderer({
+    antialias: false,
+    preserveDrawingBuffer: true,
+  })
+  editorRenderer.setPixelRatio(1)
+  editorRenderer.setSize(W, H, false)
+  editorRenderer.outputColorSpace = THREE.SRGBColorSpace
+  editorRenderer.setClearColor(new THREE.Color(24 / 255, 24 / 255, 28 / 255, 1))
+  const editorCamera = new THREE.PerspectiveCamera(42, W / H, 0.1, 100)
+  editorCamera.position.set(CAM_POS.x, CAM_POS.y, CAM_POS.z)
+  editorCamera.lookAt(CAM_TARGET.x, CAM_TARGET.y, CAM_TARGET.z)
+  editorCamera.updateMatrixWorld(true)
+  editorScene.setLightingFrame(editorCamera, H)
+  editorRenderer.render(editorThree, editorCamera)
+  const editorPixels = readPixels(editorRenderer.domElement, W, H)
+  const editorPng = editorRenderer.domElement.toDataURL('image/png')
+
+  // Turntable capture: same perspective camera, one pinned frame.
+  const tt = await renderTurntableFrames(
+    {
+      document: doc,
+      poseOverrides: pose8,
+      hiddenPartIds: new Set<string>(),
+      headingDegrees: 0,
+      tiltDegrees: -20,
+      ditheredLighting: true,
+      antialias: false,
+      clearColor: { r: 24, g: 24, b: 28 },
+      settings: {
+        shotCount: 2,
+        cellWidth: W,
+        cellHeight: H,
+        columns: 1,
+        gap: 0,
+        startAngleDegrees: 0,
+      },
+    },
+    {
+      anglesDegrees: [0],
+      camera: {
+        fovDegrees: 42,
+        aspect: W / H,
+        position: CAM_POS,
+        target: CAM_TARGET,
+      },
+    },
+  )
+  const ttPixels = tt.frames[0].rgba
+
+  // MCP path: renderScenePng with the equivalent explicit fixed camera.
+  const explicitCamera = {
+    position: { ...CAM_POS },
+    target: { ...CAM_TARGET },
+    projection: 'perspective' as const,
+    fovDegrees: 42,
+  }
+  const mcp = await renderScenePng(
+    doc,
+    0,
+    parseSceneRenderRequest({
+      baseRevision: 0,
+      width: W,
+      height: H,
+      antialias: false,
+      ditheredLighting: true,
+      background: [24, 24, 28],
+      clipId: clip.id,
+      frame: 8,
+      camera: explicitCamera,
+    }),
+  )
+  const mcpDecoded = decodePng(
+    Uint8Array.from(atob(mcp.png), (ch) => ch.charCodeAt(0)),
+  )
+  const mcpPixels = Uint8Array.from(mcpDecoded.data)
+
+  // Sheet path: frames sheet under the same locked explicit camera.
+  const sheet = await renderScenePng(
+    doc,
+    0,
+    parseSceneRenderRequest({
+      baseRevision: 0,
+      width: W,
+      height: H,
+      antialias: false,
+      ditheredLighting: true,
+      background: [24, 24, 28],
+      clipId: clip.id,
+      frames: [8, 8],
+      columns: 2,
+      camera: explicitCamera,
+    }),
+  )
+  const sheetDecoded = decodePng(
+    Uint8Array.from(atob(sheet.png), (ch) => ch.charCodeAt(0)),
+  )
+  const cropCell = (
+    src: Uint8Array,
+    srcW: number,
+    x: number,
+    y: number,
+  ): Uint8Array => {
+    const out = new Uint8Array(W * H * 4)
+    for (let row = 0; row < H; row += 1) {
+      const start = ((y + row) * srcW + x) * 4
+      out.set(src.subarray(start, start + W * 4), row * W * 4)
+    }
+    return out
+  }
+  const sheetCell0 = cropCell(Uint8Array.from(sheetDecoded.data), sheetDecoded.width, 0, 0)
+  const sheet1 = await renderScenePng(
+    doc,
+    0,
+    parseSceneRenderRequest({
+      baseRevision: 0,
+      width: W,
+      height: H,
+      antialias: false,
+      ditheredLighting: true,
+      background: [24, 24, 28],
+      clipId: clip.id,
+      frames: [8, 8],
+      columns: 1,
+      camera: explicitCamera,
+    }),
+  )
+  const sheet1Decoded = decodePng(
+    Uint8Array.from(atob(sheet1.png), (ch) => ch.charCodeAt(0)),
+  )
+  const sheet1Cell0 = cropCell(
+    Uint8Array.from(sheet1Decoded.data),
+    sheet1Decoded.width,
+    0,
+    0,
+  )
+
+  // GIF-input path: pre-palette captured frames at authored frame 8,
+  // plus an editor orthographic twin of the GIF raster camera.
+  const gifPlan = planGifExport(doc, clip.id, { size: 256 }, new Set<string>())
+  const gifCaptured = await captureAnimationGifFrames({
+    document: doc,
+    clip,
+    hiddenPartIds: new Set<string>(),
+    headingDegrees: 0,
+    tiltDegrees: -20,
+    ditheredLighting: true,
+    plan: gifPlan,
+  })
+  const gifFrame = gifCaptured.frames.find((f) => f.frame === 8)!
+  check(gifFrame !== undefined, 'D04: GIF capture contains authored frame 8')
+
+  const union = new THREE.Box3()
+  for (const frameNumber of gifPlan.sampleFrames) {
+    const bounds = visiblePosedBounds(
+      doc,
+      new Set<string>(),
+      sampleClipPose(tracks, frameNumber),
+    )
+    if (bounds !== null) union.union(bounds)
+  }
+  const framing = planTurntableFraming({
+    bounds: union,
+    tiltDegrees: -20,
+    anglesDegrees: [0],
+    cellWidth: gifPlan.width,
+    cellHeight: gifPlan.height,
+  })
+  const gifScene = new DocumentScene({ ditheredLighting: true })
+  gifScene.sync(doc, pose8)
+  const gifPivot = new THREE.Group()
+  gifPivot.position.copy(framing.pivot)
+  gifScene.root.position.copy(framing.pivot).multiplyScalar(-1)
+  gifPivot.add(gifScene.root)
+  const gifThree = new THREE.Scene()
+  gifThree.add(gifPivot)
+  // AA disabled on both sides: the GIF capture renders into a
+  // non-multisampled render target, so its effective raster has no MSAA
+  // resolve; the editor twin uses a plain canvas to match.
+  const gifRenderer = new THREE.WebGLRenderer({
+    antialias: false,
+    preserveDrawingBuffer: true,
+  })
+  gifRenderer.setPixelRatio(1)
+  gifRenderer.setSize(gifPlan.width, gifPlan.height, false)
+  gifRenderer.outputColorSpace = THREE.SRGBColorSpace
+  gifRenderer.setClearColor(0x000000, 0)
+  const gifCamera = new THREE.OrthographicCamera(
+    -framing.halfWidth,
+    framing.halfWidth,
+    framing.halfHeight,
+    -framing.halfHeight,
+    framing.near,
+    framing.far,
+  )
+  gifCamera.position.copy(framing.cameraPosition)
+  gifCamera.rotation.set(THREE.MathUtils.degToRad(-20), 0, 0, 'YXZ')
+  gifCamera.updateMatrixWorld(true)
+  gifCamera.updateProjectionMatrix()
+  gifScene.setLightingFrame(gifCamera, gifPlan.height)
+  gifRenderer.render(gifThree, gifCamera)
+  const gifTwinPixels = readPixels(
+    gifRenderer.domElement,
+    gifPlan.width,
+    gifPlan.height,
+  )
+  const gifTwinPng = gifRenderer.domElement.toDataURL('image/png')
+
+  // Interior-mask comparison: opaque in both, 2px-eroded reference mask.
+  interface ParityMetric {
+    sampledInteriorPixels: number
+    maxChannelDiff: number
+    mismatchesOver2: number
+  }
+  const parityMetric = (
+    reference: Uint8Array | Uint8ClampedArray,
+    candidate: Uint8Array | Uint8ClampedArray,
+    w: number,
+    h: number,
+    clearRgb?: readonly [number, number, number],
+  ): ParityMetric & { meanRef: number[]; meanCand: number[]; firstMismatches: unknown[] } => {
+    let sampled = 0
+    let maxDiff = 0
+    let mismatches = 0
+    const sumRef = [0, 0, 0]
+    const sumCand = [0, 0, 0]
+    const firstMismatches: unknown[] = []
+    for (let y = 3; y < h - 3; y += 1) {
+      for (let x = 3; x < w - 3; x += 1) {
+        const idx = (y * w + x) * 4
+        if (reference[idx + 3] !== 255 || candidate[idx + 3] !== 255) continue
+        // Exclude clear-colour background: acceptance is object interior.
+        if (
+          clearRgb !== undefined &&
+          reference[idx] === clearRgb[0] &&
+          reference[idx + 1] === clearRgb[1] &&
+          reference[idx + 2] === clearRgb[2]
+        ) {
+          continue
+        }
+        let interior = true
+        for (let dy = -3; dy <= 3 && interior; dy += 1) {
+          for (let dx = -3; dx <= 3; dx += 1) {
+            const nIdx = ((y + dy) * w + x + dx) * 4 + 3
+            if (reference[nIdx] !== 255 || candidate[nIdx] !== 255) {
+              interior = false
+              break
+            }
+          }
+        }
+        if (!interior) continue
+        sampled += 1
+        for (let c = 0; c < 3; c += 1) {
+          sumRef[c] += reference[idx + c]
+          sumCand[c] += candidate[idx + c]
+        }
+        const diff = Math.max(
+          Math.abs(reference[idx] - candidate[idx]),
+          Math.abs(reference[idx + 1] - candidate[idx + 1]),
+          Math.abs(reference[idx + 2] - candidate[idx + 2]),
+        )
+        if (diff > maxDiff) maxDiff = diff
+        if (diff > 2) {
+          mismatches += 1
+          if (firstMismatches.length < 5) {
+            firstMismatches.push([
+              x,
+              y,
+              [reference[idx], reference[idx + 1], reference[idx + 2]],
+              [candidate[idx], candidate[idx + 1], candidate[idx + 2]],
+            ])
+          }
+        }
+      }
+    }
+    return {
+      sampledInteriorPixels: sampled,
+      maxChannelDiff: maxDiff,
+      mismatchesOver2: mismatches,
+      meanRef: sumRef.map((v) => Math.round((v / Math.max(1, sampled)) * 10) / 10),
+      meanCand: sumCand.map((v) => Math.round((v / Math.max(1, sampled)) * 10) / 10),
+      firstMismatches,
+    }
+  }
+
+  // Editor clear written through three's linear->sRGB output conversion;
+  // read the actual background bytes back instead of assuming 24/24/28.
+  const editorBg: readonly [number, number, number] = [
+    editorPixels[0],
+    editorPixels[1],
+    editorPixels[2],
+  ]
+  const mcpBg: readonly [number, number, number] = [
+    mcpPixels[0],
+    mcpPixels[1],
+    mcpPixels[2],
+  ]
+  const metrics = {
+    turntableVsEditor: parityMetric(editorPixels, ttPixels, W, H, editorBg),
+    mcpVsEditor: parityMetric(editorPixels, mcpPixels, W, H, editorBg),
+    sheetVsEditor: parityMetric(editorPixels, sheetCell0, W, H, editorBg),
+    sheetVsMcp: parityMetric(mcpPixels, sheetCell0, W, H, mcpBg),
+    gifVsEditorTwin: parityMetric(
+      gifTwinPixels,
+      gifFrame.rgba,
+      gifPlan.width,
+      gifPlan.height,
+    ),
+  }
+  const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean =>
+    a.length === b.length && a.every((value, index) => value === b[index])
+  const layoutEqual = bytesEqual(sheetCell0, sheet1Cell0)
+
+  for (const [name, metric] of Object.entries(metrics)) {
+    check(
+      metric.sampledInteriorPixels > 1000 &&
+        metric.maxChannelDiff <= 2 &&
+        metric.mismatchesOver2 === 0,
+      `D04 parity ${name}: opaque interior within 2 RGB bytes ` +
+        `(sampled=${metric.sampledInteriorPixels} maxDiff=${metric.maxChannelDiff} mismatches=${metric.mismatchesOver2} meanRef=${JSON.stringify(metric.meanRef)} meanCand=${JSON.stringify(metric.meanCand)} first=${JSON.stringify(metric.firstMismatches)})`,
+    )
+  }
+  check(layoutEqual, 'D04 parity: sheet layout (columns 2 vs 1) leaves cell 0 byte-identical')
+  check(
+    tt.rasterProjection === 'perspective' && mcp.rasterProjection === 'perspective',
+    'D04 parity: turntable and MCP used the perspective raster camera',
+  )
+
+  // Aligned solid-panel crops + mask-diff image for the demo bundle.
+  const cropAround = (
+    pixels: Uint8Array | Uint8ClampedArray,
+    w: number,
+    h: number,
+    centreX: number,
+    centreY: number,
+  ): string => {
+    const cw = Math.min(180, w)
+    const chh = Math.min(140, h)
+    const sx = Math.max(0, Math.min(w - cw, Math.round(centreX - cw / 2)))
+    const sy = Math.max(0, Math.min(h - chh, Math.round(centreY - chh / 2)))
+    const sourceCanvas = document.createElement('canvas')
+    sourceCanvas.width = w
+    sourceCanvas.height = h
+    const sctx = sourceCanvas.getContext('2d')!
+    sctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), w, h), 0, 0)
+    const cropCanvas = document.createElement('canvas')
+    cropCanvas.width = cw
+    cropCanvas.height = chh
+    cropCanvas.getContext('2d')!.drawImage(sourceCanvas, sx, sy, cw, chh, 0, 0, cw, chh)
+    return cropCanvas.toDataURL('image/png')
+  }
+  const projectTo = (camera: THREE.Camera, w: number, h: number) => {
+    const v = new THREE.Vector3(-4.5, 0, FRONT_Z).project(camera)
+    return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }
+  }
+  const editorCentre = projectTo(editorCamera, W, H)
+  const gifCentre = projectTo(gifCamera, gifPlan.width, gifPlan.height)
+  const sheetCentre = projectTo(editorCamera, W, H)
+  const crops = {
+    editor: cropAround(editorPixels, W, H, editorCentre.x, editorCentre.y),
+    turntable: cropAround(ttPixels, W, H, editorCentre.x, editorCentre.y),
+    mcp: cropAround(mcpPixels, W, H, editorCentre.x, editorCentre.y),
+    sheet: cropAround(sheetCell0, W, H, sheetCentre.x, sheetCentre.y),
+    gifInput: cropAround(gifFrame.rgba, gifPlan.width, gifPlan.height, gifCentre.x, gifCentre.y),
+    gifEditor: cropAround(gifTwinPixels, gifPlan.width, gifPlan.height, gifCentre.x, gifCentre.y),
+  }
+
+  const maskCanvas = document.createElement('canvas')
+  maskCanvas.width = W
+  maskCanvas.height = H
+  const maskCtx = maskCanvas.getContext('2d')!
+  const maskImage = maskCtx.createImageData(W, H)
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const idx = (y * W + x) * 4
+      let bad = false
+      if (editorPixels[idx + 3] === 255 && mcpPixels[idx + 3] === 255) {
+        bad =
+          Math.abs(editorPixels[idx] - mcpPixels[idx]) > 2 ||
+          Math.abs(editorPixels[idx + 1] - mcpPixels[idx + 1]) > 2 ||
+          Math.abs(editorPixels[idx + 2] - mcpPixels[idx + 2]) > 2
+      }
+      maskImage.data[idx] = bad ? 255 : editorPixels[idx + 3] === 255 ? 30 : 200
+      maskImage.data[idx + 1] = bad ? 0 : editorPixels[idx + 3] === 255 ? 30 : 200
+      maskImage.data[idx + 2] = bad ? 0 : editorPixels[idx + 3] === 255 ? 30 : 200
+      maskImage.data[idx + 3] = 255
+    }
+  }
+  maskCtx.putImageData(maskImage, 0, 0)
+  const maskDiff = maskCanvas.toDataURL('image/png')
+
+  editorScene.dispose()
+  editorRenderer.dispose()
+  gifScene.dispose()
+  gifRenderer.dispose()
+
+  return {
+    width: W,
+    height: H,
+    posedFrame: 8,
+    clipId: clip.id,
+    directionSpace: 'camera',
+    antialias: false,
+    glow: false,
+    metrics,
+    sheetLayoutColumnsIdentical: layoutEqual,
+    dimensions: {
+      editor: [W, H],
+      turntable: [tt.frames[0].width, tt.frames[0].height],
+      mcp: [mcpDecoded.width, mcpDecoded.height],
+      sheet: [sheetDecoded.width, sheetDecoded.height],
+      gifInput: [gifFrame.width, gifFrame.height],
+      gifEditor: [gifPlan.width, gifPlan.height],
+    },
+    images: {
+      editor: editorPng,
+      turntable: pngDataUrl(ttPixels, W, H),
+      mcp: `data:image/png;base64,${mcp.png}`,
+      sheet: `data:image/png;base64,${sheet.png}`,
+      gifInput: pngDataUrl(gifFrame.rgba, gifPlan.width, gifPlan.height),
+      gifEditor: gifTwinPng,
+    },
+    crops,
+    maskDiff,
+    gifMetricNote:
+      'GIF input is the pre-palette captureAnimationGifFrames frame; the metric compares it against the editor orthographic twin of the fixed GIF raster camera.',
+  }
+}
+
+async function run(): Promise<{
+  captures: CaptureRecord[]
+  environment: Record<string, string>
+  parity?: unknown
+}> {
   const probe = probeWebGL()
   if (!probe.available) {
     finish('skip', {
@@ -1169,11 +1701,18 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     `whole-light-moved: moved sun actually changed shading (mean ${movedSolid.meanLuminanceBytes} vs ${dpr1Solid.meanLuminanceBytes})`,
   )
 
+  // ---- D04 parity demo: one posed frame, five render paths ----
+  // Editor, turntable, MCP (renderScenePng), frames sheet and GIF-input
+  // (pre-palette) at identical camera/dimensions, AA off, glow off.
+  // Opaque-interior metrics (2px-eroded alpha mask) must stay <=2 bytes.
+  const parity = await captureParityDemo()
+
   documentScene.dispose()
   renderer.dispose()
 
   return {
     captures,
+    parity,
     environment: {
       webgl: probe.detail,
       userAgent: navigator.userAgent.slice(0, 200),
@@ -1181,19 +1720,21 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
   }
 }
 
-try {
-  const result = run()
-  finish('pass', { checks, ...result })
-} catch (error) {
-  if (error instanceof Error && error.message === '__skip__') {
-    // finish('skip', ...) already recorded.
-  } else {
-    finish('fail', {
-      checks,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
-    })
-  }
-}
+run().then(
+  (result) => {
+    finish('pass', { checks, ...result })
+  },
+  (error: unknown) => {
+    if (error instanceof Error && error.message === '__skip__') {
+      // finish('skip', ...) already recorded.
+    } else {
+      finish('fail', {
+        checks,
+        error: error instanceof Error ? error.stack ?? error.message : String(error),
+      })
+    }
+  },
+)
 
 // Reference the otherwise-unused FRONT_Z sanity anchor so layout constants
 // stay visibly tied to the panel scale above.

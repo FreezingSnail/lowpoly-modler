@@ -742,6 +742,19 @@ export async function renderTurntableFrames(
     camera.updateMatrixWorld(true)
     camera.updateProjectionMatrix()
 
+    // D04: supply the D03 grain frame from the ACTUAL raster camera and
+    // this capture's individual cell height (legacy orthographic, fixed
+    // orthographic and physical/fixed perspective cameras alike; pixel
+    // ratio is forced to 1 above, so cell pixels are logical pixels).
+    // Sheet compositing happens later from these pixels, so layout
+    // (columns/rows) can never alter a cell's shading. The camera is
+    // fixed for the whole capture, and `setLightingFrame` caches
+    // numerically, so one push before the frame loop is sufficient and
+    // allocates no materials. A camera-locked saved sun needs no extra
+    // wiring: the shader's locked branch reads the saved vector directly
+    // in view space, while a world sun sees this camera's viewMatrix.
+    documentScene.setLightingFrame(camera, settings.cellHeight)
+
     const frames: TurntableFrame[] = []
     const bottomUp = new Uint8Array(
       settings.cellWidth * settings.cellHeight * 4,

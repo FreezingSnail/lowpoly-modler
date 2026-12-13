@@ -339,6 +339,76 @@ function verifyCharacterisation(captures) {
   return failures
 }
 
+/**
+ * D04 parity record (additive): one posed frame across editor, turntable,
+ * MCP, sheet and GIF-input paths. Verifies the in-page interior metrics
+ * node-side and writes the bundle images/crops/mask-diff PNGs.
+ */
+function verifyAndWriteParity(parity) {
+  const failures = []
+  if (!parity || typeof parity !== 'object') {
+    return { failures: ['D04 parity: missing parity record'], files: [] }
+  }
+  const expectedDims = {
+    editor: [400, 300],
+    turntable: [400, 300],
+    mcp: [400, 300],
+    sheet: [800, 300],
+    gifInput: [256, 256],
+    gifEditor: [256, 256],
+  }
+  for (const [name, dims] of Object.entries(expectedDims)) {
+    const got = parity.dimensions?.[name]
+    if (!got || got[0] !== dims[0] || got[1] !== dims[1]) {
+      failures.push(`D04 parity ${name}: dimensions ${JSON.stringify(got)} != ${dims.join('x')}`)
+    }
+  }
+  for (const [name, metric] of Object.entries(parity.metrics ?? {})) {
+    if (
+      !(metric.sampledInteriorPixels > 1000) ||
+      metric.maxChannelDiff > 2 ||
+      metric.mismatchesOver2 !== 0
+    ) {
+      failures.push(
+        `D04 parity ${name}: interior mismatch ` +
+          `(sampled=${metric.sampledInteriorPixels} maxDiff=${metric.maxChannelDiff} mismatches=${metric.mismatchesOver2})`,
+      )
+    }
+  }
+  if (parity.sheetLayoutColumnsIdentical !== true) {
+    failures.push('D04 parity: sheet layout changed a cell')
+  }
+  const files = []
+  const writePng = (label, dataUrl) => {
+    const match = /^data:image\/png;base64,(.+)$/s.exec(dataUrl ?? '')
+    if (match === null) {
+      failures.push(`D04 parity ${label}: missing PNG data URL`)
+      return
+    }
+    const png = Buffer.from(match[1], 'base64')
+    if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) {
+      failures.push(`D04 parity ${label}: decoded bytes are not a PNG`)
+      return
+    }
+    const filename = `parity-${label}.png`
+    writeFileSync(path.join(EVIDENCE, filename), png)
+    files.push({
+      label,
+      file: `${EVIDENCE_REL}/${filename}`,
+      sha256: sha256(png),
+      byteLength: png.length,
+    })
+  }
+  for (const [name, dataUrl] of Object.entries(parity.images ?? {})) {
+    writePng(name, dataUrl)
+  }
+  for (const [name, dataUrl] of Object.entries(parity.crops ?? {})) {
+    writePng(`crop-${name}`, dataUrl)
+  }
+  writePng('mask-diff-mcp-vs-editor', parity.maskDiff)
+  return { failures, files }
+}
+
 async function main() {
   if (!existsSync(CHROME)) {
     throw new Error(`Chrome not found at ${CHROME}. Set CHROME_PATH to an installed Chrome.`)
@@ -480,6 +550,12 @@ async function main() {
         `Lighting comparison characterisation failed:\n${failures.join('\n')}`,
       )
     }
+    const parity = verifyAndWriteParity(parsed.parity)
+    if (parity.failures.length > 0) {
+      throw new Error(
+        `Lighting comparison D04 parity failed:\n${parity.failures.join('\n')}`,
+      )
+    }
 
     const captureSummaries = []
     for (const capture of captures) {
@@ -534,11 +610,28 @@ async function main() {
         'captures (mode grain / grain-repainted) are additive on the same ' +
         'fixture; legacy/off captures are unchanged. D03 captures add the ' +
         'adaptive-pitch zoom series, pan/orbit views, DPR2 and moved-sun ' +
-        'views with per-capture grainFrame pitch records.',
+        'views with per-capture grainFrame pitch records. D04 parity ' +
+        '(parity-editor/turntable/mcp/sheet/gif-input PNGs, solid-panel ' +
+        'crops, mask-diff and interior metrics) is additive on the same ' +
+        'fixture; legacy/off/grain captures are unchanged.',
       sourceFingerprint: sourceFingerprint(),
       cameras,
       checks: parsed.checks ?? [],
       captures: captureSummaries,
+      parity: {
+        width: parsed.parity?.width,
+        height: parsed.parity?.height,
+        posedFrame: parsed.parity?.posedFrame,
+        clipId: parsed.parity?.clipId,
+        directionSpace: parsed.parity?.directionSpace,
+        antialias: parsed.parity?.antialias,
+        glow: parsed.parity?.glow,
+        dimensions: parsed.parity?.dimensions,
+        metrics: parsed.parity?.metrics,
+        sheetLayoutColumnsIdentical: parsed.parity?.sheetLayoutColumnsIdentical,
+        files: parity.files,
+        note: parsed.parity?.gifMetricNote,
+      },
     }
     writeFileSync(
       path.join(EVIDENCE, 'measurements.json'),
@@ -569,6 +662,14 @@ async function main() {
         `${view} D02 grain transition spacing px: solid=${gSolid?.transitionSpacingPxX} ` +
           `mapped-coarse=${gCoarse?.transitionSpacingPxX} mapped-fine=${gFine?.transitionSpacingPxX}; ` +
           `means=${gSolid?.meanLuminanceBytes}/${gCoarse?.meanLuminanceBytes}/${gFine?.meanLuminanceBytes}`,
+      )
+    }
+    for (const file of parity.files) {
+      console.log(`  ${file.file} sha256=${file.sha256.slice(0, 16)} bytes=${file.byteLength}`)
+    }
+    for (const [name, metric] of Object.entries(parsed.parity?.metrics ?? {})) {
+      console.log(
+        `D04 parity ${name}: sampled=${metric.sampledInteriorPixels} maxDiff=${metric.maxChannelDiff} mismatches=${metric.mismatchesOver2}`,
       )
     }
     for (let index = 0; index < 7; index += 1) {

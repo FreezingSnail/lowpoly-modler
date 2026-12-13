@@ -126,6 +126,14 @@ class FakeRenderer {
   readonly cameraPositions: number[][] = []
   readonly partIdsByFrame: string[][] = []
   readonly localMatricesByFrame: Array<Map<string, number[]>> = []
+  readonly grainFrames: Array<{
+    valid: number
+    logicalHeight: number
+    projectionScale: number
+    orthographic: number
+    directionSpaceCamera: number
+    grainProfileActive: number
+  } | null> = []
   readonly names = new Set<string>()
   disposed = false
   contextLost = false
@@ -152,6 +160,29 @@ class FakeRenderer {
     })
     this.partIdsByFrame.push(partIds.sort())
     this.localMatricesByFrame.push(matrices)
+    // D04: record the shared grain-frame uniforms live at render time.
+    let grainFrame: (typeof this.grainFrames)[number] = null
+    scene.traverse((object) => {
+      if (grainFrame !== null || !(object instanceof THREE.Mesh)) return
+      const materials = Array.isArray(object.material)
+        ? object.material
+        : [object.material]
+      for (const candidate of materials) {
+        const uniforms = (candidate as THREE.ShaderMaterial).uniforms
+        if (uniforms?.uGrainFrameValid !== undefined) {
+          grainFrame = {
+            valid: uniforms.uGrainFrameValid.value as number,
+            logicalHeight: uniforms.uGrainLogicalHeight.value as number,
+            projectionScale: uniforms.uGrainProjectionScale.value as number,
+            orthographic: uniforms.uGrainOrthographic.value as number,
+            directionSpaceCamera: uniforms.uDirectionSpaceCamera.value as number,
+            grainProfileActive: uniforms.uGrainProfileActive.value as number,
+          }
+          break
+        }
+      }
+    })
+    this.grainFrames.push(grainFrame)
     this.projections.push([...camera.projectionMatrix.elements])
     this.cameraPositions.push(camera.position.toArray())
     this.onRender?.()
@@ -376,6 +407,115 @@ describe('captureAnimationGifFrames', () => {
       ),
     ).rejects.toThrow(/without visible parts/)
     expect(factoryCalls).toBe(0)
+  })
+
+  it('pushes the fixed ortho raster camera + plan height as the grain frame (D04)', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const snapshot = snapshotFor(document, clip)
+    const fake = new FakeRenderer()
+
+    await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(fake.grainFrames).toHaveLength(snapshot.plan.sampleFrames.length)
+    for (const frame of fake.grainFrames) {
+      expect(frame).not.toBeNull()
+      expect(frame!.valid).toBe(1)
+      // Individual GIF cell height, not a device or sheet height.
+      expect(frame!.logicalHeight).toBe(snapshot.plan.height)
+      expect(frame!.orthographic).toBe(1)
+      expect(frame!.projectionScale).toBeCloseTo(
+        Math.abs(fake.projections[0][5]),
+        12,
+      )
+    }
+  })
+
+  it('keeps a camera-locked saved sun locked with the grain profile active (D04)', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const locked: ProjectDocument = {
+      ...document,
+      presentation: {
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        directional: {
+          color: [255, 244, 230],
+          intensity: 0.9,
+          direction: { x: 0.3, y: 0.6, z: 0.8 },
+        },
+        directionSpace: 'camera',
+      },
+    }
+    const fake = new FakeRenderer()
+    await captureAnimationGifFrames(snapshotFor(locked, clip), {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    for (const frame of fake.grainFrames) {
+      expect(frame!.directionSpaceCamera).toBe(1)
+      expect(frame!.grainProfileActive).toBe(1)
+      expect(frame!.valid).toBe(1)
+    }
+  })
+
+  it('returns pre-palette pixels: captured frames are not palette-quantized (D04)', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const snapshot: GifCaptureSnapshot = {
+      document,
+      clip,
+      hiddenPartIds: hidden,
+      headingDegrees: 30,
+      tiltDegrees: -20,
+      ditheredLighting: true,
+      plan: planGifExport(document, clip.id, { size: 256 }, hidden),
+    }
+    const fake = new FakeRenderer()
+    // Gradient with far more than 256 distinct RGB triples: any palette
+    // pass would collapse colours, so exact bytes prove pre-palette input.
+    fake.readRenderTargetPixels = (
+      _target: unknown,
+      _x: number,
+      _y: number,
+      width: number,
+      height: number,
+      buffer: Uint8Array,
+    ): void => {
+      const rowBytes = width * 4
+      for (let row = 0; row < height; row += 1) {
+        for (let column = 0; column < width; column += 1) {
+          const offset = row * rowBytes + column * 4
+          buffer[offset] = column
+          buffer[offset + 1] = row
+          buffer[offset + 2] = column ^ row
+          buffer[offset + 3] = 255
+        }
+      }
+    }
+
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    const frame = result.frames[0]
+    expect(frame.width).toBe(256)
+    expect(frame.height).toBe(256)
+    // Top-left output row is source bottom row (255): pixel (0,0)=(0,255,255).
+    expect([...frame.rgba.subarray(0, 4)]).toEqual([0, 255, 255, 255])
+    expect([...frame.rgba.subarray(4, 8)]).toEqual([1, 255, 254, 255])
+    const distinct = new Set<number>()
+    for (let pixel = 0; pixel < frame.width * frame.height; pixel += 1) {
+      const offset = pixel * 4
+      distinct.add(
+        (frame.rgba[offset] << 16) |
+          (frame.rgba[offset + 1] << 8) |
+          frame.rgba[offset + 2],
+      )
+    }
+    expect(distinct.size).toBeGreaterThan(256)
   })
 
   it('encodes captured frames end-to-end into GIF89a bytes', async () => {

@@ -272,6 +272,15 @@ async function withGifCaptureSession<T>(
     camera.updateMatrixWorld(true)
     camera.updateProjectionMatrix()
 
+    // D04: supply the D03 grain frame from the actual fixed raster
+    // camera and this GIF's individual cell height (pixel ratio is 1),
+    // exactly as the editor pushes its logical viewport height. The
+    // camera is fixed across every sampled pose, so one push suffices;
+    // poses change only rest-frame part matrices, never the frame.
+    // Captured frames stay pre-palette RGBA (palette quantization happens
+    // only inside the encoder), so they are the pixels parity checks use.
+    documentScene.setLightingFrame(camera, plan.height)
+
     const bottomUp = new Uint8Array(plan.width * plan.height * 4)
     const activeDocumentScene = documentScene
     const activeRenderTarget = renderTarget
