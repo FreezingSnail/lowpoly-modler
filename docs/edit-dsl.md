@@ -1743,17 +1743,18 @@ with `make-face-paintable` and paint with `fill-face` /
 ### `create-shape`
 
 Create one editable parametric solid through the strict `shape`
-discriminator (D03, D04, D05) — the extensible creation path for new primitive
+discriminator (D03, D04, D05, D06) — the extensible creation path for new primitive
 families, kept out of the Add menu and `add-part`. The v1 variants are
 `superellipsoid` (a signed-power surface about local +Y whose horizontal
 and vertical roundness vary independently, which a stock `sphere` cannot
 express), `rounded-box` (a variable-radius panel extruded along Z),
-`corner-wedge` (a footprint rising to four corner heights), and the D04
+`corner-wedge` (a footprint rising to four corner heights), the D04
 axial lathe solids `capsule`, `dome`, `ogive` and `frustum` (profiles
-revolved about +Y, centred on the origin). Placement
+revolved about +Y, centred on the origin), and `airfoil` (a cambered
+section lofted along +Z with a tapered tip). Placement
 follows `add-part` exactly: `position` is required and `rotation`
 (identity), `scale` (unit), `name` (`Superellipsoid`, `Rounded Box`,
-`Corner Wedge`, `Capsule`, `Dome`, `Ogive` or `Frustum` per variant), `baseColor` and `parentGroupId` are
+`Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum` or `Airfoil` per variant), `baseColor` and `parentGroupId` are
 optional, and the part id is deterministic
 (`part-shape-r{baseRevision}-{index}`, collision-suffixed
 deterministically) unless an optional caller-chosen `partId` is
@@ -1781,12 +1782,12 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
 | `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name defaults per variant; a non-null parent must name an existing group). |
 | `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
-| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"` or `"frustum"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
-| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y. |
-| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
+| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"`, `"frustum"` or `"airfoil"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants and on `airfoil`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
+| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y, and for `airfoil`, which uses `chord` / `span` instead. |
+| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge` and `airfoil` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
 | `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. (`superellipsoid` only.) |
 | `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. (`superellipsoid` only.) |
-| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. |
+| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. For `airfoil` it is instead the chord sampling interval count per surface, a safe integer from 4 to 15 at runtime (the published schema range is the shared 3–32 union), otherwise `invalid-segments`. |
 | `radius` | Required for `dome` / `ogive`: base (maximum) radius, finite and > 0, otherwise `invalid-dimensions` on `radius`. |
 | `bottomRadius` / `topRadius` | Required for `capsule` / `frustum`: bottom / top end radii, finite and > 0, each checked independently, otherwise `invalid-dimensions` on the field. |
 | `steps` | Required for `capsule` / `dome` / `ogive`: arc intervals per curved profile (capsule: per hemispherical end), a safe integer from 2 to 24, otherwise `invalid-segments` on `steps`. Forbidden for `frustum` (straight sides). |
@@ -1794,7 +1795,12 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `cornerRadii` | Required for `rounded-box`: exactly four finite numbers ≥ 0, counter-clockwise from the bottom-left corner (BL, BR, TR, TL) in the XY plane. Radius 0 emits one sharp corner. Wrong length / non-finite / negative entries are `invalid-corner-radius` on `cornerRadii` (per entry on `cornerRadii[i]`), as are adjacent radii overlapping their shared edge (sum beyond `width` for BL–BR and TR–TL, beyond `height` for BR–TR and TL–BL); a sum exactly equal to the edge length merges the shared tangent point once. |
 | `cornerSteps` | Required for `rounded-box`: arc intervals per rounded corner, a safe integer from 1 to 6, otherwise `invalid-segments` on `cornerSteps`. |
 | `cornerHeights` | Required for `corner-wedge`: exactly four finite numbers > 0, the heights above the base plane (local `y = 0`) counter-clockwise in the XZ plane from `(−width/2, −depth/2)`: (−,−), (+,−), (+,+), (−,+). Wrong length / non-finite / non-positive entries are `invalid-corner-height` on `cornerHeights` (per entry on `cornerHeights[i]`). |
-| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box` and the axial variants only the side/band faces (including lathe pole fans; caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+| `chord` | Required for `airfoil`: chord length along +X from the leading edge (`x = 0`) to the trailing edge (`x = chord`), finite and > 0, otherwise `invalid-dimensions` on `chord`. |
+| `thickness` | Required for `airfoil`: maximum (centre) thickness — the full upper-to-lower distance at mid-chord — finite and > 0, otherwise `invalid-dimensions` on `thickness`. |
+| `camber` | Required for `airfoil`: signed camber, the centre-line height at mid-chord. Finite, any sign: `0` is a symmetric section, positive bows toward +Y, negative toward −Y. Non-finite is `invalid-dimensions` on `camber`. |
+| `span` | Required for `airfoil`: span along +Z, centred on the origin (root ring `z = −span/2`, tip ring `z = +span/2`), finite and > 0, otherwise `invalid-dimensions` on `span`. |
+| `tipScale` | Required for `airfoil`: tip section scale about the local chord midpoint `(chord/2, 0)`, applied in x and y so tip chord, thickness and camber scale together. Finite and > 0 — `0` rejects as `invalid-dimensions` on `tipScale`. |
+| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants and `airfoil` only the side/band faces (including lathe pole fans; caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
 **Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
 from −90° to 90°; longitude θ wraps over `segments` intervals about +Y
@@ -1923,6 +1929,44 @@ fan) plus `segments` per cap fan; corners = 4 per quad corner-loop,
 profile points, `steps·segments` band faces and one `segments`-triangle
 bottom cap; frustum has two profile points, `segments` side quads and
 two `segments`-triangle caps.
+
+**Geometry (airfoil, D06).** The section is sampled in `segments`
+intervals (4–15) at `x = t·chord` with camber centre
+`4·camber·t·(1−t)` and half-thickness `0.5·thickness·sin(πt)` — so the
+full thickness at mid-chord is exactly `thickness` and the centre-line
+height there is exactly `camber` (signed: `0` is symmetric). The lower
+and upper surface runs share exactly one leading-edge vertex `(0, 0)`
+and one trailing-edge vertex `(chord, 0)` (both endpoints snapped onto
+the chord line, never duplicated), giving one counter-clockwise loop of
+`2·segments` points: lower surface leading-to-trailing, then upper
+surface back. That loop is lofted through the shared capped loft core
+along +Z: the root ring sits at `z = −span/2` and the tip ring at
+`z = +span/2` (span centred on the origin), the tip section scaled by
+`tipScale` (> 0) about the chord midpoint `(chord/2, 0)` in x and y, so
+tip chord, thickness and camber all scale by `tipScale` while the
+midpoint stays fixed. Topology: two corresponding rings, one quad band
+per loop edge and one ngon cap per end (start cap normal −Z, end cap
++Z); faces wind outward. The legacy `loft-profile` command is
+unchanged. Example (cambered, tapered):
+
+```json
+{
+  "type": "create-shape",
+  "shape": "airfoil",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "chord": 4,
+  "thickness": 0.5,
+  "camber": 0.1,
+  "span": 6,
+  "tipScale": 0.5,
+  "segments": 8
+}
+```
+
+**Counts (airfoil, exact).** With loop length `L = 2·segments`:
+vertices `2L = 4·segments`; faces `L + 2 = 2·segments + 2` (quad bands
+plus two caps); corners `6L = 12·segments`. At `segments` 15 the loop
+has 30 points, inside the 32-corner native face cap.
 
 **Budgets.** Counts are arithmetic-only and preflighted before any
 vertex or face array is allocated, against the shared expansion

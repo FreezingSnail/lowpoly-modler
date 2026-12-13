@@ -111,8 +111,9 @@
  *   extruded along Z with one sharp corner per zero radius and no
  *   duplicated tangent endpoints; `corner-wedge`, a footprint rising to
  *   four corner heights above its base with a deterministically split
- *   warped top) with add-part placement and count-first budget
- *   preflight; exponent 1 is a plain ellipsoid.
+ *   warped top; `airfoil`, a cambered section lofted along +Z with a
+ *   tip scaled about its chord midpoint) with add-part placement and
+ *   count-first budget preflight; exponent 1 is a plain ellipsoid.
  * - `create-surface` samples one rectangular control net (`points[u][v]`)
  *   rows then columns with the D02 helpers (linear bilinear or
  *   tensor-product Catmull-Rom) into one editable surface part: open axes
@@ -300,6 +301,8 @@ import {
   MAX_AXIAL_STEPS,
   MIN_AXIAL_SEGMENTS,
   MIN_AXIAL_STEPS,
+  MAX_AIRFOIL_SEGMENTS,
+  MIN_AIRFOIL_SEGMENTS,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -493,6 +496,8 @@ export {
   MAX_AXIAL_STEPS,
   MIN_AXIAL_SEGMENTS,
   MIN_AXIAL_STEPS,
+  MAX_AIRFOIL_SEGMENTS,
+  MIN_AIRFOIL_SEGMENTS,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -2736,9 +2741,20 @@ export interface CreateArcCommand {
  * compiled profile: one `segments` ring per non-pole point plus poles
  * and cap centres; `segments` faces per band plus per cap).
  *
+ * Airfoil (D06) lofts a sampled section through the shared capped loft
+ * core along +Z, span centred on the origin (`width`/`depth`/`height`
+ * forbidden): `segments` intervals (4..15) at `x = t*chord` with centre
+ * `4*camber*t*(1-t)` and half-thickness `0.5*thickness*sin(pi*t)`; the two
+ * surfaces share one leading-edge and one trailing-edge vertex, giving a
+ * CCW loop of `2*segments` points; root at `z = -span/2`, tip at
+ * `z = +span/2` scaled by `tipScale` about the chord midpoint
+ * `(chord/2, 0)`. Counts: vertices `4*segments`, faces
+ * `2*segments + 2`, corners `12*segments`.
+ *
  * `smoothShading` (default flat) tags every face smooth for the
  * superellipsoid and corner-wedge variants, and only the side/band faces
- * (caps flat) for the rounded box and the axial variants. Generation is
+ * (caps flat) for the rounded box, the axial variants and the airfoil.
+ * Generation is
  * preflighted from arithmetic counts against the shared expansion
  * budgets before anything is allocated.
  */
@@ -2759,7 +2775,8 @@ export interface CreateShapeCommand {
   scale?: Vec3
   /**
    * Optional display name; defaults per variant ("Superellipsoid",
-   * "Rounded Box", "Corner Wedge", "Capsule", "Dome", "Ogive", "Frustum").
+   * "Rounded Box", "Corner Wedge", "Capsule", "Dome", "Ogive", "Frustum",
+   * "Airfoil").
    */
   name?: string
   /** Optional solid RGBA base colour for every face. */
@@ -2767,22 +2784,25 @@ export interface CreateShapeCommand {
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
   /** Strict shape discriminator. */
-  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum'
+  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum' | 'airfoil'
   /**
    * Full X extent: finite, > 0. Required for `superellipsoid`,
-   * `rounded-box` and `corner-wedge`; forbidden for the axial variants.
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants
+   * and `airfoil` (which uses `chord`).
    */
   width?: number
   /**
    * Full Y extent: finite, > 0. Required for `superellipsoid`
    * (pole-to-pole), `rounded-box` (outline height) and every axial
    * variant (centred height; capsule additionally requires
-   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`.
+   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`
+   * and `airfoil` (which uses `thickness`/`camber`).
    */
   height?: number
   /**
    * Full Z extent: finite, > 0. Required for `superellipsoid`,
-   * `rounded-box` and `corner-wedge`; forbidden for the axial variants.
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants
+   * and `airfoil` (which uses `span`).
    */
   depth?: number
   /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
@@ -2791,7 +2811,8 @@ export interface CreateShapeCommand {
   longitudeExponent?: number
   /**
    * Longitude intervals around +Y: integer 3..32 (`superellipsoid` and
-   * the axial variants).
+   * the axial variants); chord sampling intervals per surface: integer
+   * 4..15 (`airfoil`).
    */
   segments?: number
   /** Latitude intervals pole-to-pole: integer 2..64 (`superellipsoid` only). */
@@ -2832,8 +2853,32 @@ export interface CreateShapeCommand {
    */
   cornerHeights?: number[]
   /**
-   * Smooth faces (every face; rounded-box/axial sides and bands only,
-   * caps flat); defaults to flat.
+   * Airfoil chord length along +X from the leading edge: finite, > 0
+   * (`airfoil` only).
+   */
+  chord?: number
+  /**
+   * Airfoil maximum (centre) thickness: finite, > 0 (`airfoil` only).
+   */
+  thickness?: number
+  /**
+   * Signed airfoil camber (centre-line height at mid-chord): finite, any
+   * sign, 0 is symmetric (`airfoil` only).
+   */
+  camber?: number
+  /**
+   * Airfoil span along +Z, centred on the origin: finite, > 0
+   * (`airfoil` only).
+   */
+  span?: number
+  /**
+   * Airfoil tip section scale about the chord midpoint: finite, > 0
+   * (`airfoil` only).
+   */
+  tipScale?: number
+  /**
+   * Smooth faces (every face; rounded-box/axial/airfoil sides and bands
+   * only, caps flat); defaults to flat.
    */
   smoothShading?: boolean
 }
@@ -14017,6 +14062,7 @@ function validateCreateShape(
     dome: ['height', 'radius', 'segments', 'steps'],
     ogive: ['height', 'radius', 'segments', 'steps'],
     frustum: ['height', 'bottomRadius', 'topRadius', 'segments'],
+    airfoil: ['chord', 'thickness', 'camber', 'span', 'tipScale', 'segments'],
   }
   if (shape !== null) {
     for (const [otherShape, fields] of Object.entries(variantFields)) {
@@ -14340,6 +14386,76 @@ function validateCreateShape(
           ),
         )
       }
+    }
+  }
+
+  if (shape === 'airfoil') {
+    // Airfoil dimensions live in chord/thickness/camber/span/tipScale:
+    // width/depth/height belong to other variants here.
+    for (const field of ['width', 'depth', 'height'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `field ${field} does not belong to shape "${shape}"`,
+          ),
+        )
+      }
+    }
+    const positiveField = (field: 'chord' | 'thickness' | 'span' | 'tipScale'): void => {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+        return
+      }
+      if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number greater than 0`,
+          ),
+        )
+      }
+    }
+    positiveField('chord')
+    positiveField('thickness')
+    positiveField('span')
+    positiveField('tipScale')
+    if (!('camber' in command)) {
+      issues.push(issue('missing-field', `${path}.camber`, commandIndex, 'camber', 'missing camber'))
+    } else if (!isFiniteNumber(command.camber)) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.camber`,
+          commandIndex,
+          'camber',
+          'expected camber to be a finite number (signed; 0 is symmetric)',
+        ),
+      )
+    }
+    if (!('segments' in command)) {
+      issues.push(issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'))
+    } else if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_AIRFOIL_SEGMENTS ||
+      (command.segments as number) > MAX_AIRFOIL_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_AIRFOIL_SEGMENTS}-${MAX_AIRFOIL_SEGMENTS} range`,
+        ),
+      )
     }
   }
 

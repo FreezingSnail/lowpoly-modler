@@ -257,6 +257,11 @@ import {
   normalizeOgiveSpec,
 } from '../editor/procedural/axialShapes'
 import {
+  countAirfoilGeometry,
+  createAirfoilPart,
+  normalizeAirfoilSpec,
+} from '../editor/procedural/airfoil'
+import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
   countControlSurfaceGeometry,
@@ -5134,13 +5139,15 @@ function applyCreateArc(
 }
 
 /**
- * `create-shape` (D03/D04/D05): the strict `shape` discriminator's planner
+ * `create-shape` (D03/D04/D05/D06): the strict `shape` discriminator's planner
  * path. The DSL validator has already checked the variant fields, so
  * normalization here only resolves defaults (superellipsoid exponents)
  * and re-checks the D05 quad/overlap rules for the builder contract; the
  * D04 axial variants compile to bounded lathe profiles whose counts come
  * from `countLatheGeometry` (via `countAxialShapeGeometry`) and whose
- * surfaces come from `createLatheMesh` inside the axial builders.
+ * surfaces come from `createLatheMesh` inside the axial builders; the D06
+ * airfoil compiles to two bounded loft stations whose counts come from
+ * the shared capped loft counter (via `countAirfoilGeometry`).
  * Counts are arithmetic-only and preflighted against the shared expansion
  * budgets BEFORE any vertex/face array is allocated; the part itself is
  * built through the generatedMesh gate (same validation and element-id
@@ -5312,6 +5319,34 @@ function applyCreateShape(
         bottomRadius: spec.bottomRadius,
         topRadius: spec.topRadius,
         height: spec.height,
+        segments: spec.segments,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'airfoil') {
+    const spec = normalizeAirfoilSpec({
+      chord: command.chord as number,
+      thickness: command.thickness as number,
+      camber: command.camber as number,
+      span: command.span as number,
+      tipScale: command.tipScale as number,
+      segments: command.segments as number,
+    })
+    counts = countAirfoilGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createAirfoilPart({
+        id,
+        name: command.name ?? 'Airfoil',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        chord: spec.chord,
+        thickness: spec.thickness,
+        camber: spec.camber,
+        span: spec.span,
+        tipScale: spec.tipScale,
         segments: spec.segments,
         occupiedIds,
         path: commandPath,
