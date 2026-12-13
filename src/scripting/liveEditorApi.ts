@@ -218,6 +218,7 @@ import {
   shortestArcQuaternion,
   transformedAxisOffset,
   worldMatrixToLocalTransform,
+  buildGroupLookup,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import {
@@ -350,13 +351,23 @@ import {
   planShell,
   validateShellThickness,
 } from '../editor/procedural/shellPart'
+import {
+  ConformPartError,
+  MAX_CONFORM_WORK_PER_BATCH,
+  countConformWork,
+  planConform,
+  validateConformAxis,
+  validateConformDirection,
+  validateConformMaxDistance,
+  type ConformTriangle,
+} from '../editor/procedural/conformPart'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
 import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
-import { faceNormal } from '../editor/faceGeometry'
+import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
 import {
@@ -17923,6 +17934,373 @@ function applyShellPart(
 }
 
 /**
+ * A world matrix is singular when its determinant vanishes against
+ * its column norms (the `weldOperands` convention) or any element is
+ * non-finite.
+ */
+function conformWorldMatrixSingular(matrix: THREE.Matrix4): boolean {
+  const elements = matrix.elements
+  if (elements.some((value) => !Number.isFinite(value))) {
+    return true
+  }
+  const determinant = matrix.determinant()
+  if (!Number.isFinite(determinant)) {
+    return true
+  }
+  const reference =
+    Math.hypot(elements[0], elements[1], elements[2]) *
+    Math.hypot(elements[4], elements[5], elements[6]) *
+    Math.hypot(elements[8], elements[9], elements[10])
+  if (!(reference > 0)) {
+    return true
+  }
+  return Math.abs(determinant) <= 1e-9 * reference
+}
+
+/**
+ * `conform-part` (M07): move a source part onto a different target
+ * part along a signed source-local axis through the pure staged
+ * `planConform` pass. Target triangles are built in stored face
+ * order (then `triangulateFace` order) and transformed into source
+ * space through the relative world matrix
+ * `inverse(sourceWorld) x targetWorld`, composing each part's
+ * parent chain, so source and target may sit in different
+ * transformed groups; the target record itself is never modified
+ * and may be locked. Singular source/target world transforms
+ * reject `singular-transform` on the offending field, duplicate
+ * vertex ids and target faces referencing unknown vertices reject
+ * `invalid-topology`, and the source-count x target-triangles work
+ * preflights the cumulative modifier-work cap before any ray runs.
+ * Any missed vertex rejects `no-hit` on targetPartId before
+ * anything is published (positions and paint untouched). Topology,
+ * face ids, UV order, paint, materials, transforms, pivots and
+ * parents are preserved — only source part-local positions change.
+ * A face whose Newell normal collapses or inverts against its
+ * source normal, or a non-finite result, rejects
+ * `collapsed-geometry` on `maxDistance`. An already-conformed
+ * source is an exact no-op returning the identical document.
+ */
+function applyConformPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'conform-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  if (command.targetPartId === command.partId) {
+    fail(
+      issue(
+        'invalid-target',
+        `${commandPath}.targetPartId`,
+        index,
+        'targetPartId',
+        'targetPartId must differ from partId',
+      ),
+    )
+  }
+  const target = working.parts.find((candidate) => candidate.id === command.targetPartId)
+  if (target === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === command.targetPartId)
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.targetPartId`,
+        index,
+        'targetPartId',
+        wrongKind
+          ? `"${command.targetPartId}" is a group, not a part`
+          : `unknown part "${command.targetPartId}"`,
+      ),
+    )
+  }
+
+  const axisFound = validateConformAxis(command.axis)
+  if (axisFound) {
+    fail(
+      issue(
+        'invalid-axis',
+        `${commandPath}.${axisFound.path}`,
+        index,
+        axisFound.path,
+        axisFound.message,
+      ),
+    )
+  }
+  const directionFound = validateConformDirection(command.direction)
+  if (directionFound) {
+    fail(
+      issue(
+        'invalid-direction',
+        `${commandPath}.direction`,
+        index,
+        'direction',
+        directionFound.message,
+      ),
+    )
+  }
+  const maxDistanceFound = validateConformMaxDistance(command.maxDistance)
+  if (maxDistanceFound) {
+    fail(
+      issue(
+        'invalid-max-distance',
+        `${commandPath}.maxDistance`,
+        index,
+        'maxDistance',
+        maxDistanceFound.message,
+      ),
+    )
+  }
+
+  // Duplicate source vertex ids make moved-index reporting ambiguous.
+  const sourceIndexById = new Map<string, number>()
+  for (let vertexIndex = 0; vertexIndex < part.mesh.vertices.length; vertexIndex += 1) {
+    const vertexId = part.mesh.vertices[vertexIndex].id
+    if (sourceIndexById.has(vertexId)) {
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `part "${part.id}" contains duplicate vertex "${vertexId}"`,
+        ),
+      )
+    }
+    sourceIndexById.set(vertexId, vertexIndex)
+  }
+
+  // Relative world transform into source space; singular transforms
+  // on either side reject before any triangle is built.
+  const groupsById = buildGroupLookup(working)
+  const sourceWorld = createPartWorldMatrix(part, working, undefined, groupsById)
+  if (conformWorldMatrixSingular(sourceWorld)) {
+    fail(
+      issue(
+        'singular-transform',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `source part "${part.id}" has a singular world transform`,
+      ),
+    )
+  }
+  const targetWorld = createPartWorldMatrix(target, working, undefined, groupsById)
+  if (conformWorldMatrixSingular(targetWorld)) {
+    fail(
+      issue(
+        'singular-transform',
+        `${commandPath}.targetPartId`,
+        index,
+        'targetPartId',
+        `target part "${target.id}" has a singular world transform`,
+      ),
+    )
+  }
+  const relative = sourceWorld.clone().invert().multiply(targetWorld)
+  if (relative.elements.some((value) => !Number.isFinite(value))) {
+    fail(
+      issue(
+        'singular-transform',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `relative transform from target "${target.id}" to source "${part.id}" is not finite`,
+      ),
+    )
+  }
+
+  // Target triangles in source space, stored face order then
+  // triangulateFace order (the tie-break order). Scene-intersection
+  // conventions: degenerate faces (null normal) contribute no
+  // triangles; unknown/duplicate references are corrupt topology.
+  const targetPositionById = new Map<string, number>()
+  for (let vertexIndex = 0; vertexIndex < target.mesh.vertices.length; vertexIndex += 1) {
+    const vertexId = target.mesh.vertices[vertexIndex].id
+    if (targetPositionById.has(vertexId)) {
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.targetPartId`,
+          index,
+          'targetPartId',
+          `target part "${target.id}" contains duplicate vertex "${vertexId}"`,
+        ),
+      )
+    }
+    targetPositionById.set(vertexId, vertexIndex)
+  }
+  const toSourceSpace = (position: { x: number; y: number; z: number }) => {
+    const point = new THREE.Vector3(position.x, position.y, position.z).applyMatrix4(relative)
+    return { x: point.x, y: point.y, z: point.z }
+  }
+  const triangles: ConformTriangle[] = []
+  for (const face of target.mesh.faces) {
+    if (face.vertexIds.length < 3) {
+      fail(
+        issue(
+          'invalid-topology',
+          `${commandPath}.targetPartId`,
+          index,
+          'targetPartId',
+          `target face "${face.id}" has fewer than three corners`,
+        ),
+      )
+    }
+    const corners: Array<{ x: number; y: number; z: number }> = []
+    for (const vertexId of face.vertexIds) {
+      const vertexIndex = targetPositionById.get(vertexId)
+      if (vertexIndex === undefined) {
+        fail(
+          issue(
+            'invalid-topology',
+            `${commandPath}.targetPartId`,
+            index,
+            'targetPartId',
+            `target face "${face.id}" references unknown vertex "${vertexId}"`,
+          ),
+        )
+      }
+      corners.push(target.mesh.vertices[vertexIndex].position)
+    }
+    const normal = faceNormal(corners, 1e-12)
+    if (normal === null) {
+      continue
+    }
+    for (const indices of triangulateFace(corners, normal)) {
+      triangles.push({
+        a: toSourceSpace(corners[indices[0]]),
+        b: toSourceSpace(corners[indices[1]]),
+        c: toSourceSpace(corners[indices[2]]),
+      })
+    }
+  }
+
+  // Cumulative modifier-work preflight (design B) before any ray
+  // runs; the pure pass re-checks the per-command cap itself.
+  const work = countConformWork(part.mesh.vertices.length, triangles.length)
+  if (work > 0 && affected.modifierWork + work > MAX_CONFORM_WORK_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.targetPartId`,
+        index,
+        'targetPartId',
+        `batch modifier work ${affected.modifierWork + work} (source vertices x target triangles, cumulative) exceeds the cap of ${MAX_CONFORM_WORK_PER_BATCH}`,
+      ),
+    )
+  }
+
+  let plan
+  try {
+    plan = planConform(
+      part.mesh.vertices.map((vertex) => vertex.position),
+      triangles,
+      {
+        axis: command.axis,
+        direction: command.direction,
+        maxDistance: command.maxDistance,
+      },
+    )
+  } catch (error) {
+    if (error instanceof ConformPartError) {
+      if (error.code === 'invalid-direction') {
+        fail(issue('invalid-direction', `${commandPath}.direction`, index, 'direction', error.message))
+      }
+      if (error.code === 'invalid-max-distance') {
+        fail(issue('invalid-max-distance', `${commandPath}.maxDistance`, index, 'maxDistance', error.message))
+      }
+      if (error.code === 'invalid-axis') {
+        fail(issue('invalid-axis', `${commandPath}.axis`, index, 'axis', error.message))
+      }
+      if (error.code === 'work-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.targetPartId`,
+            index,
+            'targetPartId',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'no-hit') {
+        fail(
+          issue(
+            'no-hit',
+            `${commandPath}.targetPartId`,
+            index,
+            'targetPartId',
+            error.message,
+          ),
+        )
+      }
+      fail(issue('collapsed-geometry', `${commandPath}.maxDistance`, index, 'maxDistance', error.message))
+    }
+    throw error
+  }
+  affected.modifierWork += plan.work
+  if (plan.movedIndices.length === 0) {
+    return working
+  }
+
+  const moved = new Set(plan.movedIndices)
+  const vertices = part.mesh.vertices.map((vertex, vertexIndex) =>
+    moved.has(vertexIndex) ? { ...vertex, position: plan.positions[vertexIndex] } : vertex,
+  )
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const collapsedFaceId = findCollapsedFaceId(part.mesh.faces, beforeById, afterById)
+  if (collapsedFaceId !== null) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.maxDistance`,
+        index,
+        'maxDistance',
+        `conform would collapse or invert face "${collapsedFaceId}"`,
+      ),
+    )
+  }
+
+  const movedIds = new Set(
+    plan.movedIndices.map((vertexIndex) => part.mesh.vertices[vertexIndex].id),
+  )
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => movedIds.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexIndex of plan.movedIndices) {
+    recordAffected(affected, 'vertex', part.mesh.vertices[vertexIndex].id)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `connect-points` (G06): one box/cylinder strut between two world
  * endpoints. The part is posed by midpoint, shortest-arc signed-axis
  * rotation from +Y to the normalized direction (deterministic roll),
@@ -20705,6 +21083,7 @@ function linkedInstanceGuard(
     case 'displace-part':
     case 'subdivide-part':
     case 'shell-part':
+    case 'conform-part':
     case 'duplicate-part':
     case 'set-edge-length':
     case 'set-face-shading':
@@ -21789,6 +22168,8 @@ function applyPlannedCommand(
       return applySubdividePart(working, command, index, viewState, affected)
     case 'shell-part':
       return applyShellPart(working, command, index, viewState, affected)
+    case 'conform-part':
+      return applyConformPart(working, command, index, viewState, affected)
     case 'connect-points':
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
@@ -22241,7 +22622,13 @@ type PreviewOutcome =
  * eligibility over indexed boundary cycles, full replacement recount,
  * ledger preflight, closed-incidence and positive-volume rechecks all
  * run on the working copy, inner surface and rim bridges are built
- * only there — so a preview can never leak topology into the session. S06 audit:
+ * only there — so a preview can never leak topology into the session. M07 audit:
+ * `conform-part` likewise plans through the pure staged `planConform`
+ * pass — relative world transforms, cumulative work preflight and
+ * no-hit staging all run on the working copy, only moved source
+ * vertex objects are rebuilt there, and the target part record is
+ * never touched — so a preview can never leak conformed positions
+ * into the session. S06 audit:
  * `bend-part` likewise plans through the existing copy-on-write
  * `applyBendPart` pass — lock check, current radius / strictly-positive
  * inner-radius and zero-span checks, finite and Newell collapse checks
@@ -22289,6 +22676,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'displace-part',
   'subdivide-part',
   'shell-part',
+  'conform-part',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -22355,7 +22743,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, paint and key commands only)`,
       )
     }
   }

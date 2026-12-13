@@ -235,6 +235,10 @@ import {
 } from '../editor/procedural/displacePart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { validateShellThickness } from '../editor/procedural/shellPart'
+import {
+  validateConformDirection,
+  validateConformMaxDistance,
+} from '../editor/procedural/conformPart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -435,6 +439,7 @@ import {
   DISPLACE_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   SHELL_PART_DECLARATION,
+  CONFORM_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -2036,6 +2041,31 @@ export interface ShellPartCommand {
   partId: string
   /** Finite positive solid thickness in part-local units. */
   thickness: number
+}
+
+/**
+ * Conform one part onto a different target part (M07). Target
+ * triangles are transformed into source space through the relative
+ * world matrix; each source vertex moves along the signed
+ * source-local `axis` (exactly `direction` +1/-1) to its closest
+ * nonnegative hit within `maxDistance` source-local units, ties
+ * broken by stored target face order then triangle order. The
+ * target is read-only and never modified. Topology, face ids, UVs,
+ * paint, materials, part transform, pivot and parent of the source
+ * are retained.
+ */
+export interface ConformPartCommand {
+  type: 'conform-part'
+  /** Exact stored id of the existing source part to move. */
+  partId: string
+  /** Exact stored id of the existing target part; must differ from partId. */
+  targetPartId: string
+  /** Source-local ray axis. */
+  axis: EditAxis
+  /** Ray sign along `axis`: exactly 1 or -1. */
+  direction: number
+  /** Maximum hit distance in source-local units; finite and > 0. */
+  maxDistance: number
 }
 
 /**
@@ -3952,6 +3982,7 @@ export type EditCommand =
   | DisplacePartCommand
   | SubdividePartCommand
   | ShellPartCommand
+  | ConformPartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
   | PullFaceCommand
@@ -6176,6 +6207,9 @@ export type EditDslIssueCode =
   | 'invalid-displace-amplitude'
   | 'invalid-displace-region'
   | 'ambiguous-normal'
+  | 'invalid-max-distance'
+  | 'no-hit'
+  | 'singular-transform'
   | 'parent-shear'
   | 'invalid-separation'
   | 'distribute-placement-failed'
@@ -6352,6 +6386,9 @@ const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SHELL_PART_FIELDS = SHELL_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CONFORM_PART_FIELDS = CONFORM_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
@@ -12255,6 +12292,101 @@ function validateShellPart(
           `${path}.thickness`,
           commandIndex,
           'thickness',
+          found.message,
+        ),
+      )
+    }
+  }
+}
+
+function validateConformPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CONFORM_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'targetPartId', issues)
+
+  if (
+    typeof command.partId === 'string' &&
+    command.partId === command.targetPartId
+  ) {
+    issues.push(
+      issue(
+        'invalid-target',
+        `${path}.targetPartId`,
+        commandIndex,
+        'targetPartId',
+        'targetPartId must differ from partId',
+      ),
+    )
+  }
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected "x", "y" or "z"',
+      ),
+    )
+  }
+
+  if (!('direction' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.direction`,
+        commandIndex,
+        'direction',
+        'missing direction',
+      ),
+    )
+  } else {
+    const found = validateConformDirection(command.direction as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-direction',
+          `${path}.direction`,
+          commandIndex,
+          'direction',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if (!('maxDistance' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.maxDistance`,
+        commandIndex,
+        'maxDistance',
+        'missing maxDistance',
+      ),
+    )
+  } else {
+    const found = validateConformMaxDistance(command.maxDistance as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-max-distance',
+          `${path}.maxDistance`,
+          commandIndex,
+          'maxDistance',
           found.message,
         ),
       )
@@ -18240,6 +18372,9 @@ function validateCommand(
       return
     case 'shell-part':
       validateShellPart(value, path, index, issues)
+      return
+    case 'conform-part':
+      validateConformPart(value, path, index, issues)
       return
     case 'connect-points':
       validateConnectPoints(value, path, index, issues)

@@ -849,6 +849,9 @@
                   "$ref": "#/$defs/shellPart"
                 },
                 {
+                  "$ref": "#/$defs/conformPart"
+                },
+                {
                   "$ref": "#/$defs/connectPoints"
                 },
                 {
@@ -6826,6 +6829,48 @@
               }
             },
             "description": "Shell a planar sheet into a closed thin solid (M06): the part must be a single connected, consistently wound planar sheet of solid faces with one simple convex boundary cycle — a flat plate qualifies, as does a triangulated panel. Front faces keep their ids and objects; one inner vertex per original vertex is offset inward (against the sheet normal) by thickness, every face gains a reversed inner copy on those vertices, and rim quads bridge only the boundary edges, so the result is a closed solid (a 2x1 plate at thickness 0.25 gives 8 vertices and 6 faces with positive signed volume 0.5). Inner and rim faces copy their source face appearance (rim faces take the appearance of the face owning their boundary edge), so the rim is a deterministic solid; mapped faces reject unsupported-geometry on partId, as do nonplanar sheets, holes (more than one boundary cycle), concave boundaries, duplicate directed edges, disconnected or closed parts. Inner vertices are `${vertexId}-shell`, inner faces `${faceId}-shell` and rim faces `${fromVertexId}-shell-${toVertexId}`, claimed collision-safely against document-wide ids. Full replacement counts (duplicated surface plus perimeter) preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on thickness. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inner vertices in stored order and generated faces (inner copies, then rim bridges) in output order."
+          },
+          "conformPart": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId",
+              "targetPartId",
+              "axis",
+              "direction",
+              "maxDistance"
+            ],
+            "properties": {
+              "type": {
+                "const": "conform-part"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetPartId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "Source-local ray axis (x, y or z; invalid-axis). Each source vertex casts along this axis toward the target; transverse coordinates stay verbatim."
+              },
+              "direction": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1,
+                "description": "Ray sign along axis: exactly 1 (toward positive axis) or -1 (invalid-direction). The schema bounds it to -1..1; 0 rejects at runtime."
+              },
+              "maxDistance": {
+                "type": "number",
+                "description": "Maximum hit distance in source-local units, finite and strictly greater than 0 (invalid-max-distance). The nearest hit wins; a farther nearest hit rejects."
+              }
+            },
+            "description": "Conform one part onto a different target part along a signed source-local axis (M07): target triangles are transformed through the relative world matrix into source space (source and target may sit in different transformed groups), and every source vertex moves along axis x direction to its closest nonnegative hit within maxDistance, breaking ties by stored target face order then triangle order. partId (source) and targetPartId must name distinct existing parts (unknown-part; invalid-target when equal); the source must be unlocked (part-locked), the target is read-only and never modified. Singular source or target world transforms reject singular-transform; search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap (expansion-budget-exceeded on targetPartId) before any ray runs. Any missed vertex (no hit, or nearest hit beyond maxDistance) rejects no-hit on targetPartId with positions and paint untouched. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source part-local positions change, and a collapsed/inverted face rejects collapsed-geometry on maxDistance. One undo step; previewable."
           },
           "connectPoints": {
             "type": "object",

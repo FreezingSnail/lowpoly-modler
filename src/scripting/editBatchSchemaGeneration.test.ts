@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 115 defs', () => {
+  it('is the full published apply schema, envelope and all 116 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -387,6 +387,7 @@ describe('generated MCP apply_edits schema', () => {
       'displace-part',
       'subdivide-part',
       'shell-part',
+      'conform-part',
       'connect-points',
       'distribute-details',
       'extrude-profile',
@@ -1666,6 +1667,14 @@ describe('generated MCP apply_edits schema', () => {
           type: 'shell-part',
           partId: 'part-wall',
           thickness: 0.25,
+        },
+        {
+          type: 'conform-part',
+          partId: 'part-wall',
+          targetPartId: 'part-floor',
+          axis: 'z',
+          direction: -1,
+          maxDistance: 5,
         },
         {
           type: 'connect-points',

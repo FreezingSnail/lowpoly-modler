@@ -1263,6 +1263,51 @@ faces, 16384 corners) and the batch expansion ledger before anything
 is built; over-budget rejects with `expansion-budget-exceeded` on
 `thickness`.
 
+### `conform-part`
+
+Conform one part onto a different target part along a signed
+source-local axis (M07). Target triangles (stored face order, then
+triangle order) are transformed through the relative world matrix
+`inverse(sourceWorld) × targetWorld` into source space — each part's
+full parent chain composes, so a source and a target in different
+transformed groups align exactly — and every source vertex moves
+along `axis × direction` to its closest nonnegative hit within
+`maxDistance`, ties keeping the earliest triangle. Transverse
+coordinates are verbatim; topology, face ids, UVs, paint, materials,
+transforms, pivots and parents stay. The target is read-only and
+may be locked; it never appears in the affected ids. The change
+commits as one undo step reporting the source part, moved vertices
+in mesh order and incident faces in mesh order. The command is
+previewable (`previewBatch`).
+
+```json
+{
+  "type": "conform-part",
+  "partId": "panel",
+  "targetPartId": "hull",
+  "axis": "z",
+  "direction": -1,
+  "maxDistance": 5
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of the existing source part. Unknown is `unknown-part`; a locked source is `part-locked`. |
+| `targetPartId` | Exact stored id of a different existing part. Equal to `partId` is `invalid-target`; unknown is `unknown-part` on this field. |
+| `axis` | Required: source-local ray axis `x`, `y` or `z` (`invalid-axis` otherwise). |
+| `direction` | Required: exactly `1` (toward positive axis) or `-1` (`invalid-direction` otherwise; the schema integer bound admits 0, rejected at runtime). |
+| `maxDistance` | Required: finite, strictly positive reach in source-local units (`invalid-max-distance` otherwise). The nearest hit wins; a nearest hit beyond it rejects. |
+
+Singular source or target world transforms reject
+`singular-transform` on the offending field. Search work (source
+vertices × target triangles) preflights the cumulative 32768
+modifier-work cap before any ray runs (`expansion-budget-exceeded`
+on `targetPartId`). Any vertex with no hit, or whose nearest hit
+lies beyond `maxDistance`, rejects `no-hit` on `targetPartId`
+leaving positions and paint untouched. A result collapsing or
+inverting a face rejects `collapsed-geometry` on `maxDistance`.
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same
