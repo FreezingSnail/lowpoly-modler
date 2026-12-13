@@ -7,6 +7,7 @@ import {
   createPart,
   createProject,
   type MappedFace,
+  type MaterialRecord,
   type Mesh,
   type MeshVertex,
   type PartRecord,
@@ -22,7 +23,12 @@ import { setFaceSmoothShading } from '../editor/faceShading'
 import { EditorSession } from '../editor/session'
 import { appendImportedModel, importModelFiles } from '../import/modelImport'
 import type { GltfImportFile } from '../import/gltfImport'
-import { createPartWorldMatrix, pickPart } from './meshGeometry'
+import {
+  createPartWorldMatrix,
+  derivePartGeometry,
+  materialIndexStats,
+  pickPart,
+} from './meshGeometry'
 import { setNodeLocalTransform } from './partTransform'
 import {
   DocumentScene,
@@ -31,6 +37,7 @@ import {
   createPartObject,
   outlineStats,
   partRenderKey,
+  partRenderKeyStats,
 } from './sceneObjects'
 
 function boxPart(id = 'part-box'): PartRecord {
@@ -1456,5 +1463,281 @@ describe('partRenderKey mesh-only cache (F01)', () => {
     } finally {
       scene.dispose()
     }
+  })
+})
+
+describe('material-bound render keys (F02)', () => {
+  function boundBoxPart(materialId = 'steel'): PartRecord {
+    const box = boxPart('part-f02')
+    return {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face) => ({ ...face, materialId })),
+      },
+    }
+  }
+
+  const steelBase: MaterialRecord = {
+    id: 'steel',
+    name: 'Steel',
+    color: [100, 110, 120, 255],
+    emissive: [1, 0.5, 0.25],
+  }
+  const copperBase: MaterialRecord = {
+    id: 'copper',
+    name: 'Copper',
+    color: [180, 90, 40, 255],
+  }
+
+  it('busts the key independently for metallic, roughness and emissiveStrength', () => {
+    const part = boundBoxPart()
+    const base = partRenderKey(part, [steelBase])
+    // Explicit defaults resolve to the same values as absent fields.
+    expect(
+      partRenderKey(part, [{ ...steelBase, metallic: 0, roughness: 1, emissiveStrength: 1 }]),
+    ).toBe(base)
+    expect(partRenderKey(part, [{ ...steelBase, metallic: 0.7 }])).not.toBe(base)
+    expect(partRenderKey(part, [{ ...steelBase, roughness: 0.3 }])).not.toBe(base)
+    expect(partRenderKey(part, [{ ...steelBase, emissiveStrength: 2 }])).not.toBe(base)
+    expect(partRenderKey(part, [{ ...steelBase, emissiveStrength: 0 }])).not.toBe(base)
+    // The research failing case: all three physical fields together.
+    expect(
+      partRenderKey(part, [
+        { ...steelBase, metallic: 0.7, roughness: 0.3, emissiveStrength: 2 },
+      ]),
+    ).not.toBe(base)
+    // Each field is independent: reverting it restores the base key.
+    const metallicOnly = [{ ...steelBase, metallic: 0.7 }]
+    expect(partRenderKey(part, metallicOnly)).not.toBe(base)
+    expect(partRenderKey(part, [{ ...metallicOnly[0], metallic: 0 }])).toBe(base)
+    // Name-only edits and unrelated-material edits keep the key.
+    expect(partRenderKey(part, [{ ...steelBase, name: 'Renamed' }])).toBe(base)
+    expect(
+      partRenderKey(part, [steelBase, { ...copperBase, roughness: 0.2 }]),
+    ).toBe(base)
+    expect(partRenderKey(part, [{ ...copperBase, roughness: 0.2 }, steelBase])).toBe(
+      base,
+    )
+  })
+
+  it('matches a linear-resolver oracle across many named materials', () => {
+    const part = boundBoxPart('target')
+    const fillers: MaterialRecord[] = Array.from({ length: 64 }, (_, index) => ({
+      id: `filler-${index}`,
+      name: `Filler ${index}`,
+      color: [index, 0, 0, 255],
+    }))
+    const target: MaterialRecord = {
+      id: 'target',
+      name: 'Target',
+      color: [10, 20, 30, 255],
+      emissive: [0.5, 0.25, 0],
+    }
+    // Oracle: expected derived physical values resolved by a plain
+    // linear scan (first matching id wins), independent of any index.
+    const oracle = (materials: readonly MaterialRecord[]) => {
+      const record = materials.find((m) => m.id === 'target')
+      return {
+        metallic: record?.metallic ?? 0,
+        roughness: record?.roughness ?? 1,
+        emissiveStrength: record?.emissiveStrength ?? 1,
+      }
+    }
+    const variants: MaterialRecord[][] = [
+      [...fillers, target],
+      [target, ...fillers],
+      [...fillers.slice(0, 32), { ...target, metallic: 1 }, ...fillers.slice(32)],
+      [...fillers, { ...target, roughness: 0 }],
+      [...fillers, { ...target, emissiveStrength: 32 }],
+      // Duplicate id: the first record wins (existing precedence).
+      [{ ...target, metallic: 0.25 }, ...fillers, { ...target, metallic: 0.75 }],
+    ]
+    const keys = variants.map((materials) => partRenderKey(part, materials))
+    const infos = variants.map(
+      (materials) => derivePartGeometry(part, materials).materials[0]!,
+    )
+    variants.forEach((materials, index) => {
+      const info = infos[index]!
+      expect({
+        metallic: info.metallic,
+        roughness: info.roughness,
+        emissiveStrength: info.emissiveStrength,
+      }).toEqual(oracle(materials))
+    })
+    // Keys differ exactly where the oracle-resolved values differ.
+    expect(keys[0]).toBe(keys[1])
+    expect(keys[2]).not.toBe(keys[0])
+    expect(keys[3]).not.toBe(keys[0])
+    expect(keys[4]).not.toBe(keys[0])
+    expect(keys[5]).not.toBe(keys[0])
+    expect(new Set([keys[2], keys[3], keys[4], keys[5]]).size).toBe(4)
+  })
+
+  it('DocumentScene refreshes only the affected part per physical field, incl. deletion/rebind/undo', () => {
+    const steelPart = boundBoxPart('steel')
+    const box = boxPart('part-f02-copper')
+    const copperPart: PartRecord = {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face) => ({ ...face, materialId: 'copper' })),
+      },
+    }
+    const scene = new DocumentScene()
+    try {
+      const doc = (materials: MaterialRecord[]) =>
+        createProject({ parts: [steelPart, copperPart], materials })
+      scene.sync(doc([steelBase, copperBase]))
+      let copperObject = scene.getPartObject(copperPart.id)!
+      let steelObject = scene.getPartObject(steelPart.id)!
+      const expectSteel = (expected: Partial<MaterialRecord>) => {
+        const info = steelObject.derived.materials[0]!
+        expect(info.metallic).toBe(expected.metallic ?? 0)
+        expect(info.roughness).toBe(expected.roughness ?? 1)
+        expect(info.emissiveStrength).toBe(expected.emissiveStrength ?? 1)
+        expect(scene.getPartObject(copperPart.id)).toBe(copperObject)
+      }
+      expectSteel({})
+
+      // Roughness only.
+      let prior = steelObject
+      const priorDispose = vi.spyOn(prior.derived.geometry, 'dispose')
+      scene.sync(doc([{ ...steelBase, roughness: 0.3 }, copperBase]))
+      steelObject = scene.getPartObject(steelPart.id)!
+      expect(steelObject).not.toBe(prior)
+      expect(priorDispose).toHaveBeenCalledTimes(1)
+      expectSteel({ roughness: 0.3 })
+
+      // Emission strength only (steel carries an emissive triple).
+      prior = steelObject
+      scene.sync(doc([{ ...steelBase, roughness: 0.3, emissiveStrength: 2 }, copperBase]))
+      steelObject = scene.getPartObject(steelPart.id)!
+      expect(steelObject).not.toBe(prior)
+      expectSteel({ roughness: 0.3, emissiveStrength: 2 })
+
+      // Metallic only.
+      prior = steelObject
+      scene.sync(
+        doc([{ ...steelBase, roughness: 0.3, emissiveStrength: 2, metallic: 0.7 }, copperBase]),
+      )
+      steelObject = scene.getPartObject(steelPart.id)!
+      expect(steelObject).not.toBe(prior)
+      expectSteel({ roughness: 0.3, emissiveStrength: 2, metallic: 0.7 })
+
+      // Editing only the copper record refreshes copper only; steel's
+      // equal-valued clone still resolves to the same render key.
+      const copperEdited: MaterialRecord = { ...copperBase, roughness: 0.9 }
+      prior = steelObject
+      scene.sync(
+        doc([
+          { ...steelBase, roughness: 0.3, emissiveStrength: 2, metallic: 0.7 },
+          copperEdited,
+        ]),
+      )
+      expect(scene.getPartObject(steelPart.id)).toBe(prior)
+      expect(scene.getPartObject(copperPart.id)).not.toBe(copperObject)
+      copperObject = scene.getPartObject(copperPart.id)!
+
+      // Deleting steel: dangling id falls back to face baseColor/defaults.
+      prior = scene.getPartObject(steelPart.id)!
+      scene.sync(doc([copperEdited]))
+      steelObject = scene.getPartObject(steelPart.id)!
+      expect(steelObject).not.toBe(prior)
+      expectSteel({})
+      expect(steelObject.derived.materials[0]!.baseColor).toEqual(
+        steelPart.mesh.faces[0]!.baseColor,
+      )
+
+      // Undo-style restore of the original steel record object: steel
+      // values return (no stale fallback), and the sibling built from
+      // the still-current copper record object is untouched.
+      scene.sync(doc([steelBase, copperEdited]))
+      expectSteel({})
+      expect(scene.getPartObject(copperPart.id)).toBe(copperObject)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('rebinding faces to another material and back resolves each binding', () => {
+    const box = boxPart('part-f02-rebind')
+    const withMaterial = (materialId: string): PartRecord => ({
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face) => ({ ...face, materialId })),
+      },
+    })
+    const materials = [steelBase, copperBase]
+    const steelKey = partRenderKey(withMaterial('steel'), materials)
+    const copperKey = partRenderKey(withMaterial('copper'), materials)
+    expect(copperKey).not.toBe(steelKey)
+    expect(
+      derivePartGeometry(withMaterial('copper'), materials).materials[0]!.baseColor,
+    ).toEqual(copperBase.color)
+    // Back to steel on a fresh mesh object: the steel key returns.
+    expect(partRenderKey(withMaterial('steel'), materials)).toBe(steelKey)
+  })
+
+  it('unchanged bound keys perform zero full fingerprints, incl. replaced arrays', () => {
+    const part = boundBoxPart('steel')
+    const fillers: MaterialRecord[] = Array.from({ length: 64 }, (_, index) => ({
+      id: `filler-${index}`,
+      name: `Filler ${index}`,
+      color: [index, 0, 0, 255],
+    }))
+    const materials = [...fillers, steelBase]
+    const fingerprints = () => partRenderKeyStats.fullFingerprints
+    const builds = () => materialIndexStats.builds
+
+    const f0 = fingerprints()
+    const baseKey = partRenderKey(part, materials)
+    expect(fingerprints() - f0).toBe(1)
+
+    // Same list identity: cache hit, no fingerprint, no index rebuild.
+    const hits0 = partRenderKeyStats.boundCacheHits
+    const builds0 = builds()
+    expect(partRenderKey(part, materials)).toBe(baseKey)
+    expect(fingerprints() - f0).toBe(1)
+    expect(partRenderKeyStats.boundCacheHits - hits0).toBe(1)
+    expect(builds() - builds0).toBe(0)
+
+    // Replaced array holding the same record objects: one index build
+    // for the new list, still zero fingerprints.
+    expect(partRenderKey(part, [...materials])).toBe(baseKey)
+    expect(fingerprints() - f0).toBe(1)
+    expect(builds() - builds0).toBe(1)
+
+    // Reordered list / unrelated record replaced: bound record identity
+    // unchanged, so no fingerprint for this part.
+    expect(partRenderKey(part, [steelBase, ...fillers])).toBe(baseKey)
+    expect(
+      partRenderKey(part, [
+        { ...fillers[0]!, roughness: 0.1 },
+        ...fillers.slice(1),
+        steelBase,
+      ]),
+    ).toBe(baseKey)
+    expect(fingerprints() - f0).toBe(1)
+
+    // A bound edit recomputes exactly once; returning to the original
+    // record objects hits the retained entry (undo without stale data).
+    const edited = [...fillers, { ...steelBase, roughness: 0.3 }]
+    const editedKey = partRenderKey(part, edited)
+    expect(editedKey).not.toBe(baseKey)
+    expect(fingerprints() - f0).toBe(2)
+    expect(partRenderKey(part, materials)).toBe(baseKey)
+    expect(fingerprints() - f0).toBe(2)
+
+    // The per-mesh bound cache is bounded: cycling through more than
+    // four distinct bound records evicts the oldest, which then
+    // recomputes once — with the correct key.
+    for (const roughness of [0.2, 0.4, 0.6, 0.8]) {
+      partRenderKey(part, [...fillers, { ...steelBase, roughness }])
+    }
+    const fEvict = fingerprints()
+    expect(partRenderKey(part, materials)).toBe(baseKey)
+    expect(fingerprints() - fEvict).toBe(1)
   })
 })

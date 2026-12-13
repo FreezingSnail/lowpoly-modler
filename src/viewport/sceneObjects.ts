@@ -22,9 +22,12 @@ import {
   resolveAlphaCutoff,
   resolveAlphaMode,
   resolveEmissive,
+  resolveEmissiveStrength,
   resolveFaceAppearanceColor,
   resolveMapTint,
   resolveMaterialDoubleSided,
+  resolveMetallic,
+  resolveRoughness,
   resolveUnlit,
 } from '../editor/document'
 import {
@@ -38,7 +41,10 @@ import {
   type VertexSnapState,
 } from './vertexSnap'
 import {
+  boundMaterialRecord,
   derivePartGeometry,
+  materialDocumentForRecord,
+  materialIndexFor,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from './meshGeometry'
@@ -82,44 +88,157 @@ export interface PartObject {
 const renderKeyByMesh = new WeakMap<Mesh, string>()
 
 /**
+ * Diagnostic counters for render-key computation (test/diagnostic only,
+ * mirroring `outlineStats` below): `fullFingerprints` increments once
+ * per `computePartRenderKey` run; `boundCacheHits` increments when a
+ * material-bound key is served from the identity cache below without a
+ * fingerprint.
+ */
+export const partRenderKeyStats = { fullFingerprints: 0, boundCacheHits: 0 }
+
+/**
+ * Material-bound keys cached by immutable mesh identity plus the
+ * identities of the records that mesh actually binds (F02) — never by
+ * mesh alone (F01), so a bound edit, deletion or rebind presenting a
+ * different record object cannot serve a stale key, and returning to
+ * [] / omitted still restores the mesh-only key above. The per-mesh
+ * map is bounded (oldest entry evicted past the limit, so undo/redo
+ * oscillation between a few snapshots stays cached), and ownership is
+ * weak throughout: entries die with their mesh, record objects
+ * themselves are never retained (only a numeric identity in the
+ * signature string), and material lists are held by the index cache in
+ * `meshGeometry` only while the list itself is alive.
+ */
+const boundRenderKeyByMesh = new WeakMap<Mesh, Map<string, string>>()
+const BOUND_RENDER_KEY_LIMIT = 4
+
+/** Distinct non-null face materialIds of one immutable mesh, first-appearance order. */
+const distinctMaterialIdsByMesh = new WeakMap<Mesh, readonly string[]>()
+
+/** Stable numeric identity per record object (0 = unresolved); weak, never reused. */
+const materialRecordIdentity = new WeakMap<MaterialRecord, number>()
+let nextMaterialRecordIdentity = 1
+
+function distinctMaterialIdsForMesh(mesh: Mesh): readonly string[] {
+  let ids = distinctMaterialIdsByMesh.get(mesh)
+  if (ids === undefined) {
+    const seen = new Set<string>()
+    const distinct: string[] = []
+    for (const face of mesh.faces) {
+      const materialId = face.materialId ?? null
+      if (materialId !== null && !seen.has(materialId)) {
+        seen.add(materialId)
+        distinct.push(materialId)
+      }
+    }
+    ids = distinct
+    distinctMaterialIdsByMesh.set(mesh, ids)
+  }
+  return ids
+}
+
+/**
+ * Signature of everything a nonempty materials list can change for this
+ * mesh: the identity of the record each distinct bound materialId
+ * resolves to, in face-appearance order (0 when unresolved). Editing
+ * an unrelated record, reordering the list, or replacing the list with
+ * one holding the same record objects leaves the signature unchanged;
+ * a bound record replaced by a new object (any appearance edit,
+ * deletion, rebind) changes it.
+ */
+function boundRenderKeySignature(
+  mesh: Mesh,
+  materialIndex: ReadonlyMap<string, MaterialRecord>,
+): string {
+  const ids = distinctMaterialIdsForMesh(mesh)
+  if (ids.length === 0) {
+    return ''
+  }
+  const parts: string[] = []
+  for (const materialId of ids) {
+    const record = materialIndex.get(materialId)
+    if (record === undefined) {
+      parts.push('0')
+      continue
+    }
+    let identity = materialRecordIdentity.get(record)
+    if (identity === undefined) {
+      identity = nextMaterialRecordIdentity
+      nextMaterialRecordIdentity += 1
+      materialRecordIdentity.set(record, identity)
+    }
+    parts.push(String(identity))
+  }
+  return parts.join(',')
+}
+
+/**
  * Structural fingerprint of everything `derivePartGeometry` and material
  * creation read from a part's mesh: vertex ids/positions, face loops,
- * base colours, texture bindings/slots, UVs, and authored face flags
+ * base colours, texture bindings/slots, UVs, authored face flags
  * (smooth shading and explicit two-sidedness; face count included, so the
- * single-face double-sided rule is covered). Part-record transforms, names
- * and parents are deliberately excluded — those are matrix/metadata-only.
+ * single-face double-sided rule is covered), and every resolved
+ * material appearance input the derivation consumes — appearance
+ * colour, unlit, emissive, emissive strength, map tint, alpha
+ * mode/cutoff, metallic, roughness and record sidedness (F02).
+ * Part-record transforms, names and parents are deliberately excluded
+ * — those are matrix/metadata-only; a record's display name likewise.
  */
 export function partRenderKey(
   part: Pick<PartRecord, 'mesh'>,
   materials?: readonly MaterialRecord[],
 ): string {
   // The mesh-identity cache is only sound when no material record can
-  // resolve: omitted and empty lists are identical (`computePartRenderKey`
-  // normalizes both to [], resolving dangling materialIds to the face
-  // fallback values baked into the mesh fingerprint), so both take the
-  // mesh-only path. A nonempty list can change resolved appearance
-  // without touching any mesh object, so it must bypass the cache read
-  // AND write: a material-bound result is never cached under mesh alone,
-  // bound colour edits always recompute, and returning to [] / omitted
-  // restores the mesh-only key. Unresolved ids in a nonempty list keep
-  // the fallback values above via the uncached compute path.
+  // resolve: omitted and empty lists are identical (both resolve every
+  // materialId as dangling to the face fallback values baked into the
+  // mesh fingerprint), so both take the mesh-only path. A nonempty
+  // list takes the material-bound identity cache below — keyed by mesh
+  // AND the identities of its bound records, never by mesh alone — so
+  // an unchanged bound sync (same mesh, same record objects, even in a
+  // replaced list array) performs no full fingerprint, while any bound
+  // record edit, deletion or rebind recomputes. Returning to [] /
+  // omitted restores the mesh-only key untouched.
   if (materials === undefined || materials.length === 0) {
     const cached = renderKeyByMesh.get(part.mesh)
     if (cached !== undefined) {
       return cached
     }
-    const key = computePartRenderKey(part, materials)
+    const key = computePartRenderKey(part, materialIndexFor(materials))
     renderKeyByMesh.set(part.mesh, key)
     return key
   }
-  return computePartRenderKey(part, materials)
+  const materialIndex = materialIndexFor(materials)
+  const signature = boundRenderKeySignature(part.mesh, materialIndex)
+  let perMesh = boundRenderKeyByMesh.get(part.mesh)
+  const cached = perMesh?.get(signature)
+  if (cached !== undefined && perMesh !== undefined) {
+    partRenderKeyStats.boundCacheHits += 1
+    // Refresh recency so the bounded map keeps the working set.
+    perMesh.delete(signature)
+    perMesh.set(signature, cached)
+    return cached
+  }
+  const key = computePartRenderKey(part, materialIndex)
+  if (perMesh === undefined) {
+    perMesh = new Map()
+    boundRenderKeyByMesh.set(part.mesh, perMesh)
+  }
+  perMesh.set(signature, key)
+  while (perMesh.size > BOUND_RENDER_KEY_LIMIT) {
+    const oldest = perMesh.keys().next().value
+    if (oldest === undefined) {
+      break
+    }
+    perMesh.delete(oldest)
+  }
+  return key
 }
 
 function computePartRenderKey(
   part: Pick<PartRecord, 'mesh'>,
-  materials?: readonly MaterialRecord[],
+  materialIndex: ReadonlyMap<string, MaterialRecord>,
 ): string {
-  const materialDocument = { materials: materials ? [...materials] : [] }
+  partRenderKeyStats.fullFingerprints += 1
   const { vertices, faces } = part.mesh
   const chunks: string[] = []
   for (const vertex of vertices) {
@@ -132,22 +251,24 @@ function computePartRenderKey(
       face.uvs === null
         ? '-'
         : face.uvs.map((uv) => `${uv.u},${uv.v}`).join('|')
+    // One indexed lookup per face (F02); resolvers run against the
+    // bound record's singleton document, resolving identically to the
+    // full list (record wins, dangling falls through to face flags).
+    const boundRecord = boundMaterialRecord(materialIndex, face)
+    const materialDocument = materialDocumentForRecord(boundRecord)
     chunks.push(
       `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
         `t:${face.textureId}s:${face.slot}uv:${uvs}` +
         `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
         `ds:${
-          resolveMaterialDoubleSided(
-            face.materialId
-              ? materialDocument.materials.find((m) => m.id === face.materialId)
-              : undefined,
-          ) ??
-          (face.twoSided === true || faces.length === 1)
+          (resolveMaterialDoubleSided(boundRecord) ??
+          (face.twoSided === true || faces.length === 1))
             ? 1
             : 0
         }` +
         `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
         `em:${resolveEmissive(materialDocument, face)?.join(',') ?? '-'}` +
+        `ph:${resolveMetallic(boundRecord)},${resolveRoughness(boundRecord)},${resolveEmissiveStrength(boundRecord)}` +
         `mt:${face.textureId === null ? '-' : resolveMapTint(materialDocument, face)?.join(',') ?? '-'}` +
         `am:${resolveAlphaMode(materialDocument, face) ?? ''}:${resolveAlphaCutoff(materialDocument, face) ?? ''}` +
         `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,

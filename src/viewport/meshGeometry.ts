@@ -178,6 +178,87 @@ function toVec3(value: THREE.Vector3): Vec3 {
 }
 
 /**
+ * Diagnostic counter for material-index construction (test/diagnostic
+ * only, mirroring `outlineStats` in sceneObjects): incremented once per
+ * immutable materials list actually indexed. Repeated lookups against
+ * the same list identity reuse the index and never increment this.
+ */
+export const materialIndexStats = { builds: 0 }
+
+const EMPTY_MATERIAL_INDEX: ReadonlyMap<string, MaterialRecord> = new Map()
+const materialIndexByList = new WeakMap<
+  readonly MaterialRecord[],
+  { index: ReadonlyMap<string, MaterialRecord>; length: number }
+>()
+
+/**
+ * Index material records by id once per immutable list (F02): the first
+ * record for an id wins, matching `Array.find` precedence exactly, so
+ * duplicate-id lists resolve identically to the previous linear scans.
+ * Lists are immutable document snapshots; a length change on a reused
+ * list identity rebuilds so push/pop edits are still observed. Weak
+ * ownership: the index is released with its list.
+ */
+export function materialIndexFor(
+  materials: readonly MaterialRecord[] | undefined,
+): ReadonlyMap<string, MaterialRecord> {
+  if (materials === undefined || materials.length === 0) {
+    return EMPTY_MATERIAL_INDEX
+  }
+  const cached = materialIndexByList.get(materials)
+  if (cached !== undefined && cached.length === materials.length) {
+    return cached.index
+  }
+  materialIndexStats.builds += 1
+  const index = new Map<string, MaterialRecord>()
+  for (const record of materials) {
+    if (!index.has(record.id)) {
+      index.set(record.id, record)
+    }
+  }
+  materialIndexByList.set(materials, { index, length: materials.length })
+  return index
+}
+
+/** The record a face binds to under an index, or undefined (unassigned/dangling). */
+export function boundMaterialRecord(
+  index: ReadonlyMap<string, MaterialRecord>,
+  face: Pick<Face, 'materialId'>,
+): MaterialRecord | undefined {
+  const materialId = face.materialId ?? null
+  return materialId === null ? undefined : index.get(materialId)
+}
+
+const EMPTY_MATERIAL_DOCUMENT = { materials: [] as MaterialRecord[] }
+const materialDocumentByRecord = new WeakMap<
+  MaterialRecord,
+  { materials: MaterialRecord[] }
+>()
+
+/**
+ * Singleton resolver document holding only `record` (or the shared
+ * empty document when undefined). Every dual-carrier resolver reduces
+ * to a lookup in this one-element list — its first (only) match is the
+ * indexed bound record — so resolved appearance is identical to
+ * resolving against the full list, without a scan per resolver per
+ * face. Resolvers never mutate the document, so sharing is sound;
+ * weak ownership releases the wrapper with the record.
+ */
+export function materialDocumentForRecord(
+  record: MaterialRecord | undefined,
+): { materials: MaterialRecord[] } {
+  if (record === undefined) {
+    return EMPTY_MATERIAL_DOCUMENT
+  }
+  let document = materialDocumentByRecord.get(record)
+  if (document === undefined) {
+    document = { materials: [record] }
+    materialDocumentByRecord.set(record, document)
+  }
+  return document
+}
+
+/**
  * The resolvable authored-material binding of a face: its `materialId`
  * when present in `materials`, else null. Recorded for solid and
  * textured faces alike (name emission only; appearance precedence in
@@ -192,9 +273,7 @@ export function resolveBoundMaterialId(
   if (materialId === null) {
     return null
   }
-  return (materials ?? []).some((material) => material.id === materialId)
-    ? materialId
-    : null
+  return materialIndexFor(materials).has(materialId) ? materialId : null
 }
 
 function materialKeyForFace(
@@ -262,7 +341,10 @@ export function derivePartGeometry(
   // Shared appearance precedence (mapped texture > assigned material >
   // baseColor) via resolveFaceAppearanceColor; omitting materials resolves
   // every assignment as dangling, i.e. plain baseColor.
-  const materialDocument = { materials: materials ? [...materials] : [] }
+  // One indexed lookup per face (F02) instead of a linear scan per
+  // resolver: resolvers run against the bound record's singleton
+  // document, which resolves identically to the full list.
+  const materialIndex = materialIndexFor(materials)
   const positionsById = new Map(
     part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
   )
@@ -299,6 +381,8 @@ export function derivePartGeometry(
       continue
     }
 
+    const boundRecord = boundMaterialRecord(materialIndex, face)
+    const materialDocument = materialDocumentForRecord(boundRecord)
     const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
     const unlit = resolveUnlit(materialDocument, face)
     const emissive = resolveEmissive(materialDocument, face)
@@ -307,10 +391,6 @@ export function derivePartGeometry(
       face.textureId === null ? null : resolveMapTint(materialDocument, face)
     const alphaMode = resolveAlphaMode(materialDocument, face)
     const alphaCutoff = resolveAlphaCutoff(materialDocument, face)
-    const boundRecord =
-      face.materialId === null || face.materialId === undefined
-        ? undefined
-        : materialDocument.materials.find((record) => record.id === face.materialId)
     const metallic = resolveMetallic(boundRecord)
     const roughness = resolveRoughness(boundRecord)
     const emissiveStrength = resolveEmissiveStrength(boundRecord)
@@ -344,7 +424,7 @@ export function derivePartGeometry(
         mapTint,
         alphaMode,
         alphaCutoff,
-        materialId: resolveBoundMaterialId(face, materialDocument.materials),
+        materialId: boundRecord?.id ?? null,
         metallic,
         roughness,
         emissiveStrength,

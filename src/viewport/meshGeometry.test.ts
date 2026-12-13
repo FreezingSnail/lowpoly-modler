@@ -23,7 +23,10 @@ import {
   createPartWorldMatrix,
   derivePartGeometry,
   isTwoSidedFace,
+  materialIndexFor,
+  materialIndexStats,
   pickPart,
+  resolveBoundMaterialId,
   type DerivedPartGeometry,
 } from './meshGeometry'
 
@@ -543,5 +546,73 @@ describe('derivePartGeometry smooth shading', () => {
     const planeDerived = derivePartGeometry(plane)
     expect(planeDerived.faceSpans[0].twoSided).toBe(true)
     expect(planeDerived.materials[0].twoSided).toBe(true)
+  })
+})
+
+describe('material index (F02)', () => {
+  function boundPart(materialId: string): PartRecord {
+    const box = createPart({
+      id: 'part-index',
+      name: 'Indexed',
+      mesh: createBoxMesh({ idPrefix: 'part-index' }),
+    })
+    return {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face) => ({ ...face, materialId })),
+      },
+    }
+  }
+
+  it('indexes once per immutable list; first duplicate id wins; dangling falls back', () => {
+    const fillers = Array.from({ length: 64 }, (_, index) => ({
+      id: `filler-${index}`,
+      name: `Filler ${index}`,
+      color: [index, 0, 0, 255] as [number, number, number, number],
+    }))
+    const first = {
+      id: 'steel',
+      name: 'First',
+      color: [255, 0, 0, 255] as [number, number, number, number],
+      metallic: 0.25,
+      roughness: 0.4,
+      emissive: [0.5, 0, 0] as [number, number, number],
+      emissiveStrength: 3,
+    }
+    const second = {
+      ...first,
+      name: 'Second',
+      color: [0, 0, 255, 255] as [number, number, number, number],
+      metallic: 0.75,
+    }
+    const materials = [...fillers, first, second]
+    const part = boundPart('steel')
+
+    const builds0 = materialIndexStats.builds
+    const info = derivePartGeometry(part, materials).materials[0]!
+    expect(materialIndexStats.builds - builds0).toBe(1)
+    // Repeated derivation against the same list reuses the index.
+    derivePartGeometry(part, materials)
+    expect(materialIndexStats.builds - builds0).toBe(1)
+    expect(materialIndexFor(materials).get('steel')).toBe(first)
+    expect(materialIndexStats.builds - builds0).toBe(1)
+
+    expect(info.baseColor).toEqual([255, 0, 0, 255])
+    expect(info.metallic).toBe(0.25)
+    expect(info.roughness).toBe(0.4)
+    expect(info.emissiveStrength).toBe(3)
+    expect(info.materialId).toBe('steel')
+
+    // Dangling binding: matte defaults and face fallback colour.
+    const dangling = boundPart('missing')
+    const danglingInfo = derivePartGeometry(dangling, materials).materials[0]!
+    expect(danglingInfo.materialId).toBeNull()
+    expect(danglingInfo.metallic).toBe(0)
+    expect(danglingInfo.roughness).toBe(1)
+    expect(danglingInfo.emissiveStrength).toBe(1)
+    expect(resolveBoundMaterialId(dangling.mesh.faces[0]!, materials)).toBeNull()
+    expect(resolveBoundMaterialId(part.mesh.faces[0]!, materials)).toBe('steel')
+    expect(resolveBoundMaterialId(part.mesh.faces[0]!, undefined)).toBeNull()
   })
 })
