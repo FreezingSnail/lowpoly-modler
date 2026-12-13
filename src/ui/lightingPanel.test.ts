@@ -172,6 +172,67 @@ describe('lighting panel (P01)', () => {
     expect(markup).toContain('data-point-intensity="point-1"')
   })
 
+  it('labeled XYZ position inputs by stable point id (L02)', () => {
+    const markup = renderPanel()
+    // 8 points × 3 axes, each with stable-id hooks and an axis attribute.
+    expect(markup.match(/data-point-position=/g)).toHaveLength(24)
+    for (let i = 1; i <= 8; i += 1) {
+      expect(markup).toContain(`data-point-position="point-${i}"`)
+      for (const axis of ['x', 'y', 'z']) {
+        expect(markup).toContain(`data-point-position-axis="${axis}"`)
+        expect(markup).toContain(
+          `aria-label="Point light point-${i} position ${axis}"`,
+        )
+      }
+    }
+    // Authored positions flow through per point/axis (fixture: x=i-1,y=1,z=0).
+    const inputs = markup.split('<input')
+    const positionTag = (id: string, axis: string): string =>
+      inputs.find(
+        (t) =>
+          t.includes(`data-point-position="${id}"`) &&
+          t.includes(`data-point-position-axis="${axis}"`),
+      ) ?? ''
+    expect(positionTag('point-3', 'x')).toContain('value="2"')
+    expect(positionTag('point-3', 'y')).toContain('value="1"')
+    expect(positionTag('point-3', 'z')).toContain('value="0"')
+    expect(positionTag('point-8', 'x')).toContain('value="7"')
+    expect(positionTag('point-1', 'x')).toContain('value="0"')
+  })
+
+  it('XYZ inputs disable while editing; add re-enables after removal (L02)', () => {
+    const locked = renderPanel({ disabled: true })
+    const inputs = locked.split('<input')
+    const xyz = inputs.filter((t) => t.includes('data-point-position='))
+    expect(xyz).toHaveLength(24)
+    for (const tagText of xyz) {
+      expect(tagText).toContain('disabled')
+    }
+    // Seven points: add is enabled again (previously-full rig minus one).
+    const seven = renderPanel({
+      values: resolveLightingControlValues({
+        pointLights: Array.from({ length: 7 }, (_, i) => ({
+          id: `point-${i + 1}`,
+          color: [255, 180, 90] as [number, number, number],
+          position: { x: i, y: 1, z: 0 },
+          intensity: 2,
+          range: 6,
+        })),
+      }),
+    })
+    expect(tag(seven, 'data-point-add')).not.toContain('disabled')
+  })
+
+  it('placement-context prop is accepted without a camera (L02 fallback SSR)', () => {
+    const markup = renderPanel({
+      getPointLightPlacementContext: () => ({
+        target: { x: 100, y: -50, z: 200 },
+        boundsRadius: 10,
+      }),
+    })
+    expect(markup).toContain('data-point-add=""')
+  })
+
   it('no Helpers toggle until L03 supplies visibility state', () => {
     expect(renderPanel()).not.toContain('data-lighting-helpers-toggle')
     const withHelpers = renderPanel({ helpersVisible: false })

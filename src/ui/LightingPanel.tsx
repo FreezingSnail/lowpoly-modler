@@ -10,7 +10,7 @@
  * preserved verbatim from the toolbar group.
  *
  * Continuous controls (colours, intensities, direction components,
- * point range, brightness sliders) stage patches through the shared
+ * point range/position XYZ, brightness sliders) stage patches through the shared
  * `LightGestureController` when the caller supplies one: samples preview
  * via uniforms only (≤1 per frame, no document writes), numeric drafts
  * commit on Enter/blur, sliders commit on release, and Escape/window
@@ -34,12 +34,16 @@ import {
   hexToRgb,
   isLightingPanelEscapeKey,
   nextLightingPanelDisclosure,
+  nextPointLightId,
   removePointLightPatch,
   rgbToHex,
   toggleGlowPatch,
   updatePointLightPatch,
+  updatePointLightPositionPatch,
+  withoutPointLightDrafts,
   type LightingControlValues,
   type LightingPanelDisclosureState,
+  type PointLightPlacementContext,
 } from './lightingControls'
 import {
   parseLightGestureNumber,
@@ -60,6 +64,16 @@ export interface LightingPanelProps {
    * patching the document per input sample.
    */
   lightGesture?: LightGestureController
+  /**
+   * Read the camera placement context at the moment a point is added
+   * (L02): view target + camera quaternion + visible bounds radius.
+   * Read lazily per click because the camera moves without re-rendering
+   * the panel. Omit/null yields the deterministic (2,2,2) fallback.
+   */
+  getPointLightPlacementContext?: () =>
+    | PointLightPlacementContext
+    | null
+    | undefined
   /** Initial disclosure state (default closed). */
   initiallyOpen?: boolean
   /** Session-only helpers visibility (L03). Omit until L03 lands. */
@@ -73,6 +87,7 @@ export default function LightingPanel({
   disabled,
   onPatch,
   lightGesture,
+  getPointLightPlacementContext,
   initiallyOpen = false,
   helpersVisible,
   onHelpersVisibleChange,
@@ -115,6 +130,14 @@ export default function LightingPanel({
     })
   }
 
+  /** Drop every local draft owned by point `id` (L02). Called when the
+   *  point is removed — its id may be reused by a later add, and stale
+   *  text must never appear in (or commit onto) the new light — and
+   *  before an add that will reuse an id. */
+  const clearPointDrafts = (id: string): void => {
+    setDrafts((current) => withoutPointLightDrafts(current, id))
+  }
+
   /**
    * Cancel the active gesture (if it owns `key`) and drop its draft.
    * Safe to call redundantly: lost-capture after a committed release,
@@ -141,7 +164,15 @@ export default function LightingPanel({
     draftText: string,
   ): void => {
     if (!lightGesture) {
-      if (patch !== null) onPatch(patch)
+      // Legacy immediate patching still drafts incomplete text locally
+      // (L02: e.g. "-" or "" while typing a negative coordinate) and
+      // drops the draft once a parseable sample patches the document.
+      if (patch === null) {
+        setDraft(key, draftText)
+      } else {
+        clearDraft(key)
+        onPatch(patch)
+      }
       return
     }
     if (patch === null) {
@@ -602,6 +633,46 @@ export default function LightingPanel({
                         intensity,
                       }),
                   )}
+                  {(['x', 'y', 'z'] as const).map((axis) => {
+                    const positionKey = `point-${light.id}-position-${axis}`
+                    return (
+                      <input
+                        key={axis}
+                        type="number"
+                        aria-label={`Point light ${light.id} position ${axis}`}
+                        data-point-position={light.id}
+                        data-point-position-axis={axis}
+                        step={0.5}
+                        disabled={disabled}
+                        value={draftFor(positionKey) ?? light.position[axis]}
+                        onChange={(event) => {
+                          const value = parseLightGestureNumber(
+                            event.target.value,
+                          )
+                          continuousSample(
+                            positionKey,
+                            value === null
+                              ? null
+                              : updatePointLightPositionPatch(
+                                  values.pointLights,
+                                  light.id,
+                                  axis,
+                                  value,
+                                ),
+                            event.target.value,
+                          )
+                        }}
+                        onBlur={(event) =>
+                          finishGesture(
+                            positionKey,
+                            event.currentTarget.value,
+                            anyFinite,
+                          )
+                        }
+                        onKeyDown={numericKeyDown(positionKey, anyFinite)}
+                      />
+                    )
+                  })}
                   <input
                     type="number"
                     aria-label={`Point light ${light.id} range`}
@@ -632,11 +703,12 @@ export default function LightingPanel({
                     aria-label={`Remove point light ${light.id}`}
                     data-point-remove={light.id}
                     disabled={disabled}
-                    onClick={() =>
+                    onClick={() => {
+                      clearPointDrafts(light.id)
                       patchDiscrete(
                         removePointLightPatch(values.pointLights, light.id),
                       )
-                    }
+                    }}
                   >
                     ×
                   </button>
@@ -647,7 +719,17 @@ export default function LightingPanel({
               type="button"
               data-point-add=""
               disabled={disabled || !canAddPointLight(values)}
-              onClick={() => patchDiscrete(addPointLightPatch(values))}
+              onClick={() => {
+                // The new light reuses the first free id; drop any orphan
+                // drafts under it so stale text never leaks across (L02).
+                clearPointDrafts(nextPointLightId(values.pointLights))
+                patchDiscrete(
+                  addPointLightPatch(
+                    values,
+                    getPointLightPlacementContext?.() ?? null,
+                  ),
+                )
+              }}
             >
               + Point
             </button>

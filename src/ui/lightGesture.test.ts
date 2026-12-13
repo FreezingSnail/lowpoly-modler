@@ -6,7 +6,11 @@ import {
   type ProjectPresentationPatch,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
-import { directionalLightPatch } from './lightingControls'
+import {
+  directionalLightPatch,
+  resolveLightingControlValues,
+  updatePointLightPositionPatch,
+} from './lightingControls'
 import {
   LightGestureController,
   parseLightGestureNumber,
@@ -164,6 +168,58 @@ describe('LightGestureController (P03)', () => {
     expect(rig.session.document.presentation?.directional?.intensity).toBe(1)
     expect(rig.session.canUndo).toBe(false)
     expect(rig.session.undo()).toBe(false)
+  })
+
+  it('point position numeric commit: one point, one undo (L02)', () => {
+    const rig = makeRig(
+      basePresentation({
+        pointLights: [
+          {
+            id: 'point-1', color: [255, 180, 90],
+            position: { x: 1, y: 2, z: 3 }, intensity: 2, range: 6,
+          },
+          {
+            id: 'point-2', color: [10, 20, 30],
+            position: { x: 4, y: 5, z: 6 }, intensity: 3, range: 9,
+          },
+        ],
+      }),
+    )
+    const lights = resolveLightingControlValues(
+      rig.session.document.presentation,
+    ).pointLights
+    const token = rig.controller.begin('point-point-2-position-z')!
+    // Two staged samples (typing "6" → "60") collapse into one commit.
+    rig.controller.stage(
+      token,
+      updatePointLightPositionPatch(lights, 'point-2', 'z', 6),
+    )
+    rig.controller.stage(
+      token,
+      updatePointLightPositionPatch(lights, 'point-2', 'z', 60),
+    )
+    expect(rig.session.revision).toBe(0)
+    expect(rig.controller.commit(token)).toEqual({
+      outcome: 'committed',
+      applied: true,
+    })
+    expect(rig.commitCalls).toBe(1)
+
+    const committed = rig.session.document.presentation?.pointLights!
+    expect(committed.find((l) => l.id === 'point-2')?.position).toEqual({
+      x: 4, y: 5, z: 60,
+    })
+    expect(committed.find((l) => l.id === 'point-1')).toEqual(lights[0])
+
+    // Exactly one undo step restores the pre-edit position.
+    expect(rig.session.canUndo).toBe(true)
+    expect(rig.session.undo()).toBe(true)
+    expect(
+      rig.session.document.presentation?.pointLights?.find(
+        (l) => l.id === 'point-2',
+      )?.position,
+    ).toEqual({ x: 4, y: 5, z: 6 })
+    expect(rig.session.canUndo).toBe(false)
   })
 
   it('cancel restores the committed rig and records nothing', () => {

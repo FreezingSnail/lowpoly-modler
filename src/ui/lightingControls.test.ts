@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createProject,
+  patchProjectPresentation,
+  validateProjectDocument,
+  type PointLightRecord,
+} from '../editor/document'
+import {
+  FALLBACK_POINT_LIGHT_PLACEMENT,
   LIGHTING_PANEL_SECTION_IDS,
   addPointLightPatch,
   ambientLightPatch,
@@ -10,11 +17,14 @@ import {
   nextLightingPanelDisclosure,
   nextPointLightId,
   pointLightPatch,
+  pointLightPlacementFromContext,
   removePointLightPatch,
   resolveLightingControlValues,
   rgbToHex,
   toggleGlowPatch,
   updatePointLightPatch,
+  updatePointLightPositionPatch,
+  withoutPointLightDrafts,
   type LightingControlValues,
 } from './lightingControls'
 
@@ -149,6 +159,248 @@ describe('lighting control values (M11)', () => {
       'point-6', 'point-7', 'point-8',
     ])
     expect(canAddPointLight({ ...full, pointLights: removed })).toBe(true)
+  })
+
+  it('placement: view target + camera-rotated offset, range 2r (L02)', () => {
+    // Identity camera at a distant focus: offset (0.35,0.5,0.5) × 10.
+    expect(
+      pointLightPlacementFromContext({
+        target: { x: 100, y: -50, z: 200 },
+        boundsRadius: 10,
+      }),
+    ).toEqual({ position: { x: 103.5, y: -45, z: 205 }, range: 20 })
+    // Camera yawed +90° about Y: (0.35,0.5,0.5)×2 = (0.7,1,1) → (1,1,-0.7).
+    const yaw90 = Math.SQRT1_2
+    const rotated = pointLightPlacementFromContext({
+      target: { x: 0, y: 0, z: 0 },
+      cameraQuaternion: { x: 0, y: yaw90, z: 0, w: yaw90 },
+      boundsRadius: 2,
+    })
+    expect(rotated.range).toBe(4)
+    expect(rotated.position.x).toBeCloseTo(1, 12)
+    expect(rotated.position.y).toBeCloseTo(1, 12)
+    expect(rotated.position.z).toBeCloseTo(-0.7, 12)
+    // Non-unit quaternions normalize.
+    expect(
+      pointLightPlacementFromContext({
+        target: { x: 0, y: 0, z: 0 },
+        cameraQuaternion: { x: 0, y: 0, z: 0, w: 5 },
+        boundsRadius: 2,
+      }),
+    ).toEqual({ position: { x: 0.7, y: 1, z: 1 }, range: 4 })
+  })
+
+  it('placement: deterministic (2,2,2)/6 fallback for absent/invalid context', () => {
+    const fallback = FALLBACK_POINT_LIGHT_PLACEMENT
+    expect(pointLightPlacementFromContext()).toEqual(fallback)
+    expect(pointLightPlacementFromContext(null)).toEqual(fallback)
+    for (const boundsRadius of [null, undefined, 0, -3, NaN, Infinity]) {
+      expect(
+        pointLightPlacementFromContext({
+          target: { x: 9, y: 9, z: 9 },
+          boundsRadius,
+        }),
+      ).toEqual(fallback)
+    }
+    expect(
+      pointLightPlacementFromContext({
+        target: { x: NaN, y: 0, z: 0 },
+        boundsRadius: 3,
+      }),
+    ).toEqual(fallback)
+    expect(
+      pointLightPlacementFromContext({
+        target: { x: 0, y: Infinity, z: 0 },
+        boundsRadius: 3,
+      }),
+    ).toEqual(fallback)
+    for (const cameraQuaternion of [
+      { x: 0, y: 0, z: 0, w: 0 },
+      { x: NaN, y: 0, z: 0, w: 1 },
+      { x: Infinity, y: 0, z: 0, w: 1 },
+    ]) {
+      expect(
+        pointLightPlacementFromContext({
+          target: { x: 0, y: 0, z: 0 },
+          cameraQuaternion,
+          boundsRadius: 3,
+        }),
+      ).toEqual(fallback)
+    }
+    // Fallback results are fresh copies, never the shared constant.
+    const placed = pointLightPlacementFromContext()
+    placed.position.x = 999
+    expect(FALLBACK_POINT_LIGHT_PLACEMENT.position.x).toBe(2)
+  })
+
+  it('two adds near a distant focus get distinct ids; editing B never changes A (L02)', () => {
+    const context = {
+      target: { x: 100, y: -50, z: 200 },
+      boundsRadius: 10,
+    }
+    const empty: LightingControlValues = {
+      ...resolveLightingControlValues(undefined),
+      pointLights: [],
+    }
+    const first = addPointLightPatch(empty, context).pointLights!
+    expect(first).toHaveLength(1)
+    expect(first[0].position).toEqual({ x: 103.5, y: -45, z: 205 })
+    expect(first[0].range).toBe(20)
+
+    const second = addPointLightPatch(
+      { ...empty, pointLights: first },
+      context,
+    ).pointLights!
+    expect(second.map((l) => l.id)).toEqual(['point-1', 'point-2'])
+    expect(second[1].position).toEqual(first[0].position)
+
+    // Move B along Z only, then change B's range: A stays byte-identical.
+    const moved = updatePointLightPositionPatch(
+      second, 'point-2', 'z', 260,
+    ).pointLights!
+    expect(moved[1].position).toEqual({ x: 103.5, y: -45, z: 260 })
+    expect(moved[0]).toEqual(second[0])
+    const ranged = updatePointLightPatch(
+      moved, 'point-2', { range: 12 },
+    ).pointLights!
+    expect(ranged[1].range).toBe(12)
+    expect(ranged[0]).toEqual(second[0])
+  })
+
+  it('removal + id reuse: the new light is independent of its sibling (L02)', () => {
+    const a: PointLightRecord = {
+      id: 'point-1', color: [255, 180, 90],
+      position: { x: 1, y: 2, z: 3 }, intensity: 2, range: 6,
+    }
+    const b: PointLightRecord = {
+      id: 'point-2', color: [10, 20, 30],
+      position: { x: 4, y: 5, z: 6 }, intensity: 3, range: 9,
+    }
+    const removed = removePointLightPatch([a, b], 'point-1').pointLights!
+    expect(canAddPointLight({ ...resolveLightingControlValues(undefined), pointLights: removed })).toBe(true)
+    // Re-adding reuses point-1 with fresh placement values.
+    const readded = addPointLightPatch({
+      ...resolveLightingControlValues(undefined),
+      pointLights: removed,
+    }).pointLights!
+    expect(readded.map((l) => l.id)).toEqual(['point-2', 'point-1'])
+    expect(readded[1].position).toEqual({ x: 2, y: 2, z: 2 })
+
+    // Editing the reused id never touches the surviving sibling, and
+    // editing the sibling never touches the reused light.
+    const editedNew = updatePointLightPositionPatch(
+      readded, 'point-1', 'x', 77,
+    ).pointLights!
+    expect(editedNew[1].position).toEqual({ x: 77, y: 2, z: 2 })
+    expect(editedNew[0]).toEqual(b)
+    const editedSibling = updatePointLightPatch(
+      editedNew, 'point-2', { range: 4 },
+    ).pointLights!
+    expect(editedSibling[0].range).toBe(4)
+    expect(editedSibling[1]).toEqual(editedNew[1])
+  })
+
+  it('rejects NaN/infinity/nonpositive range without mutation (L02)', () => {
+    const lights: PointLightRecord[] = [
+      {
+        id: 'point-1', color: [255, 180, 90],
+        position: { x: 1, y: 2, z: 3 }, intensity: 2, range: 6,
+      },
+      {
+        id: 'point-2', color: [10, 20, 30],
+        position: { x: 4, y: 5, z: 6 }, intensity: 3, range: 9,
+      },
+    ]
+    const pristine = JSON.parse(JSON.stringify(lights)) as PointLightRecord[]
+    for (const range of [0, -1, NaN, Infinity, -Infinity]) {
+      expect(
+        updatePointLightPatch(lights, 'point-1', { range }).pointLights,
+      ).toEqual(pristine)
+    }
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      expect(
+        updatePointLightPatch(lights, 'point-1', {
+          position: { x: bad, y: 2, z: 3 },
+        }).pointLights,
+      ).toEqual(pristine)
+      expect(
+        updatePointLightPositionPatch(lights, 'point-2', 'y', bad).pointLights,
+      ).toEqual(pristine)
+      expect(
+        updatePointLightPatch(lights, 'point-1', { intensity: bad }).pointLights,
+      ).toEqual(pristine)
+    }
+    expect(
+      updatePointLightPatch(lights, 'point-1', { intensity: -0.5 }).pointLights,
+    ).toEqual(pristine)
+    // Unknown id + valid value is likewise a no-op.
+    expect(
+      updatePointLightPositionPatch(lights, 'point-9', 'x', 5).pointLights,
+    ).toEqual(pristine)
+    // The input list itself was never mutated.
+    expect(lights).toEqual(pristine)
+  })
+
+  it('draft cleanup drops only the removed point keys, incl. reused ids (L02)', () => {
+    const drafts = {
+      'point-point-1-position-x': '-',
+      'point-point-1-range': '',
+      'point-point-10-position-z': '5',
+      'point-point-2-intensity': '3',
+      'dir-intensity': '1',
+    }
+    expect(withoutPointLightDrafts(drafts, 'point-1')).toEqual({
+      'point-point-10-position-z': '5',
+      'point-point-2-intensity': '3',
+      'dir-intensity': '1',
+    })
+    expect(drafts['point-point-1-position-x']).toBe('-')
+  })
+
+  it('demo: distant-focus add, Z+range edit, save/reopen round-trip (L02)', () => {
+    const a: PointLightRecord = {
+      id: 'burst', color: [255, 200, 120],
+      position: { x: 0, y: 1, z: 0 }, intensity: 2, range: 6,
+    }
+    let document = createProject({ presentation: { pointLights: [{ ...a }] } })
+    const values = resolveLightingControlValues(document.presentation)
+    document = patchProjectPresentation(
+      document,
+      addPointLightPatch(values, {
+        target: { x: 100, y: -50, z: 200 },
+        boundsRadius: 10,
+      }),
+    )
+    const afterAdd = resolveLightingControlValues(document.presentation)
+    const added = afterAdd.pointLights.find((l) => l.id === 'point-1')!
+    expect(added.position).toEqual({ x: 103.5, y: -45, z: 205 })
+    expect(added.range).toBe(20)
+
+    document = patchProjectPresentation(
+      document,
+      updatePointLightPositionPatch(afterAdd.pointLights, 'point-1', 'z', 260),
+    )
+    const afterZ = resolveLightingControlValues(document.presentation)
+    document = patchProjectPresentation(
+      document,
+      updatePointLightPatch(afterZ.pointLights, 'point-1', { range: 12 }),
+    )
+
+    // Save/reopen: serialized document parses, validates, resolves equal.
+    const reopened = JSON.parse(JSON.stringify(document)) as typeof document
+    expect(validateProjectDocument(reopened)).toEqual([])
+    const resolved = resolveLightingControlValues(reopened.presentation)
+    const roundTripped = resolved.pointLights.find((l) => l.id === 'point-1')!
+    expect(roundTripped.position).toEqual({ x: 103.5, y: -45, z: 260 })
+    expect(roundTripped.range).toBe(12)
+    expect(resolved.pointLights.find((l) => l.id === 'burst')).toEqual(a)
+
+    // Removal after reopen leaves the sibling intact.
+    const removed = resolveLightingControlValues(
+      patchProjectPresentation(document, removePointLightPatch(resolved.pointLights, 'point-1'))
+        .presentation,
+    )
+    expect(removed.pointLights).toEqual([a])
   })
 
   it('hex helpers round-trip and reject malformed input', () => {

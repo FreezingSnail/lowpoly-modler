@@ -6642,6 +6642,9 @@ export default function App() {
               disabled={session.isEditing}
               onPatch={patchPresentation}
               lightGesture={lightGesture}
+              getPointLightPlacementContext={() =>
+                viewportRef.current?.getPointLightPlacementContext() ?? null
+              }
             />
             <div
               className="toolbar-group camera-group"

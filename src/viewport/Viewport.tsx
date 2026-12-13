@@ -140,6 +140,17 @@ export interface ViewportHandle {
   }
   /** Snapshot active camera position/target/aspect for view actions. */
   getCameraState: () => ViewportCameraState | null
+  /**
+   * Camera placement context for a newly added point light (L02): the
+   * active view target, the active camera's world quaternion, and the
+   * finite visible bounding-sphere radius (null when no visible bounds).
+   * Read-only snapshot; never moves the camera or touches the document.
+   */
+  getPointLightPlacementContext: () => {
+    target: Vec3
+    cameraQuaternion: { x: number; y: number; z: number; w: number }
+    boundsRadius: number | null
+  } | null
   /** Apply a pose (frameNodes view action); lens fields optional (R05). */
   setCameraState: (state: ViewportCameraPoseInput) => void
   /**
@@ -3140,6 +3151,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       getCameraState(): ViewportCameraState | null {
         return runtimeRef.current?.cameraRig.getCameraState() ?? null
+      },
+      getPointLightPlacementContext(): {
+        target: Vec3
+        cameraQuaternion: { x: number; y: number; z: number; w: number }
+        boundsRadius: number | null
+      } | null {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return null
+        }
+        const box = runtime.documentScene.visibleBounds()
+        let boundsRadius: number | null = null
+        if (box !== null && !box.isEmpty()) {
+          const radius = box.getSize(new THREE.Vector3()).length() / 2
+          boundsRadius = Number.isFinite(radius) ? radius : null
+        }
+        const target = runtime.cameraRig.target
+        const quaternion = runtime.cameraRig.camera.quaternion
+        return {
+          target: { x: target.x, y: target.y, z: target.z },
+          cameraQuaternion: {
+            x: quaternion.x,
+            y: quaternion.y,
+            z: quaternion.z,
+            w: quaternion.w,
+          },
+          boundsRadius,
+        }
       },
       setCameraState(state: ViewportCameraPoseInput): void {
         const runtime = runtimeRef.current
