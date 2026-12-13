@@ -211,6 +211,7 @@ import {
   type OutlineLoftInterpolationMode,
   type OutlineStationInput,
 } from '../editor/procedural/loftEnds'
+import type { SweepPathInterpolationMode } from '../editor/procedural/splineSweep'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -306,6 +307,9 @@ import {
   RECOLOR_FACES_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
+  MAX_SPLINE_SWEEP_STEPS,
+  MIN_SPLINE_SWEEP_STEPS,
+  SWEEP_PATH_INTERPOLATION_VALUES,
   EXTRUDE_PROFILE_DECLARATION,
   PANELIZE_QUAD_DECLARATION,
   WRAP_AROUND_DECLARATION,
@@ -463,6 +467,9 @@ export {
   MIN_SURFACE_CONTROL_AXIS,
   MIN_SURFACE_SEGMENTS,
   SURFACE_INTERPOLATION_VALUES,
+  MAX_SPLINE_SWEEP_STEPS,
+  MIN_SPLINE_SWEEP_STEPS,
+  SWEEP_PATH_INTERPOLATION_VALUES,
   CORNER_COUNT,
   MAX_CORNER_STEPS,
   MAX_ROUNDED_LOOP_POINTS,
@@ -2925,6 +2932,18 @@ export interface SweepProfileCommand {
   parentGroupId?: string | null
   /** Centreline polyline, 2..64 points (3..64 closed); see class doc. */
   path: Vec3[]
+  /**
+   * Optional Catmull-Rom path sampling (S04): only `"catmull-rom"`,
+   * required together with `steps`, open paths only in v1. Omitted
+   * (with `steps`) keeps the legacy polyline exactly.
+   */
+  pathInterpolation?: SweepPathInterpolationMode
+  /**
+   * Optional arc-spaced intervals along the Catmull-Rom path (S04):
+   * safe integer 1..63 (steps+1 rings), required together with
+   * `pathInterpolation`.
+   */
+  steps?: number
   /** Simple cross-section polygon, 3..32 points; see class doc. */
   section: SweepSectionPoint[]
   /** Wrap the band into a welded loop; defaults to false. */
@@ -5724,6 +5743,8 @@ export type EditDslIssueCode =
   | 'self-intersecting-sweep-section'
   | 'invalid-sweep-closure'
   | 'invalid-sweep-caps'
+  | 'invalid-sweep-path-interpolation'
+  | 'invalid-sweep-path-steps'
   | 'invalid-face-selector'
   | 'face-selector-too-large'
   | 'invalid-gradient-direction'
@@ -13901,6 +13922,88 @@ function validateSweepProfile(
       }
       issues.push(
         issue(codeByReason[sectionIssue.reason], issuePath, commandIndex, issueField, sectionIssue.message),
+      )
+    }
+  }
+
+  // S04 spline sampling: pathInterpolation + steps are required
+  // together, open paths only in v1; without both the legacy polyline
+  // (including closed sweeps) is unchanged.
+  const hasPathInterpolation = 'pathInterpolation' in command
+  const hasSteps = 'steps' in command
+  if (
+    hasPathInterpolation &&
+    !(SWEEP_PATH_INTERPOLATION_VALUES as readonly string[]).includes(command.pathInterpolation as string)
+  ) {
+    issues.push(
+      issue(
+        'invalid-sweep-path-interpolation',
+        `${path}.pathInterpolation`,
+        commandIndex,
+        'pathInterpolation',
+        `expected pathInterpolation to be one of ${SWEEP_PATH_INTERPOLATION_VALUES.join(', ')}`,
+      ),
+    )
+  }
+  if (
+    hasSteps &&
+    (typeof command.steps !== 'number' ||
+      !Number.isSafeInteger(command.steps) ||
+      command.steps < MIN_SPLINE_SWEEP_STEPS ||
+      command.steps > MAX_SPLINE_SWEEP_STEPS)
+  ) {
+    issues.push(
+      issue(
+        'invalid-sweep-path-steps',
+        `${path}.steps`,
+        commandIndex,
+        'steps',
+        `expected steps to be a safe integer in the ${MIN_SPLINE_SWEEP_STEPS}-${MAX_SPLINE_SWEEP_STEPS} range`,
+      ),
+    )
+  }
+  if (hasPathInterpolation && !hasSteps) {
+    issues.push(
+      issue(
+        'invalid-sweep-path-steps',
+        `${path}.steps`,
+        commandIndex,
+        'steps',
+        'steps is required when pathInterpolation is present',
+      ),
+    )
+  }
+  if (hasSteps && !hasPathInterpolation) {
+    issues.push(
+      issue(
+        'invalid-sweep-path-interpolation',
+        `${path}.pathInterpolation`,
+        commandIndex,
+        'pathInterpolation',
+        'pathInterpolation is required when steps is present',
+      ),
+    )
+  }
+  if (closed && (hasPathInterpolation || hasSteps)) {
+    if (hasPathInterpolation) {
+      issues.push(
+        issue(
+          'invalid-sweep-path-interpolation',
+          `${path}.pathInterpolation`,
+          commandIndex,
+          'pathInterpolation',
+          'pathInterpolation is not supported on a closed sweep in v1; omit it (and steps) for the legacy closed polyline',
+        ),
+      )
+    } else {
+      issues.push(
+        issue(
+          'invalid-sweep-path-steps',
+          `${path}.steps`,
+          commandIndex,
+          'steps',
+          'steps is not supported on a closed sweep in v1; omit it (and pathInterpolation) for the legacy closed polyline',
+        ),
       )
     }
   }

@@ -261,6 +261,10 @@ import {
   type ParametricStationInput,
 } from '../editor/procedural/parametricLoft'
 import {
+  SplineSweepError,
+  resolveSweepPath,
+} from '../editor/procedural/splineSweep'
+import {
   MIN_ROUND_CAP_STEPS,
   OutlineLoftError,
   buildOutlineLoftIndexedMesh,
@@ -5527,8 +5531,33 @@ function applyCreateSweep(
   const id = resolvePlannerCreationPartId(
     working, command.partId, 'sweep', baseRevision, index, commandPath,
   )
+  // S04: with pathInterpolation/steps the authored path is resampled
+  // by arc length first and the resampled points feed the same
+  // counts, caps and parallel-transport builder; without both fields
+  // the authored polyline is used verbatim (legacy, incl. closed).
+  let effectivePath: Vec3[]
+  try {
+    effectivePath = resolveSweepPath(command.path, {
+      pathInterpolation: command.pathInterpolation,
+      steps: command.steps,
+      closed: command.closed,
+    })
+  } catch (error) {
+    if (error instanceof SplineSweepError) {
+      fail(
+        issue(
+          error.code,
+          `${commandPath}.${error.field}`,
+          index,
+          error.field,
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
   const counts = countSweepGeometry({
-    path: command.path,
+    path: effectivePath,
     section: command.section,
     closed: command.closed,
     caps: command.caps,
@@ -5583,7 +5612,7 @@ function applyCreateSweep(
     id,
     name: command.name ?? 'Sweep',
     parentGroupId,
-    path: command.path,
+    path: effectivePath,
     section: command.section,
     closed: command.closed,
     caps: command.caps,

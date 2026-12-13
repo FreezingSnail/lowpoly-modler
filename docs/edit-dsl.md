@@ -1809,7 +1809,8 @@ its `segments` band faces), exactly like primitive faces.
 ### `sweep-profile`
 
 Create one editable swept part — a 2D cross-section polygon swept along
-a bounded 3D polyline path — as a single part, for curved trim and
+a bounded 3D polyline path (or, with the S04 spline fields below, an
+arc-length-resampled Catmull-Rom path) — as a single part, for curved trim and
 irregular tubing from a reusable profile. Placement follows `add-part`
 exactly: `position` is required and `rotation` (identity), `scale`
 (unit), `name` (`Sweep`), `baseColor` and `parentGroupId` are optional,
@@ -1844,14 +1845,40 @@ Vertex ids are `${partId}-vertex-ring-{point}-{j}`; face ids are
 | --- | --- |
 | `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
 | `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Sweep`; a non-null parent must name an existing group). |
-| `path` | Required flat list of 2–64 exact `{ x, y, z }` points (3–64 when `closed`), finite. One ring sits at each path point. Validity rules below. |
+| `path` | Required flat list of 2–64 exact `{ x, y, z }` points (3–64 when `closed`), finite. Without the spline fields one ring sits at each path point; with them the points are Catmull-Rom control points (below). Validity rules below. |
+| `pathInterpolation` | Optional spline mode (S04): only `"catmull-rom"` is accepted. Must be paired with `steps`; neither field may combine with `closed: true` in v1. Any other value is `invalid-sweep-path-interpolation` on `pathInterpolation`. |
+| `steps` | Optional spline intervals (S04): a safe integer 1–63 of arc-spaced intervals along the Catmull-Rom path (`steps`+1 rings). Must be paired with `pathInterpolation`; outside the range is `invalid-sweep-path-steps` on `steps`. |
 | `section` | Required flat list of 3–32 exact `{ x, y }` points (finite) forming a simple polygon in (frame normal, frame binormal) coordinates. Its signed-area sign defines facing. Validity rules below. |
 | `closed` | Optional: when true, the band wraps from the last ring back to the first (seam welded, no duplicated ring) and caps are ignored. Defaults to `false` (open path). Non-boolean is `invalid-sweep-closure` on `closed`. |
 | `caps` | Optional: when true (the default), each open end of an open path gets one planar ngon cap face using the ring loop (no centre vertex). Ignored when `closed`. Non-boolean is `invalid-sweep-caps` on `caps`. |
 | `smoothShading` | Optional: when true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. Non-boolean is `invalid-smooth-shading` on `smoothShading`. |
 
+**Spline paths (S04).** With `pathInterpolation: "catmull-rom"` and
+`steps`, the authored points are control points of an open uniform
+Catmull-Rom curve (the D02 centred-secant form), resampled by **arc
+length** into `steps` equal intervals — `steps`+1 rings with both
+authored endpoints reproduced exactly — and the resampled points are
+re-validated before sweeping (zero-length segments, zero tangents and
+≥175° reversals reject; duplicate authored points reject as before).
+The resampled polyline then feeds the unchanged parallel-transport
+frames, counts and caps below, so a straight authored path stays
+straight with equally spaced rings, and curved paths get continuous
+frames (adjacent band normals never flip). `steps` 63 is the maximum
+(64 rings, inside the 64-point path cap); 64 rejects. Closed sweeps
+stay on the legacy polyline in v1: combining `closed: true` with
+either spline field rejects. E.g. the acceptance conduit — four
+authored points, `steps: 24`, a six-point section — yields 25 rings ×
+6 = **150 vertices** and 146 faces (24×6 bands + 2 caps):
+
+```json
+{ "type": "sweep-profile", "partId": "conduit", "position": { "x": 0, "y": 7, "z": 0 },
+  "path": [ { "x": 0, "y": 0, "z": -18 }, { "x": 0, "y": 1, "z": -6 }, { "x": 1, "y": 1, "z": 6 }, { "x": 1, "y": 0, "z": 18 } ],
+  "pathInterpolation": "catmull-rom", "steps": 24,
+  "section": [ { "x": 0.5, "y": 0 }, { "x": 0.25, "y": 0.43 }, { "x": -0.25, "y": 0.43 }, { "x": -0.5, "y": 0 }, { "x": -0.25, "y": -0.43 }, { "x": 0.25, "y": -0.43 } ] }
+```
+
 **Frames (deterministic parallel transport, no Frenet frames).** One
-ring per path point, shared between adjacent bands. A ring tangent is
+ring per (resampled) path point, shared between adjacent bands. A ring tangent is
 its single segment direction at open ends, or the normalized bisector
 of the adjacent incoming/outgoing segment directions at interior points
 (wrapping when closed). The initial normal comes from the world axis in
@@ -1901,7 +1928,8 @@ over an adjacent edge — rejects with
 with `invalid-sweep-section`. Collinear points continuing along a
 straight section edge are legal.
 
-**Counts (exact).** Vertices: path points × section points. Faces:
+**Counts (exact).** Vertices: (resampled) path points × section points
+— `steps`+1 rings for a spline path. Faces:
 one band quad per (path segment, section edge) — path segments when
 open, path points when closed (wrap band included) — plus 2 cap ngons
 for an open capped sweep. E.g. the bend demo above has 12 vertices and
