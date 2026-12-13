@@ -26,6 +26,14 @@ import {
   type ViewportCameraPoseInput,
   type ViewportCameraState,
 } from '../viewport/cameraControls'
+import { namedCameras } from '../editor/document'
+import {
+  cameraPoseFromRecord,
+  planCameraCapture,
+  planCameraRemove,
+  planSetStartupCamera,
+  startupCameraPose,
+} from '../ui/namedCameraPicker'
 
 const WIDE_FLAT: CameraFramingBounds = {
   min: { x: -5, y: 0, z: -1 },
@@ -517,5 +525,207 @@ describe('frameNodes / restoreView (real rig host, large scene)', () => {
     const after = rig.getCameraState()
     expect(after.position).toEqual(beforeState.position)
     expect(after.target).toEqual(beforeState.target)
+  })
+})
+
+describe('named camera capture/recall (R16)', () => {
+  it('capture two poses, switch repeatedly transiently, only saves add undo', () => {
+    const session = new EditorSession(twoPartDocument())
+    const selection: LiveEditorSelection = {
+      partIds: ['part-near'], groupIds: [], faceIds: [],
+    }
+    let selectionReads = 0
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => {
+        selectionReads += 1
+        return selection
+      },
+    })
+    const rig = new ViewportCamera()
+    rig.setViewportSize(800, 400)
+
+    // Capture pose A (perspective, custom fov) and pose B (orthographic).
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      fovDegrees: 60,
+    })
+    const poseA = rig.getCameraState()
+    const saveA = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture(namedCameras(session.document), poseA, { name: 'Alpha' })],
+    })
+    expect(saveA.ok).toBe(true)
+    const idA = namedCameras(session.document)[0]?.id
+    expect(idA).toBeTruthy()
+
+    rig.setNamedView('front')
+    const poseB = rig.getCameraState()
+    const saveB = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture(namedCameras(session.document), poseB, { name: 'Front ortho' })],
+    })
+    expect(saveB.ok).toBe(true)
+    expect(namedCameras(session.document)).toHaveLength(2)
+    const recordA = namedCameras(session.document).find((c) => c.id === idA)!
+    const recordB = namedCameras(session.document).find((c) => c.name === 'Front ortho')!
+    expect(recordA.fovDegrees).toBe(60)
+    expect(recordB.projection).toBe('orthographic')
+
+    // Recall repeatedly: rig pose matches the captured record exactly,
+    // document/selection/revision untouched (transient, no undo entry).
+    const docBefore = session.document
+    const revBefore = session.revision
+    const selectionReadsBefore = selectionReads
+    for (let round = 0; round < 3; round += 1) {
+      rig.setCameraState(cameraPoseFromRecord(recordA))
+      const backA = rig.getCameraState()
+      expect(backA.projection).toBe('perspective')
+      expect(backA.fovDegrees).toBe(60)
+      expect(backA.position.x).toBeCloseTo(poseA.position.x, 6)
+      expect(backA.position.y).toBeCloseTo(poseA.position.y, 6)
+      expect(backA.position.z).toBeCloseTo(poseA.position.z, 6)
+      expect(backA.target).toEqual(poseA.target)
+
+      rig.setCameraState(cameraPoseFromRecord(recordB))
+      const backB = rig.getCameraState()
+      expect(backB.projection).toBe('orthographic')
+      expect(backB.orthoHeight).toBeCloseTo(poseB.orthoHeight!, 6)
+      expect(rig.orthographic.top).toBeCloseTo(poseB.orthoHeight! / 2, 6)
+    }
+    expect(session.document).toBe(docBefore)
+    expect(session.revision).toBe(revBefore)
+    expect(selectionReads).toBe(selectionReadsBefore)
+    expect(selection).toEqual({
+      partIds: ['part-near'], groupIds: [], faceIds: [],
+    })
+
+    // Replace is persistent (one undo step); recall after it is not.
+    rig.setCameraState({ position: { x: -6, y: 3, z: 9 }, target: { x: 1, y: 0, z: 0 } })
+    const replaced = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture(
+        namedCameras(session.document), rig.getCameraState(),
+        { cameraId: idA },
+      )],
+    })
+    expect(replaced.ok).toBe(true)
+    expect(namedCameras(session.document).find((c) => c.id === idA)?.position.x).toBeCloseTo(-6, 9)
+
+    // Undo removes the replace only; saves remain. Undo twice more removes them.
+    expect(session.undo()).toBe(true)
+    expect(namedCameras(session.document).find((c) => c.id === idA)?.position.x).toBeCloseTo(6, 9)
+    expect(session.undo()).toBe(true)
+    expect(namedCameras(session.document)).toHaveLength(1)
+    expect(session.undo()).toBe(true)
+    expect(namedCameras(session.document)).toHaveLength(0)
+    expect(session.canUndo).toBe(false)
+
+    // Remove planning executes through the same persistent path.
+    rig.setCameraState(cameraPoseFromRecord(recordA))
+    const saveAgain = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture([], rig.getCameraState(), { cameraId: 'camera-x', name: 'X' })],
+    })
+    expect(saveAgain.ok).toBe(true)
+    const removed = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraRemove('camera-x')],
+    })
+    expect(removed.ok).toBe(true)
+    expect(namedCameras(session.document)).toHaveLength(0)
+  })
+})
+
+describe('startup camera (R08)', () => {
+  it('opens at the saved hero pose then orbits freely; legacy/deleted fall back', () => {
+    const session = new EditorSession(twoPartDocument())
+    const api = createLiveEditorApi({ session })
+    const rig = new ViewportCamera()
+    rig.setViewportSize(800, 400)
+
+    // Legacy startup: no default -> null pose, rig untouched (default framing).
+    const legacyRig = new ViewportCamera()
+    legacyRig.setViewportSize(800, 400)
+    const legacyBefore = legacyRig.getCameraState()
+    expect(startupCameraPose(session.document)).toBeNull()
+    expect(legacyRig.getCameraState().position).toEqual(legacyBefore.position)
+
+    // Capture hero pose, save, mark startup camera (persistent commands).
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      fovDegrees: 55,
+    })
+    const heroPose = rig.getCameraState()
+    const saved = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture(
+        namedCameras(session.document), heroPose,
+        { cameraId: 'camera-hero', name: 'Hero' },
+      )],
+    })
+    expect(saved.ok).toBe(true)
+    const started = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planSetStartupCamera('camera-hero')],
+    })
+    expect(started.ok).toBe(true)
+    expect(session.document.presentation?.defaultCameraId).toBe('camera-hero')
+
+    // Simulated open: fresh rig applies startup pose once, then orbits freely.
+    const opened = new ViewportCamera()
+    opened.setViewportSize(800, 400)
+    const pose = startupCameraPose(session.document)
+    expect(pose).not.toBeNull()
+    opened.setCameraState(pose!)
+    const atHero = opened.getCameraState()
+    expect(atHero.fovDegrees).toBe(55)
+    expect(atHero.position.x).toBeCloseTo(heroPose.position.x, 6)
+    expect(atHero.position.y).toBeCloseTo(heroPose.position.y, 6)
+    expect(atHero.position.z).toBeCloseTo(heroPose.position.z, 6)
+    opened.orbit(40, 10)
+    expect(opened.getCameraState().position).not.toEqual(atHero.position)
+
+    // Unknown startup id rejects naming the field; document untouched.
+    const before = session.document
+    const unknown = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planSetStartupCamera('camera-missing')],
+    })
+    expect(unknown).toMatchObject({ ok: false })
+    if (!unknown.ok) {
+      expect(unknown.issues[0]?.code).toBe('unknown-camera')
+      expect(unknown.issues[0]?.path).toBe('commands[0].defaultCameraId')
+    }
+    expect(session.document).toBe(before)
+
+    // Deleting the startup record clears the default in the same step;
+    // startup resolution falls back to legacy (null).
+    const removed = api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraRemove('camera-hero')],
+    })
+    expect(removed.ok).toBe(true)
+    expect(session.document.presentation?.defaultCameraId).toBeUndefined()
+    expect(startupCameraPose(session.document)).toBeNull()
+
+    // Explicit clear also works when a record exists.
+    rig.setCameraState(heroPose)
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planCameraCapture([], rig.getCameraState(), { cameraId: 'camera-hero', name: 'Hero' })],
+    }).ok).toBe(true)
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planSetStartupCamera('camera-hero')],
+    }).ok).toBe(true)
+    expect(api.execute({
+      dslVersion: 1, baseRevision: session.revision,
+      commands: [planSetStartupCamera(null)],
+    }).ok).toBe(true)
+    expect(session.document.presentation?.defaultCameraId).toBeUndefined()
+    expect(startupCameraPose(session.document)).toBeNull()
   })
 })

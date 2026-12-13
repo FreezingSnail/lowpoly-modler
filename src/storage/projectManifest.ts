@@ -89,14 +89,20 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * links (`instanceLinks`, I03); older versions omit and reject the
  * field explicitly. Version 19 adds per-instance material overrides
  * (`materialOverrides` inside link records, I07); older versions omit
- * and reject the field explicitly.
+ * and reject the field explicitly. Version 20 adds presentation point
+ * lights (`pointLights` inside `presentation`, M09); older versions
+ * omit and reject the field explicitly. Version 21 adds the startup
+ * (default) camera id (`defaultCameraId` inside `presentation`, R08);
+ * older versions omit and reject the field explicitly. Version 22 adds
+ * the presentation glow toggle (`glow` inside `presentation`, M10);
+ * older versions omit and reject the field explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 19
+export const PROJECT_FORMAT_VERSION = 22
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -866,6 +872,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 16 ||
     formatVersion === 17 ||
     formatVersion === 18 ||
+    formatVersion === 19 ||
+    formatVersion === 20 ||
+    formatVersion === 21 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1005,6 +1014,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 16 ||
     formatVersion === 17 ||
     formatVersion === 18 ||
+    formatVersion === 19 ||
+    formatVersion === 20 ||
+    formatVersion === 21 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1189,13 +1201,24 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           "expected 'transparent' or an [r, g, b] array of integers 0-255",
         )
       }
-      for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
+      for (const field of ['ditheredLighting', 'antialias', 'outlines', 'glow'] as const) {
         if (
           presentation[field] !== undefined &&
           typeof presentation[field] !== 'boolean'
         ) {
           pushIssue(issues, `presentation.${field}`, 'expected a boolean')
         }
+      }
+      if (
+        presentation.glow !== undefined &&
+        knownFormatVersion &&
+        formatVersion < 22
+      ) {
+        pushIssue(
+          issues,
+          'presentation.glow',
+          `glow requires formatVersion 22, received ${formatVersion}`,
+        )
       }
       const validateManifestLight = (
         light: unknown,
@@ -1264,6 +1287,117 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
       }
       validateManifestLight(presentation.ambient, 'ambient')
       validateManifestLight(presentation.directional, 'directional')
+      if (presentation.pointLights !== undefined) {
+        const lightsPath = 'presentation.pointLights'
+        if (knownFormatVersion && formatVersion < 20) {
+          pushIssue(
+            issues,
+            lightsPath,
+            `point lights require formatVersion 20, received ${formatVersion}`,
+          )
+        }
+        if (!Array.isArray(presentation.pointLights)) {
+          pushIssue(issues, lightsPath, 'expected a pointLights array')
+        } else {
+          if (presentation.pointLights.length > 8) {
+            pushIssue(
+              issues,
+              lightsPath,
+              'expected at most 8 point lights',
+            )
+          }
+          const lightIds = new Set<string>()
+          presentation.pointLights.forEach((light: unknown, lightIndex: number) => {
+            const path = `${lightsPath}[${lightIndex}]`
+            if (!isRecord(light)) {
+              pushIssue(issues, path, 'expected a point light object')
+              return
+            }
+            if (typeof light.id !== 'string' || light.id.length === 0) {
+              pushIssue(issues, `${path}.id`, 'expected a non-empty point light id')
+            } else if (lightIds.has(light.id)) {
+              pushIssue(issues, `${path}.id`, `duplicate point light id "${light.id}"`)
+            } else {
+              lightIds.add(light.id)
+            }
+            const color = light.color as unknown[] | undefined
+            if (
+              !Array.isArray(color) ||
+              color.length !== 3 ||
+              color.some(
+                (channel: unknown) =>
+                  typeof channel !== 'number' ||
+                  !Number.isSafeInteger(channel) ||
+                  channel < 0 ||
+                  channel > 255,
+              )
+            ) {
+              pushIssue(
+                issues,
+                `${path}.color`,
+                'expected an [r, g, b] array of integers 0-255',
+              )
+            }
+            const position = light.position as Record<string, unknown> | undefined
+            if (
+              position === null ||
+              typeof position !== 'object' ||
+              !(['x', 'y', 'z'] as const).every(
+                (axis) =>
+                  typeof position[axis] === 'number' &&
+                  Number.isFinite(position[axis]),
+              )
+            ) {
+              pushIssue(
+                issues,
+                `${path}.position`,
+                'expected a finite { x, y, z } position',
+              )
+            }
+            if (
+              typeof light.intensity !== 'number' ||
+              !Number.isFinite(light.intensity) ||
+              light.intensity < 0
+            ) {
+              pushIssue(
+                issues,
+                `${path}.intensity`,
+                'expected a finite nonnegative intensity',
+              )
+            }
+            if (
+              typeof light.range !== 'number' ||
+              !Number.isFinite(light.range) ||
+              light.range <= 0
+            ) {
+              pushIssue(
+                issues,
+                `${path}.range`,
+                'expected a finite positive range',
+              )
+            }
+          })
+        }
+      }
+      if (presentation.defaultCameraId !== undefined) {
+        if (knownFormatVersion && formatVersion < 21) {
+          pushIssue(
+            issues,
+            'presentation.defaultCameraId',
+            `startup camera requires formatVersion 21, received ${formatVersion}`,
+          )
+        }
+        if (
+          typeof presentation.defaultCameraId !== 'string' ||
+          presentation.defaultCameraId.length === 0
+        ) {
+          pushIssue(
+            issues,
+            'presentation.defaultCameraId',
+            'expected a non-empty startup camera id string',
+          )
+        }
+      }
     }
   }
 
@@ -1582,6 +1716,8 @@ export function serializeProjectManifest(
       document.presentation.ditheredLighting !== undefined ||
       document.presentation.antialias !== undefined ||
       document.presentation.outlines !== undefined ||
+      document.presentation.glow !== undefined ||
+      document.presentation.defaultCameraId !== undefined ||
       hasLighting)
 
   const hasInstanceLinks = (document.instanceLinks?.length ?? 0) > 0
@@ -1590,7 +1726,19 @@ export function serializeProjectManifest(
     (link) => link.materialOverrides !== undefined && Object.keys(link.materialOverrides).length > 0,
   )
 
-  const formatVersion: ProjectFormatVersion = hasMaterialOverrides
+  const hasPointLights = (document.presentation?.pointLights?.length ?? 0) > 0
+
+  const hasStartupCamera = document.presentation?.defaultCameraId !== undefined
+
+  const hasGlow = document.presentation?.glow !== undefined
+
+  const formatVersion: ProjectFormatVersion = hasGlow
+    ? 22
+    : hasStartupCamera
+    ? 21
+    : hasPointLights
+    ? 20
+    : hasMaterialOverrides
     ? 19
     : hasInstanceLinks
     ? 18
@@ -1700,7 +1848,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19
+    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -1727,7 +1875,7 @@ export function serializeProjectManifest(
     ...(formatVersion >= 7 && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
-    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19
+    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22
       ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
       : {}),
     ...(formatVersion >= 14 && document.presentation !== undefined

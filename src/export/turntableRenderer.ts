@@ -23,6 +23,10 @@ import {
 export { collectOutlineSegments, MAX_OUTLINE_SEGMENTS } from '../viewport/sceneObjects'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import {
+  applyGlowPass,
+  type GlowPassReport,
+} from '../viewport/ditheredLighting'
+import {
   normalizeTurntableSettings,
   shotAngleDegrees,
   shotAngles,
@@ -87,6 +91,13 @@ export interface TurntableCaptureSnapshot {
    * the overlay never enters the document or any export.
    */
   readonly outline?: boolean
+  /**
+   * Optional glow for bright surfaces (M10): capped reduced-resolution
+   * bloom over captured pixels in this physical renderer only. Defaults
+   * false (legacy frames byte-identical); alpha is preserved and
+   * unavailable targets are reported in the result, never recoloured.
+   */
+  readonly glow?: boolean
   /** Grid/shot settings; omitted fields use the shared planner defaults. */
   readonly settings?: TurntableSettingsInput
 }
@@ -109,6 +120,8 @@ export interface TurntableRenderResult {
   readonly antialias: boolean
   /** Whether the edge-outline overlay was rendered (R11; default false). */
   readonly outline: boolean
+  /** Glow request/application report (M10); unavailable targets report a reason. */
+  readonly glow: { readonly requested: boolean; readonly applied: boolean; readonly reason?: string }
   readonly framing: TurntableFraming
   /** Normalized settings; `startAngleDegrees` is relative to the heading. */
   readonly settings: TurntableSettings
@@ -499,6 +512,14 @@ export async function renderTurntableFrames(
   if (snapshot.outline !== undefined && typeof snapshot.outline !== 'boolean') {
     throw new RangeError('Turntable outline must be a boolean.')
   }
+  if (snapshot.glow !== undefined && typeof snapshot.glow !== 'boolean') {
+    throw new RangeError('Turntable glow must be a boolean.')
+  }
+  const glowRequested = snapshot.glow ?? false
+  let glowReport: GlowPassReport | { requested: false; applied: false } = {
+    requested: false,
+    applied: false,
+  }
   const antialiasRequested = snapshot.antialias ?? true
   const outlineRequested = snapshot.outline ?? false
   const clearColor = snapshot.clearColor ?? null
@@ -744,6 +765,13 @@ export async function renderTurntableFrames(
         settings.cellHeight,
         bottomUp,
       )
+      if (glowRequested) {
+        glowReport = applyGlowPass(
+          bottomUp,
+          settings.cellWidth,
+          settings.cellHeight,
+        )
+      }
 
       frames.push({
         frameIndex,
@@ -779,6 +807,7 @@ export async function renderTurntableFrames(
       projectionMatrix: [...camera.projectionMatrix.elements],
       antialias: effectiveAntialias,
       outline: outlineRequested,
+      glow: glowReport,
       framing,
       settings,
       anglesDegrees,

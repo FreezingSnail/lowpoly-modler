@@ -24,6 +24,7 @@ import {
   resolveEmissive,
   resolveFaceAppearanceColor,
   resolveMapTint,
+  resolveMaterialDoubleSided,
   resolveUnlit,
 } from '../editor/document'
 import {
@@ -128,6 +129,16 @@ function computePartRenderKey(
       `f:${face.id}[${face.vertexIds.join('|')}]c:${face.baseColor.join(',')}` +
         `t:${face.textureId}s:${face.slot}uv:${uvs}` +
         `sm:${face.smoothShading === true ? 1 : 0}ts:${face.twoSided === true ? 1 : 0}` +
+        `ds:${
+          resolveMaterialDoubleSided(
+            face.materialId
+              ? materialDocument.materials.find((m) => m.id === face.materialId)
+              : undefined,
+          ) ??
+          (face.twoSided === true || faces.length === 1)
+            ? 1
+            : 0
+        }` +
         `ul:${resolveUnlit(materialDocument, face) ? 1 : 0}` +
         `em:${resolveEmissive(materialDocument, face)?.join(',') ?? '-'}` +
         `mt:${face.textureId === null ? '-' : resolveMapTint(materialDocument, face)?.join(',') ?? '-'}` +

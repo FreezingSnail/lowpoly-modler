@@ -22,6 +22,7 @@ import type {
 import {
   createGroup,
   findLayoutViolations,
+  namedCameras,
   patchProjectPresentation,
 } from './editor/document'
 import {
@@ -324,6 +325,13 @@ import {
   sourceMaterialIdsForLink,
   uniqueLinkedPlacementId,
 } from './ui/partsTree'
+import {
+  cameraPoseFromRecord,
+  planCameraCapture,
+  planCameraRemove,
+  planSetStartupCamera,
+  startupCameraPose,
+} from './ui/namedCameraPicker'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   isOperationCurrent,
@@ -559,6 +567,10 @@ export default function App() {
   )
   const [cameraView, setCameraView] =
     useState<ActiveCameraView>('perspective')
+  /** Named-camera picker selection (R16); recall is transient, capture is persistent. */
+  const [selectedNamedCameraId, setSelectedNamedCameraId] =
+    useState<string | null>(null)
+  const [namedCameraName, setNamedCameraName] = useState('')
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
@@ -830,6 +842,8 @@ export default function App() {
     tool: AnimateTool
   } | null>(null)
   const projectGenerationRef = useRef(projectLifecycle.generation)
+  /** Generation whose startup camera (R08) was already applied; -1 = none yet. */
+  const startupCameraGenerationRef = useRef(-1)
 
   const liveApi = useMemo(
     () =>
@@ -999,6 +1013,24 @@ export default function App() {
       projectReplaced,
     })
   }, [animationWorkspace, document, projectLifecycle, session])
+
+  // R08: apply the startup (default) camera once per project generation on
+  // open; afterward the rig is free. Legacy projects resolve to null and
+  // keep the default rig pose byte-identical.
+  useEffect(() => {
+    const generation = projectLifecycle.generation
+    if (startupCameraGenerationRef.current === generation) return
+    const pose = startupCameraPose(document)
+    if (pose === null) {
+      startupCameraGenerationRef.current = generation
+      return
+    }
+    const viewport = viewportRef.current
+    if (viewport === null || viewport.getCameraState() === null) return
+    viewport.setCameraState(pose)
+    startupCameraGenerationRef.current = generation
+    setSelectedNamedCameraId(document.presentation?.defaultCameraId ?? null)
+  }, [document, projectLifecycle])
 
   // A project replacement invalidates the frozen turntable snapshot. Opening
   // a project closes the dialog before the new identity is published.
@@ -4049,6 +4081,86 @@ export default function App() {
     }
   }
 
+  /** R16: capture the current rig pose as a saved camera (persistent, undoable). */
+  const handleCaptureNamedCamera = (replace: boolean): void => {
+    const state = viewportRef.current?.getCameraState() ?? null
+    if (state === null) {
+      setStatus('No viewport camera to capture')
+      return
+    }
+    const cameras = namedCameras(document)
+    const existingId = replace ? selectedNamedCameraId : null
+    if (replace && (existingId === null || !cameras.some((c) => c.id === existingId))) {
+      setStatus('Choose a saved camera to replace')
+      return
+    }
+    const command = planCameraCapture(cameras, state, {
+      ...(existingId !== null ? { cameraId: existingId } : {}),
+      name: namedCameraName,
+    })
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [command],
+    })
+    if (result.ok) {
+      setSelectedNamedCameraId(command.cameraId)
+      setNamedCameraName('')
+      setStatus(
+        replace
+          ? `Replaced camera ${command.name ?? command.cameraId}`
+          : `Saved camera ${command.name ?? command.cameraId}`,
+      )
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Camera capture failed')
+    }
+  }
+
+  /** R16: recall a saved camera into the rig (transient; document/selection untouched). */
+  const handleRecallNamedCamera = (cameraId: string): void => {
+    const record = namedCameras(document).find((c) => c.id === cameraId)
+    if (record === undefined) return
+    viewportRef.current?.setCameraState(cameraPoseFromRecord(record))
+    setSelectedNamedCameraId(cameraId)
+    setStatus(`Camera ${record.name}`)
+  }
+
+  /**
+   * R08: toggle the selected camera as startup (persistent, undoable).
+   * Selecting the current startup camera again clears it to legacy startup.
+   */
+  const handleToggleStartupCamera = (): void => {
+    if (selectedNamedCameraId === null) return
+    const isStartup =
+      document.presentation?.defaultCameraId === selectedNamedCameraId
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [planSetStartupCamera(isStartup ? null : selectedNamedCameraId)],
+    })
+    if (result.ok) {
+      setStatus(isStartup ? 'Cleared startup camera' : 'Set startup camera')
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Startup camera failed')
+    }
+  }
+
+  /** R16: remove the selected saved camera (persistent, undoable). */
+  const handleRemoveNamedCamera = (): void => {
+    if (selectedNamedCameraId === null) return
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [planCameraRemove(selectedNamedCameraId)],
+    })
+    if (result.ok) {
+      setSelectedNamedCameraId(null)
+      setStatus('Removed saved camera')
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Camera remove failed')
+    }
+  }
+
   const handleOpenTurntable = (): void => {
     setExportError(null)
     if (session.isEditing || paintStrokeRef.current !== null) {
@@ -6515,6 +6627,89 @@ export default function App() {
                 onClick={() => viewportRef.current?.setNamedView('top')}
               >
                 Top
+              </button>
+              <select
+                className="named-camera-select"
+                aria-label="Saved camera"
+                data-named-camera-select=""
+                value={
+                  selectedNamedCameraId !== null &&
+                  namedCameras(document).some(
+                    (c) => c.id === selectedNamedCameraId,
+                  )
+                    ? selectedNamedCameraId
+                    : ''
+                }
+                onChange={(event) => {
+                  if (event.target.value !== '') {
+                    handleRecallNamedCamera(event.target.value)
+                  }
+                }}
+              >
+                <option value="">Saved camera…</option>
+                {namedCameras(document).map((camera) => (
+                  <option key={camera.id} value={camera.id}>
+                    {camera.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="named-camera-name"
+                aria-label="Named camera name"
+                placeholder="Camera name"
+                value={namedCameraName}
+                onChange={(event) => setNamedCameraName(event.target.value)}
+              />
+              <button
+                type="button"
+                data-named-camera-capture=""
+                onClick={() => handleCaptureNamedCamera(false)}
+              >
+                Capture
+              </button>
+              <button
+                type="button"
+                data-named-camera-replace=""
+                disabled={
+                  selectedNamedCameraId === null ||
+                  !namedCameras(document).some(
+                    (c) => c.id === selectedNamedCameraId,
+                  )
+                }
+                onClick={() => handleCaptureNamedCamera(true)}
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                data-named-camera-remove=""
+                disabled={
+                  selectedNamedCameraId === null ||
+                  !namedCameras(document).some(
+                    (c) => c.id === selectedNamedCameraId,
+                  )
+                }
+                onClick={handleRemoveNamedCamera}
+              >
+                Remove
+              </button>
+              <button
+                type="button"
+                data-named-camera-startup=""
+                aria-pressed={
+                  selectedNamedCameraId !== null &&
+                  document.presentation?.defaultCameraId ===
+                    selectedNamedCameraId
+                }
+                disabled={
+                  selectedNamedCameraId === null ||
+                  !namedCameras(document).some(
+                    (c) => c.id === selectedNamedCameraId,
+                  )
+                }
+                onClick={handleToggleStartupCamera}
+              >
+                Startup
               </button>
             </div>
             <button

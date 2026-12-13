@@ -292,6 +292,20 @@
   white-space: nowrap;
 }
 
+.named-camera-select,
+.named-camera-name {
+  padding: 2px 3px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.named-camera-name {
+  width: 84px;
+}
+
 .paint-controls {
   display: flex;
   align-items: center;

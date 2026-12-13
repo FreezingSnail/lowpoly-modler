@@ -862,6 +862,23 @@ export interface AmbientPresentationLight {
   intensity: number
 }
 
+/** Maximum point lights in project presentation (M09). */
+export const MAX_POINT_LIGHTS = 8
+
+/** One world-space point light record in project presentation (M09). */
+export interface PointLightRecord {
+  /** Stable light id, unique within the presentation list. */
+  id: string
+  /** sRGB colour [r,g,b] integers 0-255. */
+  color: readonly [number, number, number]
+  /** World-space light position. */
+  position: Vec3
+  /** Nonnegative finite intensity multiplier. */
+  intensity: number
+  /** Finite positive cutoff distance; influence falls linearly to 0 at range. */
+  range: number
+}
+
 /** Directional light record in project presentation (M08). */
 export interface DirectionalPresentationLight {
   /** sRGB colour [r,g,b] integers 0-255. */
@@ -881,10 +898,20 @@ export interface ProjectPresentation {
   antialias?: boolean
   /** Low-poly edge outlines (R11/R13); absent = false (legacy). */
   outlines?: boolean
+  /** Optional glow/bloom for bright surfaces in physical renders (M10); absent = false (legacy). */
+  glow?: boolean
   /** Ambient light (M08); absent = legacy ambient floor only. */
   ambient?: AmbientPresentationLight
   /** Directional light (M08); absent = legacy fixed key direction/white light. */
   directional?: DirectionalPresentationLight
+  /** Bounded world-space point lights (M09), at most MAX_POINT_LIGHTS; absent = none. */
+  pointLights?: PointLightRecord[]
+  /**
+   * Startup (default) named camera id (R08), applied once on project open;
+   * absent = legacy default view. A dangling id (record deleted outside the
+   * save-camera remove path) resolves to legacy startup at application time.
+   */
+  defaultCameraId?: string
 }
 
 /**
@@ -1102,6 +1129,9 @@ export function cloneProjectPresentation(
     ...(presentation.outlines === undefined
       ? {}
       : { outlines: presentation.outlines }),
+    ...(presentation.glow === undefined
+      ? {}
+      : { glow: presentation.glow }),
     ...(presentation.ambient === undefined
       ? {}
       : {
@@ -1119,6 +1149,20 @@ export function cloneProjectPresentation(
             direction: { ...presentation.directional.direction },
           },
         }),
+    ...(presentation.pointLights === undefined
+      ? {}
+      : {
+          pointLights: presentation.pointLights.map((light) => ({
+            id: light.id,
+            color: [...light.color] as [number, number, number],
+            position: { ...light.position },
+            intensity: light.intensity,
+            range: light.range,
+          })),
+        }),
+    ...(presentation.defaultCameraId === undefined
+      ? {}
+      : { defaultCameraId: presentation.defaultCameraId }),
   }
 }
 
@@ -1151,14 +1195,40 @@ function directionalLightEqual(
   )
 }
 
+function pointLightsEqual(
+  a: PointLightRecord[] | undefined,
+  b: PointLightRecord[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  if (a.length !== b.length) return false
+  return a.every((light, index) => {
+    const other = b[index]
+    return (
+      light.id === other.id &&
+      light.intensity === other.intensity &&
+      light.range === other.range &&
+      light.color[0] === other.color[0] &&
+      light.color[1] === other.color[1] &&
+      light.color[2] === other.color[2] &&
+      light.position.x === other.position.x &&
+      light.position.y === other.position.y &&
+      light.position.z === other.position.z
+    )
+  })
+}
+
 /** Patch fields for {@link patchProjectPresentation}; null clears a field. */
 export interface ProjectPresentationPatch {
   background?: readonly [number, number, number] | 'transparent' | null
   ditheredLighting?: boolean | null
   antialias?: boolean | null
   outlines?: boolean | null
+  glow?: boolean | null
   ambient?: AmbientPresentationLight | null
   directional?: DirectionalPresentationLight | null
+  pointLights?: PointLightRecord[] | null
+  /** Startup named camera id (R08); null clears to legacy startup. */
+  defaultCameraId?: string | null
 }
 
 /**
@@ -1190,6 +1260,10 @@ export function patchProjectPresentation(
     if (patch.outlines === null) delete next.outlines
     else next.outlines = patch.outlines
   }
+  if ('glow' in patch) {
+    if (patch.glow === null) delete next.glow
+    else next.glow = patch.glow
+  }
   if ('ambient' in patch) {
     const ambient = patch.ambient
     if (ambient === null || ambient === undefined) delete next.ambient
@@ -1211,21 +1285,47 @@ export function patchProjectPresentation(
       }
     }
   }
+  if ('pointLights' in patch) {
+    const pointLights = patch.pointLights
+    if (pointLights === null || pointLights === undefined) delete next.pointLights
+    else {
+      next.pointLights = pointLights.map((light) => ({
+        id: light.id,
+        color: [...light.color] as [number, number, number],
+        position: { ...light.position },
+        intensity: light.intensity,
+        range: light.range,
+      }))
+    }
+  }
+  if ('defaultCameraId' in patch) {
+    if (patch.defaultCameraId === null || patch.defaultCameraId === undefined) {
+      delete next.defaultCameraId
+    } else {
+      next.defaultCameraId = patch.defaultCameraId
+    }
+  }
   const unchanged =
     next.background === current?.background &&
     next.ditheredLighting === current?.ditheredLighting &&
     next.antialias === current?.antialias &&
     next.outlines === current?.outlines &&
+    next.glow === current?.glow &&
     ambientLightEqual(next.ambient, current?.ambient) &&
-    directionalLightEqual(next.directional, current?.directional)
+    directionalLightEqual(next.directional, current?.directional) &&
+    pointLightsEqual(next.pointLights, current?.pointLights) &&
+    next.defaultCameraId === current?.defaultCameraId
   if (unchanged) return document
   const presentation =
     next.background === undefined &&
     next.ditheredLighting === undefined &&
     next.antialias === undefined &&
     next.outlines === undefined &&
+    next.glow === undefined &&
     next.ambient === undefined &&
-    next.directional === undefined
+    next.directional === undefined &&
+    (next.pointLights === undefined || next.pointLights.length === 0) &&
+    next.defaultCameraId === undefined
       ? undefined
       : next
   const result: ProjectDocument = { ...document }
@@ -2321,7 +2421,7 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           )
         }
       }
-      for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
+      for (const field of ['ditheredLighting', 'antialias', 'outlines', 'glow'] as const) {
         if (
           presentation[field] !== undefined &&
           typeof presentation[field] !== 'boolean'
@@ -2400,6 +2500,102 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         'directional',
         true,
       )
+      if (presentation.pointLights !== undefined) {
+        const lightsPath = `${presentationPath}.pointLights`
+        if (!Array.isArray(presentation.pointLights)) {
+          pushIssue(issues, lightsPath, 'expected a pointLights array')
+        } else {
+          if (presentation.pointLights.length > MAX_POINT_LIGHTS) {
+            pushIssue(
+              issues,
+              lightsPath,
+              `expected at most ${MAX_POINT_LIGHTS} point lights`,
+            )
+          }
+          const lightIds = new Set<string>()
+          presentation.pointLights.forEach((light: unknown, lightIndex: number) => {
+            const path = `${lightsPath}[${lightIndex}]`
+            if (!isRecord(light)) {
+              pushIssue(issues, path, 'expected a point light object')
+              return
+            }
+            if (typeof light.id !== 'string' || light.id.length === 0) {
+              pushIssue(issues, `${path}.id`, 'expected a non-empty point light id')
+            } else if (lightIds.has(light.id)) {
+              pushIssue(issues, `${path}.id`, `duplicate point light id "${light.id}"`)
+            } else {
+              lightIds.add(light.id)
+            }
+            const color = light.color as readonly unknown[] | undefined
+            if (
+              !Array.isArray(color) ||
+              color.length !== 3 ||
+              color.some(
+                (channel) =>
+                  typeof channel !== 'number' ||
+                  !Number.isSafeInteger(channel) ||
+                  channel < 0 ||
+                  channel > 255,
+              )
+            ) {
+              pushIssue(
+                issues,
+                `${path}.color`,
+                'expected an [r, g, b] array of integers 0-255',
+              )
+            }
+            const position = light.position as Record<string, unknown> | undefined
+            if (
+              position === null ||
+              typeof position !== 'object' ||
+              !(['x', 'y', 'z'] as const).every(
+                (axis) =>
+                  typeof position[axis] === 'number' &&
+                  Number.isFinite(position[axis]),
+              )
+            ) {
+              pushIssue(
+                issues,
+                `${path}.position`,
+                'expected a finite { x, y, z } position',
+              )
+            }
+            if (
+              typeof light.intensity !== 'number' ||
+              !Number.isFinite(light.intensity) ||
+              light.intensity < 0
+            ) {
+              pushIssue(
+                issues,
+                `${path}.intensity`,
+                'expected a finite nonnegative intensity',
+              )
+            }
+            if (
+              typeof light.range !== 'number' ||
+              !Number.isFinite(light.range) ||
+              light.range <= 0
+            ) {
+              pushIssue(
+                issues,
+                `${path}.range`,
+                'expected a finite positive range',
+              )
+            }
+          })
+        }
+      }
+      if (
+        presentation.defaultCameraId !== undefined &&
+        (typeof presentation.defaultCameraId !== 'string' ||
+          presentation.defaultCameraId.length === 0)
+      ) {
+        pushIssue(
+          issues,
+          `${presentationPath}.defaultCameraId`,
+          'expected a non-empty startup camera id',
+        )
+      }
     }
   }
 

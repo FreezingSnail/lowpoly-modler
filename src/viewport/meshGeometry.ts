@@ -33,6 +33,7 @@ import {
   resolveAlphaMode,
   resolveEmissive,
   resolveEmissiveStrength,
+  resolveMaterialDoubleSided,
   resolveFaceAppearanceColor,
   resolveMapTint,
   resolveMetallic,
@@ -198,7 +199,6 @@ export function resolveBoundMaterialId(
 
 function materialKeyForFace(
   face: Face,
-  mesh: Mesh,
   appearanceColor: Rgba,
   unlit: boolean,
   emissive: [number, number, number] | null,
@@ -208,12 +208,13 @@ function materialKeyForFace(
   metallic: number,
   roughness: number,
   emissiveStrength: number,
+  twoSided: boolean,
 ): string {
   const base =
     face.textureId === null
       ? `solid:${appearanceColor.join(',')}`
       : `texture:${face.textureId}`
-  const sided = isEffectivelyTwoSided(face, mesh) ? `${base}:two-sided` : base
+  const sided = twoSided ? `${base}:two-sided` : base
   // M1/M2/M3: only flagged infos gain discriminators — plain keys unchanged.
   let key = unlit ? `${sided}:unlit` : sided
   if (emissive !== null) {
@@ -298,7 +299,6 @@ export function derivePartGeometry(
       continue
     }
 
-    const twoSided = isEffectivelyTwoSided(face, part.mesh)
     const appearanceColor = resolveFaceAppearanceColor(materialDocument, face)
     const unlit = resolveUnlit(materialDocument, face)
     const emissive = resolveEmissive(materialDocument, face)
@@ -314,9 +314,13 @@ export function derivePartGeometry(
     const metallic = resolveMetallic(boundRecord)
     const roughness = resolveRoughness(boundRecord)
     const emissiveStrength = resolveEmissiveStrength(boundRecord)
+    // M04: an explicit record sidedness (true OR false) is authoritative
+    // over the face flag / legacy single-face rule; absent preserves legacy.
+    const twoSided =
+      resolveMaterialDoubleSided(boundRecord) ??
+      isEffectivelyTwoSided(face, part.mesh)
     const materialKey = materialKeyForFace(
       face,
-      part.mesh,
       appearanceColor,
       unlit,
       emissive,
@@ -326,6 +330,7 @@ export function derivePartGeometry(
       metallic,
       roughness,
       emissiveStrength,
+      twoSided,
     )
     if (!materialByKey.has(materialKey)) {
       materialByKey.set(materialKey, {

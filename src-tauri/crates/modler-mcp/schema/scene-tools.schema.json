@@ -4997,6 +4997,17 @@
                 ],
                 "description": "Low-poly edge outlines in renders and the editor viewport (R13); false (legacy default) or true. Null clears to the default."
               },
+              "glow": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional glow for bright surfaces in physical renders (M10): capped reduced-resolution bloom preserving alpha; false/absent (legacy default) renders byte-identical. Null clears to the default."
+              },
               "ambient": {
                 "oneOf": [
                   {
@@ -5064,6 +5075,66 @@
                   }
                 ],
                 "description": "Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light."
+              },
+              "pointLights": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "color",
+                        "position",
+                        "intensity",
+                        "range"
+                      ],
+                      "properties": {
+                        "id": {
+                          "$ref": "#/$defs/stableId"
+                        },
+                        "color": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 255
+                          }
+                        },
+                        "position": {
+                          "$ref": "#/$defs/vec3"
+                        },
+                        "intensity": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "range": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Bounded world-space point lights (M09): at most 8 records {id stable string, color [r,g,b] integers 0-255, position finite vec3, intensity finite >=0, range finite >0} with unique ids; the array replaces the whole set (empty array clears all); null clears to no point lights. Invalid entries reject invalid-point-lights naming the entry field."
+              },
+              "defaultCameraId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Startup (default) named camera id (R08), applied once on project open; must name an existing saved camera (unknown ids reject unknown-camera). Null clears to the legacy default startup view."
               }
             },
             "anyOf": [
@@ -5089,6 +5160,11 @@
               },
               {
                 "required": [
+                  "glow"
+                ]
+              },
+              {
+                "required": [
                   "ambient"
                 ]
               },
@@ -5096,9 +5172,19 @@
                 "required": [
                   "directional"
                 ]
+              },
+              {
+                "required": [
+                  "pointLights"
+                ]
+              },
+              {
+                "required": [
+                  "defaultCameraId"
+                ]
               }
             ],
-            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, ambient/directional lighting) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
           },
           "drawFaceShapes": {
             "type": "object",

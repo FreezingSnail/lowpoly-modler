@@ -1301,3 +1301,129 @@ describe('emission strength (M05)', () => {
     ).toThrow(ProjectManifestValidationError)
   })
 })
+
+describe('point lights (M09)', () => {
+  it('round-trips pointLights at version 20 and re-serializes identically', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      pointLights: [{
+        id: 'burst',
+        color: [255, 180, 90],
+        position: { x: 2, y: 1, z: 0 },
+        intensity: 2,
+        range: 6,
+      }],
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(20)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual(document.presentation)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps point-light-less documents below v20 and rejects the field below 20', () => {
+    const plain = serializeProjectManifest(createRoundTripDocument())
+    expect(plain.formatVersion).toBeLessThan(20)
+
+    const document = createRoundTripDocument()
+    document.presentation = {
+      pointLights: [{
+        id: 'burst',
+        color: [255, 180, 90],
+        position: { x: 2, y: 1, z: 0 },
+        intensity: 2,
+        range: 6,
+      }],
+    }
+    const lowered = serializeProjectManifest(document) as unknown as Record<string, unknown>
+    lowered.formatVersion = 19
+    expect(validateProjectManifest(lowered).length).toBeGreaterThan(0)
+    expect(() =>
+      parseProjectManifest(lowered, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+})
+
+describe('startup camera (R08)', () => {
+  const heroCamera = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 55,
+  }
+
+  it('round-trips presentation.defaultCameraId at version 21 and re-serializes identically', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(heroCamera)]
+    document.presentation = { defaultCameraId: 'camera-hero' }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(21)
+    expect(manifest.presentation).toEqual({ defaultCameraId: 'camera-hero' })
+    expect(manifest.cameras).toEqual([heroCamera])
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ defaultCameraId: 'camera-hero' })
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps startup-less documents below v21; legacy manifests read unchanged', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(heroCamera)]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBeLessThan(21)
+    expect(manifest.presentation?.defaultCameraId).toBeUndefined()
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.defaultCameraId).toBeUndefined()
+  })
+
+  it('rejects defaultCameraId below version 21 and when not a string id', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(heroCamera)]
+    document.presentation = { defaultCameraId: 'camera-hero' }
+    const lowered = serializeProjectManifest(document) as unknown as Record<string, unknown>
+    lowered.formatVersion = 20
+    expect(validateProjectManifest(lowered).length).toBeGreaterThan(0)
+    expect(() =>
+      parseProjectManifest(lowered, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+
+    const malformed = serializeProjectManifest(document) as unknown as {
+      presentation: Record<string, unknown>
+    }
+    malformed.presentation.defaultCameraId = 42
+    expect(validateProjectManifest(malformed).length).toBeGreaterThan(0)
+  })
+})
+
+describe('presentation glow (M10)', () => {
+  it('round-trips glow at version 22 and re-serializes identically', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { glow: true }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(22)
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels())
+    expect(parsed.presentation).toEqual({ glow: true })
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps glow-less documents below v22 and rejects glow below 22', () => {
+    const plain = serializeProjectManifest(createRoundTripDocument())
+    expect(plain.formatVersion).toBeLessThan(22)
+    const document = createRoundTripDocument()
+    document.presentation = { glow: true }
+    const lowered = serializeProjectManifest(document) as unknown as Record<string, unknown>
+    lowered.formatVersion = 21
+    expect(validateProjectManifest(lowered).length).toBeGreaterThan(0)
+    expect(() => parseProjectManifest(lowered, () => signPixels())).toThrow(ProjectManifestValidationError)
+  })
+})

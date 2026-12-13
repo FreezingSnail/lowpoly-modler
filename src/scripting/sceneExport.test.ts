@@ -940,3 +940,54 @@ describe('emissive strength GLB mapping (M06)', () => {
     expect(zero.material.emissiveFactor.map((c: number) => c * 0)).toEqual([0, 0, 0])
   })
 })
+
+describe('double-sided state in GLB export (M04)', () => {
+  function sidedDocument(): ProjectDocument {
+    const mkPart = (id: string, materialId: string) => {
+      const part = createPart({
+        id,
+        name: id,
+        transform: { ...createIdentityTransform(), position: { x: 0, y: 0, z: 0 } },
+        mesh: createBoxMesh({ idPrefix: id }),
+      })
+      return {
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face) => ({ ...face, materialId })),
+        },
+      }
+    }
+    return createProject({
+      id: 'project-m04',
+      name: 'M04 sidedness',
+      parts: [
+        mkPart('part-double', 'mat-double'),
+        mkPart('part-front', 'mat-front'),
+        mkPart('part-legacy', 'mat-legacy'),
+      ],
+      materials: [
+        { id: 'mat-double', name: 'DoubleMatte', color: [200, 30, 30, 255], doubleSided: true },
+        { id: 'mat-front', name: 'FrontMatte', color: [200, 30, 30, 255], doubleSided: false },
+        { id: 'mat-legacy', name: 'LegacyMatte', color: [200, 30, 30, 255] },
+      ],
+    })
+  }
+
+  it('true exports doubleSided, explicit false and absent stay front-only, bindings split', async () => {
+    const session = new EditorSession(sidedDocument())
+    const api = createLiveEditorApi({ session })
+    const result = await api.exportScene({ baseRevision: 0 })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const { json } = parseGlb(decodeBase64(result.glb))
+    const byName = (name: string) =>
+      json.materials.find((m: Record<string, any>) => m.name === name)!
+    expect(byName('DoubleMatte').doubleSided).toBe(true)
+    expect(byName('FrontMatte').doubleSided ?? false).toBe(false)
+    expect(byName('LegacyMatte').doubleSided ?? false).toBe(false)
+    // Equal colours, different sidedness: distinct GLB materials.
+    const names = new Set(json.materials.map((m: Record<string, any>) => m.name))
+    expect(names.size).toBeGreaterThanOrEqual(3)
+  })
+})

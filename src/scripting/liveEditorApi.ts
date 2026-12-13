@@ -12127,10 +12127,14 @@ function applySaveCamera(
       )
     }
     recordAffected(affected, 'camera', command.cameraId)
-    return {
+    const withoutRecord: ProjectDocument = {
       ...working,
       cameras: cameras.filter((camera) => camera.id !== command.cameraId),
     }
+    // Removing the startup camera restores legacy startup (R08).
+    return withoutRecord.presentation?.defaultCameraId === command.cameraId
+      ? patchProjectPresentation(withoutRecord, { defaultCameraId: null })
+      : withoutRecord
   }
   if (existingIndex === -1 && command.replace === true) {
     fail(
@@ -12185,7 +12189,26 @@ function applySaveCamera(
 function applySetPresentation(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'set-presentation' }>,
+  index: number,
 ): ProjectDocument {
+  // Startup camera must name an existing record (R08); null clears it.
+  if (
+    command.defaultCameraId !== undefined &&
+    command.defaultCameraId !== null &&
+    !(working.cameras ?? []).some(
+      (camera) => camera.id === command.defaultCameraId,
+    )
+  ) {
+    fail(
+      issue(
+        'unknown-camera',
+        `commands[${index}].defaultCameraId`,
+        index,
+        'defaultCameraId',
+        `unknown camera "${command.defaultCameraId}"`,
+      ),
+    )
+  }
   return patchProjectPresentation(working, command)
 }
 
@@ -19046,7 +19069,7 @@ function applyPlannedCommand(
     case 'save-camera':
       return applySaveCamera(working, command, index, affected)
     case 'set-presentation':
-      return applySetPresentation(working, command)
+      return applySetPresentation(working, command, index)
     case 'update-material':
       return applyUpdateMaterial(working, command, index, viewState, affected)
     case 'delete-material':

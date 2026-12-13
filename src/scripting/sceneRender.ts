@@ -646,6 +646,8 @@ export interface SceneRenderSuccess {
   antialias: boolean
   /** Whether the edge-outline overlay was rendered (R11; default false). */
   outline: boolean
+  /** Glow pass report (M10): requested/applied (+reason when unavailable). */
+  glow?: { requested: boolean; applied: boolean; reason?: string }
   /**
    * Visible-pixel counts per requested target (V09, additive): present
    * only when `visiblePixelTargets` was supplied. Sample dimensions are
@@ -2061,6 +2063,7 @@ export async function renderScenePng(
     request.ditheredLighting ?? document.presentation?.ditheredLighting ?? true
   const resolvedAntialias = request.antialias ?? document.presentation?.antialias
   const effectiveOutline = request.outline ?? document.presentation?.outlines ?? false
+  const effectiveGlow = document.presentation?.glow ?? false
   const padding = request.padding ?? DEFAULT_SCENE_RENDER_PADDING
   const zoom = request.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
   const hasTargets = (request.targetPartIds?.length ?? 0) + (request.targetGroupIds?.length ?? 0) > 0
@@ -2308,6 +2311,7 @@ export async function renderScenePng(
   let viewMatrix: readonly number[]
   let projectionMatrix: readonly number[]
   let effectiveAntialias = false
+  let glowReport: { requested: boolean; applied: boolean; reason?: string } | undefined
   let turntablePivot: Vec3 = { x: 0, y: 0, z: 0 }
   try {
     const result = await renderTurntableFrames(
@@ -2324,6 +2328,7 @@ export async function renderScenePng(
           ? {}
           : { antialias: resolvedAntialias }),
         ...(effectiveOutline ? { outline: true } : {}),
+        ...(effectiveGlow ? { glow: true } : {}),
         ...(effectiveBackground === undefined || effectiveBackground === 'transparent'
           ? {}
           : {
@@ -2360,6 +2365,7 @@ export async function renderScenePng(
     viewMatrix = result.viewMatrix
     projectionMatrix = result.projectionMatrix
     effectiveAntialias = result.antialias
+    glowReport = result.glow
     turntablePivot = {
       x: result.framing.pivot.x,
       y: result.framing.pivot.y,
@@ -2410,6 +2416,7 @@ export async function renderScenePng(
     ditheredLighting: effectiveDitheredLighting,
     antialias: effectiveAntialias,
     outline: effectiveOutline,
+    ...(glowReport === undefined ? {} : { glow: glowReport }),
     ...(request.visiblePixelTargets === undefined
       ? {}
       : {

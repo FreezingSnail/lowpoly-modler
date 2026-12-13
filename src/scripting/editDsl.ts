@@ -148,6 +148,7 @@
  */
 
 import {
+  MAX_POINT_LIGHTS,
   MAX_SHEET_LAYOUT_REGIONS,
   validateAssetProfile,
   validateExtrasRecord,
@@ -159,6 +160,7 @@ import {
   type TextureLayout,
   type AmbientPresentationLight,
   type DirectionalPresentationLight,
+  type PointLightRecord,
   type Vec3,
 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
@@ -1049,10 +1051,16 @@ export interface SetPresentationCommand {
   antialias?: boolean | null
   /** Low-poly edge outlines; null clears to the legacy default (false). */
   outlines?: boolean | null
+  /** Optional glow for bright surfaces in physical renders (M10); null clears to legacy off. */
+  glow?: boolean | null
   /** Ambient light (M08); null clears to the legacy ambient floor. */
   ambient?: AmbientPresentationLight | null
   /** Directional light (M08); null clears to the legacy fixed key light. */
   directional?: DirectionalPresentationLight | null
+  /** Bounded point lights (M09), at most 8; the array replaces the whole set, null clears all. */
+  pointLights?: PointLightRecord[] | null
+  /** Startup (default) named camera id (R08); planner requires an existing record. Null clears to legacy startup. */
+  defaultCameraId?: string | null
 }
 
 export interface SetPartCommand {
@@ -5047,6 +5055,7 @@ export type EditDslIssueCode =
   | 'invalid-material-update'
   | 'invalid-material-appearance'
   | 'invalid-presentation'
+  | 'invalid-point-lights'
   | 'unknown-node'
   | 'frame-out-of-range'
   | 'missing-key'
@@ -7883,7 +7892,7 @@ function validateSetPresentation(
       )
     }
   }
-  for (const field of ['ditheredLighting', 'antialias', 'outlines'] as const) {
+  for (const field of ['ditheredLighting', 'antialias', 'outlines', 'glow'] as const) {
     if (field in command) {
       present = true
       if (command[field] !== null && typeof command[field] !== 'boolean') {
@@ -7961,6 +7970,121 @@ function validateSetPresentation(
   }
   validateLightField('ambient', false)
   validateLightField('directional', true)
+  if ('pointLights' in command) {
+    present = true
+    const lights = command.pointLights
+    if (lights !== null && !Array.isArray(lights)) {
+      issues.push(
+        issue(
+          'invalid-point-lights',
+          `${path}.pointLights`,
+          commandIndex,
+          'pointLights',
+          'expected an array of point light records or null',
+        ),
+      )
+    } else if (Array.isArray(lights)) {
+      if (lights.length > MAX_POINT_LIGHTS) {
+        issues.push(
+          issue(
+            'invalid-point-lights',
+            `${path}.pointLights`,
+            commandIndex,
+            'pointLights',
+            `expected at most ${MAX_POINT_LIGHTS} point lights`,
+          ),
+        )
+      }
+      const lightIds = new Set<string>()
+      lights.forEach((light: unknown, lightIndex: number) => {
+        const lightPath = `${path}.pointLights[${lightIndex}]`
+        const failLight = (suffix: string, message: string): void => {
+          issues.push(
+            issue(
+              'invalid-point-lights',
+              `${lightPath}${suffix}`,
+              commandIndex,
+              `pointLights[${lightIndex}]${suffix}`,
+              message,
+            ),
+          )
+        }
+        if (!isRecord(light)) {
+          failLight('', 'expected a point light object')
+          return
+        }
+        for (const key of Object.keys(light)) {
+          if (!['id', 'color', 'position', 'intensity', 'range'].includes(key)) {
+            failLight('', `unknown field "${key}" on point light`)
+          }
+        }
+        if (typeof light.id !== 'string' || light.id.length === 0) {
+          failLight('.id', 'expected a non-empty point light id')
+        } else if (lightIds.has(light.id)) {
+          failLight('.id', `duplicate point light id "${light.id}"`)
+        } else {
+          lightIds.add(light.id)
+        }
+        const color = light.color
+        if (
+          !Array.isArray(color) ||
+          color.length !== 3 ||
+          color.some(
+            (channel: unknown) =>
+              typeof channel !== 'number' ||
+              !Number.isSafeInteger(channel) ||
+              channel < 0 ||
+              channel > 255,
+          )
+        ) {
+          failLight('.color', 'expected an [r, g, b] array of integers 0-255')
+        }
+        const position = light.position
+        if (
+          !isRecord(position) ||
+          !(['x', 'y', 'z'] as const).every(
+            (axis) =>
+              typeof position[axis] === 'number' &&
+              Number.isFinite(position[axis]),
+          )
+        ) {
+          failLight('.position', 'expected a finite { x, y, z } position')
+        }
+        if (
+          typeof light.intensity !== 'number' ||
+          !Number.isFinite(light.intensity) ||
+          light.intensity < 0
+        ) {
+          failLight('.intensity', 'expected a finite nonnegative intensity')
+        }
+        if (
+          typeof light.range !== 'number' ||
+          !Number.isFinite(light.range) ||
+          light.range <= 0
+        ) {
+          failLight('.range', 'expected a finite positive range')
+        }
+      })
+    }
+  }
+  if ('defaultCameraId' in command) {
+    present = true
+    const defaultCameraId = command.defaultCameraId
+    if (
+      defaultCameraId !== null &&
+      (typeof defaultCameraId !== 'string' || defaultCameraId.trim().length === 0)
+    ) {
+      issues.push(
+        issue(
+          'invalid-presentation',
+          `${path}.defaultCameraId`,
+          commandIndex,
+          'defaultCameraId',
+          'expected a nonblank camera id string or null',
+        ),
+      )
+    }
+  }
   if (!present) {
     issues.push(
       issue(
@@ -7968,7 +8092,7 @@ function validateSetPresentation(
         path,
         commandIndex,
         'background',
-        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, ambient, directional',
+        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, pointLights, defaultCameraId',
       ),
     )
   }

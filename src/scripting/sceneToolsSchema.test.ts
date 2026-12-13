@@ -1202,8 +1202,11 @@ describe('MCP scene tool schema', () => {
       'ditheredLighting',
       'antialias',
       'outlines',
+      'glow',
       'ambient',
       'directional',
+      'pointLights',
+      'defaultCameraId',
     ])
     const ambientVariants = object(setProps.ambient).oneOf as Array<Record<string, unknown>>
     expect(object(ambientVariants[0]).required).toEqual(['color', 'intensity'])

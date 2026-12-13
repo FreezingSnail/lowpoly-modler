@@ -969,3 +969,55 @@ describe('Frame Scene composition over cached bounds (4yi.2)', () => {
     scene.dispose()
   })
 })
+
+describe('record double-sided resolution (M04)', () => {
+  function boundPlane(materialId: string | null) {
+    const plane = planePart('part-plane')
+    return {
+      ...plane,
+      mesh: {
+        ...plane.mesh,
+        faces: plane.mesh.faces.map((f) => ({
+          ...f,
+          ...(materialId === null ? {} : { materialId }),
+        })),
+      },
+    }
+  }
+
+  it('material doubleSided true renders DoubleSide; explicit false overrides the single-face legacy rule', () => {
+    const document = createProject({
+      parts: [boundPlane('mat-double'), boundPlane('mat-front'), boundPlane(null)],
+      materials: [
+        { id: 'mat-double', name: 'Double', color: [1, 2, 3, 255], doubleSided: true },
+        { id: 'mat-front', name: 'Front', color: [1, 2, 3, 255], doubleSided: false },
+      ],
+    })
+    // Distinct ids per part for lookup clarity.
+    document.parts[1].id = 'part-front'
+    document.parts[2].id = 'part-legacy'
+    const scene = new DocumentScene()
+    scene.sync(document)
+    const sideOf = (partId: string) =>
+      scene.getPartObject(partId)!.materials[0].side
+    expect(sideOf('part-plane')).toBe(THREE.DoubleSide)
+    expect(sideOf('part-front')).toBe(THREE.FrontSide)
+    // Legacy single-face rule survives when no record binds.
+    expect(sideOf('part-legacy')).toBe(THREE.DoubleSide)
+    scene.dispose()
+  })
+
+  it('flipping record doubleSided changes the render key', () => {
+    const part = boundPlane('mat-x')
+    const base = { id: 'mat-x', name: 'X', color: [1, 2, 3, 255] as [number, number, number, number] }
+    const open = partRenderKey(part, [base])
+    const flipped = partRenderKey(part, [{ ...base, doubleSided: true }])
+    const closed = partRenderKey(part, [{ ...base, doubleSided: false }])
+    // Absent on this single-face plane already resolves two-sided under
+    // the legacy rule, so explicit true changes nothing; explicit false
+    // overrides that rule and must bust the key.
+    expect(flipped).toBe(open)
+    expect(closed).not.toBe(open)
+    expect(closed).not.toBe(flipped)
+  })
+})

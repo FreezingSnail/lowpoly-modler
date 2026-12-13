@@ -633,6 +633,10 @@ export async function importGltfMaterials(
           ? { emissiveStrength: strength }
           : {}
       })(),
+      // M04 inverse: glTF doubleSided true stores on the record; explicit
+      // false is indistinguishable from absent in glTF and stays absent
+      // (legacy front-only), matching the editor's omission semantics.
+      ...(sourceMaterial.doubleSided === true ? { doubleSided: true } : {}),
       // M3: linear factor verbatim (no sRGB conversion), omitted at identity.
       ...(() => {
         const f = materialFactor(appearance)

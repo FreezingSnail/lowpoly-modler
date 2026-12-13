@@ -14240,3 +14240,108 @@ describe('distribute-details (G08)', () => {
     expect(validateEditBatch(neither).some((i) => i.code === 'missing-field')).toBe(true)
   })
 })
+
+// --- M09 point lights (completion hunk) ---
+describe('set-presentation pointLights (M09)', () => {
+  const burst = {
+    id: 'burst',
+    color: [255, 180, 90] as [number, number, number],
+    position: { x: 2, y: 1, z: 0 },
+    intensity: 2,
+    range: 6,
+  }
+
+  it('sets, replaces by whole array, clears with null, and undoes', () => {
+    const start = createProject({ id: 'project-m09', name: 'M09' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const set = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', pointLights: [burst] }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation?.pointLights).toEqual([burst])
+
+    const replaced = api.execute({
+      dslVersion: 1, baseRevision: 1,
+      commands: [{ type: 'set-presentation', pointLights: [] }],
+    })
+    expect(replaced.ok).toBe(true)
+    // Empty array clears every light; with no other presentation field
+    // set the record itself collapses to absent (legacy no-lights rig).
+    expect(session.document.presentation?.pointLights ?? []).toEqual([])
+    expect(session.document.presentation).toBeUndefined()
+
+    expect(api.execute({
+      dslVersion: 1, baseRevision: 2,
+      commands: [{ type: 'set-presentation', pointLights: [burst] }],
+    }).ok).toBe(true)
+    const cleared = api.execute({
+      dslVersion: 1, baseRevision: 3,
+      commands: [{ type: 'set-presentation', pointLights: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.pointLights).toEqual([burst])
+  })
+
+  it('rejects over-bound, duplicate-id, zero-range and negative-intensity lights field-named', () => {
+    const start = createProject({ id: 'project-m09-bad', name: 'M09 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const nine = Array.from({ length: 9 }, (_, i) => ({ ...burst, id: `l${i}` }))
+    const cases: Array<[unknown, string]> = [
+      [nine, 'pointLights'],
+      [[burst, burst], 'pointLights[1].id'],
+      [[{ ...burst, range: 0 }], 'pointLights[0].range'],
+      [[{ ...burst, intensity: -1 }], 'pointLights[0].intensity'],
+      [[{ ...burst, color: [256, 0, 0] }], 'pointLights[0].color'],
+    ]
+    for (const [pointLights, field] of cases) {
+      const result = api.execute({
+        dslVersion: 1, baseRevision: 0,
+        commands: [{ type: 'set-presentation', pointLights }],
+      })
+      expect(result.ok, field).toBe(false)
+      expect(JSON.stringify(result)).toContain(field)
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+  })
+})
+
+describe('set-presentation glow (M10)', () => {
+  it('sets, clears with null, and undoes in one step', () => {
+    const start = createProject({ id: 'project-m10', name: 'M10' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const set = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', glow: true }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation?.glow).toBe(true)
+    const cleared = api.execute({
+      dslVersion: 1, baseRevision: 1,
+      commands: [{ type: 'set-presentation', glow: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.glow).toBe(true)
+  })
+
+  it('rejects non-boolean glow field-named', () => {
+    const start = createProject({ id: 'project-m10-bad', name: 'M10 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1, baseRevision: 0,
+      commands: [{ type: 'set-presentation', glow: 'yes' }],
+    })
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify(result)).toContain('glow')
+    expect(session.document).toBe(start)
+  })
+})

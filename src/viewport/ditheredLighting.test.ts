@@ -10,6 +10,8 @@ import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
   resolveLightingRig,
+  applyGlowPass,
+  resolveGlowEnabled,
   ditherAxisScales,
   quantizeShadeBand,
   shadeFactorForBand,
@@ -399,5 +401,127 @@ describe('DocumentScene lighting state', () => {
     expect(scene.getPartObject(part.id)).toBe(partObject)
 
     scene.dispose()
+  })
+})
+
+describe('point lights in the resolved rig (M09)', () => {
+  const warm = {
+    id: 'burst',
+    color: [255, 180, 90] as [number, number, number],
+    position: { x: 2, y: 1, z: 0 },
+    intensity: 2,
+    range: 6,
+  }
+
+  it('resolves point lights with linear colours; absent stays empty', () => {
+    expect(resolveLightingRig(undefined).pointLights).toEqual([])
+    expect(resolveLightingRig({}).pointLights).toEqual([])
+    const rig = resolveLightingRig({ pointLights: [warm] })
+    expect(rig.pointLights).toHaveLength(1)
+    expect(rig.pointLights[0].id).toBe('burst')
+    expect(rig.pointLights[0].position).toEqual([2, 1, 0])
+    expect(rig.pointLights[0].intensity).toBe(2)
+    expect(rig.pointLights[0].range).toBe(6)
+    // sRGB 255,180,90 → linear (1, ~0.46, ~0.10)
+    expect(rig.pointLights[0].color[0]).toBeCloseTo(1, 6)
+    expect(rig.pointLights[0].color[1]).toBeGreaterThan(0.4)
+    expect(rig.pointLights[0].color[1]).toBeLessThan(0.52)
+    expect(rig.pointLights[0].color[2]).toBeLessThan(0.15)
+  })
+
+  it('state reconciles by id: updates apply, removals zero their slot', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig({
+      pointLights: [
+        warm,
+        { id: 'cool', color: [80, 140, 255], position: { x: -3, y: 0, z: 2 }, intensity: 1, range: 4 },
+      ],
+    }))
+    expect(lighting.pointLightIds()).toEqual(['burst', 'cool'])
+    const intensities = () =>
+      (lighting.uPointParams.value as THREE.Vector2[]).map((p) => p.x)
+    expect(intensities().filter((v) => v > 0).sort((a, b) => a - b)).toEqual([1, 2])
+
+    // Remove burst: slot zeroed, cool remains.
+    lighting.setRig(resolveLightingRig({
+      pointLights: [
+        { id: 'cool', color: [80, 140, 255], position: { x: -3, y: 0, z: 5 }, intensity: 3, range: 4 },
+      ],
+    }))
+    expect(lighting.pointLightIds()).toEqual(['cool'])
+    expect(intensities().filter((v) => v > 0)).toEqual([3])
+    const coolPos = (lighting.uPointPositions.value as THREE.Vector3[])
+      .find((p) => p.z === 5)
+    expect(coolPos).toBeDefined()
+
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.pointLightIds()).toEqual([])
+    expect(intensities().every((v) => v === 0)).toBe(true)
+  })
+
+  it('material shader carries the bounded point-light loop', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig({ pointLights: [warm] }))
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    expect(material.fragmentShader).toContain('uPointColors')
+    expect(material.uniforms.uPointColors.value).toBe(lighting.uPointColors.value)
+    expect(material.uniforms.uPointParams.value[0].x).toBe(2)
+  })
+})
+
+describe('glow pass (M10)', () => {
+  function buffer(w: number, h: number, fill: (x: number, y: number) => [number, number, number, number]): Uint8Array {
+    const out = new Uint8Array(w * h * 4)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const [r, g, b, a] = fill(x, y)
+      out[i] = r; out[i + 1] = g; out[i + 2] = b; out[i + 3] = a
+    }
+    return out
+  }
+
+  it('bright emissive pixel casts a measurable halo over black; alpha preserved', () => {
+    const inEngine = (x: number, y: number) => x >= 14 && x <= 17 && y >= 14 && y <= 17
+    const src = buffer(32, 32, (x, y) => (inEngine(x, y) ? [255, 180, 90, 200] : [0, 0, 0, 200]))
+    const report = applyGlowPass(src, 32, 32)
+    expect(report.applied).toBe(true)
+    expect(report.requested).toBe(true)
+    const px = (x: number, y: number) => src[(y * 32 + x) * 4]
+    expect(px(18, 16)).toBeGreaterThan(0)
+    expect(px(16, 18)).toBeGreaterThan(0)
+    expect(px(2, 2)).toBe(0)
+    for (let i = 3; i < src.length; i += 4) expect(src[i]).toBe(200)
+    expect(px(16, 16)).toBe(255)
+  })
+
+  it('matte control below threshold stays byte-identical', () => {
+    const src = buffer(16, 16, () => [120, 120, 120, 255])
+    const before = new Uint8Array(src)
+    const report = applyGlowPass(src, 16, 16)
+    expect(report.applied).toBe(true)
+    expect(src).toEqual(before)
+  })
+
+  it('reports unavailable targets without touching pixels', () => {
+    const src = buffer(2, 2, () => [255, 255, 255, 255])
+    const before = new Uint8Array(src)
+    const report = applyGlowPass(src, 2, 2)
+    expect(report.applied).toBe(false)
+    expect(report.reason).toBe('target-too-small')
+    expect(src).toEqual(before)
+  })
+
+  it('disabled resolve leaves the legacy default off', () => {
+    expect(resolveGlowEnabled(undefined)).toBe(false)
+    expect(resolveGlowEnabled({})).toBe(false)
+    expect(resolveGlowEnabled({ glow: true })).toBe(true)
+    expect(resolveGlowEnabled({ glow: false })).toBe(false)
   })
 })

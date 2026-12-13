@@ -485,3 +485,37 @@ describe('renderTurntableFrames', () => {
     )
   })
 })
+
+describe('glow reporting (M10)', () => {
+  it('reports requested/applied and keeps dark fake frames identical when glow on', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    const off = await renderTurntableFrames(snapshot(), {
+      rendererFactory: fakeFactory(fake),
+    })
+    expect(off.glow).toEqual({ requested: false, applied: false })
+
+    const fake2 = new FakeRenderer()
+    const on = await renderTurntableFrames(snapshot({ glow: true }), {
+      rendererFactory: fakeFactory(fake2),
+    })
+    expect(on.glow).toEqual({ requested: true, applied: true })
+    expect(on.frames[0].rgba).toEqual(off.frames[0].rgba)
+  })
+
+  it('reports unavailable tiny targets and still renders', async () => {
+    stubCanvas()
+    const fake = new FakeRenderer()
+    const result = await renderTurntableFrames(
+      snapshot({
+        glow: true,
+        settings: { shotCount: 2, cellWidth: 2, cellHeight: 2, columns: 1, gap: 0, startAngleDegrees: 0 },
+      }),
+      { rendererFactory: fakeFactory(fake) },
+    )
+    expect(result.glow.requested).toBe(true)
+    expect(result.glow.applied).toBe(false)
+    expect(result.glow.reason).toBe('target-too-small')
+    expect(result.frames).toHaveLength(2)
+  })
+})

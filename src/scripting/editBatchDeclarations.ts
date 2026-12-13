@@ -469,6 +469,7 @@ export type EditFieldSchemaKind =
   | 'nullableBackground'
   | 'nullableAmbientLight'
   | 'nullableDirectionalLight'
+  | 'nullablePointLightList'
   | 'assetOrigin'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
@@ -3849,6 +3850,12 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       description: 'Low-poly edge outlines in renders and the editor viewport (R13); false (legacy default) or true. Null clears to the default.',
     },
     {
+      name: 'glow',
+      required: false,
+      kind: 'nullableBoolean',
+      description: 'Optional glow for bright surfaces in physical renders (M10): capped reduced-resolution bloom preserving alpha; false/absent (legacy default) renders byte-identical. Null clears to the default.',
+    },
+    {
       name: 'ambient',
       required: false,
       kind: 'nullableAmbientLight',
@@ -3862,10 +3869,24 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       description:
         'Directional light (M08): {color, intensity finite >=0, direction finite nonzero vec3 (normalized at resolve)}; null clears to the legacy fixed key light.',
     },
+    {
+      name: 'pointLights',
+      required: false,
+      kind: 'nullablePointLightList',
+      description:
+        'Bounded world-space point lights (M09): at most 8 records {id stable string, color [r,g,b] integers 0-255, position finite vec3, intensity finite >=0, range finite >0} with unique ids; the array replaces the whole set (empty array clears all); null clears to no point lights. Invalid entries reject invalid-point-lights naming the entry field.',
+    },
+    {
+      name: 'defaultCameraId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description:
+        'Startup (default) named camera id (R08), applied once on project open; must name an existing saved camera (unknown ids reject unknown-camera). Null clears to the legacy default startup view.',
+    },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['ambient'], ['directional']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['pointLights'], ['defaultCameraId']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, ambient/directional lighting) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
@@ -4309,7 +4330,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'set-presentation',
-    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution.',
+    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution. pointLights (M09) replaces the whole bounded set (at most 8 records, unique ids; invalid entries reject invalid-point-lights naming the entry field) and is reconciled by id in the shared rig, disposing removed lights.',
   },
   {
     command: 'draw-face-shapes',
@@ -5022,6 +5043,32 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
                 },
                 intensity: { type: 'number', minimum: 0 },
                 direction: refSchema('vec3'),
+              },
+            },
+            { type: 'null' },
+          ],
+        }
+        break
+      case 'nullablePointLightList':
+        schema = {
+          oneOf: [
+            {
+              type: 'array',
+              maxItems: 8,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['id', 'color', 'position', 'intensity', 'range'],
+                properties: {
+                  id: refSchema('stableId'),
+                  color: {
+                    type: 'array', minItems: 3, maxItems: 3,
+                    items: { type: 'integer', minimum: 0, maximum: 255 },
+                  },
+                  position: refSchema('vec3'),
+                  intensity: { type: 'number', minimum: 0 },
+                  range: { type: 'number', exclusiveMinimum: 0 },
+                },
               },
             },
             { type: 'null' },
