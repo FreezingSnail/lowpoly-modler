@@ -139,6 +139,99 @@ export function rgbToHex(color: readonly [number, number, number]): string {
   return `#${byte(color[0])}${byte(color[1])}${byte(color[2])}`
 }
 
+/* ------------------------------------------------------------------ */
+/* Panel disclosure (P01): local open state + focus-return contract.   */
+/* ------------------------------------------------------------------ */
+
+/** Panel sections, in display order. */
+export const LIGHTING_PANEL_SECTION_IDS = [
+  'shading',
+  'sun',
+  'ambient',
+  'points',
+] as const
+
+export type LightingPanelSectionId =
+  (typeof LIGHTING_PANEL_SECTION_IDS)[number]
+
+export interface LightingPanelDisclosureState {
+  open: boolean
+  /** True only for the transition that closes via Escape: caller returns
+   *  focus to the disclosure toggle. Toggle clicks keep focus naturally. */
+  returnFocus: boolean
+}
+
+export type LightingPanelDisclosureEvent = 'toggle' | 'open' | 'close' | 'escape'
+
+/** Pure disclosure transition. Escape closes an open panel and requests
+ *  focus return to the toggle; on a closed panel it is a no-op. */
+export function nextLightingPanelDisclosure(
+  state: LightingPanelDisclosureState,
+  event: LightingPanelDisclosureEvent,
+): LightingPanelDisclosureState {
+  switch (event) {
+    case 'toggle':
+      return { open: !state.open, returnFocus: false }
+    case 'open':
+      return { open: true, returnFocus: false }
+    case 'close':
+      return { open: false, returnFocus: false }
+    case 'escape':
+      return state.open
+        ? { open: false, returnFocus: true }
+        : { open: false, returnFocus: false }
+  }
+}
+
+/** Keyboard key that closes the lighting panel (and returns focus). */
+export function isLightingPanelEscapeKey(key: string): boolean {
+  return key === 'Escape'
+}
+
+/** True while another point light may be added (under MAX_POINT_LIGHTS). */
+export function canAddPointLight(
+  values: Pick<LightingControlValues, 'pointLights'>,
+): boolean {
+  return values.pointLights.length < MAX_POINT_LIGHTS
+}
+
+/** Patch updating one point light by stable id; others untouched. */
+export function updatePointLightPatch(
+  lights: readonly PointLightRecord[],
+  id: string,
+  changes: Partial<Omit<PointLightRecord, 'id'>>,
+): ProjectPresentationPatch {
+  return pointLightPatch(
+    lights.map((entry) => (entry.id === id ? { ...entry, ...changes } : entry)),
+  )
+}
+
+/** Patch removing one point light by stable id. */
+export function removePointLightPatch(
+  lights: readonly PointLightRecord[],
+  id: string,
+): ProjectPresentationPatch {
+  return pointLightPatch(lights.filter((entry) => entry.id !== id))
+}
+
+/** Patch appending the default point light (legacy add defaults). No-op
+ *  patch (full list) when already at MAX_POINT_LIGHTS. */
+export function addPointLightPatch(
+  values: Pick<LightingControlValues, 'pointLights'>,
+): ProjectPresentationPatch {
+  if (!canAddPointLight(values)) return pointLightPatch(values.pointLights)
+  return pointLightPatch([
+    ...values.pointLights,
+    {
+      id: nextPointLightId(values.pointLights),
+      color: [255, 180, 90],
+      position: { x: 2, y: 2, z: 2 },
+      intensity: 2,
+      range: 6,
+    },
+  ])
+}
+
 /** `#rrggbb` → `[r,g,b]` bytes, or null when malformed. */
 export function hexToRgb(
   hex: string,
