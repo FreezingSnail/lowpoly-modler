@@ -218,6 +218,7 @@ import {
   type TaperProfileKnot,
   type TaperRegion,
 } from '../editor/procedural/profileTaper'
+import { validateTwistAngle } from '../editor/procedural/twistPart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -399,6 +400,7 @@ import {
   TAPER_PART_DECLARATION,
   TAPER_PART_INTERPOLATION_VALUES,
   BEND_PART_DECLARATION,
+  TWIST_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -1854,6 +1856,28 @@ export interface BendPartCommand {
   transverseAxis: EditAxis
   /** Signed bend angle in degrees, finite with |angle| <= 180; 0 is a no-op. */
   angleDegrees: number
+}
+
+/**
+ * Twist one part about an axis (S05): each vertex rotates in the
+ * transverse plane about the transverse bounds centres by
+ * `angleDegrees * normalized axial position * region weight`, so the
+ * minimum-axial ring stays fixed and the maximum-axial ring takes the
+ * full signed angle, right-handed about the positive axis direction.
+ * The optional shared falloff `region` (the M01 shape) gates the
+ * angle; omission means full weight. Axial coordinates, topology,
+ * face ids, UV correspondence, paint and materials are retained.
+ */
+export interface TwistPartCommand {
+  type: 'twist-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Axial direction twisted about (part-local). */
+  axis: EditAxis
+  /** Signed twist in degrees, finite with |angle| <= 360; 0 is a no-op. */
+  angleDegrees: number
+  /** Optional shared falloff region; omission is full weight. */
+  region?: TaperRegionCommand
 }
 
 /**
@@ -3609,6 +3633,7 @@ export type EditCommand =
   | RandomizeVerticesCommand
   | TaperPartCommand
   | BendPartCommand
+  | TwistPartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
   | PullFaceCommand
@@ -5821,6 +5846,8 @@ export type EditDslIssueCode =
   | 'invalid-taper-interpolation'
   | 'invalid-taper-region'
   | 'invalid-bend-angle'
+  | 'invalid-twist-angle'
+  | 'invalid-twist-region'
   | 'parent-shear'
   | 'invalid-separation'
   | 'distribute-placement-failed'
@@ -5979,6 +6006,9 @@ const BEND_PART_FIELDS = BEND_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const TAPER_PART_FIELDS = TAPER_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const TWIST_PART_FIELDS = TWIST_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
@@ -11474,6 +11504,82 @@ function validateTaperRegionField(
     issues.push(
       issue('invalid-taper-region', `${path}.${found.path}`, commandIndex, 'region', found.message),
     )
+  }
+}
+
+/** Shared falloff region validation for `twist-part`, remapped to its code. */
+function validateTwistRegionField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const local: EditDslIssue[] = []
+  validateTaperRegionField(raw, path, commandIndex, local)
+  for (const found of local) {
+    issues.push(
+      found.code === 'invalid-taper-region'
+        ? { ...found, code: 'invalid-twist-region' }
+        : found,
+    )
+  }
+}
+
+function validateTwistPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, TWIST_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected "x", "y" or "z"',
+      ),
+    )
+  }
+
+  if (!('angleDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.angleDegrees`,
+        commandIndex,
+        'angleDegrees',
+        'missing angleDegrees',
+      ),
+    )
+  } else {
+    const found = validateTwistAngle(command.angleDegrees as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-twist-angle',
+          `${path}.angleDegrees`,
+          commandIndex,
+          'angleDegrees',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if ('region' in command) {
+    validateTwistRegionField(command.region, path, commandIndex, issues)
   }
 }
 
@@ -17031,6 +17137,9 @@ function validateCommand(
       return
     case 'bend-part':
       validateBendPart(value, path, index, issues)
+      break
+    case 'twist-part':
+      validateTwistPart(value, path, index, issues)
       return
     case 'connect-points':
       validateConnectPoints(value, path, index, issues)

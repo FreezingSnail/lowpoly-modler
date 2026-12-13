@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 109 defs', () => {
+  it('is the full published apply schema, envelope and all 110 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 97 command defs, in declaration order after the shared set.
+    // 12 shared defs + 98 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -381,6 +381,7 @@ describe('generated MCP apply_edits schema', () => {
       'randomize-vertices',
       'taper-part',
       'bend-part',
+      'twist-part',
       'connect-points',
       'distribute-details',
       'extrude-profile',
@@ -1626,6 +1627,12 @@ describe('generated MCP apply_edits schema', () => {
           angleDegrees: 45,
         },
         {
+          type: 'twist-part',
+          partId: 'part-wall',
+          axis: 'z',
+          angleDegrees: 45,
+        },
+        {
           type: 'connect-points',
           primitive: 'box',
           from: { x: 0, y: 0, z: 0 },
@@ -1723,7 +1730,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 97
+    // The generated catalog describes the same batch: the demo covers all 98
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

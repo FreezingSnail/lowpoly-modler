@@ -283,6 +283,12 @@ import {
   validateTaperProfile,
   validateTaperRegion,
 } from '../editor/procedural/profileTaper'
+import {
+  TwistPartError,
+  planTwist,
+  validateTwistAngle,
+  validateTwistRegion,
+} from '../editor/procedural/twistPart'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -16575,6 +16581,139 @@ function applyBendPart(
 }
 
 /**
+ * `twist-part` (S05): rotate transverse planes about one axis in stored
+ * mesh space through the pure copy-on-write `planTwist` pass (shared
+ * M01 falloff/bounds helpers). Each vertex keeps its axial coordinate;
+ * its effective angle is angleDegrees * normalized axial position *
+ * region weight about the transverse bounds centres, right-handed
+ * about the positive axis. Topology, face ids, UV order, paint and
+ * materials are preserved — only positions change. A face whose
+ * Newell normal collapses or inverts against its source normal, or a
+ * non-finite result, rejects with collapsed-geometry on
+ * `angleDegrees` before anything is published (paint is never deleted
+ * to make a fold fit). Zero angle, a zero-extent axis and a fully
+ * pinned region are exact no-ops returning the identical document.
+ */
+function applyTwistPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'twist-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const angleFound = validateTwistAngle(command.angleDegrees)
+  if (angleFound) {
+    fail(
+      issue(
+        'invalid-twist-angle',
+        `${commandPath}.angleDegrees`,
+        index,
+        'angleDegrees',
+        angleFound.message,
+      ),
+    )
+  }
+  if (command.region !== undefined) {
+    const regionFound = validateTwistRegion(command.region)
+    if (regionFound) {
+      fail(
+        issue(
+          'invalid-twist-region',
+          `${commandPath}.${regionFound.path}`,
+          index,
+          'region',
+          regionFound.message,
+        ),
+      )
+    }
+  }
+
+  let plan
+  try {
+    plan = planTwist(
+      part.mesh.vertices.map((vertex) => vertex.position),
+      {
+        axis: command.axis,
+        angleDegrees: command.angleDegrees,
+        ...(command.region === undefined ? {} : { region: command.region }),
+      },
+    )
+  } catch (error) {
+    if (error instanceof TwistPartError) {
+      fail(
+        issue(
+          error.code === 'invalid-twist-angle' ? 'invalid-twist-angle' : 'collapsed-geometry',
+          `${commandPath}.angleDegrees`,
+          index,
+          'angleDegrees',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+  if (plan.movedIndices.length === 0) {
+    return working
+  }
+
+  const moved = new Set(plan.movedIndices)
+  const vertices = part.mesh.vertices.map((vertex, vertexIndex) =>
+    moved.has(vertexIndex) ? { ...vertex, position: plan.positions[vertexIndex] } : vertex,
+  )
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const collapsedFaceId = findCollapsedFaceId(part.mesh.faces, beforeById, afterById)
+  if (collapsedFaceId !== null) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.angleDegrees`,
+        index,
+        'angleDegrees',
+        `twist would collapse or invert face "${collapsedFaceId}"`,
+      ),
+    )
+  }
+
+  const movedIds = new Set(
+    plan.movedIndices.map((vertexIndex) => part.mesh.vertices[vertexIndex].id),
+  )
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => movedIds.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexIndex of plan.movedIndices) {
+    recordAffected(affected, 'vertex', part.mesh.vertices[vertexIndex].id)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `connect-points` (G06): one box/cylinder strut between two world
  * endpoints. The part is posed by midpoint, shortest-arc signed-axis
  * rotation from +Y to the normalized direction (deterministic roll),
@@ -19351,6 +19490,7 @@ function linkedInstanceGuard(
     case 'randomize-vertices':
     case 'taper-part':
     case 'bend-part':
+    case 'twist-part':
     case 'duplicate-part':
     case 'set-edge-length':
     case 'set-face-shading':
@@ -20423,6 +20563,8 @@ function applyPlannedCommand(
       return applyTaperPart(working, command, index, viewState, affected)
     case 'bend-part':
       return applyBendPart(working, command, index, viewState, affected)
+    case 'twist-part':
+      return applyTwistPart(working, command, index, viewState, affected)
     case 'connect-points':
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
@@ -20845,7 +20987,10 @@ type PreviewOutcome =
  * position pass — the legacy branch maps fresh vertex objects, the
  * profile branch plans via the pure `planProfileTaper` helper — with
  * lock, collapse and finite checks, so a preview can never leak
- * positions into the session. The preview digest
+ * positions into the session. S05 audit: `twist-part` likewise plans
+ * through the pure copy-on-write `planTwist` pass (shared M01 falloff
+ * and bounds helpers) with lock, collapse and finite checks, so a
+ * preview can never leak positions into the session. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,
@@ -20866,6 +21011,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'sweep-profile',
   'loft-profile',
   'taper-part',
+  'twist-part',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -20932,7 +21078,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, twist-part, paint and key commands only)`,
       )
     }
   }

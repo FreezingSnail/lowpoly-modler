@@ -860,6 +860,57 @@ would collapse or invert any previously non-degenerate face rejects
 with `collapsed-geometry` (on `startFactor` in the legacy form, on
 `profile` in the profile form) and leaves the document unchanged.
 
+### `twist-part`
+
+Rotate one part about an axis in stored mesh space (S05). Each vertex
+keeps its axial coordinate and rotates in the plane transverse to
+`axis` about the transverse bounds centres by
+`angleDegrees × normalized axial position × region weight`, where the
+normalized position runs over the part's current bounds extremes — so
+the minimum-axial ring stays fixed and the maximum-axial ring takes
+the full signed angle. Positive angles are right-handed about the
+positive axis direction: in the S02 cyclic transverse order `(u, v)`
+for the axis (`z`: `[x, y]`, `x`: `[y, z]`, `y`: `[z, x]`) the rotation
+is `u′ = u·cos − v·sin`, `v′ = u·sin + v·cos`. Topology, face ids, UV
+corner order, paint and materials are preserved — only positions
+change — and the change commits as one undo step reporting the part,
+moved vertices in mesh order and incident faces in mesh order. The
+command is previewable (`previewBatch`).
+
+An optional shared falloff `region` `{ axis, min, max, falloff? }`
+(part-local units, the M01 shape) gates the angle by the vertex
+coordinate along `region.axis`: weight `0` outside `[min, max]`, `1`
+beyond the fade, smoothstep through each fade of length `falloff`
+(default `0`, which selects the inclusive interval; `0 ≤ falloff ≤`
+half the region span, and `min < max` is required). Omitting `region`
+means full weight.
+
+Quarter-twist recipe — the first ring of a segmented rail stays put
+while its far end turns 90°:
+
+```json
+{
+  "type": "twist-part",
+  "partId": "rail",
+  "axis": "z",
+  "angleDegrees": 90
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `axis` | Required: `"x"`, `"y"` or `"z"`, the part-local axial direction (other values are `invalid-axis`). |
+| `angleDegrees` | Required: signed twist in degrees, finite with `\|angle\| ≤ 360` (`invalid-twist-angle` otherwise). Zero is an exact no-op. |
+| `region` | Optional: `{ axis, min, max, falloff? }` as above (`invalid-twist-region` at the indexed sub-path for a bad axis, nonfinite bound, `min ≥ max`, or a falloff outside `[0, half-span]`). |
+
+A zero angle, a degenerate zero-extent axis and a region that pins
+every vertex are exact no-ops (revision and history unchanged) after
+the checks above. A result that would collapse or invert any
+previously non-degenerate face, or overflow to non-finite positions,
+rejects with `collapsed-geometry` on `angleDegrees` and leaves the
+document unchanged — paint is never deleted to make a fold fit.
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same

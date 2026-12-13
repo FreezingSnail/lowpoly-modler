@@ -3718,6 +3718,47 @@ export const BEND_PART_DECLARATION: EditCommandDeclaration = {
     'Bend one part as a circular arc (G03): the longitudinal axis becomes an arc centred on the bounds midpoint with radius = axial extent / |angle|, the transverse axis becomes radial offset from the centerline, and the third axis is unchanged. Positive angles arch both longitudinal ends toward negative transverse. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); axes must be distinct (invalid-axis) and the angle bounded (invalid-bend-angle). A non-positive inner radius (radius not exceeding the transverse half-extent), a result that would collapse or invert any previously non-degenerate face, or a non-finite result rejects with collapsed-geometry leaving the document unchanged. Zero angle is a no-op returning the identical document. One undo step.',
 }
 
+/** Largest signed twist magnitude accepted by `twist-part` (design S05;
+ * mirrors `MAX_TWIST_ANGLE_DEGREES` in `src/editor/procedural/twistPart.ts`,
+ * kept dependency-free here so the generator can evaluate this module). */
+export const MAX_TWIST_ANGLE_DEGREES = 360
+
+/** `twist-part`: rotate transverse planes about an axis with bounded local falloff (S05). */
+export const TWIST_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'twist-part',
+  schemaName: 'twistPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'twist-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Axial direction the part twists about (part-local x, y or z). Each vertex keeps its axial coordinate; the twist amount grows linearly with its normalized axial position over the part bounds extremes (0 at the minimum extreme, full angle at the maximum extreme).',
+    },
+    {
+      name: 'angleDegrees',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_TWIST_ANGLE_DEGREES,
+      maximum: MAX_TWIST_ANGLE_DEGREES,
+      description:
+        'Signed total twist in degrees, finite with |angle| <= 360 (invalid-twist-angle). Positive rotation is right-handed about the positive axis direction. Zero is an explicit no-op.',
+    },
+    {
+      name: 'region',
+      required: false,
+      kind: 'taperRegion',
+      description:
+        'Optional shared falloff region {axis, min, max, falloff?} in part-local units gating the twist by region weight (0 outside, smoothstep through each fade, 1 beyond): the effective angle at a vertex is angleDegrees * normalized axial position * region weight. min < max and 0 <= falloff <= half the region span (falloff defaults to 0, selecting the inclusive interval); omission means full weight. Malformed regions reject invalid-twist-region.',
+    },
+  ],
+  description:
+    'Twist one part about an axis (S05): each vertex rotates in the plane transverse to axis about the transverse bounds centre by angleDegrees * normalized axial position (over the current part bounds extremes) * region weight, so the minimum-axial ring stays fixed and the maximum-axial ring takes the full signed angle. Positive angles are right-handed about the positive axis direction (in the S02 cyclic transverse order (u, v) for the axis — z: (x, y), x: (y, z), y: (z, x) — u\' = u cos - v sin, v\' = u sin + v cos). The optional shared falloff region {axis, min, max, falloff?} gates the angle by smoothstep weights (0 outside, 1 beyond the fade); omission means full weight. Axial coordinates, topology, face ids, UV corner order, paint and materials are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); the angle must be finite with |angle| <= 360 (invalid-twist-angle) and the region valid (invalid-twist-region). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on angleDegrees leaving the document unchanged — paint is never deleted to make a fold fit. Zero angle, a degenerate zero-extent axis and a fully pinned region are exact no-ops. One undo step.',
+}
+
 /** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
 export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'pull-face',
@@ -4494,6 +4535,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   RANDOMIZE_VERTICES_DECLARATION,
   TAPER_PART_DECLARATION,
   BEND_PART_DECLARATION,
+  TWIST_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   EXTRUDE_PROFILE_DECLARATION,
@@ -4913,6 +4955,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'bend-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis and transverseAxis are x|y|z and must differ (invalid-axis on transverseAxis). angleDegrees must be finite with |angle| <= 180 (invalid-bend-angle); zero is an explicit no-op returning the identical document after validation. The longitudinal axis maps to a circular arc centred on the bounds midpoint with radius = axial extent / |angle in radians|; the transverse axis is radial offset from the centerline (topology/UVs/paint preserved, third axis unchanged). Inner radius (radius minus max transverse deviation from centre) must be strictly positive, and a bent face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on angleDegrees before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'twist-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). angleDegrees must be finite with |angle| <= 360 (invalid-twist-angle); zero is an explicit no-op returning the identical document after validation. Each vertex rotates in the plane transverse to axis about the transverse bounds centres by angleDegrees * normalized axial position over the current part bounds extremes * region weight (0 at the minimum axial extreme, full angle at the maximum), right-handed about the positive axis direction in the S02 cyclic transverse order (z:[x,y], x:[y,z], y:[z,x]: u\' = u cos - v sin, v\' = u sin + v cos). Optional region {axis,min,max,falloff?} gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-twist-region), zero falloff selects the inclusive interval, omission is full weight. Axial coordinates, topology, face ids, UV corner order, paint and materials are preserved; only positions change. A degenerate zero-extent axis or a fully pinned region is a no-op after target validation. A twisted face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on angleDegrees before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
   },
   {
     command: 'allocate-face-region',

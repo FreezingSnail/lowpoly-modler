@@ -1188,6 +1188,7 @@ describe('MCP scene tool schema', () => {
       'randomizeVertices',
       'taperPart',
       'bendPart',
+      'twistPart',
       'connectPoints',
       'distributeDetails',
       'extrudeProfile',
