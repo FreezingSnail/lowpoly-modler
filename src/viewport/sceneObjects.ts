@@ -10,6 +10,7 @@
 
 import * as THREE from 'three'
 import type {
+  GroupRecord,
   MaterialRecord,
   Mesh,
   PartRecord,
@@ -41,6 +42,7 @@ import {
   type DerivedPartGeometry,
 } from './meshGeometry'
 import {
+  buildGroupLookup,
   createNodeLocalMatrix,
   createNodeWorldMatrix,
   createPartWorldMatrix,
@@ -508,6 +510,7 @@ function socketLabelSprite(text: string, axisLength: number): THREE.Sprite {
 export function createSocketGuides(
   document: ProjectDocument,
   poseOverrides?: PoseOverrideMap,
+  groupsById?: ReadonlyMap<string, GroupRecord>,
 ): THREE.Group {
   const root = new THREE.Group()
   root.name = 'SocketGuides'
@@ -521,7 +524,7 @@ export function createSocketGuides(
     const holder = new THREE.Group()
     holder.name = group.name
     holder.userData.socketGroupId = group.id
-    const world = createNodeWorldMatrix(group, document, poseOverrides)
+    const world = createNodeWorldMatrix(group, document, poseOverrides, groupsById)
     const position = new THREE.Vector3()
     const quaternion = new THREE.Quaternion()
     const scale = new THREE.Vector3()
@@ -604,6 +607,7 @@ export function collectOutlineSegments(
   document: ProjectDocument,
   hiddenPartIds: ReadonlySet<string>,
   poseOverrides?: PoseOverrideMap,
+  groupsById: ReadonlyMap<string, GroupRecord> = buildGroupLookup(document),
 ): Array<{ x: number; y: number; z: number }> {
   const creaseCosine = Math.cos((OUTLINE_CREASE_DEGREES * Math.PI) / 180)
   const points: Array<{ x: number; y: number; z: number }> = []
@@ -611,7 +615,7 @@ export function collectOutlineSegments(
     if (hiddenPartIds.has(part.id)) {
       continue
     }
-    const world = createPartWorldMatrix(part, document, poseOverrides)
+    const world = createPartWorldMatrix(part, document, poseOverrides, groupsById)
     const toWorld = (vertexId: string) => {
       const vertex = part.mesh.vertices.find((candidate) => candidate.id === vertexId)
       if (vertex === undefined) {
@@ -854,13 +858,14 @@ export class DocumentScene {
   private refreshOutlines(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
+    groupsById?: ReadonlyMap<string, GroupRecord>,
   ): boolean {
     const signature = this.outlinesEnabled
       ? document.parts
           .filter((part) => !this.hiddenPartIds.has(part.id))
           .map(
             (part) =>
-              `${part.id}:${createPartWorldMatrix(part, document, poseOverrides).elements.join(',')}`,
+              `${part.id}:${createPartWorldMatrix(part, document, poseOverrides, groupsById).elements.join(',')}`,
           )
           .join('|')
       : ''
@@ -873,7 +878,7 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     if (this.outlinesEnabled) {
-      const points = collectOutlineSegments(document, this.hiddenPartIds, poseOverrides)
+      const points = collectOutlineSegments(document, this.hiddenPartIds, poseOverrides, groupsById)
       if (points.length > 0) {
         const positions = new Float32Array(points.length * 3)
         points.forEach((point, index) => {
@@ -918,6 +923,9 @@ export class DocumentScene {
     // on every sync into the shared shader uniforms, so viewport and
     // physical-turntable captures relight identically.
     this.lighting.setRig(resolveLightingRig(document.presentation))
+    // One shared parent lookup per scene update (4yi.4): previously
+    // every part rebuilt the group map inside createPartWorldMatrix.
+    const groupsById = buildGroupLookup(document)
     const texturesChanged =
       this.textures.sync(document.textures) ||
       this.previewGeneration !== this.syncedPreviewGeneration
@@ -936,6 +944,7 @@ export class DocumentScene {
         part,
         document,
         poseOverrides,
+        groupsById,
       )
       const transformKey = worldMatrix.elements.join(',')
       const existing = this.parts.get(part.id)
@@ -982,10 +991,10 @@ export class DocumentScene {
     }
 
     // Rebuild socket guides only when socket set/pose signature changes.
-    if (this.refreshSocketGuides(document, poseOverrides)) {
+    if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
       sceneChanged = true
     }
-    if (this.refreshOutlines(document, poseOverrides)) {
+    if (this.refreshOutlines(document, poseOverrides, groupsById)) {
       sceneChanged = true
     }
 
@@ -998,11 +1007,12 @@ export class DocumentScene {
   private refreshSocketGuides(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
+    groupsById?: ReadonlyMap<string, GroupRecord>,
   ): boolean {
     const socketSignature = document.groups
       .filter((group) => socketOf(group) !== null)
       .map((group) => {
-        const world = createNodeWorldMatrix(group, document, poseOverrides)
+        const world = createNodeWorldMatrix(group, document, poseOverrides, groupsById)
         return `${group.id}:${group.name}:${JSON.stringify(socketOf(group))}:${world.elements.join(',')}`
       })
       .join('|')
@@ -1015,7 +1025,7 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     if (socketSignature.length > 0) {
-      this.guidesRoot.add(createSocketGuides(document, poseOverrides))
+      this.guidesRoot.add(createSocketGuides(document, poseOverrides, groupsById))
     }
     return true
   }
@@ -1030,6 +1040,7 @@ export class DocumentScene {
     poseOverrides?: PoseOverrideMap,
   ): void {
     let changed = false
+    const groupsById = buildGroupLookup(document)
 
     for (const part of document.parts) {
       const partObject = this.parts.get(part.id)
@@ -1041,6 +1052,7 @@ export class DocumentScene {
         part,
         document,
         poseOverrides,
+        groupsById,
       )
       const transformKey = worldMatrix.elements.join(',')
       if (
@@ -1050,10 +1062,10 @@ export class DocumentScene {
       }
     }
 
-    if (this.refreshSocketGuides(document, poseOverrides)) {
+    if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
       changed = true
     }
-    if (this.refreshOutlines(document, poseOverrides)) {
+    if (this.refreshOutlines(document, poseOverrides, groupsById)) {
       changed = true
     }
     if (changed) {

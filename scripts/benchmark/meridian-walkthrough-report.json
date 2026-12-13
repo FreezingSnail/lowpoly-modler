@@ -1,0 +1,309 @@
+{
+  "schemaVersion": 1,
+  "kind": "meridian-walkthrough-report",
+  "run": {
+    "boundary": "Public MCP tools and released instructions only, on a disposable clean scene (B02 blank-session guard inherited); no repo source or custom viewer during creation; personal projects never opened or mutated.",
+    "prompt": {
+      "source": "scripts/benchmark/meridian-run-spec.json",
+      "chars": 6375,
+      "sha256": "de709e41890e3ff7cdca70a8c1f62980c075b0c32e2058f5af89c0bd5079f770"
+    }
+  },
+  "runMetrics": {
+    "summary": {
+      "calls": 12,
+      "failures": 0,
+      "successes": 12,
+      "callsByTool": {
+        "apply_edits": 3,
+        "export_scene": 1,
+        "inspect_scene": 5,
+        "render_scene": 2,
+        "snapshot_project": 1
+      },
+      "failuresByErrorCode": {},
+      "requestBytes": 1883,
+      "responseBytes": 24297,
+      "firstRenderMs": 7.83,
+      "deliveryMs": 27.676,
+      "durationMs": 34.221
+    }
+  },
+  "baselineComparison": {
+    "historical": {
+      "parts": 435,
+      "groups": 29,
+      "faces": 4992,
+      "clipFrames": 2880,
+      "clipFps": 24,
+      "latencyMs": null,
+      "totalCalls": null,
+      "note": "Comparison points, not geometry quotas. Historical latency and total calls are unknown: print unavailable, never infer them from revision differences."
+    },
+    "measured": {
+      "parts": 3,
+      "groups": 2,
+      "faces": 21,
+      "clips": 1,
+      "clipFrames": 48,
+      "clipFps": null
+    },
+    "ratiosToHistorical": {
+      "parts": 0.006896551724137931,
+      "groups": 0.06896551724137931,
+      "faces": 0.004206730769230769,
+      "clipFrames": 0.016666666666666666
+    },
+    "unavailable": [
+      "latencyMs",
+      "totalCalls"
+    ]
+  },
+  "requiredViews": [
+    {
+      "id": "front",
+      "present": true,
+      "evidence": "B02 physical viewA (yaw 0) camera image",
+      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+    },
+    {
+      "id": "three-quarter",
+      "present": true,
+      "evidence": "B02 physical viewB (yaw 45) camera image",
+      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+    },
+    {
+      "id": "end",
+      "present": true,
+      "evidence": "physical yaw -90 render (committed 'right' preset orbit)",
+      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+    },
+    {
+      "id": "isolated-craft",
+      "present": true,
+      "evidence": "3 V05-isolated physical render(s); first: example-tip",
+      "sha256": "ef08dbd1e865df34c177950f04c047c8ad5b84676035702b37003dda873f1555"
+    },
+    {
+      "id": "registered-quarter-cycle",
+      "present": true,
+      "evidence": "V04 frame-compare cells under one camera incl. quarter-cycle frame 12 of 48",
+      "sha256": "9e71112ad12011d2d1f302ed70325ded32f7a82fe1ed1d8d1bcdbb8da8c33257"
+    }
+  ],
+  "nativeReload": {
+    "verified": true,
+    "byteLength": 2121,
+    "sha256": "e10f2bce6187b26d387b82bc5fe6fb15b422f2115b244e37bbb976b5d7b83d70",
+    "parts": 3,
+    "groups": 2,
+    "clips": 1,
+    "textures": 1,
+    "paintReopened": true,
+    "facesStructurallyValid": true
+  },
+  "glbMotion": {
+    "animations": [
+      {
+        "name": "Example spin",
+        "maxTimeSeconds": 2,
+        "channels": [
+          {
+            "targetNode": "Example forearm",
+            "targetPath": "translation"
+          },
+          {
+            "targetNode": "Example forearm",
+            "targetPath": "rotation"
+          }
+        ]
+      }
+    ]
+  },
+  "briefChecks": [
+    {
+      "id": "three-frigates",
+      "label": "Three frigates",
+      "expected": "exactly 3",
+      "measuredStatus": "not-applicable-fixture",
+      "detail": "deterministic recipe fixture, not a battle recreation; battle-content count is a reviewer check, never inferred from the fixture"
+    },
+    {
+      "id": "eight-fighters",
+      "label": "Eight fighters",
+      "expected": "exactly 8",
+      "measuredStatus": "not-applicable-fixture",
+      "detail": "deterministic recipe fixture, not a battle recreation; battle-content count is a reviewer check, never inferred from the fixture"
+    },
+    {
+      "id": "rock-count",
+      "label": "Asteroid rocks",
+      "expected": "about 16",
+      "measuredStatus": "not-applicable-fixture",
+      "detail": "deterministic recipe fixture, not a battle recreation; battle-content count is a reviewer check, never inferred from the fixture"
+    },
+    {
+      "id": "explosion-count",
+      "label": "Explosions",
+      "expected": "exactly 1",
+      "measuredStatus": "not-applicable-fixture",
+      "detail": "deterministic recipe fixture, not a battle recreation; battle-content count is a reviewer check, never inferred from the fixture"
+    },
+    {
+      "id": "hull-ratio",
+      "label": "Station hull length:diameter",
+      "expected": "roughly 4:1",
+      "measuredStatus": "not-applicable-fixture",
+      "detail": "deterministic recipe fixture, not a battle recreation; battle-content count is a reviewer check, never inferred from the fixture"
+    },
+    {
+      "id": "station-only-motion",
+      "label": "Station-only motion",
+      "expected": "only the station rotates; the battle is frozen",
+      "measuredStatus": "pass",
+      "detail": "exactly one GLB-animated target (Example forearm); static marker pose unchanged between sampled frames"
+    },
+    {
+      "id": "closure",
+      "label": "Closed solid geometry",
+      "expected": "no open hulls",
+      "measuredStatus": "pass",
+      "detail": "structural closure proxy: every face references in-range vertices after native reload (not a manifold audit)"
+    },
+    {
+      "id": "reopenable-paint",
+      "label": "Reopenable paint",
+      "expected": "painted faces still reopen after reload",
+      "measuredStatus": "pass",
+      "detail": "painted face texture slot survives native reload decode"
+    }
+  ],
+  "flags": [
+    {
+      "kind": "obscured",
+      "target": "example-drum",
+      "detail": "visibility ratio 0.3702445652173913"
+    },
+    {
+      "kind": "clipped",
+      "target": "example-marker",
+      "detail": "partially outside frustum"
+    },
+    {
+      "kind": "animated-group",
+      "target": "example-forearm",
+      "detail": "clip example-spin moves the forearm group between frames 0 and 12"
+    }
+  ],
+  "reviewerScores": {
+    "criteria": [
+      {
+        "id": "station-dominance",
+        "label": "Station dominance",
+        "verdict": null
+      },
+      {
+        "id": "open-reflectors",
+        "label": "Open reflectors",
+        "verdict": null
+      },
+      {
+        "id": "legible-factions",
+        "label": "Legible factions",
+        "verdict": null
+      },
+      {
+        "id": "legible-singles",
+        "label": "Legible singles",
+        "verdict": null
+      },
+      {
+        "id": "paint-quality",
+        "label": "Paint quality",
+        "verdict": null
+      },
+      {
+        "id": "background",
+        "label": "Background",
+        "verdict": null
+      },
+      {
+        "id": "effects",
+        "label": "Effects",
+        "verdict": null
+      }
+    ],
+    "requiredReviews": [
+      "front",
+      "three-quarter",
+      "end",
+      "isolated-craft",
+      "registered-quarter-cycle"
+    ],
+    "checks": [
+      {
+        "id": "three-frigates",
+        "label": "Three frigates",
+        "expected": "exactly 3",
+        "verdict": null
+      },
+      {
+        "id": "eight-fighters",
+        "label": "Eight fighters",
+        "expected": "exactly 8",
+        "verdict": null
+      },
+      {
+        "id": "rock-count",
+        "label": "Asteroid rocks",
+        "expected": "about 16",
+        "verdict": null
+      },
+      {
+        "id": "explosion-count",
+        "label": "Explosions",
+        "expected": "exactly 1",
+        "verdict": null
+      },
+      {
+        "id": "hull-ratio",
+        "label": "Station hull length:diameter",
+        "expected": "roughly 4:1",
+        "verdict": null
+      },
+      {
+        "id": "station-only-motion",
+        "label": "Station-only motion",
+        "expected": "only the station rotates; the battle is frozen",
+        "verdict": null
+      },
+      {
+        "id": "closure",
+        "label": "Closed solid geometry",
+        "expected": "no open hulls",
+        "verdict": null
+      },
+      {
+        "id": "reopenable-paint",
+        "label": "Reopenable paint",
+        "expected": "painted faces still reopen after reload",
+        "verdict": null
+      }
+    ]
+  },
+  "limitations": [
+    "Deterministic recipe fixture (rotating example group, painted cylinder, static marker), not a full battle recreation; a second operator following the published B04 walkthrough with the original prompt produces the battle-content evidence.",
+    "Historical latency and total calls are unavailable (null) and are never inferred from revision differences.",
+    "The end view uses the committed 'right' preset orbit (yaw -90); no dedicated end preset exists.",
+    "Closure is measured structurally (in-range face vertices after reload), not by a manifold audit.",
+    "Measured clip fps is null: the document stores endFrame only; GLB sampler maxTime carries the exported duration.",
+    "Reviewer verdicts in reviewerScores remain null pending human review of the battle content."
+  ],
+  "verdict": {
+    "requiredViewsComplete": true,
+    "nativeReloadVerified": true,
+    "glbMotionVerified": true,
+    "pipelineVerifiable": true,
+    "battleContentVerified": false
+  }
+}

@@ -21,7 +21,11 @@ import {
   type CameraFramingBounds,
 } from './sceneRender'
 import { createLiveEditorApi, type LiveEditorSelection } from './liveEditorApi'
-import { ViewportCamera, type ViewportCameraState } from '../viewport/cameraControls'
+import {
+  ViewportCamera,
+  type ViewportCameraPoseInput,
+  type ViewportCameraState,
+} from '../viewport/cameraControls'
 
 const WIDE_FLAT: CameraFramingBounds = {
   min: { x: -5, y: 0, z: -1 },
@@ -324,9 +328,9 @@ describe('frameNodes / restoreView (fake host)', () => {
       session,
       getSelection: () => selection,
       ...(withHooks ? {
-        getCameraState: () => ({ position: { ...state.position }, target: { ...state.target }, aspect: state.aspect }),
-        setCameraState: (s: { position: { x: number; y: number; z: number }; target: { x: number; y: number; z: number } }) => {
-          state = { position: { ...s.position }, target: { ...s.target }, aspect: state.aspect }
+        getCameraState: () => ({ ...state }),
+        setCameraState: (s: ViewportCameraPoseInput) => {
+          state = { ...s, aspect: s.aspect ?? state.aspect }
         },
       } : {}),
     })
@@ -370,6 +374,35 @@ describe('frameNodes / restoreView (fake host)', () => {
       expect(result.framing).toBeDefined()
       expect(result.framing?.center[0]).toBeCloseTo(0)
     }
+  })
+
+  it('restoreView round-trips orthographic lens fields (R05)', () => {
+    const session = new EditorSession(twoPartDocument())
+    const selection: LiveEditorSelection = { partIds: ['part-near'], groupIds: [], faceIds: [] }
+    let state: ViewportCameraState = {
+      position: { x: 9, y: 9, z: 9 },
+      target: { x: 0, y: 0, z: 0 },
+      aspect: 1,
+      fovDegrees: 50,
+      projection: 'orthographic',
+      orthoHeight: 7,
+    }
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      getCameraState: () => ({ ...state }),
+      setCameraState: (s: ViewportCameraPoseInput) => {
+        state = { ...s, aspect: s.aspect ?? state.aspect }
+      },
+    })
+    expect(api.frameNodes({ targetPartIds: ['part-near'] }).ok).toBe(true)
+    expect(api.restoreView()).toMatchObject({
+      ok: true,
+      cameraState: { projection: 'orthographic', orthoHeight: 7, fovDegrees: 50 },
+    })
+    expect(state.projection).toBe('orthographic')
+    expect(state.orthoHeight).toBe(7)
+    expect(state.position).toEqual({ x: 9, y: 9, z: 9 })
   })
 
   it('distinct unknown codes and top preset applies above-target position', () => {

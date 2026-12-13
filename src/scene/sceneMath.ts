@@ -14,6 +14,7 @@
 
 import * as THREE from 'three'
 import type {
+  GroupRecord,
   NodeRecord,
   PartRecord,
   ProjectDocument,
@@ -206,12 +207,27 @@ export function createNodeLocalMatrix(
  * The nearest group is applied first and ancestors premultiply it, so a
  * world-space delta can be pulled back into the node's parent space.
  */
+/**
+ * Shared parent-lookup build counter (4yi.4 profiling): incremented by
+ * {@link buildGroupLookup} so dense-scene tests can assert one build
+ * per scene update instead of one per part.
+ */
+export const sceneMathStats = { parentLookupBuilds: 0 }
+
+/** Build the group-id lookup once for reuse across a scene update. */
+export function buildGroupLookup(
+  document: ProjectDocument,
+): Map<string, GroupRecord> {
+  sceneMathStats.parentLookupBuilds += 1
+  return new Map(document.groups.map((group) => [group.id, group]))
+}
+
 export function createParentWorldMatrix(
   node: NodeRecord,
   document: ProjectDocument,
   poseOverrides?: PoseOverrideMap,
+  groupsById: ReadonlyMap<string, GroupRecord> = buildGroupLookup(document),
 ): THREE.Matrix4 {
-  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
   const matrix = new THREE.Matrix4()
   const visited = new Set<string>([node.id])
 
@@ -243,8 +259,9 @@ export function createNodeWorldMatrix(
   node: NodeRecord,
   document: ProjectDocument,
   poseOverrides?: PoseOverrideMap,
+  groupsById?: ReadonlyMap<string, GroupRecord>,
 ): THREE.Matrix4 {
-  return createParentWorldMatrix(node, document, poseOverrides).multiply(
+  return createParentWorldMatrix(node, document, poseOverrides, groupsById).multiply(
     createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
   )
 }
@@ -261,8 +278,8 @@ export function createNodeMatrixRelativeToAncestor(
   ancestorId: string,
   document: ProjectDocument,
   poseOverrides?: PoseOverrideMap,
+  groupsById: ReadonlyMap<string, GroupRecord> = buildGroupLookup(document),
 ): THREE.Matrix4 {
-  const groupsById = new Map(document.groups.map((group) => [group.id, group]))
   const matrix = createNodeLocalMatrix(node, poseOverrides?.get(node.id))
   const visited = new Set<string>([node.id])
   let parentId = node.parentGroupId
@@ -376,8 +393,9 @@ export function createPartWorldMatrix(
   part: PartRecord,
   document: ProjectDocument,
   poseOverrides?: PoseOverrideMap,
+  groupsById?: ReadonlyMap<string, GroupRecord>,
 ): THREE.Matrix4 {
-  return createNodeWorldMatrix(part, document, poseOverrides)
+  return createNodeWorldMatrix(part, document, poseOverrides, groupsById)
 }
 
 /**
@@ -904,4 +922,39 @@ export function bendPointAlongArc(position: Vec3, spec: BendArcSpec): Vec3 {
   next[spec.transverseAxis] =
     spec.transverseCenter - spec.radius + radial * Math.cos(phi)
   return next
+}
+
+/**
+ * Shared orbit camera position (R05): one pose calculation for the
+ * editor rig and offscreen physical renders. Editor yaw orbits from
+ * +Z toward +X; negative tilt looks down from above. Operation order
+ * matches the pre-R05 formulas in both paths exactly.
+ */
+export function orbitCameraPosition(spec: {
+  target: Vec3
+  yawRadians: number
+  tiltRadians: number
+  distance: number
+}): Vec3 {
+  const cosTilt = Math.cos(spec.tiltRadians)
+  return {
+    x: spec.target.x + spec.distance * cosTilt * Math.sin(spec.yawRadians),
+    y: spec.target.y - spec.distance * Math.sin(spec.tiltRadians),
+    z: spec.target.z + spec.distance * cosTilt * Math.cos(spec.yawRadians),
+  }
+}
+
+/**
+ * Shared perspective fit distance (R05): bounding-sphere radius to
+ * cone fit against both frustum axes (`radius / sin(min(halfV, halfH))`).
+ * Callers apply their own padding/zoom multipliers.
+ */
+export function fitPerspectiveDistance(
+  radius: number,
+  fovDegrees: number,
+  aspect: number,
+): number {
+  const halfV = (fovDegrees * Math.PI) / 180 / 2
+  const halfH = Math.atan(Math.tan(halfV) * aspect)
+  return radius / Math.sin(Math.min(halfV, halfH))
 }

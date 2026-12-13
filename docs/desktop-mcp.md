@@ -2352,6 +2352,62 @@ singles, paint quality, background, effects), required reviews and
 formation checks with every verdict starting unrecorded (`null`)
 for a human reviewer to fill in afterwards.
 
+### B04 source-free Meridian walkthrough and comparison
+
+A second operator reproduces the benchmark with no access to this
+repository's source and no custom viewer — official MCP tools and the
+released instructions only:
+
+1. Start the desktop app from the released bundle and open a new,
+   disposable blank project. Never open, mutate or save over a
+   personal project; the B02 blank-session guard refuses dirty scenes.
+2. Discover the surface from a fresh client (`get_modeling_reference`
+   index, then topic detail). Give the creating client only the
+   released instructions, the public tools and the original prompt in
+   `scripts/benchmark/meridian-run-spec.json` (verbatim, hashed in the
+   report as `run.prompt`). Keep the scoring sheet
+   (`meridian-scoring-sheet.json`) out of the creating run.
+3. Build the battle in the disposable scene with `apply_edits`
+   batches pinned to the latest revision (stable part/group ids,
+   parent-local placement, XYZW quaternions), painting faces via
+   `faceRef`/`side-N` names, and put the station rotation on a single
+   named clip track so the battle stays frozen.
+4. Render early and often with `render_scene`, then capture every
+   required review: front (`cameraMode: "physical"`, yaw 0),
+   three-quarter (yaw 45), end (yaw -90, the committed right-preset
+   orbit; there is no dedicated end preset), isolated craft
+   (`isolateNodeIds` per craft), and the registered quarter-cycle
+   (the rotating clip's quarter frame against frame 0 under one
+   camera, via `frames`).
+5. Deliver both artifacts: `snapshot_project` (native reload proof —
+   reopen the saved project and confirm painted faces still map) and
+   `export_scene` (GLB proof — the named station animation survives
+   with its channels).
+6. Compare the run to the historical baseline (435 parts, 29 groups,
+   4,992 faces, 2,880 clip frames at 24 fps; historical latency and
+   total calls stay `unavailable`, never inferred) and fill the
+   reviewer verdicts in `reviewerScores` afterwards — measured
+   evidence never fills them in.
+
+The measured walkthrough report is produced by the harness runner
+(artifact verification may use local code; creation may not):
+
+```sh
+node scripts/benchmark/meridian-walkthrough.mjs
+```
+
+It drives the B02 recipe and B03 battle-report machinery on the
+disposable fixture session, writes
+`scripts/benchmark/meridian-walkthrough-report.json` with the
+baseline comparison, required-view hashes, native-reload and
+GLB-motion verification, per-check measured statuses and the
+remaining limitations, and exits 0 only when the pipeline verdict
+passes. Battle-content counts (three frigates, eight fighters,
+about sixteen rocks, one explosion, roughly 4:1 hull) are reported
+as `not-applicable-fixture` for the deterministic fixture and remain
+human reviewer checks (`verdict: null`) for a full battle recreation
+made by following steps 1–6 above.
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

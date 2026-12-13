@@ -67,8 +67,10 @@ export default function MaterialInspector({
   const [draft, setDraft] = useState<MaterialDraft | null>(() =>
     bound === null ? null : draftFromRecord(bound.record),
   )
+  const [applyError, setApplyError] = useState<string | null>(null)
 
   useEffect(() => {
+    setApplyError(null)
     setDraft(bound === null ? null : draftFromRecord(bound.record))
     // Reset whenever the bound material identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,7 +127,10 @@ export default function MaterialInspector({
   const apply = () => {
     const result = applyMaterialDraft(document, activeBound.materialId, draft, viewState.lockedPartIds)
     if (result.ok) {
+      setApplyError(null)
       onCommit(result.document)
+    } else {
+      setApplyError(result.message)
     }
   }
 
@@ -192,6 +197,15 @@ export default function MaterialInspector({
             })
           }
         />
+        <label>
+          Emission strength
+          <input
+            data-material-emissive-strength=""
+            value={draft.emissiveStrength}
+            disabled={allDisabled || !activeBound.enablement.emissiveStrength}
+            onChange={(event) => set({ emissiveStrength: event.target.value })}
+          />
+        </label>
         <TripleInputs
           label="Map tint"
           prefix="tint"
@@ -203,6 +217,48 @@ export default function MaterialInspector({
             })
           }
         />
+        <label>
+          Metallic
+          <input
+            data-material-metallic=""
+            value={draft.metallic}
+            disabled={allDisabled}
+            onChange={(event) => set({ metallic: event.target.value })}
+          />
+        </label>
+        <label>
+          Roughness
+          <input
+            data-material-roughness=""
+            value={draft.roughness}
+            disabled={allDisabled}
+            onChange={(event) => set({ roughness: event.target.value })}
+          />
+        </label>
+        <label>
+          Side mode
+          <select
+            data-material-double-sided=""
+            value={draft.doubleSided}
+            disabled={allDisabled}
+            onChange={(event) =>
+              set({ doubleSided: event.target.value as MaterialDraft['doubleSided'] })
+            }
+          >
+            <option value="">Unspecified</option>
+            <option value="true">Double-sided</option>
+            <option value="false">Front only</option>
+          </select>
+        </label>
+        <label>
+          Opacity (0–255)
+          <input
+            data-material-opacity=""
+            value={draft.opacity}
+            disabled={allDisabled}
+            onChange={(event) => set({ opacity: event.target.value })}
+          />
+        </label>
         <label>
           Alpha mode
           <select
@@ -229,6 +285,11 @@ export default function MaterialInspector({
         {errors.length > 0 && (
           <p data-material-errors="" role="alert">
             {errors.join('; ')}
+          </p>
+        )}
+        {applyError !== null && (
+          <p data-material-apply-error="" role="alert">
+            {applyError}
           </p>
         )}
         <button type="submit" data-material-apply="" disabled={applyDisabled}>

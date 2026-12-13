@@ -13,6 +13,7 @@
  */
 
 import * as THREE from 'three'
+import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
 
 export type NamedView = 'front' | 'side' | 'top'
 
@@ -21,12 +22,32 @@ export type ActiveCameraView = 'perspective' | NamedView | null
 
 export type CameraInteractionMode = 'orbit' | 'pan'
 
-/** Plain camera snapshot exchanged with host view actions (frameNodes). */
+/**
+ * Plain camera snapshot exchanged with host view actions (frameNodes)
+ * and the offscreen physical contract (R05): lens fields round-trip
+ * so an editor pose restores/renders identically offscreen.
+ */
 export interface ViewportCameraState {
   position: { x: number; y: number; z: number }
   target: { x: number; y: number; z: number }
   /** Host viewport width/height ratio at capture time. */
   aspect: number
+  /** Perspective vertical FOV in degrees (rig default 45). */
+  fovDegrees?: number
+  /** Active projection at capture time. */
+  projection?: 'perspective' | 'orthographic'
+  /** Orthographic frustum height in world units (2× ortho half-height). */
+  orthoHeight?: number
+}
+
+/**
+ * Pose accepted by `setCameraState` (R05): lens fields optional and
+ * omitted ones keep their current rig values (backward compatible with
+ * legacy position/target-only poses); `aspect` is accepted for
+ * snapshots but the rig's own viewport size stays authoritative.
+ */
+export type ViewportCameraPoseInput = Omit<ViewportCameraState, 'aspect'> & {
+  aspect?: number
 }
 
 interface PerspectivePose {
@@ -136,13 +157,16 @@ export class ViewportCamera {
     return THREE.MathUtils.radToDeg(this.pitch)
   }
 
-  /** Snapshot the active camera position, controls target and aspect. */
+  /** Snapshot the active camera position, controls target, aspect and lens (R05). */
   getCameraState(): ViewportCameraState {
     const position = this.camera.position
     return {
       position: { x: position.x, y: position.y, z: position.z },
       target: { x: this.target.x, y: this.target.y, z: this.target.z },
       aspect: this.width / this.height,
+      fovDegrees: this.perspective.fov,
+      projection: this.isOrthographic ? 'orthographic' : 'perspective',
+      ...(this.isOrthographic ? { orthoHeight: 2 * this.orthoSize } : {}),
     }
   }
 
@@ -171,10 +195,7 @@ export class ViewportCamera {
 
   private fitDistanceForRadius(radius: number): number {
     const aspect = this.width / this.height
-    const halfFovV = THREE.MathUtils.degToRad(this.perspective.fov / 2)
-    const halfFovH = Math.atan(Math.tan(halfFovV) * aspect)
-    const tighter = Math.min(halfFovV, halfFovH)
-    return (radius / Math.sin(tighter)) * FRAME_PADDING
+    return fitPerspectiveDistance(radius, this.perspective.fov, aspect) * FRAME_PADDING
   }
 
   private fitOrthoSizeForRadius(radius: number): number {
@@ -216,10 +237,7 @@ export class ViewportCamera {
    * poles, distance to the rig limits). View-only: no document state changes.
    * Non-finite or zero-length poses leave the rig untouched.
    */
-  setCameraState(state: {
-    position: { x: number; y: number; z: number }
-    target: { x: number; y: number; z: number }
-  }): void {
+  setCameraState(state: ViewportCameraPoseInput): void {
     if (
       ![state.position.x, state.position.y, state.position.z,
         state.target.x, state.target.y, state.target.z].every(Number.isFinite)
@@ -236,13 +254,52 @@ export class ViewportCamera {
       // Zero-length poses reject before changing the rig (Step 3).
       return
     }
-    this.active = 'perspective'
-    this.activeView = 'perspective'
+    // R05 lens round-trip: apply captured fov / orthographic height
+    // before pose derivation so the restored rig renders identically.
+    if (
+      state.fovDegrees !== undefined &&
+      Number.isFinite(state.fovDegrees) &&
+      state.fovDegrees > 0 &&
+      state.fovDegrees < 180 &&
+      this.perspective.fov !== state.fovDegrees
+    ) {
+      this.perspective.fov = state.fovDegrees
+      this.perspective.updateProjectionMatrix()
+    }
+    const orthoHeight =
+      state.projection === 'orthographic' &&
+      state.orthoHeight !== undefined &&
+      Number.isFinite(state.orthoHeight) &&
+      state.orthoHeight > 0
+        ? state.orthoHeight
+        : undefined
+    if (orthoHeight !== undefined && this.active === 'perspective') {
+      // Mirror setNamedView: returning via setPerspective() restores the
+      // perspective pose that preceded this orthographic restore (R05).
+      this.savedPerspective = {
+        target: this.target.clone(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        distance: this.distance,
+      }
+    }
+    this.active = orthoHeight === undefined ? 'perspective' : 'orthographic'
+    this.activeView = orthoHeight === undefined ? 'perspective' : null
     this.target.set(state.target.x, state.target.y, state.target.z)
     {
       this.fitDistance = Math.max(this.fitDistance ?? 0, length)
+      if (orthoHeight !== undefined) {
+        this.fitOrthoSize = Math.max(this.fitOrthoSize ?? 0, orthoHeight / 2)
+      }
       this.refreshAllowances()
       this.distance = clamp(length, MIN_DISTANCE, this.maxDistanceAllowance)
+      if (orthoHeight !== undefined) {
+        this.orthoSize = clamp(
+          orthoHeight / 2,
+          MIN_ORTHO_SIZE,
+          this.maxOrthoAllowance,
+        )
+      }
       this.pitch = clamp(
         -Math.asin(clamp(offset.y / length, -1, 1)),
         -PITCH_LIMIT,
@@ -541,14 +598,16 @@ export class ViewportCamera {
   private update(): void {
     const forward = this.forwardVector()
     const camera = this.camera
-    if (this.active === 'orthographic') {
-      const setback = this.computeOrthoSetback(forward)
-      camera.position.copy(this.target).addScaledVector(forward, -setback)
-    } else {
-      camera.position
-        .copy(this.target)
-        .addScaledVector(forward, -this.distance)
-    }
+    const distance = this.active === 'orthographic'
+      ? this.computeOrthoSetback(forward)
+      : this.distance
+    const orbitPosition = orbitCameraPosition({
+      target: { x: this.target.x, y: this.target.y, z: this.target.z },
+      yawRadians: this.yaw,
+      tiltRadians: this.pitch,
+      distance,
+    })
+    camera.position.set(orbitPosition.x, orbitPosition.y, orbitPosition.z)
     camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
     camera.updateMatrixWorld()
     if (this.active === 'orthographic') {

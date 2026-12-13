@@ -1901,3 +1901,60 @@ describe('reconcile added and removed source parts (I08)', () => {
     expectTopologyAbort(addedFace)
   })
 })
+
+describe('linked assembly management flow (I09)', () => {
+  it('link two copies, alter one override, refresh, detach; GLB keeps ordinary copy meshes', async () => {
+    const { exportProjectGlb } = await import('../export/exportGlb')
+    const start = shipDoc()
+    const { session, api } = setup(start)
+    const keelFaceId = findPart(start, 'part-keel').mesh.faces[0].id
+    expect(api.execute(batch(0, [{
+      type: 'create-material', materialId: 'mat-source', name: 'Source', color: [90, 90, 90, 255],
+    }, {
+      type: 'create-material', materialId: 'mat-teal', name: 'Teal', color: [0, 128, 128, 255],
+    }, {
+      type: 'assign-material', materialId: 'mat-source', selector: { faceIds: [keelFaceId] },
+    }])).ok).toBe(true)
+
+    expect(api.execute(batch(1, [{
+      type: 'instance-group',
+      groupId: 'ship',
+      linked: true,
+      placements: [
+        { id: 'wing-a', position: { x: 10, y: 0, z: 0 } },
+        { id: 'wing-b', position: { x: 20, y: 0, z: 0 } },
+      ],
+    }])).ok).toBe(true)
+    expect(session.document.instanceLinks).toHaveLength(2)
+
+    // Alter one override (editor picker path): only wing-a resolves teal.
+    expect(api.execute(batch(2, [{
+      type: 'set-instance-material-override',
+      copyRootId: 'wing-a-ship',
+      sourceMaterialId: 'mat-source',
+      replacementMaterialId: 'mat-teal',
+    }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-keel').mesh.faces[0].materialId).toBe('mat-teal')
+    expect(findPart(session.document, 'wing-b-part-keel').mesh.faces[0].materialId).toBe('mat-source')
+
+    // Refresh (editor action) keeps the override; detach leaves meshes put.
+    // (A no-change refresh may not advance the revision, so pin dynamically.)
+    expect(api.execute(batch(session.revision, [{ type: 'refresh-instances', copyRootId: 'wing-a-ship' }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-keel').mesh.faces[0].materialId).toBe('mat-teal')
+    const wingAKeelBefore = findPart(session.document, 'wing-a-part-keel')
+    expect(api.execute(batch(session.revision, [{ type: 'make-unique', copyRootId: 'wing-a-ship' }])).ok).toBe(true)
+    expect(session.document.instanceLinks).toHaveLength(1)
+    expect(findPart(session.document, 'wing-a-part-keel')).toBe(wingAKeelBefore)
+
+    // GLB proof: linked + detached copies are ordinary editable meshes.
+    const bytes = new Uint8Array(await exportProjectGlb(session.document))
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const jsonLen = view.getUint32(12, true)
+    const json = JSON.parse(
+      new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen)).replace(/\0+$/u, ''),
+    )
+    const nodeNames: string[] = (json.nodes ?? []).map((n: any) => n.name)
+    expect(nodeNames).toEqual(expect.arrayContaining(['Keel copy']))
+    expect(json.meshes.length).toBeGreaterThanOrEqual(6)
+  })
+})

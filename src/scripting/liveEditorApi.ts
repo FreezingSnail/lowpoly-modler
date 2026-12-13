@@ -340,7 +340,10 @@ import {
   type SceneRenderOptions,
   type SceneRenderResult,
 } from './sceneRender'
-import type { ViewportCameraState } from '../viewport/cameraControls'
+import type {
+  ViewportCameraPoseInput,
+  ViewportCameraState,
+} from '../viewport/cameraControls'
 import { visiblePosedBounds } from '../export/turntableFraming'
 import { countModelExport } from '../export/exportGlb'
 import {
@@ -668,11 +671,8 @@ export interface LiveEditorApiOptions {
    * computed but no camera move can be saved/applied (`unsupported-host`).
    */
   getCameraState?: () => ViewportCameraState | null
-  /** Host camera apply hook for `frameNodes`/`restoreView`. */
-  setCameraState?: (state: {
-    position: { x: number; y: number; z: number }
-    target: { x: number; y: number; z: number }
-  }) => void
+  /** Host camera apply hook for `frameNodes`/`restoreView` (lens optional, R05). */
+  setCameraState?: (state: ViewportCameraPoseInput) => void
   /**
    * Host save hook for `saveProject`: writes the pinned committed snapshot
    * to the host's active authorized destination (no dialog) and advances
@@ -19587,10 +19587,7 @@ export function createLiveEditorApi(
   )
 
   // Camera saved by frameNodes for restoreView (desktop-local view action).
-  let savedCameraState: {
-    position: { x: number; y: number; z: number }
-    target: { x: number; y: number; z: number }
-  } | null = null
+  let savedCameraState: ViewportCameraState | null = null
 
   // One MCP save in flight per API instance. A concurrent saveProject
   // reports `busy` immediately instead of queueing behind the write.
@@ -20317,10 +20314,9 @@ export function createLiveEditorApi(
       }
       try {
         if (hostState !== null) {
-          savedCameraState = {
-            position: { ...hostState.position },
-            target: { ...hostState.target },
-          }
+          // Keep lens fields so restoreView returns to the identical
+          // editor pose, orthographic included (R05).
+          savedCameraState = { ...hostState }
         }
         options.setCameraState({ position: { ...position }, target: { ...target } })
       } catch {
@@ -20352,11 +20348,29 @@ export function createLiveEditorApi(
       const cameraState = {
         position: { ...savedCameraState.position },
         target: { ...savedCameraState.target },
+        ...(savedCameraState.fovDegrees !== undefined
+          ? { fovDegrees: savedCameraState.fovDegrees }
+          : {}),
+        ...(savedCameraState.projection !== undefined
+          ? { projection: savedCameraState.projection }
+          : {}),
+        ...(savedCameraState.orthoHeight !== undefined
+          ? { orthoHeight: savedCameraState.orthoHeight }
+          : {}),
       }
       try {
         options.setCameraState({
           position: { ...cameraState.position },
           target: { ...cameraState.target },
+          ...(cameraState.fovDegrees !== undefined
+            ? { fovDegrees: cameraState.fovDegrees }
+            : {}),
+          ...(cameraState.projection !== undefined
+            ? { projection: cameraState.projection }
+            : {}),
+          ...(cameraState.orthoHeight !== undefined
+            ? { orthoHeight: cameraState.orthoHeight }
+            : {}),
         })
       } catch {
         return {

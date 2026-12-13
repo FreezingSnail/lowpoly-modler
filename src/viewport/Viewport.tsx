@@ -35,6 +35,7 @@ import {
   type ActiveCameraView,
   type CameraInteractionMode,
   type NamedView,
+  type ViewportCameraPoseInput,
   type ViewportCameraState,
 } from './cameraControls'
 import {
@@ -133,11 +134,8 @@ export interface ViewportHandle {
   }
   /** Snapshot active camera position/target/aspect for view actions. */
   getCameraState: () => ViewportCameraState | null
-  /** Apply a plain position/target pair (frameNodes view action). */
-  setCameraState: (state: {
-    position: { x: number; y: number; z: number }
-    target: { x: number; y: number; z: number }
-  }) => void
+  /** Apply a pose (frameNodes view action); lens fields optional (R05). */
+  setCameraState: (state: ViewportCameraPoseInput) => void
 }
 
 export interface ViewportProps {
@@ -3004,10 +3002,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       getCameraState(): ViewportCameraState | null {
         return runtimeRef.current?.cameraRig.getCameraState() ?? null
       },
-      setCameraState(state: {
-        position: { x: number; y: number; z: number }
-        target: { x: number; y: number; z: number }
-      }): void {
+      setCameraState(state: ViewportCameraPoseInput): void {
         const runtime = runtimeRef.current
         if (runtime === null) {
           return

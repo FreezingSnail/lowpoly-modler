@@ -319,7 +319,9 @@ import {
   expandAncestorsForNodeIds,
   filterPartsTree,
   indexPartsTree,
+  instanceLinkForCopy,
   instanceLinksByGroup,
+  sourceMaterialIdsForLink,
   uniqueLinkedPlacementId,
 } from './ui/partsTree'
 import { isDesktopRuntime } from './desktop/runtime'
@@ -742,6 +744,10 @@ export default function App() {
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<
     ReadonlySet<string>
   >(() => new Set<string>())
+  /** Linked-instance override picker selections (I09). */
+  const [instanceOverrideSourceId, setInstanceOverrideSourceId] = useState('')
+  const [instanceOverrideReplacementId, setInstanceOverrideReplacementId] =
+    useState('')
   /** Saved when a search begins so clearing it restores the user's tree. */
   const preSearchCollapsedRef = useRef<ReadonlySet<string> | null>(null)
   const partRowRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -5450,6 +5456,59 @@ export default function App() {
     [document],
   )
 
+  const handleRefreshInstance = (copyRootId: string): void => {
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'refresh-instances', copyRootId }],
+    })
+    setStatus(
+      result.ok
+        ? `Refreshed instance ${copyRootId}`
+        : (result.issues[0]?.message ?? 'Refresh failed'),
+    )
+  }
+
+  const handleGoToInstanceSource = (copyRootId: string): void => {
+    const link = instanceLinkForCopy(document, copyRootId)
+    if (link === undefined) return
+    setSelectedGroupId(link.sourceGroupId)
+    setCollapsedGroupIds((collapsed) =>
+      expandAncestorsForNodeIds(collapsed, document, [link.sourceGroupId]),
+    )
+    const source =
+      document.groups.find((group) => group.id === link.sourceGroupId)?.name ??
+      link.sourceGroupId
+    setStatus(`Source ${source} selected`)
+  }
+
+  const handleSetInstanceOverride = (
+    copyRootId: string,
+    replacementMaterialId: string | null,
+  ): void => {
+    if (instanceOverrideSourceId === '') {
+      setStatus('Choose a source material first')
+      return
+    }
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{
+        type: 'set-instance-material-override',
+        copyRootId,
+        sourceMaterialId: instanceOverrideSourceId,
+        replacementMaterialId,
+      }],
+    })
+    setStatus(
+      result.ok
+        ? replacementMaterialId === null
+          ? `Cleared override on ${copyRootId}`
+          : `Override set on ${copyRootId}`
+        : (result.issues[0]?.message ?? 'Override failed'),
+    )
+  }
+
   const handleDetachInstance = (copyRootId: string): void => {
     const result = liveApi.execute({
       dslVersion: 1,
@@ -5743,14 +5802,87 @@ export default function App() {
             </button>
             {groupSelected &&
               instanceRolesByGroup.get(group.id)?.role === 'copy' && (
-                <button
-                  type="button"
-                  className="group-row-action-button"
-                  data-instance-detach={group.id}
-                  onClick={() => handleDetachInstance(group.id)}
-                >
-                  Detach
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="group-row-action-button"
+                    data-instance-detach={group.id}
+                    onClick={() => handleDetachInstance(group.id)}
+                  >
+                    Detach
+                  </button>
+                  <button
+                    type="button"
+                    className="group-row-action-button"
+                    data-instance-refresh={group.id}
+                    onClick={() => handleRefreshInstance(group.id)}
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    className="group-row-action-button"
+                    data-instance-source={group.id}
+                    onClick={() => handleGoToInstanceSource(group.id)}
+                  >
+                    Source
+                  </button>
+                  <span
+                    className="group-row-action"
+                    data-instance-override={group.id}
+                  >
+                    <select
+                      aria-label="Override source material"
+                      data-instance-override-source=""
+                      value={instanceOverrideSourceId}
+                      onChange={(event) =>
+                        setInstanceOverrideSourceId(event.target.value)
+                      }
+                    >
+                      <option value="">Source material…</option>
+                      {sourceMaterialIdsForLink(
+                        document,
+                        instanceLinkForCopy(document, group.id)!,
+                      ).map((materialId) => (
+                        <option key={materialId} value={materialId}>
+                          {document.materials?.find((m) => m.id === materialId)
+                            ?.name ?? materialId}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Override replacement material"
+                      data-instance-override-replacement=""
+                      value={instanceOverrideReplacementId}
+                      onChange={(event) =>
+                        setInstanceOverrideReplacementId(event.target.value)
+                      }
+                    >
+                      <option value="">Replacement…</option>
+                      {(document.materials ?? []).map((material) => (
+                        <option key={material.id} value={material.id}>
+                          {material.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="group-row-action-button"
+                      data-instance-override-set={group.id}
+                      disabled={instanceOverrideSourceId === ''}
+                      onClick={() =>
+                        handleSetInstanceOverride(
+                          group.id,
+                          instanceOverrideReplacementId === ''
+                            ? null
+                            : instanceOverrideReplacementId,
+                        )
+                      }
+                    >
+                      Set override
+                    </button>
+                  </span>
+                </>
               )}
             {groupSelected &&
               instanceRolesByGroup.get(group.id)?.role !== 'copy' && (

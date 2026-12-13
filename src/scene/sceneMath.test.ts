@@ -12,11 +12,14 @@ import {
 import * as meshGeometry from '../viewport/meshGeometry'
 import * as partTransform from '../viewport/partTransform'
 import {
+  bendPointAlongArc,
   createNodeLocalMatrix,
   createNodeWorldMatrix,
   createParentWorldMatrix,
   createPartWorldMatrix,
+  fitPerspectiveDistance,
   leastAlignedCanonicalAxis,
+  orbitCameraPosition,
   shortestArcQuaternion,
   worldMatrixToLocalTransform,
 } from './sceneMath'
@@ -256,6 +259,65 @@ describe('shortestArcQuaternion (N09)', () => {
       .toThrow(RangeError)
     expect(() => shortestArcQuaternion({ x: 1, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }))
       .toThrow(RangeError)
+  })
+})
+
+describe('shared camera pose helpers (R05)', () => {
+  it('orbit position follows the editor yaw/tilt convention', () => {
+    // yaw 0 = camera on +Z from target; negative tilt looks down from above.
+    expectVec3Close(
+      orbitCameraPosition({
+        target: { x: 1, y: 2, z: 3 },
+        yawRadians: 0,
+        tiltRadians: 0,
+        distance: 10,
+      }),
+      { x: 1, y: 2, z: 13 },
+    )
+    expectVec3Close(
+      orbitCameraPosition({
+        target: { x: 0, y: 0, z: 0 },
+        yawRadians: Math.PI / 2,
+        tiltRadians: 0,
+        distance: 10,
+      }),
+      { x: 10, y: 0, z: 0 },
+    )
+    const above = orbitCameraPosition({
+      target: { x: 0, y: 0, z: 0 },
+      yawRadians: 0,
+      tiltRadians: -Math.PI / 2,
+      distance: 10,
+    })
+    expect(above.y).toBeCloseTo(10, 9)
+  })
+
+  it('fit distance uses the tighter frustum axis (cone fit)', () => {
+    // Square aspect: vertical half-angle governs (45° fov -> sin(22.5°)).
+    expect(fitPerspectiveDistance(2, 45, 1)).toBeCloseTo(2 / Math.sin(Math.PI / 8), 9)
+    // Narrow aspect: horizontal half-angle governs and distance grows.
+    const narrow = fitPerspectiveDistance(2, 45, 0.5)
+    expect(narrow).toBeGreaterThan(fitPerspectiveDistance(2, 45, 1))
+    expect(fitPerspectiveDistance(2, 45, 2)).toBeCloseTo(2 / Math.sin(Math.PI / 8), 9)
+  })
+
+  it('bendPointAlongArc preserves arc length from the midpoint', () => {
+    const spec = {
+      axis: 'x' as const,
+      transverseAxis: 'y' as const,
+      axialMin: -1,
+      axialMax: 1,
+      transverseCenter: 0,
+      radius: 2 / (Math.PI / 6),
+      angleRadians: Math.PI / 6,
+    }
+    expectVec3Close(
+      bendPointAlongArc({ x: 0, y: 0.5, z: 3 }, spec),
+      { x: 0, y: 0.5, z: 3 },
+    )
+    const end = bendPointAlongArc({ x: 1, y: 0.5, z: 0 }, spec)
+    expect(end.x).toBeCloseTo((spec.radius + 0.5) * Math.sin(Math.PI / 12), 9)
+    expect(end.y).toBeCloseTo(-spec.radius + (spec.radius + 0.5) * Math.cos(Math.PI / 12), 9)
   })
 })
 

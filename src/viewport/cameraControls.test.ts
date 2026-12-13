@@ -352,6 +352,51 @@ describe('ViewportCamera large-scene fit, wheel and clipping (4yi.1)', () => {
     expect(rig.perspective.position.distanceTo(rig.target)).toBeGreaterThan(zoomed)
   })
 
+  it('camera state round-trips fov and orthographic projection (R05)', () => {
+    const rig = createRig()
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      fovDegrees: 60,
+    })
+    const captured = rig.getCameraState()
+    expect(captured).toMatchObject({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      fovDegrees: 60,
+      projection: 'perspective',
+    })
+    expect(rig.perspective.fov).toBe(60)
+
+    rig.setNamedView('front')
+    const orthoState = rig.getCameraState()
+    expect(orthoState.projection).toBe('orthographic')
+    expect(orthoState.orthoHeight).toBeCloseTo(7, 9)
+
+    const restored = createRig()
+    restored.setCameraState(orthoState)
+    expect(restored.isOrthographic).toBe(true)
+    expect(restored.orthographic.top).toBeCloseTo(3.5, 9)
+
+    // Perspective -> orthographic restore remembers the perspective pose,
+    // so setPerspective returns to it instead of a stale default (R05).
+    const switching = createRig()
+    switching.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      fovDegrees: 60,
+    })
+    switching.setCameraState(orthoState)
+    expect(switching.isOrthographic).toBe(true)
+    switching.setPerspective()
+    const back = switching.getCameraState()
+    expect(back.projection).toBe('perspective')
+    expect(back.position.x).toBeCloseTo(6, 6)
+    expect(back.position.y).toBeCloseTo(4, 6)
+    expect(back.position.z).toBeCloseTo(8, 6)
+    expect(back.target).toEqual({ x: 0, y: 0.5, z: 0 })
+  })
+
   it('non-finite camera state leaves the rig untouched', () => {
     const rig = createRig()
     const position = rig.perspective.position.clone()

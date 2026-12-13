@@ -427,3 +427,136 @@ describe('demo: lamp + sign via inspector model, reopen, export (M6)', () => {
     expect(sign.emissiveFactor).toBeUndefined()
   })
 })
+
+describe('material inspector physical controls (M07)', () => {
+  it('draft defaults show effective values; unchanged draft builds an empty patch', () => {
+    const document = fixtureDocument()
+    const record = document.materials![0]
+    const draft = draftFromRecord(record)
+    expect(draft.metallic).toBe('0')
+    expect(draft.roughness).toBe('1')
+    expect(draft.emissiveStrength).toBe('1')
+    expect(draft.doubleSided).toBe('')
+    expect(draft.opacity).toBe('255')
+    expect(buildMaterialPatch(record, draft)).toEqual({})
+  })
+
+  it('builds changes-only patches for factors, strength, sidedness and opacity', () => {
+    const record = fixtureDocument().materials![0]
+    const draft = {
+      ...draftFromRecord(record),
+      metallic: '0.9',
+      roughness: '0.25',
+      emissiveStrength: '3',
+      doubleSided: 'true' as const,
+      opacity: '128',
+    }
+    const patch = buildMaterialPatch(record, draft)
+    expect(patch.metallic).toBe(0.9)
+    expect(patch.roughness).toBe(0.25)
+    expect(patch.emissiveStrength).toBe(3)
+    expect(patch.doubleSided).toBe(true)
+    expect(patch.color).toEqual([...record.color.slice(0, 3), 128])
+
+    const cleared = buildMaterialPatch(
+      { ...record, metallic: 0.5, roughness: 0.5, emissiveStrength: 2, doubleSided: true },
+      {
+        ...draftFromRecord({ ...record, metallic: 0.5, roughness: 0.5, emissiveStrength: 2, doubleSided: true }),
+        metallic: '',
+        roughness: '',
+        emissiveStrength: '',
+        doubleSided: '',
+      },
+    )
+    expect(cleared.metallic).toBeNull()
+    expect(cleared.roughness).toBeNull()
+    expect(cleared.emissiveStrength).toBeNull()
+    expect(cleared.doubleSided).toBeNull()
+  })
+
+  it('draft errors surface range and unlit conflict feedback', () => {
+    const record = fixtureDocument().materials![0]
+    const base = draftFromRecord(record)
+    expect(draftErrors({ ...base, metallic: '1.5' }).join(' ')).toContain('metallic')
+    expect(draftErrors({ ...base, emissiveStrength: '33' }).join(' ')).toContain('emissiveStrength')
+    expect(draftErrors({ ...base, opacity: '300' }).join(' ')).toContain('opacity')
+    expect(draftErrors({ ...base, unlit: true }).join(' ')).toContain('unlit')
+    expect(
+      draftErrors({ ...base, unlit: true, emissive: ['', '', ''], emissiveStrength: '2' }).join(' '),
+    ).toContain('unlit')
+    expect(
+      draftErrors({ ...base, unlit: true, emissive: ['', '', ''], emissiveStrength: '0' }),
+    ).toEqual([])
+  })
+
+  it('demo: two-sided matte panel + bright lamp via drafts, one-property undo, reopen matches', () => {
+    const document = fixtureDocument()
+    const session = new EditorSession(document)
+    const lampRecord = document.materials!.find((m) => m.id === 'mat-lamp')!
+    const signRecord = document.materials!.find((m) => m.id === 'mat-sign')!
+
+    const panelApplied = applyMaterialDraft(
+      document,
+      'mat-sign',
+      { ...draftFromRecord(signRecord), doubleSided: 'true', metallic: '0', roughness: '1' },
+      new Set(),
+    )
+    expect(panelApplied.ok).toBe(true)
+    if (!panelApplied.ok) return
+    session.apply(() => panelApplied.document)
+
+    const lampApplied = applyMaterialDraft(
+      session.document,
+      'mat-lamp',
+      { ...draftFromRecord(lampRecord), emissiveStrength: '3' },
+      new Set(),
+    )
+    expect(lampApplied.ok).toBe(true)
+    if (!lampApplied.ok) return
+    session.apply(() => lampApplied.document)
+    expect(
+      session.document.materials!.find((m) => m.id === 'mat-lamp')!.emissiveStrength,
+    ).toBe(3)
+    expect(
+      session.document.materials!.find((m) => m.id === 'mat-sign')!.doubleSided,
+    ).toBe(true)
+
+    // One-property undo removes only the last change.
+    expect(session.undo()).toBe(true)
+    expect(
+      session.document.materials!.find((m) => m.id === 'mat-lamp'),
+    ).not.toHaveProperty('emissiveStrength')
+    expect(
+      session.document.materials!.find((m) => m.id === 'mat-sign')!.doubleSided,
+    ).toBe(true)
+
+    // Controls match after reopening (archive round-trip).
+    const reopened = decodeProjectArchive(encodeProjectArchive(session.document))
+    const reopenedSign = reopened.materials!.find((m) => m.id === 'mat-sign')!
+    const reopenedDraft = draftFromRecord(reopenedSign)
+    expect(reopenedDraft.doubleSided).toBe('true')
+    expect(reopenedDraft.metallic).toBe('0')
+    expect(reopenedDraft.roughness).toBe('1')
+  })
+
+  it('panel markup carries the new controls', () => {
+    const document = fixtureDocument()
+    const html = renderToStaticMarkup(
+      createElement(MaterialInspector, {
+        document,
+        faceIds: faceIdsOf(document, 'part-lamp'),
+        viewState: viewState(),
+        onCommit: () => true,
+      }),
+    )
+    for (const marker of [
+      'data-material-metallic',
+      'data-material-roughness',
+      'data-material-emissive-strength',
+      'data-material-double-sided',
+      'data-material-opacity',
+    ]) {
+      expect(html).toContain(marker)
+    }
+  })
+})

@@ -36,6 +36,7 @@ import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
+import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
 
 /** Smallest accepted output dimension in pixels. */
 export const MIN_SCENE_RENDER_DIMENSION = 16
@@ -268,11 +269,14 @@ export function computeCameraFraming(input: CameraFramingInput): CameraFraming {
   ]
   const yaw = (yawDegrees * Math.PI) / 180
   const tilt = (tiltDegrees * Math.PI) / 180
-  const cosTilt = Math.cos(tilt)
+  const orbitPosition = orbitCameraPosition({
+    target: { x: center[0], y: center[1], z: center[2] },
+    yawRadians: yaw,
+    tiltRadians: tilt,
+    distance,
+  })
   const position: [number, number, number] = [
-    center[0] + distance * cosTilt * Math.sin(yaw),
-    center[1] - distance * Math.sin(tilt),
-    center[2] + distance * cosTilt * Math.cos(yaw),
+    orbitPosition.x, orbitPosition.y, orbitPosition.z,
   ]
   const near = distance * 0.02
   const far = distance + 2 * radius + near
@@ -2134,18 +2138,16 @@ export async function renderScenePng(
     const base = framing as CameraFraming
     const aspect = request.width / request.height
     const fovDegrees = request.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES
-    const verticalHalf = (fovDegrees * Math.PI) / 180 / 2
-    const horizontalHalf = Math.atan(Math.tan(verticalHalf) * aspect)
-    const fitHalfAngle = Math.min(verticalHalf, horizontalHalf)
-    const distance = base.radius / Math.sin(fitHalfAngle) / zoom
+    const distance = fitPerspectiveDistance(base.radius, fovDegrees, aspect) / zoom
     const editorYaw = (-request.yawDegrees * Math.PI) / 180
     const tilt = (request.tiltDegrees * Math.PI) / 180
     const center: Vec3 = { x: base.center[0], y: base.center[1], z: base.center[2] }
-    const position: Vec3 = {
-      x: center.x + distance * Math.cos(tilt) * Math.sin(editorYaw),
-      y: center.y - distance * Math.sin(tilt),
-      z: center.z + distance * Math.cos(tilt) * Math.cos(editorYaw),
-    }
+    const position: Vec3 = orbitCameraPosition({
+      target: center,
+      yawRadians: editorYaw,
+      tiltRadians: tilt,
+      distance,
+    })
     const up: Vec3 = {
       x: Math.sin(tilt) * Math.sin(editorYaw),
       y: Math.cos(tilt),
@@ -2521,8 +2523,17 @@ export type FrameNodesResult =
 
 export interface RestoreViewSuccess {
   ok: true
-  /** Camera state reapplied to the host. */
-  cameraState: { position: Vec3; target: Vec3 }
+  /**
+   * Camera state reapplied to the host. Optional lens fields mirror the
+   * saved editor pose (R05) and are omitted for legacy saves.
+   */
+  cameraState: {
+    position: Vec3
+    target: Vec3
+    fovDegrees?: number
+    projection?: 'perspective' | 'orthographic'
+    orthoHeight?: number
+  }
 }
 
 export type RestoreViewResult =

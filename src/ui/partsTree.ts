@@ -37,6 +37,43 @@ export function instanceLinksByGroup(
   return byGroup
 }
 
+/** The link record whose copy root is `copyRootId`, if any (I09). */
+export function instanceLinkForCopy(
+  document: ProjectDocument,
+  copyRootId: string,
+): InstanceLinkRecord | undefined {
+  return (document.instanceLinks ?? []).find(
+    (link) => link.copyRootId === copyRootId,
+  )
+}
+
+/**
+ * Distinct source material ids bound on the source faces of one link
+ * (I09 override picker), in face-correspondence order. Dangling source
+ * face ids and unbound faces contribute nothing.
+ */
+export function sourceMaterialIdsForLink(
+  document: ProjectDocument,
+  link: InstanceLinkRecord,
+): string[] {
+  const faceById = new Map<string, string | undefined>()
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      faceById.set(face.id, face.materialId ?? undefined)
+    }
+  }
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const sourceFaceId of Object.keys(link.faceIds)) {
+    const materialId = faceById.get(sourceFaceId)
+    if (materialId !== undefined && !seen.has(materialId)) {
+      seen.add(materialId)
+      ids.push(materialId)
+    }
+  }
+  return ids
+}
+
 /**
  * Deterministic collision-free placement id for a new linked copy
  * (I11 create action): `lnk-<n>` for the first n whose generated copy

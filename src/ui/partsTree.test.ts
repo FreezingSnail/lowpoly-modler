@@ -262,3 +262,44 @@ describe('linked instance tree exposure (I11)', () => {
       .toMatchObject({ role: 'copy' })
   })
 })
+
+describe('linked-instance management helpers (I09)', () => {
+  it('resolves a copy root to its link and lists distinct source materials in correspondence order', async () => {
+    const { instanceLinkForCopy, sourceMaterialIdsForLink } = await import('./partsTree')
+    const source = createGroup({ id: 'ship', name: 'Ship' })
+    const copy = createGroup({ id: 'wing-a-ship', name: 'Ship copy' })
+    const keel = createPart({
+      id: 'part-keel', name: 'Keel', parentGroupId: 'ship',
+      mesh: {
+        vertices: [
+          { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+          { id: 'v1', position: { x: 1, y: 0, z: 0 } },
+          { id: 'v2', position: { x: 0, y: 1, z: 0 } },
+        ],
+        faces: [
+          { id: 'face-a', vertexIds: ['v0', 'v1', 'v2'], baseColor: [1, 2, 3, 255], textureId: null, slot: null, uvs: null, materialId: 'mat-source' },
+          { id: 'face-b', vertexIds: ['v0', 'v2', 'v1'], baseColor: [1, 2, 3, 255], textureId: null, slot: null, uvs: null, materialId: 'mat-source' },
+          { id: 'face-c', vertexIds: ['v1', 'v0', 'v2'], baseColor: [1, 2, 3, 255], textureId: null, slot: null, uvs: null },
+        ],
+      },
+    })
+    const document = createProject({
+      groups: [source, copy],
+      parts: [keel],
+      instanceLinks: [{
+        sourceGroupId: 'ship',
+        copyRootId: 'wing-a-ship',
+        signature: 'ab'.repeat(32),
+        nodeIds: { ship: 'wing-a-ship', 'part-keel': 'wing-a-part-keel' },
+        faceIds: { 'face-a': 'wing-a-face-a', 'face-b': 'wing-a-face-b', 'face-c': 'wing-a-face-c', 'face-gone': 'wing-a-face-gone' },
+      }],
+    })
+    const link = instanceLinkForCopy(document, 'wing-a-ship')
+    expect(link?.sourceGroupId).toBe('ship')
+    expect(instanceLinkForCopy(document, 'ship')).toBeUndefined()
+    expect(instanceLinkForCopy(document, 'missing')).toBeUndefined()
+    // Distinct, correspondence order; dangling source face ids skipped,
+    // unbound faces contribute nothing.
+    expect(sourceMaterialIdsForLink(document, link!)).toEqual(['mat-source'])
+  })
+})

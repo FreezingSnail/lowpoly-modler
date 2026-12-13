@@ -25,6 +25,7 @@ import {
   type SceneRenderSuccess,
 } from './sceneRender'
 import { createLiveEditorApi } from './liveEditorApi'
+import { ViewportCamera } from '../viewport/cameraControls'
 import { EditorSession } from '../editor/session'
 
 const WIDE_FLAT: CameraFramingBounds = {
@@ -2994,5 +2995,133 @@ describe('visibility ratios (V02)', () => {
     )
     expect(result.visiblePixels?.visibility?.['part-glass'].approximate).toBe(true)
     expect(result.visiblePixels?.caveats).toContain('alpha-approximated')
+  })
+})
+
+describe('editor/offscreen camera parity (R05)', () => {
+  function projectNdc(
+    viewMatrix: readonly number[],
+    projectionMatrix: readonly number[],
+    point: { x: number; y: number; z: number },
+  ): { x: number; y: number } {
+    const view = new THREE.Matrix4().fromArray([...viewMatrix])
+    const projection = new THREE.Matrix4().fromArray([...projectionMatrix])
+    const clip = new THREE.Vector4(point.x, point.y, point.z, 1)
+      .applyMatrix4(view)
+      .applyMatrix4(projection)
+    return { x: clip.x / clip.w, y: clip.y / clip.w }
+  }
+
+  function rigLandmarks(rig: ViewportCamera) {
+    rig.camera.updateMatrixWorld(true)
+    ;(rig.camera as THREE.PerspectiveCamera).updateProjectionMatrix()
+    return {
+      viewMatrix: rig.camera.matrixWorldInverse.elements,
+      projectionMatrix: rig.camera.projectionMatrix.elements,
+    }
+  }
+
+  it('perspective: captured editor pose renders identical landmark NDC offscreen', async () => {
+    stubCanvas()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(800, 400)
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+    })
+    const state = rig.getCameraState()
+    const result = await renderScenePng(
+      shellDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 800, height: 400,
+        camera: {
+          position: state.position,
+          target: state.target,
+          fovDegrees: state.fovDegrees ?? 45,
+        },
+      }),
+      renderOptions,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const rigMatrices = rigLandmarks(rig)
+    const landmark = { x: 0.5, y: 0.5, z: 0.5 }
+    const editorNdc = projectNdc(rigMatrices.viewMatrix, rigMatrices.projectionMatrix, landmark)
+    const renderNdc = projectNdc(result.viewMatrix, result.projectionMatrix, landmark)
+    expect(renderNdc.x).toBeCloseTo(editorNdc.x, 6)
+    expect(renderNdc.y).toBeCloseTo(editorNdc.y, 6)
+  })
+
+  it('orthographic: captured named-view pose matches offscreen landmark NDC', async () => {
+    stubCanvas()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(800, 400)
+    rig.setNamedView('front')
+    const state = rig.getCameraState()
+    expect(state.projection).toBe('orthographic')
+    const result = await renderScenePng(
+      shellDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 800, height: 400,
+        camera: {
+          position: state.position,
+          target: state.target,
+          projection: 'orthographic',
+          orthoHeight: state.orthoHeight!,
+        },
+      }),
+      renderOptions,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const rigMatrices = rigLandmarks(rig)
+    const landmark = { x: 0.5, y: 0.5, z: 0.5 }
+    const editorNdc = projectNdc(rigMatrices.viewMatrix, rigMatrices.projectionMatrix, landmark)
+    const renderNdc = projectNdc(result.viewMatrix, result.projectionMatrix, landmark)
+    expect(renderNdc.x).toBeCloseTo(editorNdc.x, 6)
+    expect(renderNdc.y).toBeCloseTo(editorNdc.y, 6)
+  })
+
+  it('10,000-unit scene: framed editor pose matches offscreen landmarks', async () => {
+    stubCanvas()
+    const huge = createPart({
+      id: 'part-huge',
+      name: 'Huge',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 10000, y: 10000, z: 10000 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-huge' }),
+    })
+    const doc = createProject({ id: 'project-huge', name: 'Huge', parts: [huge] })
+    const rig = new ViewportCamera()
+    rig.setViewportSize(800, 400)
+    rig.frame(new THREE.Box3(
+      new THREE.Vector3(-5000, -5000, -5000),
+      new THREE.Vector3(5000, 5000, 5000),
+    ))
+    const state = rig.getCameraState()
+    const result = await renderScenePng(
+      doc, 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 800, height: 400,
+        camera: {
+          position: state.position,
+          target: state.target,
+          fovDegrees: state.fovDegrees ?? 45,
+        },
+      }),
+      renderOptions,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const rigMatrices = rigLandmarks(rig)
+    const landmark = { x: 5000, y: 5000, z: 5000 }
+    const editorNdc = projectNdc(rigMatrices.viewMatrix, rigMatrices.projectionMatrix, landmark)
+    const renderNdc = projectNdc(result.viewMatrix, result.projectionMatrix, landmark)
+    expect(renderNdc.x).toBeCloseTo(editorNdc.x, 4)
+    expect(renderNdc.y).toBeCloseTo(editorNdc.y, 4)
   })
 })

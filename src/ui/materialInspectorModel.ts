@@ -29,6 +29,7 @@ export interface MaterialBindingSummary {
 export interface MaterialEnablement {
   all: boolean
   emissive: boolean
+  emissiveStrength: boolean
   mapTint: boolean
   alphaCutoff: boolean
   reasons: string[]
@@ -139,6 +140,7 @@ export function resolveMaterialInspector(
   const enablement: MaterialEnablement = {
     all: lockedUserPartId === null,
     emissive: !unlit,
+    emissiveStrength: !unlit,
     mapTint: hasTexturedUsers,
     alphaCutoff: record.alphaMode === 'MASK',
     reasons,
@@ -160,11 +162,21 @@ export function resolveMaterialInspector(
 export interface MaterialDraft {
   name: string
   colorHex: string
+  /** Alpha byte as decimal string (M07 opacity, surfaced with alpha mode). */
+  opacity: string
   unlit: boolean
   emissive: [string, string, string]
+  /** Emission strength multiplier text (M07); effective default 1. */
+  emissiveStrength: string
   mapTint: [string, string, string]
   alphaMode: '' | AlphaMode
   alphaCutoff: string
+  /** Physical metallic factor text (M07); effective default 0. */
+  metallic: string
+  /** Physical roughness factor text (M07); effective default 1. */
+  roughness: string
+  /** Side mode (M07): '' unspecified, 'true' double-sided, 'false' front only. */
+  doubleSided: '' | 'true' | 'false'
 }
 
 function tripleStrings(
@@ -178,11 +190,17 @@ export function draftFromRecord(record: MaterialRecord): MaterialDraft {
   return {
     name: record.name,
     colorHex: `#${hex(record.color[0])}${hex(record.color[1])}${hex(record.color[2])}`,
+    opacity: String(record.color[3]),
     unlit: record.unlit === true,
     emissive: tripleStrings(record.emissive),
+    emissiveStrength: String(record.emissiveStrength ?? 1),
     mapTint: tripleStrings(record.mapTint),
     alphaMode: record.alphaMode ?? '',
     alphaCutoff: record.alphaCutoff === undefined ? '' : String(record.alphaCutoff),
+    metallic: String(record.metallic ?? 0),
+    roughness: String(record.roughness ?? 1),
+    doubleSided:
+      record.doubleSided === undefined ? '' : String(record.doubleSided) as 'true' | 'false',
   }
 }
 
@@ -216,6 +234,44 @@ export function draftErrors(draft: MaterialDraft): string[] {
   }
   parseTripleInput(draft.emissive, 'emissive', errors)
   parseTripleInput(draft.mapTint, 'mapTint', errors)
+  for (const [field, raw] of [
+    ['metallic', draft.metallic],
+    ['roughness', draft.roughness],
+  ] as const) {
+    if (raw.trim() !== '') {
+      const value = Number(raw.trim())
+      if (!Number.isFinite(value) || value < 0 || value > 1) {
+        errors.push(`${field} must be a number in [0, 1]`)
+      }
+    }
+  }
+  if (draft.emissiveStrength.trim() !== '') {
+    const strength = Number(draft.emissiveStrength.trim())
+    if (!Number.isFinite(strength) || strength < 0 || strength > 32) {
+      errors.push('emissiveStrength must be a number in [0, 32]')
+    }
+  }
+  const opacity = draft.opacity.trim() === '' ? Number.NaN : Number(draft.opacity.trim())
+  if (!Number.isInteger(opacity) || opacity < 0 || opacity > 255) {
+    errors.push('opacity must be an integer in [0, 255]')
+  }
+  if (draft.unlit) {
+    const emissiveScratch: string[] = []
+    const emissive = parseTripleInput(draft.emissive, 'emissive', emissiveScratch)
+    if (
+      emissiveScratch.length === 0 &&
+      emissive !== null &&
+      emissive.some((component) => component > 0)
+    ) {
+      errors.push('unlit materials cannot carry emissive')
+    }
+    const strength = Number(draft.emissiveStrength.trim())
+    // The implicit default (1, stored absent) patches nothing and
+    // cannot conflict; any other nonzero text would store a strength.
+    if (Number.isFinite(strength) && strength !== 0 && strength !== 1) {
+      errors.push('unlit materials cannot carry emission strength')
+    }
+  }
   if (draft.alphaMode === 'MASK' && draft.alphaCutoff.trim() !== '') {
     const cutoff = Number(draft.alphaCutoff.trim())
     if (!Number.isFinite(cutoff) || cutoff < 0) {
@@ -223,6 +279,24 @@ export function draftErrors(draft: MaterialDraft): string[] {
     }
   }
   return errors
+}
+
+/**
+ * Changes-only numeric patch value: undefined = leave alone (equal to
+ * the effective stored value), null = clear via empty text, number =
+ * set. Invalid text yields undefined here (draftErrors gates commits).
+ */
+function factorPatchValue(
+  raw: string,
+  stored: number | undefined,
+  fallback: number,
+): number | null | undefined {
+  if (raw.trim() === '') {
+    return stored === undefined ? undefined : null
+  }
+  const parsed = Number(raw.trim())
+  if (!Number.isFinite(parsed)) return undefined
+  return parsed === (stored ?? fallback) ? undefined : parsed
 }
 
 /** Build the M5 patch for a draft vs the current record (changes only). */
@@ -235,21 +309,25 @@ export function buildMaterialPatch(
     patch.name = draft.name
   }
   const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(draft.colorHex.trim())
-  if (hex !== null) {
-    const color: [number, number, number, number] = [
-      Number.parseInt(hex[1], 16),
-      Number.parseInt(hex[2], 16),
-      Number.parseInt(hex[3], 16),
-      record.color[3],
-    ]
-    if (
-      color[0] !== record.color[0] ||
-      color[1] !== record.color[1] ||
-      color[2] !== record.color[2] ||
-      color[3] !== record.color[3]
-    ) {
-      patch.color = color
-    }
+  const opacityParsed =
+    draft.opacity.trim() === '' ? Number.NaN : Number(draft.opacity.trim())
+  const alpha =
+    Number.isInteger(opacityParsed) && opacityParsed >= 0 && opacityParsed <= 255
+      ? opacityParsed
+      : record.color[3]
+  const color: [number, number, number, number] = [
+    hex !== null ? Number.parseInt(hex[1], 16) : record.color[0],
+    hex !== null ? Number.parseInt(hex[2], 16) : record.color[1],
+    hex !== null ? Number.parseInt(hex[3], 16) : record.color[2],
+    alpha,
+  ]
+  if (
+    color[0] !== record.color[0] ||
+    color[1] !== record.color[1] ||
+    color[2] !== record.color[2] ||
+    color[3] !== record.color[3]
+  ) {
+    patch.color = color
   }
   if (draft.unlit !== (record.unlit === true)) {
     patch.unlit = draft.unlit ? true : null
@@ -286,6 +364,21 @@ export function buildMaterialPatch(
   } else if (record.alphaCutoff !== undefined) {
     // Leaving/never MASK: a stored cutoff would be an unsupported combo.
     patch.alphaCutoff = null
+  }
+  const metallic = factorPatchValue(draft.metallic, record.metallic, 0)
+  if (metallic !== undefined) patch.metallic = metallic
+  const roughness = factorPatchValue(draft.roughness, record.roughness, 1)
+  if (roughness !== undefined) patch.roughness = roughness
+  const emissiveStrength = factorPatchValue(
+    draft.emissiveStrength,
+    record.emissiveStrength,
+    1,
+  )
+  if (emissiveStrength !== undefined) patch.emissiveStrength = emissiveStrength
+  const nextSided =
+    draft.doubleSided === '' ? undefined : draft.doubleSided === 'true'
+  if (nextSided !== record.doubleSided) {
+    patch.doubleSided = nextSided ?? null
   }
   return patch
 }

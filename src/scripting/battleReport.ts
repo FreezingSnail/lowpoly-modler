@@ -121,7 +121,7 @@ function hashBytes(bytes: Uint8Array): string {
   return sha256HexDigest(binary)
 }
 
-function parseGlbJson(bytes: Uint8Array): Record<string, any> {
+export function parseGlbJson(bytes: Uint8Array): Record<string, any> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (view.getUint32(0, true) !== 0x46546c67) {
     throw new Error('GLB proof failed: missing glTF magic')
