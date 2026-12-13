@@ -1193,6 +1193,7 @@ describe('MCP scene tool schema', () => {
       'smoothPart',
       'displacePart',
       'subdividePart',
+      'shellPart',
       'connectPoints',
       'distributeDetails',
       'extrudeProfile',

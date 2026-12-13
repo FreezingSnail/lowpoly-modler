@@ -1219,6 +1219,50 @@ edges, unreferenced vertices, cap-only or zero-extent parts — reject
 with `unsupported-geometry` on `partId` and leave the document
 unchanged.
 
+### `shell-part`
+
+Shell a planar sheet into a closed thin solid (M06). The part must be
+one connected, consistently wound planar sheet of solid faces with a
+single simple convex boundary cycle — a flat plate, a triangulated
+panel and a quad grid all qualify; collinear boundary corners are kept.
+Front faces retain their ids and objects, and one inner vertex per
+original vertex is generated, offset inward (against the sheet normal)
+by `thickness` and shared by every incident inner face — the surface
+is duplicated by index, never offset polygon by polygon, so shared
+edges cannot gap. Inner faces reverse their source loops on the inner
+vertices, and rim quads bridge only the boundary edges, copying the
+appearance of the face owning each rim edge (a deterministic solid
+rim). Inner ids are collision-safe `${vertexId}-shell` /
+`${faceId}-shell` / `${fromVertexId}-shell-${toVertexId}`. A 2×1 plate
+at thickness 0.25 grows from 4 vertices / 1 face to 8 / 6 with closed
+incidence (every edge on exactly two faces) and signed volume 0.5. The
+change commits as one undo step reporting the part, inner vertex ids
+in stored order and generated face ids (inner copies, then rim
+bridges) in output order. The command is previewable (`previewBatch`).
+
+```json
+{
+  "type": "shell-part",
+  "partId": "plate",
+  "thickness": 0.25
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `thickness` | Required: finite, strictly positive part-local thickness (`invalid-thickness` otherwise). |
+
+Mapped faces reject in this version, as do nonplanar sheets, sheets
+with holes (more than one boundary cycle), concave boundaries,
+duplicate directed edges, disconnected sheets and closed solids —
+all with `unsupported-geometry` on `partId`, leaving the document
+unchanged. Full replacement counts (duplicated surface plus
+perimeter) preflight the generated-mesh caps (8192 vertices, 4096
+faces, 16384 corners) and the batch expansion ledger before anything
+is built; over-budget rejects with `expansion-budget-exceeded` on
+`thickness`.
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same

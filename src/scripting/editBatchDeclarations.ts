@@ -3923,6 +3923,25 @@ export const SUBDIVIDE_PART_DECLARATION: EditCommandDeclaration = {
     'Subdivide a straight extrusion at shared axial planes (M02): the part must be a straight prism along axis — planar convex quad walls with two vertices on each opposing end plane and axial edges parallel to the axis, optional planar end caps on either end plane, and no vertex between the end planes (no existing intermediate rings). Each wall is rebuilt as `segments` ordered strips at uniform axial planes (segments 2..64); the cut on each distinct axial edge is created once and reused by every neighbouring strip, so adjacent walls share inserted vertices and never crack (a capped box at 8 segments gives 36 vertices and 34 faces). The first strip of each wall retains the source face id; later strips get deterministic collision-safe `${faceId}-sub-${n}` ids and inserted vertices `${loVertexId}-sub-${k}` ids. Mapped UVs interpolate per face edge between the axial partners in that face (a shared vertex keeps distinct UVs across a painted seam); texture slot, material binding and appearance carry to every strip. End caps and original vertices are retained unchanged. Full replacement counts are preflighted against the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on segments. Unsupported meshes (tapered, nonplanar or non-convex walls, intermediate rings, triangle walls, nonmanifold edges, unreferenced vertices) reject with unsupported-geometry on partId leaving the document unchanged. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inserted vertices in creation order and rebuilt strip faces in output order.',
 }
 
+/** `shell-part`: give a planar sheet a closed thin-solid thickness (M06). */
+export const SHELL_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'shell-part',
+  schemaName: 'shellPart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'shell-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'thickness',
+      required: true,
+      kind: 'number',
+      description:
+        'Solid thickness in part-local units, a finite number strictly greater than zero (invalid-thickness): the inner copy sits this far inward, against the sheet normal, from the front surface.',
+    },
+  ],
+  description:
+    'Shell a planar sheet into a closed thin solid (M06): the part must be a single connected, consistently wound planar sheet of solid faces with one simple convex boundary cycle — a flat plate qualifies, as does a triangulated panel. Front faces keep their ids and objects; one inner vertex per original vertex is offset inward (against the sheet normal) by thickness, every face gains a reversed inner copy on those vertices, and rim quads bridge only the boundary edges, so the result is a closed solid (a 2x1 plate at thickness 0.25 gives 8 vertices and 6 faces with positive signed volume 0.5). Inner and rim faces copy their source face appearance (rim faces take the appearance of the face owning their boundary edge), so the rim is a deterministic solid; mapped faces reject unsupported-geometry on partId, as do nonplanar sheets, holes (more than one boundary cycle), concave boundaries, duplicate directed edges, disconnected or closed parts. Inner vertices are `${vertexId}-shell`, inner faces `${faceId}-shell` and rim faces `${fromVertexId}-shell-${toVertexId}`, claimed collision-safely against document-wide ids. Full replacement counts (duplicated surface plus perimeter) preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on thickness. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inner vertices in stored order and generated faces (inner copies, then rim bridges) in output order.',
+}
+
 /** `twist-part`: rotate transverse planes about an axis with bounded local falloff (S05). */
 export const TWIST_PART_DECLARATION: EditCommandDeclaration = {
   type: 'twist-part',
@@ -4861,6 +4880,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SMOOTH_PART_DECLARATION,
   DISPLACE_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
+  SHELL_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   EXTRUDE_PROFILE_DECLARATION,
@@ -5300,6 +5320,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'subdivide-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). segments must be a safe integer in 2..64 (invalid-segments). The part must be a straight extrusion along axis: planar convex quad walls with two vertices on each opposing end plane, axial edges parallel to the axis (matching transverse end coordinates), optional planar end caps on an end plane, no vertex between the end planes, every vertex referenced, and no edge with more than two incident faces or walked twice in one direction; anything else (tapered, warped, bow-tie, triangle walls, intermediate rings, cap-only or zero-extent meshes) rejects unsupported-geometry on partId before anything is built. Each wall becomes `segments` ordered strips at uniform axial planes; each distinct axial edge cut is created once and shared by all neighbouring strips (one shared vertex per edge per cut — a capped box at 8 segments gives 36 vertices and 34 faces, closed incidence preserved). The first strip retains the source face id; later strips get `${faceId}-sub-${n}` ids and inserted vertices `${loVertexId}-sub-${k}` ids, claimed collision-safely against document-wide id sets. Mapped UVs interpolate per face edge (seams keep distinct UVs); slot, material and appearance carry over; end caps and original vertices are retained by reference. Full replacement counts preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger (new strip faces and inserted vertices) with expansion-budget-exceeded on segments before construction. A strip that would collapse or invert, or a non-finite cut/UV, rejects collapsed-geometry on segments. Affected reports the part, inserted vertices in creation order and rebuilt strip faces in output order. One undo step.',
+  },
+  {
+    command: 'shell-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). thickness must be finite and strictly positive (invalid-thickness). The part must be a single connected, consistently wound planar sheet of solid faces with one simple convex boundary cycle, every vertex referenced, no edge on more than two faces or walked twice in one direction; mapped faces, nonplanar sheets, holes (multiple boundary cycles), concave boundaries, duplicate edges, disconnected sheets and closed solids reject unsupported-geometry on partId before anything is built. Front faces keep their ids and objects; one inner vertex per original (`${vertexId}-shell`) is offset inward against the sheet normal by thickness and shared across every incident inner face (never per-polygon offsets, so shared edges cannot gap); each face gains a reversed inner copy (`${faceId}-shell`) copying its appearance; rim quads bridge only boundary edges in cycle order (`${fromVertexId}-shell-${toVertexId}`, outward [from, from-inner, to-inner, to]) copying the owning face appearance, a deterministic solid. Ids are claimed collision-safely against document-wide sets. Full replacement counts preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger (inner vertices plus inner/rim faces) with expansion-budget-exceeded on thickness before construction; the built solid is rechecked for closed directed incidence and positive signed volume (collapsed-geometry on thickness). Transform, pivot, parent, tracks and materials are preserved. Affected reports the part, inner vertices in stored order and generated faces in output order. One undo step; previewable.',
   },
   {
     command: 'allocate-face-region',

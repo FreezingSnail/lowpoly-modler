@@ -95,6 +95,7 @@
     "smooth-part",
     "displace-part",
     "subdivide-part",
+    "shell-part",
     "connect-points",
     "distribute-details",
     "extrude-profile",
@@ -428,6 +429,9 @@
             },
             {
               "$ref": "#/$defs/subdividePart"
+            },
+            {
+              "$ref": "#/$defs/shellPart"
             },
             {
               "$ref": "#/$defs/connectPoints"
@@ -6385,6 +6389,28 @@
           }
         },
         "description": "Subdivide a straight extrusion at shared axial planes (M02): the part must be a straight prism along axis — planar convex quad walls with two vertices on each opposing end plane and axial edges parallel to the axis, optional planar end caps on either end plane, and no vertex between the end planes (no existing intermediate rings). Each wall is rebuilt as `segments` ordered strips at uniform axial planes (segments 2..64); the cut on each distinct axial edge is created once and reused by every neighbouring strip, so adjacent walls share inserted vertices and never crack (a capped box at 8 segments gives 36 vertices and 34 faces). The first strip of each wall retains the source face id; later strips get deterministic collision-safe `${faceId}-sub-${n}` ids and inserted vertices `${loVertexId}-sub-${k}` ids. Mapped UVs interpolate per face edge between the axial partners in that face (a shared vertex keeps distinct UVs across a painted seam); texture slot, material binding and appearance carry to every strip. End caps and original vertices are retained unchanged. Full replacement counts are preflighted against the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on segments. Unsupported meshes (tapered, nonplanar or non-convex walls, intermediate rings, triangle walls, nonmanifold edges, unreferenced vertices) reject with unsupported-geometry on partId leaving the document unchanged. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inserted vertices in creation order and rebuilt strip faces in output order."
+      },
+      "shellPart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "thickness"
+        ],
+        "properties": {
+          "type": {
+            "const": "shell-part"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "thickness": {
+            "type": "number",
+            "description": "Solid thickness in part-local units, a finite number strictly greater than zero (invalid-thickness): the inner copy sits this far inward, against the sheet normal, from the front surface."
+          }
+        },
+        "description": "Shell a planar sheet into a closed thin solid (M06): the part must be a single connected, consistently wound planar sheet of solid faces with one simple convex boundary cycle — a flat plate qualifies, as does a triangulated panel. Front faces keep their ids and objects; one inner vertex per original vertex is offset inward (against the sheet normal) by thickness, every face gains a reversed inner copy on those vertices, and rim quads bridge only the boundary edges, so the result is a closed solid (a 2x1 plate at thickness 0.25 gives 8 vertices and 6 faces with positive signed volume 0.5). Inner and rim faces copy their source face appearance (rim faces take the appearance of the face owning their boundary edge), so the rim is a deterministic solid; mapped faces reject unsupported-geometry on partId, as do nonplanar sheets, holes (more than one boundary cycle), concave boundaries, duplicate directed edges, disconnected or closed parts. Inner vertices are `${vertexId}-shell`, inner faces `${faceId}-shell` and rim faces `${fromVertexId}-shell-${toVertexId}`, claimed collision-safely against document-wide ids. Full replacement counts (duplicated surface plus perimeter) preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on thickness. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inner vertices in stored order and generated faces (inner copies, then rim bridges) in output order."
       },
       "connectPoints": {
         "type": "object",

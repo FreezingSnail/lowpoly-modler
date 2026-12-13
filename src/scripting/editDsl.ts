@@ -234,6 +234,7 @@ import {
   validateDisplaceSeed,
 } from '../editor/procedural/displacePart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
+import { validateShellThickness } from '../editor/procedural/shellPart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -433,6 +434,7 @@ import {
   SMOOTH_PART_DECLARATION,
   DISPLACE_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
+  SHELL_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -2018,6 +2020,22 @@ export interface SubdividePartCommand {
   axis: EditAxis
   /** Axial intervals per wall, a safe integer in 2..64. */
   segments: number
+}
+
+/**
+ * Shell one planar sheet into a closed thin solid (M06). The part must
+ * be a single connected, consistently wound planar sheet of solid
+ * faces with one simple convex boundary cycle. Front faces keep their
+ * ids; one inner vertex per original is offset inward (against the
+ * sheet normal) by `thickness`; inner faces reverse their source loops
+ * and rim quads bridge only the boundary edges, closing the solid.
+ */
+export interface ShellPartCommand {
+  type: 'shell-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Finite positive solid thickness in part-local units. */
+  thickness: number
 }
 
 /**
@@ -3933,6 +3951,7 @@ export type EditCommand =
   | SmoothPartCommand
   | DisplacePartCommand
   | SubdividePartCommand
+  | ShellPartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
   | PullFaceCommand
@@ -5926,6 +5945,7 @@ export type EditDslIssueCode =
   | 'invalid-preserve-world'
   | 'invalid-factor'
   | 'invalid-segments'
+  | 'invalid-thickness'
   | 'invalid-color'
   | 'invalid-smooth-shading'
   | 'invalid-transform'
@@ -6329,6 +6349,9 @@ const DISPLACE_PART_FIELDS = DISPLACE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SHELL_PART_FIELDS = SHELL_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
@@ -12203,6 +12226,35 @@ function validateSubdividePart(
           `${path}.segments`,
           commandIndex,
           'segments',
+          found.message,
+        ),
+      )
+    }
+  }
+}
+
+function validateShellPart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SHELL_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('thickness' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.thickness`, commandIndex, 'thickness', 'missing thickness'),
+    )
+  } else {
+    const found = validateShellThickness(command.thickness as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-thickness',
+          `${path}.thickness`,
+          commandIndex,
+          'thickness',
           found.message,
         ),
       )
@@ -18185,6 +18237,9 @@ function validateCommand(
       return
     case 'subdivide-part':
       validateSubdividePart(value, path, index, issues)
+      return
+    case 'shell-part':
+      validateShellPart(value, path, index, issues)
       return
     case 'connect-points':
       validateConnectPoints(value, path, index, issues)

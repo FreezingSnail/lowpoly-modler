@@ -344,6 +344,12 @@ import {
   planSubdivision,
   validateSubdivideSegments,
 } from '../editor/procedural/subdividePart'
+import {
+  ShellPartError,
+  countShell,
+  planShell,
+  validateShellThickness,
+} from '../editor/procedural/shellPart'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -17739,6 +17745,184 @@ function applySubdividePart(
 }
 
 /**
+ * `shell-part` (M06): give a planar sheet a closed thin-solid
+ * thickness through the pure `planShell` pass. Eligibility (indexed
+ * boundary cycles: one simple convex boundary, consistently wound,
+ * coplanar, solid faces only), the full replacement recount
+ * (generated-mesh caps) and the batch expansion ledger are all
+ * preflighted before anything is built: unsupported sheets reject
+ * `unsupported-geometry` on partId, caps reject
+ * `expansion-budget-exceeded` on thickness. Front faces keep their ids
+ * and objects; one inner vertex per original is offset inward against
+ * the sheet normal and shared by every incident inner face; inner
+ * faces reverse their source loops, rim quads bridge only boundary
+ * edges, and the built solid is rechecked for closed directed
+ * incidence and positive signed volume before publishing. Only the
+ * target part's mesh arrays change — transform, pivot, parent, tracks
+ * and paint textures are preserved (inner/rim faces are solid copies).
+ */
+function applyShellPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'shell-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const thicknessFound = validateShellThickness(command.thickness)
+  if (thicknessFound) {
+    fail(
+      issue(
+        'invalid-thickness',
+        `${commandPath}.thickness`,
+        index,
+        'thickness',
+        thicknessFound.message,
+      ),
+    )
+  }
+
+  const spec = { thickness: command.thickness }
+  const meshLike = { vertices: part.mesh.vertices, faces: part.mesh.faces }
+  let counts
+  try {
+    counts = countShell(meshLike, spec)
+  } catch (error) {
+    if (error instanceof ShellPartError) {
+      if (error.code === 'expansion-budget-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.thickness`,
+            index,
+            'thickness',
+            error.message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  // Batch ledger preflight (the generic post-command accounting remains
+  // the backstop): inner faces, rim bridges and inner vertices charge
+  // against the shared totals before construction.
+  const ledger = affected.expansion
+  const batchFaces = ledger.generatedFaces + counts.newFaces
+  const batchWork =
+    ledger.generatedParts + batchFaces + ledger.generatedVertices + counts.insertedVertices
+  if (batchFaces > MAX_GENERATED_FACES_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.thickness`,
+        index,
+        'thickness',
+        `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      ),
+    )
+  }
+  if (batchWork > MAX_EXPANSION_WORK_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.thickness`,
+        index,
+        'thickness',
+        `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      ),
+    )
+  }
+
+  const occupiedVertexIds = new Set<string>()
+  const occupiedFaceIds = new Set<string>()
+  for (const candidate of working.parts) {
+    for (const vertex of candidate.mesh.vertices) occupiedVertexIds.add(vertex.id)
+    for (const face of candidate.mesh.faces) occupiedFaceIds.add(face.id)
+  }
+
+  let plan
+  try {
+    plan = planShell(meshLike, spec, {
+      vertexIds: occupiedVertexIds,
+      faceIds: occupiedFaceIds,
+    })
+  } catch (error) {
+    if (error instanceof ShellPartError) {
+      if (error.code === 'expansion-budget-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.thickness`,
+            index,
+            'thickness',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'collapsed-shell') {
+        fail(
+          issue(
+            'collapsed-geometry',
+            `${commandPath}.thickness`,
+            index,
+            'thickness',
+            error.message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? {
+            ...candidate,
+            mesh: { ...candidate.mesh, vertices: plan.vertices, faces: plan.faces },
+          }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of plan.insertedVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of plan.changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `connect-points` (G06): one box/cylinder strut between two world
  * endpoints. The part is posed by midpoint, shortest-arc signed-axis
  * rotation from +Y to the normalized direction (deterministic roll),
@@ -20520,6 +20704,7 @@ function linkedInstanceGuard(
     case 'smooth-part':
     case 'displace-part':
     case 'subdivide-part':
+    case 'shell-part':
     case 'duplicate-part':
     case 'set-edge-length':
     case 'set-face-shading':
@@ -21602,6 +21787,8 @@ function applyPlannedCommand(
       return applyDisplacePart(working, command, index, viewState, affected)
     case 'subdivide-part':
       return applySubdividePart(working, command, index, viewState, affected)
+    case 'shell-part':
+      return applyShellPart(working, command, index, viewState, affected)
     case 'connect-points':
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
@@ -21718,6 +21905,8 @@ function accountGeneratedExpansion(
                 ? 'stations'
                 : command.type === 'subdivide-part'
                   ? 'segments'
+                : command.type === 'shell-part'
+                  ? 'thickness'
                 : command.type === 'add-mesh'
                   ? 'faces'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
@@ -22047,7 +22236,12 @@ type PreviewOutcome =
  * `subdivide-part` likewise plans through the pure `planSubdivision`
  * pass — eligibility, full replacement recount and ledger preflight
  * run on the working copy, inserted vertices/strips are built only
- * there — so a preview can never leak topology into the session. S06 audit:
+ * there — so a preview can never leak topology into the session. M06 audit:
+ * `shell-part` likewise plans through the pure `planShell` pass —
+ * eligibility over indexed boundary cycles, full replacement recount,
+ * ledger preflight, closed-incidence and positive-volume rechecks all
+ * run on the working copy, inner surface and rim bridges are built
+ * only there — so a preview can never leak topology into the session. S06 audit:
  * `bend-part` likewise plans through the existing copy-on-write
  * `applyBendPart` pass — lock check, current radius / strictly-positive
  * inner-radius and zero-span checks, finite and Newell collapse checks
@@ -22094,6 +22288,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'smooth-part',
   'displace-part',
   'subdivide-part',
+  'shell-part',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -22160,7 +22355,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, paint and key commands only)`,
       )
     }
   }
