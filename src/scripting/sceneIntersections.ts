@@ -6,6 +6,17 @@
  * large or thin bounding box does not by itself become an intersection. All
  * work happens on the committed document; nothing here mutates the project.
  *
+ * Paging is bounded (F07): enumeration preserves first-index/second-index
+ * order but stops as soon as the requested page plus one extra qualifying
+ * pair has been seen. Only the page rows are retained (with penetration);
+ * qualifying pairs before the page are counted and discarded without
+ * computing penetration, and the exact triangle narrow phase still runs
+ * only on returned rows. A scoped query enumerates, for an unselected
+ * first index, only the sorted selected seconds greater than it, so one
+ * selected index bounds pair tests to at most n-1. The remaining worst
+ * case is a dense later page: reaching it still counts every qualifying
+ * pair before it, which is O(total qualifying pairs) for last pages.
+ *
  * Numerical note: the narrow phase uses an absolute epsilon (`TRIANGLE_EPS`)
  * for plane, barycentric and edge parameters. Scene-scale geometry far outside
  * unit dimensions may need a caller-visible tolerance in a later revision.
@@ -501,18 +512,21 @@ function requireCursorRevision(
   }
 }
 
-function pageOffset(
-  cursor: SceneInspectionCursor | undefined,
-  rowCount: number,
-): number {
-  const offset = cursor?.offset ?? 0
-  if (cursor !== undefined && offset >= rowCount) {
-    throw new InspectionError(
-      'invalid-arguments',
-      'cursor offset is outside the current result set',
-    )
-  }
-  return offset
+/**
+ * Optional diagnostic counters for {@link inspectIntersections}. Pass a
+ * zero-initialized object to accumulate work counts for one query; omitted
+ * in production calls. `pairTests` counts candidate pairs actually
+ * bounds-tested after scope pruning, `skippedPairs` counts qualifying
+ * pairs before the requested page that were counted without retaining
+ * them or computing penetration, and `peakRetainedRows` is the largest
+ * number of page rows held at once (at most one page).
+ */
+export interface IntersectionInspectionStats {
+  pairTests: number
+  qualifyingPairs: number
+  skippedPairs: number
+  penetrationComputations: number
+  peakRetainedRows: number
 }
 
 /**
@@ -523,6 +537,7 @@ export function inspectIntersections(
   document: ProjectDocument,
   revision: number,
   query: IntersectionsInspectionQuery,
+  stats?: IntersectionInspectionStats,
 ): IntersectionsInspectionResult {
   requireCursorRevision(query.cursor, revision)
 
@@ -543,29 +558,102 @@ export function inspectIntersections(
   const scopeAll = query.nodeIds === undefined
   const groupsById = buildGroupLookup(document)
   const worlds = parts.map((part) => worldPart(part, document, groupsById))
+  const offset = query.cursor?.offset ?? 0
+  const sortedSelected = scopeAll
+    ? []
+    : [...selected].sort((a, b) => a - b)
   const rows: PairRow[] = []
+  let qualifyingPairs = 0
+  let hasMore = false
 
-  for (let firstIndex = 0; firstIndex < worlds.length; firstIndex += 1) {
+  // Test one scoped candidate pair in first/second-index order. Returns
+  // true when enumeration must stop: the page is filled and one extra
+  // qualifying pair has confirmed a next page exists.
+  const visitPair = (firstIndex: number, secondIndex: number): boolean => {
+    if (stats !== undefined) {
+      stats.pairTests += 1
+    }
     const first = worlds[firstIndex]
-    for (let secondIndex = firstIndex + 1; secondIndex < worlds.length; secondIndex += 1) {
-      if (!scopeAll && !selected.has(firstIndex) && !selected.has(secondIndex)) {
-        continue
+    const second = worlds[secondIndex]
+    if (!boundsOverlap(first.bounds, second.bounds)) {
+      return false
+    }
+    qualifyingPairs += 1
+    if (stats !== undefined) {
+      stats.qualifyingPairs += 1
+    }
+    if (qualifyingPairs <= offset) {
+      if (stats !== undefined) {
+        stats.skippedPairs += 1
       }
-      const second = worlds[secondIndex]
-      if (!boundsOverlap(first.bounds, second.bounds)) {
-        continue
+      return false
+    }
+    if (qualifyingPairs > offset + MAX_INSPECTION_PAGE_ROWS) {
+      hasMore = true
+      return true
+    }
+    rows.push({
+      first: firstIndex,
+      second: secondIndex,
+      penetration: penetration(first.bounds, second.bounds),
+    })
+    if (stats !== undefined) {
+      stats.penetrationComputations += 1
+      if (rows.length > stats.peakRetainedRows) {
+        stats.peakRetainedRows = rows.length
       }
-      rows.push({
-        first: firstIndex,
-        second: secondIndex,
-        penetration: penetration(first.bounds, second.bounds),
-      })
+    }
+    return false
+  }
+
+  let selectedPointer = 0
+  for (let firstIndex = 0; firstIndex < worlds.length; firstIndex += 1) {
+    let stop = false
+    if (scopeAll || selected.has(firstIndex)) {
+      for (
+        let secondIndex = firstIndex + 1;
+        secondIndex < worlds.length;
+        secondIndex += 1
+      ) {
+        if (visitPair(firstIndex, secondIndex)) {
+          stop = true
+          break
+        }
+      }
+    } else {
+      while (
+        selectedPointer < sortedSelected.length &&
+        sortedSelected[selectedPointer] <= firstIndex
+      ) {
+        selectedPointer += 1
+      }
+      for (
+        let selectedIndex = selectedPointer;
+        selectedIndex < sortedSelected.length;
+        selectedIndex += 1
+      ) {
+        if (visitPair(firstIndex, sortedSelected[selectedIndex])) {
+          stop = true
+          break
+        }
+      }
+    }
+    if (stop) {
+      break
     }
   }
 
-  const offset = pageOffset(query.cursor, rows.length)
-  const page = rows.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
-  const items = page.map((row) =>
+  // Exhausted enumeration knows the exact total, so the historical
+  // offset validity rule applies unchanged. An early stop found the
+  // extra qualifying pair, which proves the offset is in range.
+  if (!hasMore && query.cursor !== undefined && offset >= qualifyingPairs) {
+    throw new InspectionError(
+      'invalid-arguments',
+      'cursor offset is outside the current result set',
+    )
+  }
+
+  const items = rows.map((row) =>
     intersectPair(worlds[row.first], worlds[row.second], row.penetration),
   )
   const nextOffset = offset + items.length
@@ -574,7 +662,6 @@ export function inspectIntersections(
     kind: 'intersections',
     revision,
     items,
-    nextCursor:
-      nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+    nextCursor: hasMore ? { revision, offset: nextOffset } : null,
   }
 }
