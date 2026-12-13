@@ -93,23 +93,31 @@ function collinearChains(points: readonly Vector2[]): number[][] {
     return along >= -1e-9 && along <= 1 + 1e-9
   }
 
+  // Anchor at a strict corner and walk offsets monotonically for exactly one
+  // revolution, using modulo only to look up the original corner. A wrapped
+  // cursor reset to a chain endpoint would re-encounter chains that cross
+  // index 0 forever. The final offset revisits the anchor to flush the
+  // closing run.
+  const anchor = points.findIndex(
+    (_, index) => !isCollinearMiddle(index),
+  )
+  if (anchor === -1) {
+    return []
+  }
   const chains: number[][] = []
-  let index = 0
-  while (index < count) {
-    if (!isCollinearMiddle(index)) {
-      index += 1
+  let chain = [anchor]
+  for (let offset = 1; offset <= count; offset += 1) {
+    const index = (anchor + offset) % count
+    if (offset < count && isCollinearMiddle(index)) {
+      chain.push(index)
       continue
     }
-    const start = (index - 1 + count) % count
-    const chain = [start, index]
-    let cursor = (index + 1) % count
-    while (cursor !== start && isCollinearMiddle(cursor)) {
-      chain.push(cursor)
-      cursor = (cursor + 1) % count
+    // Non-middle corner closes the current run and starts the next one.
+    // Emit only runs carrying at least one middle corner.
+    if (chain.length > 1) {
+      chains.push([...chain, index])
     }
-    chain.push(cursor)
-    chains.push(chain)
-    index = cursor === 0 ? count : cursor
+    chain = [index]
   }
   return chains
 }

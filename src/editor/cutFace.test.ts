@@ -16,10 +16,11 @@ import { duplicatePart } from './copyPart'
 import { pullFaceWithUvs } from './pullFaceUv'
 import {
   createBoxMesh,
+  createCylinderMesh,
   createPlaneMesh,
   createWedgeMesh,
 } from './primitives'
-import { triangulateFace } from './faceGeometry'
+import { faceNormal, faceProjection, triangulateFace, turn } from './faceGeometry'
 import { buildMeshAdjacency } from './meshAdjacency'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { exportProjectGlb } from '../export/exportGlb'
@@ -834,6 +835,210 @@ describe('triangulateFace collinear boundary repair', () => {
       expect(present).toBe(true)
     }
     expect(totalProjectedArea(corners, triangles)).toBeCloseTo(1, 9)
+  })
+
+  function directedSpanCounts(
+    triangles: readonly (readonly [number, number, number])[],
+  ): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const [a, b, c] of triangles) {
+      for (const span of [`${a}->${b}`, `${b}->${c}`, `${c}->${a}`]) {
+        counts.set(span, (counts.get(span) ?? 0) + 1)
+      }
+    }
+    return counts
+  }
+
+  function expectLoopCoveredExactlyOnce(
+    cornerCount: number,
+    triangles: readonly (readonly [number, number, number])[],
+  ): void {
+    const counts = directedSpanCounts(triangles)
+    for (let index = 0; index < cornerCount; index += 1) {
+      const next = (index + 1) % cornerCount
+      expect(counts.get(`${index}->${next}`)).toBe(1)
+    }
+  }
+
+  /** 16-segment cylinder with ring indices 14,15,0,1,2 flattened to z=0.304. */
+  function flattenedCylinderMesh() {
+    const mesh = createCylinderMesh({ idPrefix: 'flat-cyl', segments: 16 })
+    const flattened = new Set([14, 15, 0, 1, 2])
+    return {
+      ...mesh,
+      vertices: mesh.vertices.map((vertex) => {
+        const ringIndex = Number(vertex.id.split('-').at(-1))
+        return flattened.has(ringIndex)
+          ? { ...vertex, position: { ...vertex.position, z: 0.304 } }
+          : vertex
+      }),
+    }
+  }
+
+  function capCorners(faceId: string): Vec3[] {
+    const mesh = flattenedCylinderMesh()
+    const face = mesh.faces.find((candidate) => candidate.id === faceId)!
+    return face.vertexIds.map(
+      (vertexId) => mesh.vertices.find((vertex) => vertex.id === vertexId)!.position,
+    )
+  }
+
+  it('repairs a wraparound run together with a separate disjoint run', () => {
+    // Bottom run [5,0,1] wraps the seam; right run [1,2,3] is disjoint.
+    const base: Vec3[] = [
+      { x: 0.5, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 1, y: 0.5, z: 0 },
+      { x: 1, y: 1, z: 0 },
+      { x: 0, y: 1, z: 0 },
+      { x: 0, y: 0, z: 0 },
+    ]
+    for (const winding of [base, [...base].reverse()]) {
+      for (let rotation = 0; rotation < winding.length; rotation += 1) {
+        const corners = winding.map(
+          (_, index) => winding[(index + rotation) % winding.length],
+        )
+        const triangles = triangulateFace(corners, normal)
+        expectLoopCoveredExactlyOnce(corners.length, triangles)
+        for (const [a, b, c] of triangles) {
+          expect(
+            totalProjectedArea(
+              [corners[a], corners[b], corners[c]],
+              [[0, 1, 2]],
+            ),
+          ).toBeGreaterThan(0)
+        }
+        expect(totalProjectedArea(corners, triangles)).toBeCloseTo(1, 9)
+      }
+    }
+  })
+
+  it('terminates on degenerate all-collinear and coincident loops', () => {
+    const collinear: Vec3[] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 2, y: 0, z: 0 },
+      { x: 3, y: 0, z: 0 },
+    ]
+    const collinearTriangles = triangulateFace(collinear, normal)
+    expect(Array.isArray(collinearTriangles)).toBe(true)
+    expect(totalProjectedArea(collinear, collinearTriangles)).toBe(0)
+
+    const coincident: Vec3[] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+    ]
+    const coincidentTriangles = triangulateFace(coincident, normal)
+    expect(Array.isArray(coincidentTriangles)).toBe(true)
+    expect(totalProjectedArea(coincident, coincidentTriangles)).toBe(0)
+  })
+
+  it('triangulates flattened cylinder cap in all 32 loop orderings', () => {
+    const base = capCorners('flat-cyl-face-top-cap')
+    for (const winding of [base, [...base].reverse()]) {
+      for (let rotation = 0; rotation < 16; rotation += 1) {
+        const corners = winding.map(
+          (_, index) => winding[(index + rotation) % 16],
+        )
+        const capNormal = faceNormal(corners)!
+        expect(capNormal).not.toBeNull()
+        const triangles = triangulateFace(corners, capNormal)
+        expect(triangles).toHaveLength(14)
+
+        const project = faceProjection(capNormal)
+        const points = corners.map(project)
+        let signedArea = 0
+        for (let index = 0; index < points.length; index += 1) {
+          const a = points[index]
+          const b = points[(index + 1) % points.length]
+          signedArea += a.x * b.y - b.x * a.y
+        }
+        expect(signedArea).not.toBe(0)
+        const sign = Math.sign(signedArea)
+        let area = 0
+        for (const [a, b, c] of triangles) {
+          const turnValue = turn(points[a], points[b], points[c])
+          expect(sign * turnValue).toBeGreaterThan(0)
+          area += Math.abs(turnValue) / 2
+        }
+        expect(area).toBeCloseTo(Math.abs(signedArea) / 2, 9)
+        expectLoopCoveredExactlyOnce(16, triangles)
+      }
+    }
+  })
+
+  it('derives both flattened caps and preserves them through archive round-trip', () => {
+    const mesh = flattenedCylinderMesh()
+    const part = createPart({
+      id: 'flat-cyl',
+      name: 'Flattened cylinder',
+      mesh,
+    })
+    const start = createProject({
+      id: 'project-flat-cyl',
+      name: 'Flattened cylinder',
+      parts: [part],
+    })
+    const document = allocateUv(start, 'flat-cyl', [
+      'flat-cyl-face-top-cap',
+      'flat-cyl-face-bottom-cap',
+    ]).document
+
+    const expectCaps = (candidate: ProjectDocument): void => {
+      const derived = derivePartGeometry(partOf(candidate, 'flat-cyl'))
+      for (const faceId of [
+        'flat-cyl-face-top-cap',
+        'flat-cyl-face-bottom-cap',
+      ]) {
+        const face = faceOf(candidate, 'flat-cyl', faceId)
+        const capTriangles = derived.triangles.filter(
+          (triangle) => triangle.faceId === faceId,
+        )
+        expect(capTriangles).toHaveLength(14)
+        const counts = directedSpanCounts(
+          capTriangles.map(
+            (triangle) => triangle.cornerIndices as [number, number, number],
+          ),
+        )
+        for (let index = 0; index < face.vertexIds.length; index += 1) {
+          const next = (index + 1) % face.vertexIds.length
+          expect(counts.get(`${index}->${next}`)).toBe(1)
+        }
+        // Winding matches the parent face normal; UVs ride along per corner.
+        const capNormal = faceNormal(
+          face.vertexIds.map(
+            (vertexId) =>
+              partOf(candidate, 'flat-cyl').mesh.vertices.find(
+                (vertex) => vertex.id === vertexId,
+              )!.position,
+          ),
+        )!
+        for (const triangle of capTriangles) {
+          const [a, b, c] = triangle.positions
+          const crossX = (b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y)
+          const crossY = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)
+          const crossZ = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+          expect(
+            crossX * capNormal.x + crossY * capNormal.y + crossZ * capNormal.z,
+          ).toBeGreaterThan(0)
+          expect(triangle.imageUvs).not.toBeNull()
+        }
+      }
+    }
+
+    expectCaps(document)
+    const decoded = decodeProjectArchive(encodeProjectArchive(document))
+    expect(decoded.parts[0].mesh.vertices).toEqual(document.parts[0].mesh.vertices)
+    expect(decoded.parts[0].mesh.faces).toEqual(document.parts[0].mesh.faces)
+    for (const vertex of decoded.parts[0].mesh.vertices) {
+      const ringIndex = Number(vertex.id.split('-').at(-1))
+      if ([14, 15, 0, 1, 2].includes(ringIndex)) {
+        expect(vertex.position.z).toBe(0.304)
+      }
+    }
+    expectCaps(decoded)
   })
 })
 
