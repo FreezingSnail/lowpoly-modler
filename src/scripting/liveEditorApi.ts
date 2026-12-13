@@ -246,6 +246,17 @@ import {
   normalizeRoundedBoxSpec,
 } from '../editor/procedural/cornerShapes'
 import {
+  countAxialShapeGeometry,
+  createCapsulePart,
+  createDomePart,
+  createFrustumPart,
+  createOgivePart,
+  normalizeCapsuleSpec,
+  normalizeDomeSpec,
+  normalizeFrustumSpec,
+  normalizeOgiveSpec,
+} from '../editor/procedural/axialShapes'
+import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
   countControlSurfaceGeometry,
@@ -5123,10 +5134,13 @@ function applyCreateArc(
 }
 
 /**
- * `create-shape` (D03/D05): the strict `shape` discriminator's planner
+ * `create-shape` (D03/D04/D05): the strict `shape` discriminator's planner
  * path. The DSL validator has already checked the variant fields, so
  * normalization here only resolves defaults (superellipsoid exponents)
- * and re-checks the D05 quad/overlap rules for the builder contract.
+ * and re-checks the D05 quad/overlap rules for the builder contract; the
+ * D04 axial variants compile to bounded lathe profiles whose counts come
+ * from `countLatheGeometry` (via `countAxialShapeGeometry`) and whose
+ * surfaces come from `createLatheMesh` inside the axial builders.
  * Counts are arithmetic-only and preflighted against the shared expansion
  * budgets BEFORE any vertex/face array is allocated; the part itself is
  * built through the generatedMesh gate (same validation and element-id
@@ -5158,9 +5172,9 @@ function applyCreateShape(
   let build: (occupiedIds: Set<string>) => ReturnType<typeof createSuperellipsoidPart>
   if (command.shape === 'rounded-box') {
     const spec = normalizeRoundedBoxSpec({
-      width: command.width,
+      width: command.width as number,
       height: command.height as number,
-      depth: command.depth,
+      depth: command.depth as number,
       cornerRadii: command.cornerRadii as number[],
       cornerSteps: command.cornerSteps as number,
     })
@@ -5184,8 +5198,8 @@ function applyCreateShape(
       })
   } else if (command.shape === 'corner-wedge') {
     const spec = normalizeCornerWedgeSpec({
-      width: command.width,
-      depth: command.depth,
+      width: command.width as number,
+      depth: command.depth as number,
       cornerHeights: command.cornerHeights as number[],
     })
     counts = countCornerWedgeGeometry(spec)
@@ -5204,11 +5218,109 @@ function applyCreateShape(
         occupiedIds,
         path: commandPath,
       })
+  } else if (command.shape === 'capsule') {
+    const spec = normalizeCapsuleSpec({
+      bottomRadius: command.bottomRadius as number,
+      topRadius: command.topRadius as number,
+      height: command.height as number,
+      segments: command.segments as number,
+      steps: command.steps as number,
+    })
+    counts = countAxialShapeGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createCapsulePart({
+        id,
+        name: command.name ?? 'Capsule',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        bottomRadius: spec.bottomRadius,
+        topRadius: spec.topRadius,
+        height: spec.height,
+        segments: spec.segments,
+        steps: spec.steps,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'dome') {
+    const spec = normalizeDomeSpec({
+      radius: command.radius as number,
+      height: command.height as number,
+      segments: command.segments as number,
+      steps: command.steps as number,
+    })
+    counts = countAxialShapeGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createDomePart({
+        id,
+        name: command.name ?? 'Dome',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        radius: spec.radius,
+        height: spec.height,
+        segments: spec.segments,
+        steps: spec.steps,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'ogive') {
+    const spec = normalizeOgiveSpec({
+      radius: command.radius as number,
+      height: command.height as number,
+      segments: command.segments as number,
+      steps: command.steps as number,
+    })
+    counts = countAxialShapeGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createOgivePart({
+        id,
+        name: command.name ?? 'Ogive',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        radius: spec.radius,
+        height: spec.height,
+        segments: spec.segments,
+        steps: spec.steps,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'frustum') {
+    const spec = normalizeFrustumSpec({
+      bottomRadius: command.bottomRadius as number,
+      topRadius: command.topRadius as number,
+      height: command.height as number,
+      segments: command.segments as number,
+    })
+    counts = countAxialShapeGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createFrustumPart({
+        id,
+        name: command.name ?? 'Frustum',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        bottomRadius: spec.bottomRadius,
+        topRadius: spec.topRadius,
+        height: spec.height,
+        segments: spec.segments,
+        occupiedIds,
+        path: commandPath,
+      })
   } else {
     const spec = normalizeSuperellipsoidSpec({
-      width: command.width,
+      width: command.width as number,
       height: command.height as number,
-      depth: command.depth,
+      depth: command.depth as number,
       latitudeExponent: command.latitudeExponent,
       longitudeExponent: command.longitudeExponent,
       segments: command.segments as number,

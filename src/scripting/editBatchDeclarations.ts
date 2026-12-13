@@ -261,6 +261,20 @@ export const MAX_ROUNDED_LOOP_POINTS = 32
 export const CORNER_COUNT = 4
 
 /**
+ * `create-shape` axial budgets (D04). Mirrors `MIN_AXIAL_SEGMENTS` /
+ * `MAX_AXIAL_SEGMENTS` / `MIN_AXIAL_STEPS` / `MAX_AXIAL_STEPS` in
+ * `src/editor/procedural/axialShapes.ts` (kept dependency-free here so the
+ * generator can evaluate this module); `axialShapes.test.ts` pins the two
+ * sets equal. `segments` is the angular resolution about +Y; `steps` is
+ * the arc interval count per curved profile (capsule ends, dome, ogive —
+ * frustum sides are straight and take no steps).
+ */
+export const MIN_AXIAL_SEGMENTS = 3
+export const MAX_AXIAL_SEGMENTS = 32
+export const MIN_AXIAL_STEPS = 2
+export const MAX_AXIAL_STEPS = 24
+
+/**
  * `create-surface` budgets (S01). Mirrors `MIN_SURFACE_CONTROL_AXIS` /
  * `MAX_SURFACE_CONTROL_AXIS` / `MIN_SURFACE_SEGMENTS` /
  * `MAX_SURFACE_SEGMENTS` / `SURFACE_INTERPOLATION_VALUES` in
@@ -278,7 +292,7 @@ export const MAX_SURFACE_COORDINATE = 1_000_000
 export const SURFACE_INTERPOLATION_VALUES = ['linear', 'catmull-rom'] as const
 
 /** Shape variants accepted by `create-shape` (the strict discriminator). */
-export const CREATE_SHAPE_VALUES = ['superellipsoid', 'rounded-box', 'corner-wedge'] as const
+export const CREATE_SHAPE_VALUES = ['superellipsoid', 'rounded-box', 'corner-wedge', 'capsule', 'dome', 'ogive', 'frustum'] as const
 
 /**
  * `sweep-profile` budgets (lowpoly-modler-1p3.11). Mirrors
@@ -2790,12 +2804,14 @@ export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
 }
 
 /**
- * `create-shape`: strict discriminated shape creation (D03, D05). Variants
- * are `superellipsoid`, `rounded-box` and `corner-wedge`; the field list is
- * the union of the common creation fields and every variant's fields, and
- * the runtime validator rejects fields that do not belong to the selected
- * variant (flat-union schema limitation: only fields required by every
- * variant are schema-required; per-variant presence is runtime-enforced).
+ * `create-shape`: strict discriminated shape creation (D03, D04, D05).
+ * Variants are `superellipsoid`, `rounded-box`, `corner-wedge`, `capsule`,
+ * `dome`, `ogive` and `frustum`; the field list is the union of the common
+ * creation fields and every variant's fields, and the runtime validator
+ * rejects fields that do not belong to the selected variant (flat-union
+ * schema limitation: only fields required by every variant — `type`,
+ * `position`, `shape` — are schema-required; per-variant presence is
+ * runtime-enforced).
  */
 export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
   type: 'create-shape',
@@ -2815,28 +2831,28 @@ export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
       kind: 'enum',
       values: CREATE_SHAPE_VALUES,
       description:
-        'Strict shape discriminator. Accepted values are "superellipsoid", "rounded-box" and "corner-wedge"; any other value (or a non-string) is invalid-shape. Fields are validated against the selected variant only (a field belonging to another variant is unknown-field at runtime).',
+        'Strict shape discriminator. Accepted values are "superellipsoid", "rounded-box", "corner-wedge", "capsule", "dome", "ogive" and "frustum"; any other value (or a non-string) is invalid-shape. Fields are validated against the selected variant only (a field belonging to another variant is unknown-field at runtime).',
     },
     {
       name: 'width',
-      required: true,
+      required: false,
       kind: 'number',
       description:
-        'Full X extent for every variant, in model units. Finite and greater than 0; otherwise invalid-dimensions. Required for all shapes.',
+        'Full X extent, in model units. Finite and greater than 0; otherwise invalid-dimensions. Required at runtime for "superellipsoid", "rounded-box" and "corner-wedge"; forbidden (unknown-field) for the D04 axial variants ("capsule", "dome", "ogive", "frustum"), whose radius is set by radius/bottomRadius/topRadius instead.',
     },
     {
       name: 'height',
       required: false,
       kind: 'number',
       description:
-        'Full Y extent, in model units: pole-to-pole for "superellipsoid", the XY outline height for "rounded-box". Finite and greater than 0; otherwise invalid-dimensions. Required at runtime for those two shapes; forbidden (unknown-field) for "corner-wedge", which uses cornerHeights instead.',
+        'Full Y extent, in model units: pole-to-pole for "superellipsoid", the XY outline height for "rounded-box", and the centred height for the D04 axial variants (capsule pole-to-pole, dome/ogive/frustum base-to-top). Finite and greater than 0; otherwise invalid-dimensions. For "capsule" it must also exceed bottomRadius + topRadius (the residual straight body must be positive), otherwise invalid-dimensions on height. Required at runtime for every variant except "corner-wedge" (forbidden there, unknown-field; it uses cornerHeights instead).',
     },
     {
       name: 'depth',
-      required: true,
+      required: false,
       kind: 'number',
       description:
-        'Full Z extent for every variant (superellipsoid Z diameter, rounded-box extrusion length along Z, corner-wedge footprint depth), in model units. Finite and greater than 0; otherwise invalid-dimensions. Required for all shapes.',
+        'Full Z extent, in model units (superellipsoid Z diameter, rounded-box extrusion length along Z, corner-wedge footprint depth). Finite and greater than 0; otherwise invalid-dimensions. Required at runtime for "superellipsoid", "rounded-box" and "corner-wedge"; forbidden (unknown-field) for the D04 axial variants, whose cross-section is circular about +Y.',
     },
     {
       name: 'latitudeExponent',
@@ -2863,7 +2879,7 @@ export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
       minimum: MIN_SUPERELLIPSOID_SEGMENTS,
       maximum: MAX_SUPERELLIPSOID_SEGMENTS,
       description:
-        'Longitude intervals around +Y, an integer from 3 to 32; otherwise invalid-segments. The seam is wrapped by index: no duplicated seam ring. Required at runtime for shape "superellipsoid" only.',
+        'Longitude intervals around +Y, an integer from 3 to 32; otherwise invalid-segments. The seam is wrapped by index: no duplicated seam ring. Required at runtime for "superellipsoid" and the D04 axial variants ("capsule", "dome", "ogive", "frustum").',
     },
     {
       name: 'rings',
@@ -2898,15 +2914,45 @@ export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
         'Corner-wedge top heights above the base plane (local y = 0): exactly four finite numbers > 0 in counter-clockwise order in the XZ plane from (-width/2, -depth/2): (-,-), (+,-), (+,+), (-,+). Malformed entries or values <= 0 reject as invalid-corner-height. Equal heights give a planar quad top; unequal heights split the warped top along the first-to-third diagonal (corners 0-2) into two triangles. Required at runtime for shape "corner-wedge" only (which forbids height).',
     },
     {
+      name: 'radius',
+      required: false,
+      kind: 'number',
+      description:
+        'Base (maximum) radius of a dome (half-ellipse base radius) or ogive (base radius where r(t)=radius*(1-t^2) meets the flat base), in model units. Finite and greater than 0; otherwise invalid-dimensions. Required at runtime for "dome" and "ogive" only.',
+    },
+    {
+      name: 'bottomRadius',
+      required: false,
+      kind: 'number',
+      description:
+        'Bottom end radius, in model units: the bottom hemispherical end radius of a "capsule" or the bottom cap radius of a "frustum". Finite and greater than 0, checked independently of topRadius; otherwise invalid-dimensions. Required at runtime for "capsule" and "frustum" only.',
+    },
+    {
+      name: 'topRadius',
+      required: false,
+      kind: 'number',
+      description:
+        'Top end radius, in model units: the top hemispherical end radius of a "capsule" or the top cap radius of a "frustum". Finite and greater than 0, checked independently of bottomRadius; otherwise invalid-dimensions. Required at runtime for "capsule" and "frustum" only.',
+    },
+    {
+      name: 'steps',
+      required: false,
+      kind: 'integer',
+      minimum: MIN_AXIAL_STEPS,
+      maximum: MAX_AXIAL_STEPS,
+      description:
+        'Arc intervals per curved profile, a safe integer from 2 to 24; otherwise invalid-segments. For "capsule" each hemispherical end takes steps intervals (tangency samples shared with the straight section are emitted once); for "dome" the half ellipse base-to-pole and for "ogive" the full profile each take steps intervals. Required at runtime for "capsule", "dome" and "ogive" only (frustum sides are straight and forbid steps).',
+    },
+    {
       name: 'smoothShading',
       required: false,
       kind: 'boolean',
       description:
-        'When true, faces are tagged smooth: every face for "superellipsoid" and "corner-wedge"; side faces only (caps flat) for "rounded-box". Defaults to flat. A non-boolean is invalid-smooth-shading.',
+        'When true, faces are tagged smooth: every face for "superellipsoid" and "corner-wedge"; side/band faces only (caps flat) for "rounded-box" and the D04 axial variants (lathe pole fans count as bands). Defaults to flat. A non-boolean is invalid-smooth-shading.',
     },
   ],
   description:
-    'Creates one editable parametric solid as a single part through the strict `shape` discriminator. Variants: "superellipsoid" — latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent), where sp is the signed power sign(v)*|v|^e over snapped trig values; theta 0 is +Z; both exponents at 1 (the defaults) yield a plain ellipsoid and below 1 squares the silhouette off; topology is one shared vertex at each pole (+Y/-Y), rings-1 intermediate rings, triangle pole fans and quad bands with a modular wrapped seam (no duplicated seam vertices); counts vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). "rounded-box" — a width x height XY outline with four independent cornerRadii (CCW from the bottom-left corner; radius 0 is one sharp corner; each rounded corner is cornerSteps arc intervals between its tangent points, shared tangent endpoints emitted once, overlapping adjacent radii reject) extruded along Z by depth, centred on the origin; topology is two contour rings with side quads and one ngon cap per end (loop at most 28 points, under the 32-corner cap), faces wind outward; counts vertices 2*loopPoints, faces loopPoints+2, corners 6*loopPoints; all-zero radii give a plain box. "corner-wedge" — a width x depth footprint centred on the origin rising cornerHeights (CCW in XZ from (-width/2,-depth/2)) above a base plane at local y=0 instead of height; sides are planar trapezoid quads, the bottom is one quad, and the top is one quad when all heights are equal or two triangles split along the first-to-third diagonal (corners 0-2) when they differ; counts vertices 8, faces 6 (equal) or 7 (unequal), corners 24 or 26. All variants wind faces outward. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, names "Superellipsoid" / "Rounded Box" / "Corner Wedge" per variant). Generation is preflighted with arithmetic counts before anything is allocated: this command\'s faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and leaves the document unchanged. The whole shape is one undo step.',
+    'Creates one editable parametric solid as a single part through the strict `shape` discriminator. Variants: "superellipsoid" — latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent), where sp is the signed power sign(v)*|v|^e over snapped trig values; theta 0 is +Z; both exponents at 1 (the defaults) yield a plain ellipsoid and below 1 squares the silhouette off; topology is one shared vertex at each pole (+Y/-Y), rings-1 intermediate rings, triangle pole fans and quad bands with a modular wrapped seam (no duplicated seam vertices); counts vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). "rounded-box" — a width x height XY outline with four independent cornerRadii (CCW from the bottom-left corner; radius 0 is one sharp corner; each rounded corner is cornerSteps arc intervals between its tangent points, shared tangent endpoints emitted once, overlapping adjacent radii reject) extruded along Z by depth, centred on the origin; topology is two contour rings with side quads and one ngon cap per end (loop at most 28 points, under the 32-corner cap), faces wind outward; counts vertices 2*loopPoints, faces loopPoints+2, corners 6*loopPoints; all-zero radii give a plain box. "corner-wedge" — a width x depth footprint centred on the origin rising cornerHeights (CCW in XZ from (-width/2,-depth/2)) above a base plane at local y=0 instead of height; sides are planar trapezoid quads, the bottom is one quad, and the top is one quad when all heights are equal or two triangles split along the first-to-third diagonal (corners 0-2) when they differ; counts vertices 8, faces 6 (equal) or 7 (unequal), corners 24 or 26. "capsule" — a +Y lathe solid centred on the origin (y in [-height/2, height/2]): hemispherical ends of independent bottomRadius/topRadius (each sampled in steps arc intervals) joined by a straight section between their tangency points, with the residual body height-bottomRadius-topRadius required positive; tangency samples shared between end and straight section are emitted once; topology is one pole vertex at each end (no caps), triangle pole fans and quad bands with a welded seam, faces wind outward; counts follow countLatheGeometry on the compiled profile. "dome" — a half ellipse (r=radius*cos(a), y=-height/2+height*sin(a)) revolved about +Y and centred on the origin, sampled in steps intervals base-to-pole: one top pole vertex (never a zero-area closing ring) and one flat bottom cap fan with normal -Y. "ogive" — r(t)=radius*(1-t^2) at y=-height/2+t*height over steps intervals: one top pole and one flat bottom cap. "frustum" — the straight two-point lathe profile (bottomRadius,-height/2)->(topRadius,height/2): no poles, side quads and flat cap fans at both ends with distinct -Y/+Y normals (no steps field). For the axial variants smoothShading tags band/pole-fan faces only and caps stay flat; counts are the lathe-core counts (vertices: one ring of segments per non-pole profile point plus poles and cap centres; faces: segments per band plus segments per cap). All variants wind faces outward. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, names "Superellipsoid" / "Rounded Box" / "Corner Wedge" / "Capsule" / "Dome" / "Ogive" / "Frustum" per variant). Generation is preflighted with arithmetic counts before anything is allocated: this command\'s faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and leaves the document unchanged. The whole shape is one undo step.',
 }
 
 /**
@@ -4819,7 +4865,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'create-shape',
-    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). shape is the strict discriminator: missing is missing-field, a non-string or any value other than "superellipsoid", "rounded-box" or "corner-wedge" is invalid-shape, and fields are validated against the selected variant only (a field belonging to another variant, including height on "corner-wedge", is unknown-field at runtime). For "superellipsoid": width/height/depth are required finite numbers > 0 (invalid-dimensions); latitudeExponent/longitudeExponent are optional finite numbers in [0.25, 4] defaulting to 1 (invalid-exponent); segments is a required safe integer in 3..32 and rings a required safe integer in 2..64 (invalid-segments); smoothShading, when present, must be a boolean defaulting to flat (invalid-smooth-shading). Geometry: signed-power superellipsoid about +Y with half-dimensions, one shared vertex at each pole, rings-1 intermediate rings, triangle pole fans, quad bands and a modular wrapped seam (no duplicated seam vertices); both exponents at 1 yield a plain ellipsoid and faces wind outward. For "rounded-box": width/height/depth are required finite numbers > 0 (invalid-dimensions); cornerRadii is required, exactly four finite numbers >= 0 CCW from the bottom-left corner (BL, BR, TR, TL) — wrong length, non-finite or negative entries reject with invalid-corner-radius on cornerRadii (per-entry on cornerRadii[i]), as do adjacent radii overlapping their shared edge (sum beyond width for BL-BR/TR-TL or height for BR-TR/TL-BL; a sum exactly equal to the edge merges the shared tangent point once); cornerSteps is a required safe integer in 1..6 (invalid-segments); smoothShading tags side faces only, caps flat. Geometry: width x height XY outline with cornerSteps arc intervals per rounded corner (radius 0 emits one sharp corner, no duplicated tangent endpoints), extruded along Z by depth and centred on the origin, two contour rings with side quads and one ngon cap per end (loop at most 28 < 32), faces outward; all-zero radii give a plain box. For "corner-wedge": width/depth are required finite numbers > 0 (invalid-dimensions) and height is forbidden; cornerHeights is required, exactly four finite numbers > 0 above the base plane y=0 CCW in XZ from (-width/2, -depth/2) — malformed entries reject with invalid-corner-height on cornerHeights (per-entry on cornerHeights[i]); smoothShading tags every face. Geometry: planar trapezoid side quads and a bottom quad; the top is one quad when all heights are equal, otherwise two triangles split deterministically along the first-to-third diagonal (corners 0-2); faces wind outward. The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, and later commands in the batch may target the new part by it), otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it through the generated-mesh builder. Before allocating anything the command preflights arithmetic counts (superellipsoid vertices 2+(rings-1)*segments and faces rings*segments; rounded-box from the contour loop count; wedge 8 vertices, 6-7 faces) against the shared expansion budgets: its faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and publishes nothing.',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). shape is the strict discriminator: missing is missing-field, a non-string or any value other than "superellipsoid", "rounded-box", "corner-wedge", "capsule", "dome", "ogive" or "frustum" is invalid-shape, and fields are validated against the selected variant only (a field belonging to another variant, including height on "corner-wedge" and width/depth on the axial variants, is unknown-field at runtime). For "superellipsoid": width/height/depth are required finite numbers > 0 (invalid-dimensions); latitudeExponent/longitudeExponent are optional finite numbers in [0.25, 4] defaulting to 1 (invalid-exponent); segments is a required safe integer in 3..32 and rings a required safe integer in 2..64 (invalid-segments); smoothShading, when present, must be a boolean defaulting to flat (invalid-smooth-shading). Geometry: signed-power superellipsoid about +Y with half-dimensions, one shared vertex at each pole, rings-1 intermediate rings, triangle pole fans, quad bands and a modular wrapped seam (no duplicated seam vertices); both exponents at 1 yield a plain ellipsoid and faces wind outward. For "rounded-box": width/height/depth are required finite numbers > 0 (invalid-dimensions); cornerRadii is required, exactly four finite numbers >= 0 CCW from the bottom-left corner (BL, BR, TR, TL) — wrong length, non-finite or negative entries reject with invalid-corner-radius on cornerRadii (per-entry on cornerRadii[i]), as do adjacent radii overlapping their shared edge (sum beyond width for BL-BR/TR-TL or height for BR-TR/TL-BL; a sum exactly equal to the edge merges the shared tangent point once); cornerSteps is a required safe integer in 1..6 (invalid-segments); smoothShading tags side faces only, caps flat. Geometry: width x height XY outline with cornerSteps arc intervals per rounded corner (radius 0 emits one sharp corner, no duplicated tangent endpoints), extruded along Z by depth and centred on the origin, two contour rings with side quads and one ngon cap per end (loop at most 28 < 32), faces outward; all-zero radii give a plain box. For "corner-wedge": width/depth are required finite numbers > 0 (invalid-dimensions) and height is forbidden; cornerHeights is required, exactly four finite numbers > 0 above the base plane y=0 CCW in XZ from (-width/2, -depth/2) — malformed entries reject with invalid-corner-height on cornerHeights (per-entry on cornerHeights[i]); smoothShading tags every face. Geometry: planar trapezoid side quads and a bottom quad; the top is one quad when all heights are equal, otherwise two triangles split deterministically along the first-to-third diagonal (corners 0-2); faces wind outward. For the D04 axial variants ("capsule", "dome", "ogive", "frustum"): height is required finite > 0 centred on the origin (y in [-height/2, height/2]) and width/depth are forbidden; segments is a required safe integer in 3..32 (invalid-segments); capsule checks bottomRadius and topRadius independently (each required finite > 0, invalid-dimensions) and additionally requires height > bottomRadius + topRadius so the residual straight body is positive (invalid-dimensions on height); dome/ogive require radius finite > 0 (invalid-dimensions); frustum requires bottomRadius/topRadius finite > 0 (invalid-dimensions) and forbids steps; capsule/dome/ogive require steps a safe integer in 2..24 (invalid-segments). Geometry compiles to a bounded (radius, height) lathe profile through the shared lathe core (arithmetic counts via countLatheGeometry, surface via createLatheMesh, closed=true): capsule is two hemispherical ends (steps arc intervals each, tangency samples deduplicated) joined by a straight section between the tangency points with one pole at each end and no caps; dome is a half ellipse over steps intervals with one top pole (single vertex, never a zero-area closing ring) and a flat bottom cap; ogive uses r(t)=radius*(1-t^2) over steps intervals with one top pole and a flat bottom cap; frustum is the straight two-point profile with flat caps at both ends (distinct -Y/+Y normals); smoothShading tags band and pole-fan faces only, caps stay flat, and faces wind outward. The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, and later commands in the batch may target the new part by it), otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it through the generated-mesh builder. Before allocating anything the command preflights arithmetic counts (superellipsoid vertices 2+(rings-1)*segments and faces rings*segments; rounded-box from the contour loop count; wedge 8 vertices, 6-7 faces; axial variants from countLatheGeometry on the compiled profile) against the shared expansion budgets: its faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and publishes nothing.',
   },
   {
     command: 'create-surface',

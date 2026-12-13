@@ -183,7 +183,7 @@ describe('create-shape D05 DSL validation', () => {
       )
     }
     // Unknown shape still invalid-shape now that more variants exist.
-    expect(validateEditBatch(batchOf([roundedCommand({ shape: 'capsule' })]))).toContainEqual(
+    expect(validateEditBatch(batchOf([roundedCommand({ shape: 'hyperboloid' })]))).toContainEqual(
       expect.objectContaining({ code: 'invalid-shape', path: 'commands[0].shape' }),
     )
   })

@@ -296,6 +296,10 @@ import {
   MAX_CORNER_STEPS,
   MAX_ROUNDED_LOOP_POINTS,
   MIN_CORNER_STEPS,
+  MAX_AXIAL_SEGMENTS,
+  MAX_AXIAL_STEPS,
+  MIN_AXIAL_SEGMENTS,
+  MIN_AXIAL_STEPS,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -485,6 +489,10 @@ export {
   MAX_CORNER_STEPS,
   MAX_ROUNDED_LOOP_POINTS,
   MIN_CORNER_STEPS,
+  MAX_AXIAL_SEGMENTS,
+  MAX_AXIAL_STEPS,
+  MIN_AXIAL_SEGMENTS,
+  MIN_AXIAL_STEPS,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -2674,7 +2682,8 @@ export interface CreateArcCommand {
 
 /**
  * Create one editable parametric solid through the strict `shape`
- * discriminator (D03 superellipsoid; D05 rounded-box and corner-wedge).
+ * discriminator (D03 superellipsoid; D04 capsule, dome, ogive and
+ * frustum; D05 rounded-box and corner-wedge).
  *
  * Placement follows `add-part` exactly; the part id is deterministic
  * (`part-shape-r{baseRevision}-{index}`) unless a caller-supplied
@@ -2711,11 +2720,27 @@ export interface CreateArcCommand {
  * split along the first-to-third diagonal (corners 0-2). Counts: 8
  * vertices, 6 faces (equal heights) or 7 (unequal).
  *
+ * Axial variants (D04) revolve a compiled `(radius, height)` profile
+ * about +Y through the lathe core, centred on the origin
+ * (`y` in `[-height/2, height/2]`; `width`/`depth` forbidden): `capsule`
+ * joins two hemispherical ends of independent `bottomRadius`/`topRadius`
+ * (each `steps` arc intervals, tangency samples emitted once) with a
+ * straight section — the residual body `height - bottomRadius -
+ * topRadius` must be positive — and has one pole at each end and no caps;
+ * `dome` is a half ellipse over `steps` intervals with one top pole (a
+ * single vertex, never a zero-area closing ring) and a flat bottom cap;
+ * `ogive` uses `r(t) = radius*(1 - t^2)` over `steps` intervals with one
+ * top pole and a flat bottom cap; `frustum` is the straight two-point
+ * profile with flat caps at both ends (distinct -Y/+Y normals) and no
+ * `steps`. Counts are the lathe-core counts (`countLatheGeometry` on the
+ * compiled profile: one `segments` ring per non-pole point plus poles
+ * and cap centres; `segments` faces per band plus per cap).
+ *
  * `smoothShading` (default flat) tags every face smooth for the
- * superellipsoid and corner-wedge variants, and only the side faces
- * (caps flat) for the rounded box. Generation is preflighted from
- * arithmetic counts against the shared expansion budgets before anything
- * is allocated.
+ * superellipsoid and corner-wedge variants, and only the side/band faces
+ * (caps flat) for the rounded box and the axial variants. Generation is
+ * preflighted from arithmetic counts against the shared expansion
+ * budgets before anything is allocated.
  */
 export interface CreateShapeCommand {
   type: 'create-shape'
@@ -2734,7 +2759,7 @@ export interface CreateShapeCommand {
   scale?: Vec3
   /**
    * Optional display name; defaults per variant ("Superellipsoid",
-   * "Rounded Box", "Corner Wedge").
+   * "Rounded Box", "Corner Wedge", "Capsule", "Dome", "Ogive", "Frustum").
    */
   name?: string
   /** Optional solid RGBA base colour for every face. */
@@ -2742,25 +2767,55 @@ export interface CreateShapeCommand {
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
   /** Strict shape discriminator. */
-  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge'
-  /** Full X extent: finite, > 0; required for every variant. */
-  width: number
+  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum'
+  /**
+   * Full X extent: finite, > 0. Required for `superellipsoid`,
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants.
+   */
+  width?: number
   /**
    * Full Y extent: finite, > 0. Required for `superellipsoid`
-   * (pole-to-pole) and `rounded-box` (outline height); forbidden for
-   * `corner-wedge`.
+   * (pole-to-pole), `rounded-box` (outline height) and every axial
+   * variant (centred height; capsule additionally requires
+   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`.
    */
   height?: number
-  /** Full Z extent: finite, > 0; required for every variant. */
-  depth: number
+  /**
+   * Full Z extent: finite, > 0. Required for `superellipsoid`,
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants.
+   */
+  depth?: number
   /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
   latitudeExponent?: number
   /** Horizontal signed-power roundness in [0.25, 4]; defaults to 1. */
   longitudeExponent?: number
-  /** Longitude intervals around +Y: integer 3..32 (`superellipsoid` only). */
+  /**
+   * Longitude intervals around +Y: integer 3..32 (`superellipsoid` and
+   * the axial variants).
+   */
   segments?: number
   /** Latitude intervals pole-to-pole: integer 2..64 (`superellipsoid` only). */
   rings?: number
+  /**
+   * Base radius: finite, > 0 (`dome` half-ellipse base, `ogive` base of
+   * `r(t) = radius*(1 - t^2)`).
+   */
+  radius?: number
+  /**
+   * Bottom end radius: finite, > 0, checked independently (`capsule`
+   * bottom hemisphere, `frustum` bottom cap).
+   */
+  bottomRadius?: number
+  /**
+   * Top end radius: finite, > 0, checked independently (`capsule` top
+   * hemisphere, `frustum` top cap).
+   */
+  topRadius?: number
+  /**
+   * Arc intervals per curved profile: integer 2..24 (`capsule` per end,
+   * `dome`, `ogive`; forbidden for `frustum`).
+   */
+  steps?: number
   /**
    * Rounded-box corner radii: exactly four finite numbers >= 0, CCW from
    * the bottom-left corner (`rounded-box` only).
@@ -2777,7 +2832,8 @@ export interface CreateShapeCommand {
    */
   cornerHeights?: number[]
   /**
-   * Smooth faces (every face; rounded-box sides only); defaults to flat.
+   * Smooth faces (every face; rounded-box/axial sides and bands only,
+   * caps flat); defaults to flat.
    */
   smoothShading?: boolean
 }
@@ -13957,6 +14013,10 @@ function validateCreateShape(
     superellipsoid: ['height', 'latitudeExponent', 'longitudeExponent', 'segments', 'rings'],
     'rounded-box': ['height', 'cornerRadii', 'cornerSteps'],
     'corner-wedge': ['cornerHeights'],
+    capsule: ['height', 'bottomRadius', 'topRadius', 'segments', 'steps'],
+    dome: ['height', 'radius', 'segments', 'steps'],
+    ogive: ['height', 'radius', 'segments', 'steps'],
+    frustum: ['height', 'bottomRadius', 'topRadius', 'segments'],
   }
   if (shape !== null) {
     for (const [otherShape, fields] of Object.entries(variantFields)) {
@@ -14006,6 +14066,28 @@ function validateCreateShape(
   } else if (shape === 'corner-wedge') {
     dimension('width', true)
     dimension('depth', true)
+  } else if (
+    shape === 'capsule' ||
+    shape === 'dome' ||
+    shape === 'ogive' ||
+    shape === 'frustum'
+  ) {
+    // Axial variants revolve about +Y: width/depth (shared with the other
+    // variants) belong to another variant here.
+    for (const field of ['width', 'depth'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `field ${field} does not belong to shape "${shape}"`,
+          ),
+        )
+      }
+    }
+    dimension('height', true)
   }
 
   if (shape === 'superellipsoid') {
@@ -14169,6 +14251,94 @@ function validateCreateShape(
           )
           break
         }
+      }
+    }
+  }
+
+  if (
+    shape === 'capsule' ||
+    shape === 'dome' ||
+    shape === 'ogive' ||
+    shape === 'frustum'
+  ) {
+    const positiveDimension = (field: 'radius' | 'bottomRadius' | 'topRadius'): boolean => {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+        return false
+      }
+      if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number greater than 0`,
+          ),
+        )
+        return false
+      }
+      return true
+    }
+    if (shape === 'dome' || shape === 'ogive') {
+      positiveDimension('radius')
+    } else {
+      // Capsule and frustum radii are checked independently.
+      const bottomOk = positiveDimension('bottomRadius')
+      const topOk = positiveDimension('topRadius')
+      if (shape === 'capsule' && bottomOk && topOk) {
+        const height = command.height as number
+        const bottomRadius = command.bottomRadius as number
+        const topRadius = command.topRadius as number
+        if (isFiniteNumber(height) && height > 0 && !(height > bottomRadius + topRadius)) {
+          issues.push(
+            issue(
+              'invalid-dimensions',
+              `${path}.height`,
+              commandIndex,
+              'height',
+              `expected height to exceed bottomRadius + topRadius (${bottomRadius} + ${topRadius} = ${bottomRadius + topRadius}); the residual capsule body must be greater than 0`,
+            ),
+          )
+        }
+      }
+    }
+    if (!('segments' in command)) {
+      issues.push(issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'))
+    } else if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_AXIAL_SEGMENTS ||
+      (command.segments as number) > MAX_AXIAL_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_AXIAL_SEGMENTS}-${MAX_AXIAL_SEGMENTS} range`,
+        ),
+      )
+    }
+    if (shape !== 'frustum') {
+      if (!('steps' in command)) {
+        issues.push(issue('missing-field', `${path}.steps`, commandIndex, 'steps', 'missing steps'))
+      } else if (
+        typeof command.steps !== 'number' ||
+        !Number.isSafeInteger(command.steps) ||
+        (command.steps as number) < MIN_AXIAL_STEPS ||
+        (command.steps as number) > MAX_AXIAL_STEPS
+      ) {
+        issues.push(
+          issue(
+            'invalid-segments',
+            `${path}.steps`,
+            commandIndex,
+            'steps',
+            `expected steps to be a safe integer in the ${MIN_AXIAL_STEPS}-${MAX_AXIAL_STEPS} range`,
+          ),
+        )
       }
     }
   }

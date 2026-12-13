@@ -121,7 +121,7 @@ describe('create-shape DSL validation (D03 strict discriminator)', () => {
   })
 
   it('rejects unknown or non-string shape discriminators with invalid-shape', () => {
-    for (const shape of ['capsule', 'box', '', 7, null]) {
+    for (const shape of ['hyperboloid', 'box', '', 7, null]) {
       const issues = validateEditBatch(batchOf([shapeCommand({ shape })]))
       expect(issues, JSON.stringify(shape)).toContainEqual(
         expect.objectContaining({ code: 'invalid-shape', path: 'commands[0].shape' }),
