@@ -53,6 +53,7 @@ import type {
   GeometryRankBy,
   InspectionErrorCode,
   KeysInspectionResult,
+  LightingInspectionResult,
   SceneInspection,
   SceneInspectionClip,
   SceneInspectionCursor,
@@ -138,6 +139,7 @@ import type {
   MappedFace,
   JsonRecord,
   PartRecord,
+  PointLightRecord,
   ProjectDocument,
   Quaternion,
   Rgba,
@@ -146,6 +148,7 @@ import type {
   InstanceLinkRecord,
 } from '../editor/document'
 import {
+  MAX_POINT_LIGHTS,
   cloneJsonRecord,
   cloneNamedCameraRecord,
   namedCameras,
@@ -344,6 +347,10 @@ import type {
   ViewportCameraPoseInput,
   ViewportCameraState,
 } from '../viewport/cameraControls'
+import {
+  DITHER_AMBIENT_FLOOR,
+  DITHER_LIGHT_DIRECTION,
+} from '../viewport/ditheredLighting'
 import { visiblePosedBounds } from '../export/turntableFraming'
 import { countModelExport } from '../export/exportGlb'
 import {
@@ -760,7 +767,7 @@ export interface LiveEditorApi {
   inspect(): SceneInspection
   /**
    * Read one summary, scoped parts/faces, geometry budgets, simplify-preview,
-   * changes-since-revision, clip, key,
+   * changes-since-revision, clip, key, lighting,
    * face-paint, intersections, shared-rig or part-topology page at the committed
    * revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
@@ -1558,6 +1565,150 @@ function inspectCameras(
     nextCursor:
       nextOffset < cameras.length ? { revision, offset: nextOffset } : null,
   }
+}
+
+/** Clone an sRGB byte triple so a reply never aliases stored colour arrays. */
+function cloneColorBytes(
+  color: readonly [number, number, number],
+): [number, number, number] {
+  return [color[0], color[1], color[2]]
+}
+
+/** Clone one point-light record (colour tuple and position object copied). */
+function clonePointLight(light: PointLightRecord): PointLightRecord {
+  return {
+    id: light.id,
+    color: cloneColorBytes(light.color),
+    position: cloneVec3(light.position),
+    intensity: light.intensity,
+    range: light.range,
+  }
+}
+
+/**
+ * Normalize a key-light direction for the effective lighting snapshot.
+ * A missing or degenerate authored direction falls back to the
+ * normalized legacy key direction, mirroring `resolveLightingRig`.
+ */
+function normalizedLightingDirection(
+  direction: Vec3 | undefined,
+): Vec3 {
+  const fallback = {
+    x: DITHER_LIGHT_DIRECTION[0],
+    y: DITHER_LIGHT_DIRECTION[1],
+    z: DITHER_LIGHT_DIRECTION[2],
+  }
+  const source = direction ?? fallback
+  const length = Math.hypot(source.x, source.y, source.z)
+  if (!Number.isFinite(length) || length === 0) {
+    const fallbackLength = Math.hypot(fallback.x, fallback.y, fallback.z)
+    return {
+      x: fallback.x / fallbackLength,
+      y: fallback.y / fallbackLength,
+      z: fallback.z / fallbackLength,
+    }
+  }
+  return {
+    x: source.x / length,
+    y: source.y / length,
+    z: source.z / length,
+  }
+}
+
+/**
+ * Compact committed lighting snapshot (M01): authored records cloned
+ * present-only, effective rig resolved over the legacy defaults.
+ * Reads only `document.presentation` — no geometry is scanned, so the
+ * reply size is bounded by the light list regardless of scene size.
+ * Every nested array/object is a fresh clone: mutating the reply
+ * cannot reach the committed document.
+ */
+function inspectLighting(
+  document: ProjectDocument,
+  revision: number,
+): LightingInspectionResult {
+  const presentation = document.presentation
+
+  const authored: LightingInspectionResult['authored'] = {
+    ...(presentation?.ditheredLighting === undefined
+      ? {}
+      : { ditheredLighting: presentation.ditheredLighting }),
+    ...(presentation?.grain === undefined
+      ? {}
+      : {
+          grain: {
+            cellPx: presentation.grain.cellPx,
+            strength: presentation.grain.strength,
+            bands: presentation.grain.bands,
+          },
+        }),
+    ...(presentation?.directionSpace === undefined
+      ? {}
+      : { directionSpace: presentation.directionSpace }),
+    ...(presentation?.ambient === undefined
+      ? {}
+      : {
+          ambient: {
+            color: cloneColorBytes(presentation.ambient.color),
+            intensity: presentation.ambient.intensity,
+          },
+        }),
+    ...(presentation?.directional === undefined
+      ? {}
+      : {
+          directional: {
+            color: cloneColorBytes(presentation.directional.color),
+            intensity: presentation.directional.intensity,
+            direction: cloneVec3(presentation.directional.direction),
+          },
+        }),
+    ...(presentation?.pointLights === undefined
+      ? {}
+      : { pointLights: presentation.pointLights.map(clonePointLight) }),
+    ...(presentation?.glow === undefined
+      ? {}
+      : { glow: presentation.glow }),
+  }
+
+  const direction = normalizedLightingDirection(
+    presentation?.directional?.direction,
+  )
+  const effective: LightingInspectionResult['effective'] = {
+    enabled: presentation?.ditheredLighting ?? true,
+    grain:
+      presentation?.grain === undefined
+        ? null
+        : {
+            cellPx: presentation.grain.cellPx,
+            strength: presentation.grain.strength,
+            bands: presentation.grain.bands,
+          },
+    space: presentation?.directionSpace ?? 'world',
+    direction: { ...direction },
+    directional: {
+      color:
+        presentation?.directional === undefined
+          ? [255, 255, 255]
+          : cloneColorBytes(presentation.directional.color),
+      intensity: presentation?.directional?.intensity ?? 1,
+      direction: { ...direction },
+    },
+    ambient: {
+      color:
+        presentation?.ambient === undefined
+          ? [255, 255, 255]
+          : cloneColorBytes(presentation.ambient.color),
+      intensity: presentation?.ambient?.intensity ?? 0,
+    },
+    ambientFloor:
+      presentation?.ambient === undefined ? DITHER_AMBIENT_FLOOR : 0,
+    pointLights: (presentation?.pointLights ?? [])
+      .slice(0, MAX_POINT_LIGHTS)
+      .map(clonePointLight),
+    glow: presentation?.glow ?? false,
+  }
+
+  return { kind: 'lighting', revision, authored, effective }
 }
 
 /** Deep-copy one rest-layout diagnostic onto the inspection wire shape. */
@@ -20182,6 +20333,8 @@ export function createLiveEditorApi(
           return inspectClips(document, revision, query)
         case 'cameras':
           return inspectCameras(document, revision, query)
+        case 'lighting':
+          return inspectLighting(document, revision)
         case 'keys':
           return inspectKeys(document, revision, query)
         case 'face-paint':

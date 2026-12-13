@@ -160,6 +160,7 @@ import {
   type TextureLayout,
   type AmbientPresentationLight,
   type DirectionalPresentationLight,
+  type GrainRecord,
   type PointLightRecord,
   type Vec3,
 } from '../editor/document'
@@ -4354,6 +4355,16 @@ export interface CamerasInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/**
+ * Read the compact committed lighting snapshot (M01). Exact record:
+ * `{ kind: 'lighting' }` only — no scope, cursor or field selection.
+ * The reply is bounded by the authored light list (at most eight point
+ * lights) and never carries geometry, face rows or pagination.
+ */
+export interface LightingInspectionQuery {
+  kind: 'lighting'
+}
+
 /** List authored keys for one clip with an optional next-page cursor. */
 export interface KeysInspectionQuery {
   kind: 'keys'
@@ -4455,6 +4466,7 @@ export type SceneInspectionQuery =
   | ChangesInspectionQuery
   | ClipsInspectionQuery
   | CamerasInspectionQuery
+  | LightingInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
   | SheetLayoutInspectionQuery
@@ -4498,6 +4510,72 @@ export interface CamerasInspectionResult {
   revision: ProjectRevision
   items: SceneInspectionCameraRow[]
   nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * Authored lighting exactly as stored (M01): cloned and present-only.
+ * A field appears only when the committed presentation carries it, so
+ * an absent record never gains a fabricated default here; defaults
+ * live solely in {@link LightingEffectiveInspection}. Colours are the
+ * stored sRGB byte triples.
+ */
+export interface LightingAuthoredInspection {
+  /** Stored dithered-lighting flag; absent means the legacy default (true). */
+  ditheredLighting?: boolean
+  /** Stored grain profile; absent means the legacy shading path even when enabled. */
+  grain?: GrainRecord
+  /** Stored direction space; only `'camera'` is ever stored (absent = world). */
+  directionSpace?: 'camera'
+  /** Stored ambient light record. */
+  ambient?: AmbientPresentationLight
+  /** Stored directional (key) light record, direction as authored (not normalized). */
+  directional?: DirectionalPresentationLight
+  /** Stored point lights in authored order, ids included; present only when authored. */
+  pointLights?: PointLightRecord[]
+  /** Stored glow flag; absent means the legacy default (false). */
+  glow?: boolean
+}
+
+/**
+ * Lighting resolved over the legacy defaults (M01), mirroring the
+ * shared viewport rig resolution. `enabled` is the stored flag or the
+ * legacy true. `grain` is null for a legacy (absent) profile. `space`
+ * is the stored direction space or `'world'`; `direction` is the key
+ * direction normalized in that space (no camera-relative conversion
+ * is applied on inspection) and repeats as
+ * `directional.direction`. Default key: white ×1 along the normalized
+ * legacy direction. Default ambient: white ×0, with `ambientFloor`
+ * 0.24; an authored ambient record sets the floor to 0. `pointLights`
+ * is the authored list cloned, or an empty array when absent. Colours
+ * are sRGB bytes.
+ */
+export interface LightingEffectiveInspection {
+  /** Effective dithered-lighting enabled flag. */
+  enabled: boolean
+  /** Effective grain profile, or null for legacy shading. */
+  grain: GrainRecord | null
+  /** Effective key-light space: the basis `direction` is expressed in. */
+  space: 'world' | 'camera'
+  /** Normalized effective key direction, in `space`. */
+  direction: Vec3
+  /** Effective directional light: resolved colour/intensity and normalized direction. */
+  directional: DirectionalPresentationLight
+  /** Effective ambient light over the white ×0 default. */
+  ambient: AmbientPresentationLight
+  /** Legacy ambient floor (0.24), or 0 when an ambient record is authored. */
+  ambientFloor: number
+  /** Effective point lights (authored clones); empty array when absent. */
+  pointLights: PointLightRecord[]
+  /** Effective glow flag (stored flag or legacy false). */
+  glow: boolean
+}
+
+/** Result of a lighting inspection query: authored and effective snapshots. */
+export interface LightingInspectionResult {
+  kind: 'lighting'
+  revision: ProjectRevision
+  authored: LightingAuthoredInspection
+  effective: LightingEffectiveInspection
 }
 
 /** Result of a keys inspection query. */
@@ -4920,6 +4998,7 @@ export type SceneInspectionQueryResult =
   | ChangesInspectionResult
   | ClipsInspectionResult
   | CamerasInspectionResult
+  | LightingInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
   | SheetLayoutInspectionResult
@@ -15704,6 +15783,20 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'lighting': {
+      for (const field of Object.keys(value)) {
+        if (field !== 'kind') {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      return issues
+    }
     case 'keys': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'clipId', 'cursor'].includes(field)) {
@@ -16262,6 +16355,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   summary: ['kind', 'cursor'],
   clips: ['kind', 'cursor', 'includeLibraryEligibility'],
   cameras: ['kind', 'cursor'],
+  lighting: ['kind'],
   keys: ['kind', 'clipId', 'cursor'],
   'face-paint': ['kind', 'faceId', 'faceRef'],
   'sheet-layout': ['kind', 'textureId'],

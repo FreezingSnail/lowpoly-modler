@@ -60,6 +60,7 @@ import {
   type InspectionErrorCode,
   type IntersectionsInspectionResult,
   type KeysInspectionResult,
+  type LightingInspectionResult,
   type PartTopologyEdgesInspectionResult,
   type PartTopologyFacesInspectionResult,
   type PartTopologyVerticesInspectionResult,
@@ -724,6 +725,231 @@ describe('live editor api inspection', () => {
       expect.objectContaining({ id: 'empty-part' }),
     ])
     expect(api.inspect().parts[0].bounds).toBeUndefined()
+  })
+})
+
+describe('live editor api lighting inspection (M01)', () => {
+  const twoPointPresentation = {
+    ditheredLighting: false,
+    grain: { cellPx: 2, strength: 0.65, bands: 4 },
+    directionSpace: 'camera' as const,
+    ambient: { color: [10, 20, 30] as [number, number, number], intensity: 0.3 },
+    directional: {
+      color: [255, 244, 230] as [number, number, number],
+      intensity: 0.9,
+      direction: { x: 0, y: 3, z: 4 },
+    },
+    pointLights: [
+      {
+        id: 'point-a',
+        color: [255, 180, 90] as [number, number, number],
+        position: { x: 1, y: 2, z: 3 },
+        intensity: 1.5,
+        range: 12,
+      },
+      {
+        id: 'point-b',
+        color: [90, 160, 255] as [number, number, number],
+        position: { x: -4, y: 5, z: -6 },
+        intensity: 0.75,
+        range: 9,
+      },
+    ],
+    glow: true,
+  }
+
+  it('resolves legacy defaults for an empty project', () => {
+    const session = new EditorSession(createProject({}))
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<LightingInspectionResult>(
+      api.inspectDetails({ kind: 'lighting' }),
+    )
+    const length = Math.hypot(6, 10, 8)
+    const direction = { x: 6 / length, y: 10 / length, z: 8 / length }
+
+    expect(Object.keys(result)).toEqual([
+      'kind',
+      'revision',
+      'authored',
+      'effective',
+    ])
+    expect(result).toEqual({
+      kind: 'lighting',
+      revision: 0,
+      authored: {},
+      effective: {
+        enabled: true,
+        grain: null,
+        space: 'world',
+        direction,
+        directional: { color: [255, 255, 255], intensity: 1, direction },
+        ambient: { color: [255, 255, 255], intensity: 0 },
+        ambientFloor: 0.24,
+        pointLights: [],
+        glow: false,
+      },
+    })
+    expect(result.revision).toBe(api.inspect().revision)
+  })
+
+  it('reads both authored point lights with ids so one can move without deleting its sibling', () => {
+    const parts = [
+      rotatedPart('lamp-a', { x: 0, y: 0, z: 0 }),
+      rotatedPart('lamp-b', { x: 3, y: 0, z: 0 }),
+      rotatedPart('lamp-c', { x: 6, y: 0, z: 0 }),
+    ]
+    const session = new EditorSession(
+      createProject({ presentation: twoPointPresentation, parts }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<LightingInspectionResult>(
+      api.inspectDetails({ kind: 'lighting' }),
+    )
+
+    expect(Object.keys(result)).toEqual([
+      'kind',
+      'revision',
+      'authored',
+      'effective',
+    ])
+    // Authored is verbatim (direction not normalized) and present-only.
+    expect(result.authored).toEqual(twoPointPresentation)
+    expect(result.authored.pointLights?.map((light) => light.id)).toEqual([
+      'point-a',
+      'point-b',
+    ])
+    expect(result.effective.enabled).toBe(false)
+    expect(result.effective.grain).toEqual({ cellPx: 2, strength: 0.65, bands: 4 })
+    expect(result.effective.space).toBe('camera')
+    expect(result.effective.direction).toEqual({ x: 0, y: 0.6, z: 0.8 })
+    expect(result.effective.directional).toEqual({
+      color: [255, 244, 230],
+      intensity: 0.9,
+      direction: { x: 0, y: 0.6, z: 0.8 },
+    })
+    expect(result.effective.ambient).toEqual({
+      color: [10, 20, 30],
+      intensity: 0.3,
+    })
+    // An authored ambient record sets the legacy floor to zero.
+    expect(result.effective.ambientFloor).toBe(0)
+    expect(result.effective.pointLights).toEqual(twoPointPresentation.pointLights)
+    expect(result.effective.glow).toBe(true)
+
+    // Geometry size cannot change the reply: same presentation, no parts.
+    const bare = createLiveEditorApi({
+      session: new EditorSession(
+        createProject({ presentation: twoPointPresentation }),
+      ),
+    })
+    expect(
+      detail<LightingInspectionResult>(bare.inspectDetails({ kind: 'lighting' })),
+    ).toEqual(result)
+  })
+
+  it('returns all eight authored point lights bounded by the light list', () => {
+    const pointLights = Array.from({ length: 8 }, (_, index) => ({
+      id: `point-${index}`,
+      color: [index, index + 1, index + 2] as [number, number, number],
+      position: { x: index, y: index * 2, z: -index },
+      intensity: index + 1,
+      range: 10 + index,
+    }))
+    const api = createLiveEditorApi({
+      session: new EditorSession(
+        createProject({ presentation: { pointLights } }),
+      ),
+    })
+
+    const result = detail<LightingInspectionResult>(
+      api.inspectDetails({ kind: 'lighting' }),
+    )
+
+    expect(result.authored).toEqual({ pointLights })
+    expect(result.effective.pointLights).toEqual(pointLights)
+    expect(result.effective.pointLights.map((light) => light.id)).toEqual(
+      pointLights.map((light) => light.id),
+    )
+    expect(Object.keys(result.effective)).not.toContain('items')
+    expect(JSON.stringify(result).length).toBeLessThan(4000)
+  })
+
+  it('deep-copies nested arrays so mutating the reply cannot mutate the scene', () => {
+    const session = new EditorSession(
+      createProject({ presentation: twoPointPresentation }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const result = detail<LightingInspectionResult>(
+      api.inspectDetails({ kind: 'lighting' }),
+    )
+    result.authored.pointLights![0].position.x = 999
+    ;(result.authored.pointLights![0].color as unknown as number[])[0] = 0
+    result.authored.directional!.direction.y = 999
+    result.effective.grain!.cellPx = 6
+    result.effective.direction.x = 999
+    result.effective.pointLights[1].position.z = 999
+    ;(result.effective.ambient.color as unknown as number[])[0] = 0
+
+    // Authored and effective clones are independent within one reply.
+    expect(result.effective.pointLights[0].position.x).toBe(1)
+
+    const reread = detail<LightingInspectionResult>(
+      api.inspectDetails({ kind: 'lighting' }),
+    )
+    expect(reread.authored).toEqual(twoPointPresentation)
+    expect(reread.effective.pointLights).toEqual(twoPointPresentation.pointLights)
+    expect(session.committedDocument.presentation).toEqual(twoPointPresentation)
+  })
+
+  it('rejects extra scope, cursor and selection fields', () => {
+    const api = createLiveEditorApi({
+      session: new EditorSession(
+        createProject({ presentation: twoPointPresentation }),
+      ),
+    })
+
+    for (const query of [
+      { kind: 'lighting', cursor: { revision: 0, offset: 1 } },
+      { kind: 'lighting', groupId: 'group-a' },
+      { kind: 'lighting', partId: 'part-a' },
+      { kind: 'lighting', includeDescendants: true },
+      { kind: 'lighting', fields: ['id'] },
+      { kind: 'lighting', limit: 5 },
+    ]) {
+      expectInspectionError(
+        () => api.inspectDetails(query),
+        'invalid-arguments',
+      )
+    }
+  })
+
+  it('keeps query-free inspection and summary shapes stable', () => {
+    const session = new EditorSession(
+      createProject({ presentation: twoPointPresentation }),
+    )
+    const api = createLiveEditorApi({ session })
+
+    const full = api.inspect() as unknown as Record<string, unknown>
+    expect(full).not.toHaveProperty('authored')
+    expect(full).not.toHaveProperty('effective')
+    expect(full).not.toHaveProperty('nextCursor')
+
+    const summary = detail<SummaryInspectionResult>(
+      api.inspectDetails({ kind: 'summary' }),
+    )
+    expect(summary.kind).toBe('summary')
+    expect(summary.revision).toBe(api.inspect().revision)
+    expect(Object.keys(summary)).toEqual([
+      'kind',
+      'revision',
+      'selection',
+      'totals',
+      'groups',
+      'nextCursor',
+    ])
   })
 })
 

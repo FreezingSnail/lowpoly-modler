@@ -578,6 +578,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
       '#/$defs/instancesQuery',
+      '#/$defs/lightingQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -889,6 +890,19 @@ describe('MCP scene tool schema', () => {
       'kind',
       'cursor',
     ])
+    const lightingQuery = object(definitions.lightingQuery)
+    expect(lightingQuery.required).toEqual(['kind'])
+    expect(lightingQuery.additionalProperties).toBe(false)
+    expect(object(object(lightingQuery.properties).kind).const).toBe('lighting')
+    expect(Object.keys(object(lightingQuery.properties))).toEqual(['kind'])
+    expect(lightingQuery.properties).not.toHaveProperty('cursor')
+    expect(lightingQuery.properties).not.toHaveProperty('groupId')
+    expect(lightingQuery.properties).not.toHaveProperty('partId')
+    expect(String(lightingQuery.description)).toContain('pointLights')
+    expect(String(lightingQuery.description)).toContain('authored')
+    expect(String(lightingQuery.description)).toContain('effective')
+    expect(inspect.description).toContain('lighting query')
+    expect(inspect.inputSchema.description).toContain('lighting query')
     const screenLayoutQuery = object(definitions.screenLayoutQuery)
     expect(screenLayoutQuery.required).toEqual(['kind', 'nodeIds'])
     expect(screenLayoutQuery.additionalProperties).toBe(false)

@@ -1513,6 +1513,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "textureBytes",
         ],
         "materials" | "instances" => vec!["kind", "revision", "items", "nextCursor"],
+        "lighting" => vec!["kind", "revision", "authored", "effective"],
         "changes" => vec![
             "kind",
             "revision",
@@ -1685,7 +1686,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         .map(|field| json!(field))
         .collect();
 
-    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"]
+    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"]
         .iter()
         .filter_map(|kind| {
             let variant = variant_of(kind)?;
@@ -3395,6 +3396,7 @@ mod tests {
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/instancesQuery",
+                "#/$defs/lightingQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -3725,6 +3727,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["cursor", "kind"]
         );
+        let lighting_query = &defs["lightingQuery"];
+        assert_eq!(lighting_query["properties"]["kind"]["const"], "lighting");
+        assert_eq!(lighting_query["additionalProperties"], false);
+        assert_eq!(
+            lighting_query["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            lighting_query["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["kind"]
+        );
+        assert!(lighting_query["description"]
+            .as_str()
+            .unwrap()
+            .contains("pointLights"));
         let screen_layout_query = &defs["screenLayoutQuery"];
         assert_eq!(
             screen_layout_query["properties"]["kind"]["const"],
@@ -6999,7 +7020,7 @@ mod tests {
             available.len() >= 6,
             "availableKinds must list catalog inspection variants: {available:?}"
         );
-        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"] {
+        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"] {
             assert!(available.contains(&expected), "availableKinds contains {expected}");
         }
 
@@ -7010,7 +7031,7 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry"]
+            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"]
         );
 
         for recipe in recipes {
@@ -7118,6 +7139,17 @@ mod tests {
             .unwrap();
         assert_eq!(budget["required"], json!([]));
         assert_eq!(budget["optional"], json!([]));
+        let lighting = recipes
+            .iter()
+            .find(|recipe| recipe["kind"] == "lighting")
+            .unwrap();
+        assert_eq!(lighting["required"], json!([]));
+        assert_eq!(lighting["optional"], json!([]));
+        assert_eq!(
+            lighting["resultFields"],
+            json!(["kind", "revision", "authored", "effective"])
+        );
+        assert_eq!(lighting["example"]["query"], json!({ "kind": "lighting" }));
     }
 
     #[tokio::test]
