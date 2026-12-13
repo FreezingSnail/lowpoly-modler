@@ -93,10 +93,17 @@ export function partRenderKey(
   part: Pick<PartRecord, 'mesh'>,
   materials?: readonly MaterialRecord[],
 ): string {
-  // The mesh-identity cache is only sound without a materials argument:
-  // a material colour update changes resolved appearance without touching
-  // any mesh object, so it must bypass the cache and fingerprint colours.
-  if (materials === undefined) {
+  // The mesh-identity cache is only sound when no material record can
+  // resolve: omitted and empty lists are identical (`computePartRenderKey`
+  // normalizes both to [], resolving dangling materialIds to the face
+  // fallback values baked into the mesh fingerprint), so both take the
+  // mesh-only path. A nonempty list can change resolved appearance
+  // without touching any mesh object, so it must bypass the cache read
+  // AND write: a material-bound result is never cached under mesh alone,
+  // bound colour edits always recompute, and returning to [] / omitted
+  // restores the mesh-only key. Unresolved ids in a nonempty list keep
+  // the fallback values above via the uncached compute path.
+  if (materials === undefined || materials.length === 0) {
     const cached = renderKeyByMesh.get(part.mesh)
     if (cached !== undefined) {
       return cached

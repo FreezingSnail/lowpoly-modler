@@ -1021,3 +1021,224 @@ describe('record double-sided resolution (M04)', () => {
     expect(closed).not.toBe(flipped)
   })
 })
+
+describe('partRenderKey mesh-only cache (F01)', () => {
+  function boundBoxPart(materialId = 'steel'): PartRecord {
+    const box = boxPart('part-bound')
+    return {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face) => ({ ...face, materialId })),
+      },
+    }
+  }
+
+  const steel = (color: [number, number, number, number]) => ({
+    id: 'steel',
+    name: 'Steel',
+    color,
+  })
+
+  it('treats [] and omitted materials identically on cold keys', () => {
+    const part = boundBoxPart()
+    // Fresh shallow mesh clones force a full compute on each call, so
+    // equality proves [] and undefined resolve to the same fingerprint
+    // (dangling 'steel' falls back to face baseColor in both).
+    const coldEmpty = partRenderKey({ ...part, mesh: { ...part.mesh } }, [])
+    const coldOmitted = partRenderKey({ ...part, mesh: { ...part.mesh } })
+    expect(coldEmpty).toBe(coldOmitted)
+
+    const plain = boxPart('part-plain-f01')
+    expect(partRenderKey({ ...plain, mesh: { ...plain.mesh } }, [])).toBe(
+      partRenderKey({ ...plain, mesh: { ...plain.mesh } }),
+    )
+  })
+
+  it('second [] pass performs zero full fingerprints; replacing one mesh computes one', () => {
+    const part = boxPart('part-f01-cache')
+    const first = partRenderKey(part, [])
+    // Mutation detector (test-only): documents are immutable snapshots,
+    // so a cached key ignores an in-place vertex edit, while a full
+    // fingerprint would fold the new coordinate into the key. A stable
+    // key therefore proves no full fingerprint ran on the second pass.
+    part.mesh.vertices[0]!.position.x += 100
+    expect(partRenderKey(part, [])).toBe(first)
+    expect(partRenderKey(part)).toBe(first)
+
+    // A replaced mesh (new identity, cloned vertices) is fingerprinted
+    // anew and differs; a cold undefined compute agrees with [].
+    const replaced: PartRecord = {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        vertices: part.mesh.vertices.map((vertex) => ({
+          ...vertex,
+          position: { ...vertex.position },
+        })),
+      },
+    }
+    const replacedKey = partRenderKey(replaced, [])
+    expect(replacedKey).not.toBe(first)
+    expect(partRenderKey({ ...replaced, mesh: { ...replaced.mesh } })).toBe(
+      replacedKey,
+    )
+  })
+
+  it('never caches a material-bound key under mesh alone; unresolved ids fall back', () => {
+    const part = boundBoxPart('steel')
+    const empty = partRenderKey(part, [])
+    const bound = partRenderKey(part, [steel([255, 0, 0, 255])])
+    const edited = partRenderKey(part, [steel([0, 0, 255, 255])])
+    expect(bound).not.toBe(empty)
+    expect(edited).not.toBe(bound)
+    expect(edited).not.toBe(empty)
+
+    // Unresolved-ID fallback retained: a nonempty list without 'steel'
+    // resolves exactly like the empty list (face baseColor/flags win).
+    expect(
+      partRenderKey(part, [
+        { id: 'other', name: 'Other', color: [0, 255, 0, 255] },
+      ]),
+    ).toBe(empty)
+
+    // Bound/edited calls must not pollute the mesh-only cache:
+    // empty -> bound -> edited -> empty returns the original mesh key.
+    expect(partRenderKey(part, [])).toBe(empty)
+    expect(partRenderKey(part)).toBe(empty)
+
+    // Cold references (fresh mesh clones) match the bound/edited keys,
+    // proving bound results were computed, not served stale.
+    expect(
+      partRenderKey({ ...part, mesh: { ...part.mesh } }, [
+        steel([255, 0, 0, 255]),
+      ]),
+    ).toBe(bound)
+    expect(
+      partRenderKey({ ...part, mesh: { ...part.mesh } }, [
+        steel([0, 0, 255, 255]),
+      ]),
+    ).toBe(edited)
+
+    // The nonempty path itself stays uncached: mutating the mesh in
+    // place (detector, as above) changes the next bound key.
+    const fresh = boundBoxPart('steel')
+    const boundFirst = partRenderKey(fresh, [steel([255, 0, 0, 255])])
+    fresh.mesh.vertices[0]!.position.x += 50
+    const boundSecond = partRenderKey(fresh, [steel([255, 0, 0, 255])])
+    expect(boundSecond).not.toBe(boundFirst)
+    // First [] pass caches the mutated mesh-only key (differs from bound
+    // by the resolved-colour segment); a further mutation is then ignored.
+    const emptyMutated = partRenderKey(fresh, [])
+    expect(emptyMutated).not.toBe(boundSecond)
+    fresh.mesh.vertices[0]!.position.x += 50
+    expect(partRenderKey(fresh, [])).toBe(emptyMutated)
+  })
+
+  it('DocumentScene empty→bound→edited→empty (undo), transform, rename and face edit preserve colors, picking and disposal', () => {
+    const part = boundBoxPart('steel')
+    const baseColor = part.mesh.faces[0]!.baseColor
+    const scene = new DocumentScene()
+    try {
+      const emptyDoc = createProject({ parts: [part] })
+      expect(emptyDoc.materials).toEqual([])
+      scene.sync(emptyDoc)
+      const emptyObject = scene.getPartObject(part.id)!
+      expect(emptyObject.derived.materials[0]!.baseColor).toEqual(baseColor)
+      const emptyDispose = vi.spyOn(emptyObject.derived.geometry, 'dispose')
+
+      // Warm second sync with []: same object, no disposal.
+      scene.sync(emptyDoc)
+      expect(scene.getPartObject(part.id)).toBe(emptyObject)
+      expect(emptyDispose).not.toHaveBeenCalled()
+
+      // empty -> bound (red): rebuild with bound colour, dispose empty.
+      scene.sync(
+        createProject({
+          parts: [part],
+          materials: [steel([255, 0, 0, 255])],
+        }),
+      )
+      const boundObject = scene.getPartObject(part.id)!
+      expect(boundObject).not.toBe(emptyObject)
+      expect(boundObject.derived.materials[0]!.baseColor).toEqual([
+        255, 0, 0, 255,
+      ])
+      expect(emptyDispose).toHaveBeenCalledTimes(1)
+      const boundDispose = vi.spyOn(boundObject.derived.geometry, 'dispose')
+
+      // bound -> edited (blue): rebuild again, dispose bound.
+      scene.sync(
+        createProject({
+          parts: [part],
+          materials: [steel([0, 0, 255, 255])],
+        }),
+      )
+      const editedObject = scene.getPartObject(part.id)!
+      expect(editedObject).not.toBe(boundObject)
+      expect(editedObject.derived.materials[0]!.baseColor).toEqual([
+        0, 0, 255, 255,
+      ])
+      expect(boundDispose).toHaveBeenCalledTimes(1)
+      const editedDispose = vi.spyOn(editedObject.derived.geometry, 'dispose')
+
+      // Undo back to the empty-materials document: bound colour must not
+      // stick (bound results were never cached under the mesh alone).
+      scene.sync(emptyDoc)
+      const undoneObject = scene.getPartObject(part.id)!
+      expect(undoneObject).not.toBe(editedObject)
+      expect(undoneObject.derived.materials[0]!.baseColor).toEqual(baseColor)
+      expect(editedDispose).toHaveBeenCalledTimes(1)
+      // Picking metadata survives the rebuild.
+      expect(undoneObject.object.userData.partId).toBe(part.id)
+      expect(undoneObject.derived.triangles[0]!.partId).toBe(part.id)
+      expect(undoneObject.derived.faceSpans.map((span) => span.faceId)).toEqual(
+        part.mesh.faces.map((face) => face.id),
+      )
+
+      // Transform + rename with the same mesh: reuse in place, no disposal.
+      const undoneDispose = vi.spyOn(undoneObject.derived.geometry, 'dispose')
+      const moved: PartRecord = {
+        ...part,
+        name: 'Renamed F01',
+        position: { x: 5, y: 0, z: 0 },
+      }
+      scene.sync(createProject({ parts: [moved] }))
+      expect(scene.getPartObject(part.id)).toBe(undoneObject)
+      expect(undoneObject.part.name).toBe('Renamed F01')
+      expect(undoneObject.object.name).toBe('Renamed F01')
+      expect(undoneObject.object.matrix.elements[12]).toBeCloseTo(5)
+      expect(undoneObject.derived.materials[0]!.baseColor).toEqual(baseColor)
+      expect(undoneDispose).not.toHaveBeenCalled()
+
+      // One-face edit on a replaced mesh: rebuild, dispose previous,
+      // edited face carries the new colour, picking ids intact.
+      const faceEdited: PartRecord = {
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face, index) =>
+            index === 0
+              ? { ...face, baseColor: [0, 255, 0, 255] as [number, number, number, number] }
+              : face,
+          ),
+        },
+      }
+      scene.sync(createProject({ parts: [faceEdited] }))
+      const faceObject = scene.getPartObject(part.id)!
+      expect(faceObject).not.toBe(undoneObject)
+      expect(undoneDispose).toHaveBeenCalledTimes(1)
+      expect(
+        faceObject.derived.faceSpans.find(
+          (span) => span.faceId === part.mesh.faces[0]!.id,
+        )!.baseColor,
+      ).toEqual([0, 255, 0, 255])
+      expect(faceObject.object.userData.partId).toBe(part.id)
+      expect(faceObject.derived.triangles[0]!.faceId).toBe(
+        part.mesh.faces[0]!.id,
+      )
+    } finally {
+      scene.dispose()
+    }
+  })
+})
