@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   ProjectDocumentValidationError,
   createProject,
+  validateProjectDocument,
   type ProjectDocument,
 } from './document'
 import { createSampleDocument } from './document.fixtures'
 import {
+  BALANCED_NEW_PROJECT_GRAIN,
   EditorSession,
+  balancedNewProjectPresentation,
   createNewSessionDocument,
   startNewSession,
 } from './session'
@@ -302,5 +305,95 @@ describe('EditorSession', () => {
     ).toThrow(ProjectDocumentValidationError)
     expect(session.document).toBe(edited)
     expect(session.canUndo).toBe(true)
+  })
+})
+
+describe('Balanced default for new projects (P05)', () => {
+  const BALANCED = { cellPx: 2, strength: 0.65, bands: 4 }
+
+  it('fresh editor document starts explicitly Balanced and validates', () => {
+    const document = createNewSessionDocument()
+    expect(document.presentation).toEqual({
+      ditheredLighting: true,
+      grain: BALANCED,
+    })
+    expect(BALANCED_NEW_PROJECT_GRAIN).toEqual(BALANCED)
+    expect(validateProjectDocument(document)).toEqual([])
+  })
+
+  it('fresh session is clean at revision zero with no history', () => {
+    const session = new EditorSession(createNewSessionDocument())
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+    expect(session.committedDocument.presentation?.grain).toEqual(BALANCED)
+  })
+
+  it('UI New path (startNewSession) also starts Balanced, history reset', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const document = startNewSession(session)
+    expect(document.presentation).toEqual({
+      ditheredLighting: true,
+      grain: BALANCED,
+    })
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+  })
+
+  it('each new document owns an independent grain record', () => {
+    const first = createNewSessionDocument()
+    const second = createNewSessionDocument()
+    expect(first.presentation?.grain).toEqual(second.presentation?.grain)
+    expect(first.presentation?.grain).not.toBe(second.presentation?.grain)
+    expect(first.presentation?.grain).not.toBe(BALANCED_NEW_PROJECT_GRAIN)
+    expect(balancedNewProjectPresentation().grain).not.toBe(
+      BALANCED_NEW_PROJECT_GRAIN,
+    )
+  })
+
+  it('generic createProject stays free of default injection', () => {
+    const document = createProject({ name: 'Generic' })
+    expect(document.presentation).toBeUndefined()
+    expect('presentation' in document).toBe(false)
+  })
+
+  it('opening a legacy project without grain retains its appearance', () => {
+    const legacy = createProject({ id: 'legacy', name: 'Legacy project' })
+    const session = new EditorSession(createSampleDocument())
+    session.replaceDocument(legacy)
+    expect(session.document).toBe(legacy)
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.canUndo).toBe(false)
+    // No fields gained, no edit recorded by the replacement itself.
+    expect(validateProjectDocument(session.document)).toEqual([])
+  })
+
+  it('opening a saved-Off project keeps Off and gains no grain field', () => {
+    const savedOff = createProject({
+      id: 'saved-off',
+      name: 'Saved off',
+      presentation: { ditheredLighting: false },
+    })
+    const session = new EditorSession(createSampleDocument())
+    session.replaceDocument(savedOff)
+    expect(session.document.presentation).toEqual({ ditheredLighting: false })
+    expect(session.document.presentation?.grain).toBeUndefined()
+    expect('grain' in (session.document.presentation ?? {})).toBe(false)
+  })
+
+  it('opening saved-Off with an authored profile preserves that profile', () => {
+    const custom = { cellPx: 3, strength: 0.5, bands: 5 }
+    const saved = createProject({
+      id: 'saved-custom',
+      name: 'Saved custom',
+      presentation: { ditheredLighting: false, grain: { ...custom } },
+    })
+    const session = new EditorSession(createSampleDocument())
+    session.replaceDocument(saved)
+    expect(session.document.presentation).toEqual({
+      ditheredLighting: false,
+      grain: custom,
+    })
   })
 })

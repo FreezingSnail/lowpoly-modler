@@ -18,7 +18,10 @@ import {
   type Transform,
 } from './document'
 import { createBoxMesh } from './primitives'
-import { createNewSessionDocument } from './session'
+import {
+  balancedNewProjectPresentation,
+  createNewSessionDocument,
+} from './session'
 
 export const PROJECT_TEMPLATE_IDS = ['blank', 'prop-starter'] as const
 
@@ -94,6 +97,8 @@ export function createPropStarterDocument(): ProjectDocument {
     materials: [
       { id: 'material-prop-wood', name: 'Starter wood', color: [...PROP_STARTER_WOOD] },
     ],
+    // Fresh starter construction starts Balanced, like UI New (P05).
+    presentation: balancedNewProjectPresentation(),
   })
 }
 

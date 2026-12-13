@@ -16,7 +16,9 @@
 import {
   assertValidProjectDocument,
   createProject,
+  type GrainRecord,
   type ProjectDocument,
+  type ProjectPresentation,
 } from './document'
 
 /** Apply an immutable edit to a document snapshot. */
@@ -366,9 +368,41 @@ export class EditorSession {
   }
 }
 
-/** The empty project a fresh session starts from. */
+/**
+ * Balanced grain written explicitly into every fresh project (P05, design
+ * P preset table): 2 logical-px cells, 0.65 Bayer strength, 4 bands.
+ * Mirrors the P04 panel preset `BALANCED_GRAIN` in
+ * `src/ui/lightingControls.ts`; kept here so the editor layer does not
+ * import UI code. {@link createProject} clones the record, so callers
+ * never share this object.
+ */
+export const BALANCED_NEW_PROJECT_GRAIN: GrainRecord = {
+  cellPx: 2,
+  strength: 0.65,
+  bands: 4,
+}
+
+/**
+ * Presentation for a brand-new project: dithered lighting explicitly on
+ * with the Balanced grain profile (P05). Only fresh-editor / template
+ * construction paths use this; generic `createProject`, imported
+ * documents and the decoder stay free of default injection, so legacy
+ * projects (absent grain) and saved-Off projects keep their exact
+ * appearance and never gain fields or become dirty on open.
+ */
+export function balancedNewProjectPresentation(): ProjectPresentation {
+  return {
+    ditheredLighting: true,
+    grain: { ...BALANCED_NEW_PROJECT_GRAIN },
+  }
+}
+
+/** The empty project a fresh session starts from (Balanced shading, P05). */
 export function createNewSessionDocument(): ProjectDocument {
-  return createProject({ name: 'Untitled project' })
+  return createProject({
+    name: 'Untitled project',
+    presentation: balancedNewProjectPresentation(),
+  })
 }
 
 /**
