@@ -320,7 +320,13 @@ import {
   resolveClipTracks,
   sampleClipPose,
 } from '../editor/animationPose'
-import { allocateUv, PaintAllocationError, isProjectAtlasTexture } from '../paint/allocateUv'
+import {
+  allocateUv,
+  PaintAllocationError,
+  isProjectAtlasTexture,
+  projectAtlasPageIndex,
+} from '../paint/allocateUv'
+import { paintPageGrid } from '../paint/textureSize'
 import {
   SheetOpError,
   allocateFaceRegionDocument,
@@ -5831,6 +5837,12 @@ function applyAddMesh(
     for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
     for (const face of part.mesh.faces) occupiedIds.add(face.id)
   }
+  // Appearance references (G04) resolve against the working document
+  // in batch order: materials/textures created by earlier commands in
+  // this batch count, forward references reject, and nothing is created
+  // implicitly. Atlas slots must belong to the referenced atlas page
+  // (the shared slot convention); other textures keep stored slots.
+  const textureById = new Map(working.textures.map((texture) => [texture.id, texture]))
   const built = buildGeneratedPart(
     {
       name: command.name,
@@ -5847,18 +5859,46 @@ function applyAddMesh(
         indices: [...face.indices],
         baseColor: face.baseColor ? cloneRgba(face.baseColor) : undefined,
         smoothShading: face.smoothShading,
+        materialId: face.materialId,
+        mapping: face.mapping
+          ? {
+              textureId: face.mapping.textureId,
+              slot: face.mapping.slot,
+              uvs: face.mapping.uvs.map((uv) => ({ u: uv.u, v: uv.v })),
+            }
+          : undefined,
       })),
     },
-    { id, parentGroupId, occupiedIds, path: commandPath },
+    {
+      id,
+      parentGroupId,
+      occupiedIds,
+      path: commandPath,
+      materialIds: (working.materials ?? []).map((material) => material.id),
+      textureIds: textureById.keys(),
+      validateTextureSlot: (textureId, slot) => {
+        const texture = textureById.get(textureId)
+        if (texture === undefined) return false
+        if (!isProjectAtlasTexture(texture)) return true
+        const pageIndex = projectAtlasPageIndex(texture)
+        if (pageIndex === null) return true
+        const capacity = paintPageGrid(texture.width, texture.height).capacity
+        if (capacity <= 0) return false
+        return Math.floor(slot / capacity) === pageIndex
+      },
+    },
   )
   if (!built.ok) {
     const first = built.issues[0]
-    const code =
-      first.reason === 'invalid-topology'
-        ? 'invalid-topology'
-        : first.reason === 'expansion-budget-exceeded'
-          ? 'expansion-budget-exceeded'
-          : 'invalid-mesh'
+    const code = first.path.endsWith('.mapping.textureId')
+      ? 'missing-texture'
+      : first.path.endsWith('.materialId')
+        ? 'unknown-material'
+        : first.reason === 'invalid-topology'
+          ? 'invalid-topology'
+          : first.reason === 'expansion-budget-exceeded'
+            ? 'expansion-budget-exceeded'
+            : 'invalid-mesh'
     const field =
       first.path === commandPath
         ? 'type'

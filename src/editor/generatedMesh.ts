@@ -1,6 +1,8 @@
 /**
- * G01/G03: build editable native parts from indexed triangles and simple
- * planar polygon loops (3-32 corners per face, stored as one native face).
+ * G01/G03/G04: build editable native parts from indexed triangles and simple
+ * planar polygon loops (3-32 corners per face, stored as one native face),
+ * optionally bound to existing named materials and mapped into existing
+ * texture slots with one upper-left UV pair per corner (G04).
  *
  * Pure `MeshInput -> PartRecord` builder beside `primitives.ts`, using the
  * existing native shapes (transform, RGBA, solid faces, `createPart`). It is
@@ -47,12 +49,13 @@
 import {
   createIdentityTransform,
   createPart,
+  type Face,
   type Mesh,
   type MeshVertex,
   type PartRecord,
   type Quaternion,
   type Rgba,
-  type SolidFace,
+  type Uv,
   type Vec3,
 } from './document'
 import { faceProjection, triangulateFace } from './faceGeometry'
@@ -61,12 +64,36 @@ import { DEFAULT_PRIMITIVE_BASE_COLOR } from './primitives'
 /** One local-space vertex position as an `[x, y, z]` triple. */
 export type Triple = [number, number, number]
 
+/**
+ * One face's mapping into an existing texture slot (G04): the texture id,
+ * the slot number recorded on the native face, and one finite upper-left
+ * `{u, v}` pair per corner in corner order. UVs are stored verbatim — they
+ * may leave the 0-1 range when the face tiles the texture, and adjacent
+ * faces sharing a vertex may carry distinct UVs for that vertex (seams).
+ * The builder never allocates a texture; `textureId` must already exist.
+ */
+export interface MeshFaceMappingInput {
+  textureId: string
+  slot: number
+  uvs: Uv[]
+}
+
 /** One face loop: 3-32 distinct vertex indices in winding order (G03). */
 export interface MeshFaceInput {
   indices: number[]
   baseColor?: Rgba
   /** Stored only when true; omission/false means flat shading. */
   smoothShading?: boolean
+  /**
+   * Existing named-material id bound to this face (G04). Resolved against
+   * the working document by the caller (see the `materialIds` build
+   * option); stored verbatim. Solid-vs-mapped precedence is the shared
+   * resolver's: a mapped face shows its texture, a solid face resolves
+   * the material colour over its `baseColor`.
+   */
+  materialId?: string
+  /** Existing texture slot mapping for this face; omit for a solid face. */
+  mapping?: MeshFaceMappingInput
 }
 
 /** Indexed-mesh input for one generated part (design `MeshInput`). */
@@ -117,7 +144,27 @@ export type BuildGeneratedPartResult =
   | { ok: true; part: PartRecord }
   | { ok: false; issues: GeneratedMeshIssue[] }
 
-export interface BuildGeneratedMeshOptions {
+/**
+ * Existing-document references a generated face may bind to (G04). The
+ * builder creates no materials or textures implicitly: when a set is
+ * supplied, every face `materialId` / `mapping.textureId` must be in it
+ * (resolved by the planner against its working document, so same-batch
+ * creations count and forward references reject). When a set is omitted,
+ * existence is not checked here and binding validation is the caller's
+ * responsibility. `validateTextureSlot` additionally guards the slot
+ * convention for the referenced texture (for example, that an atlas slot
+ * belongs to that atlas page); returning false rejects the slot.
+ */
+export interface GeneratedMeshReferenceContext {
+  /** Existing named-material ids a face may reference. */
+  materialIds?: Iterable<string>
+  /** Existing texture ids a face may map into. */
+  textureIds?: Iterable<string>
+  /** Slot-convention guard for a referenced texture; false rejects. */
+  validateTextureSlot?: (textureId: string, slot: number) => boolean
+}
+
+export interface BuildGeneratedMeshOptions extends GeneratedMeshReferenceContext {
   /** Unique id prefix; use the owning part id (as primitives do). */
   idPrefix: string
   /** Ids already used document-wide; copied, never mutated. */
@@ -126,7 +173,7 @@ export interface BuildGeneratedMeshOptions {
   path?: string
 }
 
-export interface BuildGeneratedPartOptions {
+export interface BuildGeneratedPartOptions extends GeneratedMeshReferenceContext {
   /** Caller-generated part id; rejected (not rewritten) when occupied. */
   id: string
   parentGroupId?: string | null
@@ -140,6 +187,8 @@ interface NormalizedFace {
   indices: readonly number[]
   baseColor: Rgba
   smoothShading: boolean
+  materialId: string | null
+  mapping: { textureId: string; slot: number; uvs: Uv[] } | null
 }
 
 interface NormalizedMeshInput {
@@ -557,7 +606,17 @@ function validateSimplePolygonLoop(
   return null
 }
 
-function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
+interface NormalizedReferenceContext {
+  materialIds: ReadonlySet<string> | null
+  textureIds: ReadonlySet<string> | null
+  validateTextureSlot: ((textureId: string, slot: number) => boolean) | null
+}
+
+function normalizeMeshInput(
+  input: unknown,
+  prefix: string,
+  references: NormalizedReferenceContext,
+): NormalizeResult {
   const rootPath = prefix === '' ? 'mesh' : prefix
   if (!isRecord(input)) {
     return {
@@ -790,6 +849,129 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
       smoothShading = rawFace.smoothShading
     }
 
+    // Material binding (G04): a nonblank existing material id, stored
+    // verbatim. Existence is enforced when the caller supplied the
+    // working-document material set; the shared resolver owns precedence.
+    let materialId: string | null = null
+    if (rawFace.materialId !== undefined) {
+      if (
+        typeof rawFace.materialId !== 'string' ||
+        rawFace.materialId.trim().length === 0
+      ) {
+        return fail(
+          prefix,
+          `faces[${f}].materialId`,
+          'invalid-mesh',
+          `expected faces[${f}].materialId to be a non-empty material id string when present; got ${JSON.stringify(rawFace.materialId)}`,
+        )
+      }
+      materialId = rawFace.materialId
+      if (references.materialIds !== null && !references.materialIds.has(materialId)) {
+        return fail(
+          prefix,
+          `faces[${f}].materialId`,
+          'invalid-mesh',
+          `faces[${f}].materialId references unknown material "${materialId}"`,
+        )
+      }
+    }
+
+    // Texture mapping (G04): an existing texture, a valid slot for it,
+    // and one finite upper-left UV pair per corner, copied verbatim
+    // (tiling values outside 0-1 are preserved; no texture is created).
+    let mapping: NormalizedFace['mapping'] = null
+    if (rawFace.mapping !== undefined) {
+      const mappingPath = `faces[${f}].mapping`
+      const rawMapping: unknown = rawFace.mapping
+      if (!isRecord(rawMapping)) {
+        return fail(
+          prefix,
+          mappingPath,
+          'invalid-mesh',
+          `expected ${mappingPath} to be a { textureId, slot, uvs } object when present`,
+        )
+      }
+      const rawTextureId: unknown = rawMapping.textureId
+      if (typeof rawTextureId !== 'string' || rawTextureId.trim().length === 0) {
+        return fail(
+          prefix,
+          `${mappingPath}.textureId`,
+          'invalid-mesh',
+          `expected ${mappingPath}.textureId to be a non-empty texture id string; got ${JSON.stringify(rawTextureId)}`,
+        )
+      }
+      if (references.textureIds !== null && !references.textureIds.has(rawTextureId)) {
+        return fail(
+          prefix,
+          `${mappingPath}.textureId`,
+          'invalid-mesh',
+          `${mappingPath}.textureId references unknown texture "${rawTextureId}"`,
+        )
+      }
+      const rawSlot: unknown = rawMapping.slot
+      if (typeof rawSlot !== 'number' || !Number.isSafeInteger(rawSlot) || rawSlot < 0) {
+        return fail(
+          prefix,
+          `${mappingPath}.slot`,
+          'invalid-mesh',
+          `expected ${mappingPath}.slot to be a non-negative safe-integer texture slot; got ${JSON.stringify(rawSlot)}`,
+        )
+      }
+      if (
+        references.validateTextureSlot !== null &&
+        !references.validateTextureSlot(rawTextureId, rawSlot)
+      ) {
+        return fail(
+          prefix,
+          `${mappingPath}.slot`,
+          'invalid-mesh',
+          `${mappingPath}.slot ${rawSlot} is not a valid slot for texture "${rawTextureId}"`,
+        )
+      }
+      const rawUvs: unknown = rawMapping.uvs
+      if (!Array.isArray(rawUvs)) {
+        return fail(
+          prefix,
+          `${mappingPath}.uvs`,
+          'invalid-mesh',
+          `expected ${mappingPath}.uvs to hold one { u, v } pair per corner (${indices.length})`,
+        )
+      }
+      if (rawUvs.length !== indices.length) {
+        return fail(
+          prefix,
+          `${mappingPath}.uvs`,
+          'invalid-mesh',
+          `expected ${indices.length} UV pairs for ${indices.length} corners, received ${rawUvs.length}`,
+        )
+      }
+      const uvs: Uv[] = []
+      for (let c = 0; c < rawUvs.length; c += 1) {
+        const rawUv: unknown = rawUvs[c]
+        if (!isRecord(rawUv)) {
+          return fail(
+            prefix,
+            `${mappingPath}.uvs[${c}]`,
+            'invalid-mesh',
+            `expected ${mappingPath}.uvs[${c}] to be a { u, v } object`,
+          )
+        }
+        for (const axis of ['u', 'v'] as const) {
+          const entry: unknown = rawUv[axis]
+          if (!isFiniteNumber(entry)) {
+            return fail(
+              prefix,
+              `${mappingPath}.uvs[${c}].${axis}`,
+              'invalid-mesh',
+              `expected ${mappingPath}.uvs[${c}].${axis} to be a finite number; got ${JSON.stringify(entry)}`,
+            )
+          }
+        }
+        uvs.push({ u: rawUv.u as number, v: rawUv.v as number })
+      }
+      mapping = { textureId: rawTextureId, slot: rawSlot, uvs }
+    }
+
     // Geometry: simple planar loop checks (before any triangulation use).
     const loopIssue = validateSimplePolygonLoop(
       indices.map((index) => vertices[index]),
@@ -804,6 +986,15 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
       indices: [...indices],
       baseColor: [...faceColor] as Rgba,
       smoothShading,
+      materialId,
+      mapping:
+        mapping === null
+          ? null
+          : {
+              textureId: mapping.textureId,
+              slot: mapping.slot,
+              uvs: mapping.uvs.map((uv) => ({ u: uv.u, v: uv.v })),
+            },
     })
   }
 
@@ -960,13 +1151,18 @@ function buildMeshFromNormalized(
     id: vertexIds[i],
     position: { x: position.x, y: position.y, z: position.z },
   }))
-  const faces: SolidFace[] = normalized.faces.map((face, f) => ({
+  const faces: Face[] = normalized.faces.map((face, f) => ({
     id: `${prefix}-f${f}`,
     vertexIds: face.indices.map((index) => vertexIds[index]),
     baseColor: [...face.baseColor] as Rgba,
-    textureId: null,
-    slot: null,
-    uvs: null,
+    ...(face.materialId !== null ? { materialId: face.materialId } : {}),
+    ...(face.mapping !== null
+      ? {
+          textureId: face.mapping.textureId,
+          slot: face.mapping.slot,
+          uvs: face.mapping.uvs.map((uv) => ({ u: uv.u, v: uv.v })),
+        }
+      : { textureId: null, slot: null, uvs: null }),
     ...(face.smoothShading ? { smoothShading: true as const } : {}),
   }))
   return { vertices, faces }
@@ -984,6 +1180,7 @@ function buildInternal(
     partId?: string
     occupiedIds?: Iterable<string>
     path?: string
+    references?: GeneratedMeshReferenceContext
   },
 ): InternalBuild | { ok: false; issues: GeneratedMeshIssue[] } {
   const prefix = options.path ?? ''
@@ -999,7 +1196,17 @@ function buildInternal(
       `part id "${options.partId}" is already in use`,
     )
   }
-  const normalized = normalizeMeshInput(input, prefix)
+  const normalized = normalizeMeshInput(input, prefix, {
+    materialIds:
+      options.references?.materialIds === undefined
+        ? null
+        : new Set(options.references.materialIds),
+    textureIds:
+      options.references?.textureIds === undefined
+        ? null
+        : new Set(options.references.textureIds),
+    validateTextureSlot: options.references?.validateTextureSlot ?? null,
+  })
   if (!normalized.ok) return normalized
   return {
     normalized: normalized.value,
@@ -1021,6 +1228,7 @@ export function buildGeneratedMesh(
     prefixSeed: options.idPrefix,
     occupiedIds: options.occupiedIds,
     path: options.path,
+    references: options,
   })
   if ('issues' in built) return built
   return { ok: true, mesh: built.mesh }
@@ -1029,8 +1237,9 @@ export function buildGeneratedMesh(
 /**
  * Validate `input` and build a complete native part: placement from the
  * input (identity rotation / unit scale / zero pivot by default), name
- * defaulting to `Mesh`, solid faces coloured per face -> mesh -> default.
- * Returns the first issue found and no part on any rejection.
+ * defaulting to `Mesh`, faces coloured per face -> mesh -> default and
+ * optionally material-bound / texture-mapped per face (G04). Returns the
+ * first issue found and no part on any rejection.
  */
 export function buildGeneratedPart(
   input: MeshInput,
@@ -1058,6 +1267,7 @@ export function buildGeneratedPart(
     partId: options.id,
     occupiedIds: options.occupiedIds,
     path: prefix,
+    references: options,
   })
   if ('issues' in built) return built
   const { normalized } = built

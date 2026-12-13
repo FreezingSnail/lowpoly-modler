@@ -2682,6 +2682,19 @@ export interface LoftProfileCommand {
   smoothShading?: boolean
 }
 
+/** One face's mapping into an existing texture slot on an {@link AddMeshFaceCommand}. */
+export interface AddMeshFaceMappingCommand {
+  /** Existing texture id (resolved on the working document; never created). */
+  textureId: string
+  /** Non-negative integer slot belonging to that texture. */
+  slot: number
+  /**
+   * Finite upper-left `{u, v}` pairs, exactly one per corner in corner
+   * order. Stored verbatim; values outside 0-1 tile the texture.
+   */
+  uvs: Array<{ u: number; v: number }>
+}
+
 /** One triangular face of an {@link AddMeshCommand}. */
 export interface AddMeshFaceCommand {
   /** Exactly three distinct zero-based vertex indices, in winding order. */
@@ -2690,6 +2703,14 @@ export interface AddMeshFaceCommand {
   baseColor?: Rgba
   /** Stored only when true; omission/false means flat shading. */
   smoothShading?: boolean
+  /**
+   * Optional existing named-material id resolved on the working
+   * document. A mapped face keeps the binding but shows its texture;
+   * a solid face resolves the material colour over `baseColor`.
+   */
+  materialId?: string
+  /** Optional mapping into an existing texture slot; omit for a solid face. */
+  mapping?: AddMeshFaceMappingCommand
 }
 
 /**
@@ -2707,8 +2728,12 @@ export interface AddMeshFaceCommand {
  * then the shared generated-mesh builder validates geometry and
  * indexed-map topology (no unreferenced vertices, duplicate faces,
  * over-incident or same-direction shared edges, or bow-tie fans;
- * boundary edges and disjoint components are allowed). Generation is
- * preflighted against the shared expansion budgets, charged once.
+ * boundary edges and disjoint components are allowed). Faces may bind
+ * an existing named material (`materialId`) and/or map into an existing
+ * texture slot (`mapping` with one finite UV pair per corner), resolved
+ * against the working document in batch order; no texture or material
+ * is created implicitly. Generation is preflighted against the shared
+ * expansion budgets, charged once.
  */
 export interface AddMeshCommand {
   type: 'add-mesh'
@@ -5522,7 +5547,15 @@ const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
 const ADD_MESH_FIELDS = ADD_MESH_DECLARATION.fields.map(
   (field) => field.name,
 )
-const ADD_MESH_FACE_FIELDS = ['indices', 'baseColor', 'smoothShading']
+const ADD_MESH_FACE_FIELDS = [
+  'indices',
+  'baseColor',
+  'smoothShading',
+  'materialId',
+  'mapping',
+]
+const ADD_MESH_FACE_MAPPING_FIELDS = ['textureId', 'slot', 'uvs']
+const ADD_MESH_FACE_UV_FIELDS = ['u', 'v']
 const ALLOCATE_FACE_REGION_FIELDS = ALLOCATE_FACE_REGION_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -14095,6 +14128,151 @@ function validateAddMesh(
             `expected faces[${f}].smoothShading to be a boolean when present`,
           ),
         )
+      }
+      if ('materialId' in face) {
+        validateReferenceId(
+          face.materialId,
+          `${facePath}.materialId`,
+          commandIndex,
+          `faces[${f}].materialId`,
+          issues,
+        )
+      }
+      if ('mapping' in face) {
+        const mappingPath = `${facePath}.mapping`
+        const mappingField = `faces[${f}].mapping`
+        const mapping: unknown = face.mapping
+        if (!isRecord(mapping)) {
+          issues.push(
+            issue(
+              'invalid-mesh',
+              mappingPath,
+              commandIndex,
+              mappingField,
+              `expected ${mappingField} to be a { textureId, slot, uvs } object when present`,
+            ),
+          )
+        } else {
+          validateKnownFields(
+            mapping,
+            ADD_MESH_FACE_MAPPING_FIELDS,
+            mappingPath,
+            commandIndex,
+            issues,
+          )
+          if (!('textureId' in mapping)) {
+            issues.push(
+              issue(
+                'missing-field',
+                `${mappingPath}.textureId`,
+                commandIndex,
+                `${mappingField}.textureId`,
+                `missing ${mappingField}.textureId`,
+              ),
+            )
+          } else {
+            validateReferenceId(
+              mapping.textureId,
+              `${mappingPath}.textureId`,
+              commandIndex,
+              `${mappingField}.textureId`,
+              issues,
+            )
+          }
+          if (!('slot' in mapping)) {
+            issues.push(
+              issue(
+                'missing-field',
+                `${mappingPath}.slot`,
+                commandIndex,
+                `${mappingField}.slot`,
+                `missing ${mappingField}.slot`,
+              ),
+            )
+          } else if (
+            typeof mapping.slot !== 'number' ||
+            !Number.isSafeInteger(mapping.slot) ||
+            mapping.slot < 0
+          ) {
+            issues.push(
+              issue(
+                'invalid-mesh',
+                `${mappingPath}.slot`,
+                commandIndex,
+                `${mappingField}.slot`,
+                `expected ${mappingField}.slot to be a non-negative safe-integer texture slot`,
+              ),
+            )
+          }
+          if (!('uvs' in mapping)) {
+            issues.push(
+              issue(
+                'missing-field',
+                `${mappingPath}.uvs`,
+                commandIndex,
+                `${mappingField}.uvs`,
+                `missing ${mappingField}.uvs`,
+              ),
+            )
+          } else if (!Array.isArray(mapping.uvs)) {
+            issues.push(
+              issue(
+                'invalid-mesh',
+                `${mappingPath}.uvs`,
+                commandIndex,
+                `${mappingField}.uvs`,
+                `expected ${mappingField}.uvs to hold one { u, v } pair per corner`,
+              ),
+            )
+          } else {
+            if (Array.isArray(indices) && mapping.uvs.length !== indices.length) {
+              issues.push(
+                issue(
+                  'invalid-mesh',
+                  `${mappingPath}.uvs`,
+                  commandIndex,
+                  `${mappingField}.uvs`,
+                  `expected ${indices.length} UV pairs for ${indices.length} corners, received ${mapping.uvs.length}`,
+                ),
+              )
+            }
+            for (let c = 0; c < mapping.uvs.length; c += 1) {
+              const uv: unknown = mapping.uvs[c]
+              const uvPath = `${mappingPath}.uvs[${c}]`
+              const uvField = `${mappingField}.uvs[${c}]`
+              if (!isRecord(uv)) {
+                issues.push(
+                  issue(
+                    'invalid-mesh',
+                    uvPath,
+                    commandIndex,
+                    uvField,
+                    `expected ${uvField} to be a { u, v } object`,
+                  ),
+                )
+                break
+              }
+              validateKnownFields(uv, ADD_MESH_FACE_UV_FIELDS, uvPath, commandIndex, issues)
+              let badUv = false
+              for (const axis of ['u', 'v'] as const) {
+                if (!isFiniteNumber(uv[axis])) {
+                  issues.push(
+                    issue(
+                      'invalid-mesh',
+                      `${uvPath}.${axis}`,
+                      commandIndex,
+                      `${uvField}.${axis}`,
+                      `expected ${uvField}.${axis} to be a finite number`,
+                    ),
+                  )
+                  badUv = true
+                  break
+                }
+              }
+              if (badUv) break
+            }
+          }
+        }
       }
       if (issues.length > before) break
     }

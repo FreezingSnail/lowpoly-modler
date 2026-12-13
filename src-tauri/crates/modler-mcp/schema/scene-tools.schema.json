@@ -6493,13 +6493,55 @@
                     },
                     "smoothShading": {
                       "type": "boolean"
+                    },
+                    "materialId": {
+                      "$ref": "#/$defs/referenceId"
+                    },
+                    "mapping": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "textureId",
+                        "slot",
+                        "uvs"
+                      ],
+                      "properties": {
+                        "textureId": {
+                          "$ref": "#/$defs/referenceId"
+                        },
+                        "slot": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "uvs": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 32,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "u",
+                              "v"
+                            ],
+                            "properties": {
+                              "u": {
+                                "type": "number"
+                              },
+                              "v": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 },
-                "description": "Loops {indices, baseColor?, smoothShading?}: indices holds 3-32 distinct zero-based vertex indices in winding order forming one simple planar polygon, stored as a single native face with its corners preserved in order (concave loops and collinear boundary corners included when triangulable); baseColor (a solid RGBA tuple) overrides the mesh baseColor for that face, smoothShading when true tags the stored face smooth. At most 4096 faces and 16384 corners in one mesh; count-first preflight rejects over-budget input with expansion-budget-exceeded before building anything. Zero-length or degenerate loops, nonplanar loops, folded/backtracking corners, self-intersecting (crossing/touching non-adjacent) edges, duplicate loops (even rotated or reversed), triangulation that does not yield n-2 non-degenerate triangles covering every corner and boundary edge, edges with over two incident faces, same-direction shared edges and disconnected vertex fans reject invalid-topology; boundary edges and disconnected components with disjoint indices are allowed."
+                "description": "Loops {indices, baseColor?, smoothShading?, materialId?, mapping?}: indices holds 3-32 distinct zero-based vertex indices in winding order forming one simple planar polygon, stored as a single native face with its corners preserved in order (concave loops and collinear boundary corners included when triangulable); baseColor (a solid RGBA tuple) overrides the mesh baseColor for that face, smoothShading when true tags the stored face smooth. materialId binds the face to an existing named material (resolved on the working document; an unknown id rejects unknown-material) and mapping {textureId, slot, uvs} maps the face into an existing texture slot (unknown texture rejects missing-texture; a slot that does not belong to that texture, a UV count other than the corner count, and non-finite UV coordinates reject invalid-mesh; no texture is ever created implicitly). UVs are finite upper-left {u, v} pairs, one per corner in order, stored verbatim (values outside 0-1 tile the texture), so adjacent faces sharing a vertex may carry distinct UVs for it. At most 4096 faces and 16384 corners in one mesh; count-first preflight rejects over-budget input with expansion-budget-exceeded before building anything. Zero-length or degenerate loops, nonplanar loops, folded/backtracking corners, self-intersecting (crossing/touching non-adjacent) edges, duplicate loops (even rotated or reversed), triangulation that does not yield n-2 non-degenerate triangles covering every corner and boundary edge, edges with over two incident faces, same-direction shared edges and disconnected vertex fans reject invalid-topology; boundary edges and disconnected components with disjoint indices are allowed."
               }
             },
-            "description": "Creates one editable part from an indexed triangle/loop list as a single part with stable deterministic ids derived from the generated part id (`part-mesh-r{baseRevision}-{index}`: vertices `-v{inputIndex}`, faces `-f{inputIndex}`, both suffix-collision-shifted as a whole prefix when any candidate id is occupied document-wide). Position/rotation/scale/name/baseColor/parentGroupId follow add-part exactly (position required; defaults identity rotation, unit scale, zero pivot, name \"Mesh\", the default primitive colour); a face baseColor overrides the mesh baseColor, and smoothShading is stored only when true. Vertices are part-local finite triples (|component| <= 1000000) addressed by zero-based indices; each face is one ordered loop of 3-32 distinct indices stored as a single native face with corners preserved in order (a concave five-corner panel stays one selectable face; it triangulates to n-2 triangles for render/export). The planner counts vertices/faces/corners first (caps 8192 vertices, 4096 faces, 16384 corners per mesh), then validates structure, geometry and indexed-map topology through the shared generated-mesh builder (unreferenced vertices, repeated corners, zero-length/degenerate/nonplanar/self-intersecting/folded loops, duplicate loops even rotated or reversed, triangulation coverage failures, an edge with over two incident faces, a shared edge walked twice in the same direction, and bow-tie vertex fans reject; boundary edges and disconnected components with disjoint indices are allowed, with no welding or orientation reversal). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary and loft commands, charged exactly once); over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Affected ids report the new part (and its parent group when parented). The whole mesh is one undo step."
+            "description": "Creates one editable part from an indexed triangle/loop list as a single part with stable deterministic ids derived from the generated part id (`part-mesh-r{baseRevision}-{index}`: vertices `-v{inputIndex}`, faces `-f{inputIndex}`, both suffix-collision-shifted as a whole prefix when any candidate id is occupied document-wide). Position/rotation/scale/name/baseColor/parentGroupId follow add-part exactly (position required; defaults identity rotation, unit scale, zero pivot, name \"Mesh\", the default primitive colour); a face baseColor overrides the mesh baseColor, and smoothShading is stored only when true. A face may also carry materialId (an existing named material resolved on the working document) and/or mapping {textureId, slot, uvs} into an existing texture slot with one finite upper-left UV pair per corner; references resolve against the working document in batch order (same-batch creations count, forward references reject), the whole batch rejects atomically when a final face references a missing texture/slot/material, and no texture or material is created implicitly. Precedence follows the shared resolver/exporter: a mapped face shows its texture (its materialId binding is retained but shadowed), a solid face resolves its bound material colour over its baseColor. Vertices are part-local finite triples (|component| <= 1000000) addressed by zero-based indices; each face is one ordered loop of 3-32 distinct indices stored as a single native face with corners preserved in order (a concave five-corner panel stays one selectable face; it triangulates to n-2 triangles for render/export). The planner counts vertices/faces/corners first (caps 8192 vertices, 4096 faces, 16384 corners per mesh), then validates structure, appearance references, geometry and indexed-map topology through the shared generated-mesh builder (unreferenced vertices, repeated corners, zero-length/degenerate/nonplanar/self-intersecting/folded loops, duplicate loops even rotated or reversed, triangulation coverage failures, an edge with over two incident faces, a shared edge walked twice in the same direction, and bow-tie vertex fans reject; boundary edges and disconnected components with disjoint indices are allowed, with no welding or orientation reversal). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary and loft commands, charged exactly once); over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Affected ids report the new part (and its parent group when parented); referenced textures and materials are not modified. The whole mesh is one undo step."
           }
         }
       }
