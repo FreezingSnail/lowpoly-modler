@@ -237,6 +237,14 @@ import {
   createSuperellipsoidPart,
   normalizeSuperellipsoidSpec,
 } from '../editor/procedural/superellipsoid'
+import {
+  countCornerWedgeGeometry,
+  countRoundedBoxGeometry,
+  createCornerWedgePart,
+  createRoundedBoxPart,
+  normalizeCornerWedgeSpec,
+  normalizeRoundedBoxSpec,
+} from '../editor/procedural/cornerShapes'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -5063,13 +5071,14 @@ function applyCreateArc(
 }
 
 /**
- * `create-shape` (D03): the strict `shape` discriminator's planner path.
- * Only the `superellipsoid` variant exists in v1; the DSL validator has
- * already checked the variant fields, so normalization here only resolves
- * the exponent defaults. Counts are arithmetic-only and preflighted
- * against the shared expansion budgets BEFORE any vertex/face array is
- * allocated; the part itself is built through the generatedMesh gate
- * (same validation and element-id discipline as add-mesh).
+ * `create-shape` (D03/D05): the strict `shape` discriminator's planner
+ * path. The DSL validator has already checked the variant fields, so
+ * normalization here only resolves defaults (superellipsoid exponents)
+ * and re-checks the D05 quad/overlap rules for the builder contract.
+ * Counts are arithmetic-only and preflighted against the shared expansion
+ * budgets BEFORE any vertex/face array is allocated; the part itself is
+ * built through the generatedMesh gate (same validation and element-id
+ * discipline as add-mesh).
  */
 function applyCreateShape(
   working: ProjectDocument,
@@ -5082,16 +5091,98 @@ function applyCreateShape(
   const id = resolvePlannerCreationPartId(
     working, command.partId, 'shape', baseRevision, index, commandPath,
   )
-  const spec = normalizeSuperellipsoidSpec({
-    width: command.width,
-    height: command.height,
-    depth: command.depth,
-    latitudeExponent: command.latitudeExponent,
-    longitudeExponent: command.longitudeExponent,
-    segments: command.segments,
-    rings: command.rings,
-  })
-  const counts = countSuperellipsoidGeometry(spec)
+  const placement = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : undefined,
+    scale: command.scale ? cloneVec3(command.scale) : undefined,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    smoothShading: command.smoothShading,
+  }
+  type ShapeCounts = { vertices: number; faces: number; corners: number }
+  let counts: ShapeCounts
+  let budgetField: string
+  let build: (occupiedIds: Set<string>) => ReturnType<typeof createSuperellipsoidPart>
+  if (command.shape === 'rounded-box') {
+    const spec = normalizeRoundedBoxSpec({
+      width: command.width,
+      height: command.height as number,
+      depth: command.depth,
+      cornerRadii: command.cornerRadii as number[],
+      cornerSteps: command.cornerSteps as number,
+    })
+    counts = countRoundedBoxGeometry(spec)
+    budgetField = 'cornerSteps'
+    build = (occupiedIds) =>
+      createRoundedBoxPart({
+        id,
+        name: command.name ?? 'Rounded Box',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        width: spec.width,
+        height: spec.height,
+        depth: spec.depth,
+        cornerRadii: spec.cornerRadii,
+        cornerSteps: spec.cornerSteps,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'corner-wedge') {
+    const spec = normalizeCornerWedgeSpec({
+      width: command.width,
+      depth: command.depth,
+      cornerHeights: command.cornerHeights as number[],
+    })
+    counts = countCornerWedgeGeometry(spec)
+    budgetField = 'cornerHeights'
+    build = (occupiedIds) =>
+      createCornerWedgePart({
+        id,
+        name: command.name ?? 'Corner Wedge',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        width: spec.width,
+        depth: spec.depth,
+        cornerHeights: spec.cornerHeights,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else {
+    const spec = normalizeSuperellipsoidSpec({
+      width: command.width,
+      height: command.height as number,
+      depth: command.depth,
+      latitudeExponent: command.latitudeExponent,
+      longitudeExponent: command.longitudeExponent,
+      segments: command.segments as number,
+      rings: command.rings as number,
+    })
+    counts = countSuperellipsoidGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createSuperellipsoidPart({
+        id,
+        name: command.name ?? 'Superellipsoid',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        width: spec.width,
+        height: spec.height,
+        depth: spec.depth,
+        latitudeExponent: spec.latitudeExponent,
+        longitudeExponent: spec.longitudeExponent,
+        segments: spec.segments,
+        rings: spec.rings,
+        occupiedIds,
+        path: commandPath,
+      })
+  }
   // Preflight the shared expansion budgets before creating anything:
   // this command's faces against the per-command cap, and its generated
   // part/faces/work summed with earlier batch commands against the batch
@@ -5114,9 +5205,9 @@ function applyCreateShape(
     fail(
       issue(
         'expansion-budget-exceeded',
-        `${commandPath}.segments`,
+        `${commandPath}.${budgetField}`,
         index,
-        'segments',
+        budgetField,
         exceeded,
       ),
     )
@@ -5141,27 +5232,7 @@ function applyCreateShape(
     for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
     for (const face of part.mesh.faces) occupiedIds.add(face.id)
   }
-  const built = createSuperellipsoidPart({
-    id,
-    name: command.name ?? 'Superellipsoid',
-    parentGroupId,
-    position: cloneVec3(command.position),
-    rotation: command.rotation
-      ? normalizeQuaternion(command.rotation)
-      : undefined,
-    scale: command.scale ? cloneVec3(command.scale) : undefined,
-    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
-    width: spec.width,
-    height: spec.height,
-    depth: spec.depth,
-    latitudeExponent: spec.latitudeExponent,
-    longitudeExponent: spec.longitudeExponent,
-    segments: spec.segments,
-    rings: spec.rings,
-    smoothShading: command.smoothShading,
-    occupiedIds,
-    path: commandPath,
-  })
+  const built = build(occupiedIds)
   if (!built.ok) {
     const first = built.issues[0]
     const code = first.reason === 'invalid-topology'
@@ -19738,7 +19809,11 @@ function accountGeneratedExpansion(
         : command.type === 'create-arc'
           ? 'arcSegments'
           : command.type === 'create-shape'
-            ? 'segments'
+            ? command.shape === 'rounded-box'
+              ? 'cornerSteps'
+              : command.shape === 'corner-wedge'
+                ? 'cornerHeights'
+                : 'segments'
           : command.type === 'lathe-profile'
             ? 'segments'
             : command.type === 'sweep-profile'

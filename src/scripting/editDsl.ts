@@ -105,9 +105,13 @@
  *   fan caps and add-part placement; its topology is preflighted against
  *   the shared expansion budgets before anything is created.
  * - `create-shape` creates one editable parametric solid through a
- *   strict `shape` discriminator (v1: `superellipsoid`, a signed-power
+ *   strict `shape` discriminator (`superellipsoid`, a signed-power
  *   surface with independent latitude/longitude roundness, shared poles
- *   and a wrapped seam) with add-part placement and count-first budget
+ *   and a wrapped seam; `rounded-box`, a variable-radius XY outline
+ *   extruded along Z with one sharp corner per zero radius and no
+ *   duplicated tangent endpoints; `corner-wedge`, a footprint rising to
+ *   four corner heights above its base with a deterministically split
+ *   warped top) with add-part placement and count-first budget
  *   preflight; exponent 1 is a plain ellipsoid.
  * - `lathe-profile` revolves one `(radius, height)` profile polyline
  *   about local +Y into a single editable lathed part (stepped tubular
@@ -237,6 +241,10 @@ import {
   MIN_SUPERELLIPSOID_EXPONENT,
   MIN_SUPERELLIPSOID_RINGS,
   MIN_SUPERELLIPSOID_SEGMENTS,
+  CORNER_COUNT,
+  MAX_CORNER_STEPS,
+  MAX_ROUNDED_LOOP_POINTS,
+  MIN_CORNER_STEPS,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -408,6 +416,10 @@ export {
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
   CREATE_SHAPE_VALUES,
+  CORNER_COUNT,
+  MAX_CORNER_STEPS,
+  MAX_ROUNDED_LOOP_POINTS,
+  MIN_CORNER_STEPS,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -2504,29 +2516,48 @@ export interface CreateArcCommand {
 
 /**
  * Create one editable parametric solid through the strict `shape`
- * discriminator (D03). The only v1 variant is `superellipsoid`: a
- * signed-power surface about local +Y with independent horizontal and
- * vertical roundness, which a stock sphere cannot express.
+ * discriminator (D03 superellipsoid; D05 rounded-box and corner-wedge).
  *
  * Placement follows `add-part` exactly; the part id is deterministic
  * (`part-shape-r{baseRevision}-{index}`) unless a caller-supplied
  * `partId` is given, and element ids derive from it through the
  * generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
  *
- * Geometry: latitude phi in `rings` intervals from -90 to 90 degrees,
- * longitude theta in `segments` intervals (0 at +Z, x = sin / z = cos as
- * the stock sphere). With half-dimensions a = width/2, b = depth/2,
- * c = height/2 and signed powers sp(v, e) = sign(v)|v|^e:
+ * Superellipsoid geometry: latitude phi in `rings` intervals from -90 to
+ * 90 degrees, longitude theta in `segments` intervals (0 at +Z, x = sin /
+ * z = cos as the stock sphere). With half-dimensions a = width/2,
+ * b = depth/2, c = height/2 and signed powers sp(v, e) = sign(v)|v|^e:
  * x = a·sp(cos phi, latitudeExponent)·sp(sin theta, longitudeExponent),
  * z = b·sp(cos phi, latitudeExponent)·sp(cos theta, longitudeExponent),
  * y = c·sp(sin phi, latitudeExponent). One shared vertex at each pole,
  * `rings - 1` intermediate rings, triangle pole fans, quad bands, and a
  * modular wrapped seam (no duplicated seam ring). Both exponents at 1
  * (the defaults) yield a plain ellipsoid; below 1 squares the silhouette
- * off. `smoothShading` (default flat) tags every face smooth. Counts:
- * vertices `2 + (rings - 1) * segments`, faces `rings * segments`.
- * Generation is preflighted from arithmetic counts against the shared
- * expansion budgets before anything is allocated.
+ * off. Counts: vertices `2 + (rings - 1) * segments`, faces
+ * `rings * segments`.
+ *
+ * Rounded-box geometry (D05): a width x height XY outline with four
+ * independent `cornerRadii` (CCW from the bottom-left corner; radius 0
+ * emits one sharp corner), each rounded corner sampled in `cornerSteps`
+ * arc intervals between its tangent points with shared tangent endpoints
+ * emitted once (adjacent radii summing beyond their shared edge reject),
+ * extruded along Z by `depth` and centred on the origin: two contour
+ * rings, side quads and one ngon cap per end. Counts: vertices
+ * `2 * loopPoints`, faces `loopPoints + 2`.
+ *
+ * Corner-wedge geometry (D05): a width x depth footprint centred on the
+ * origin whose four corners rise `cornerHeights` (CCW in XZ from
+ * (-width/2, -depth/2)) above a base plane at local y = 0 — `height` is
+ * forbidden for this variant. Planar trapezoid sides and a bottom quad;
+ * the top is one quad when all heights are equal, otherwise two triangles
+ * split along the first-to-third diagonal (corners 0-2). Counts: 8
+ * vertices, 6 faces (equal heights) or 7 (unequal).
+ *
+ * `smoothShading` (default flat) tags every face smooth for the
+ * superellipsoid and corner-wedge variants, and only the side faces
+ * (caps flat) for the rounded box. Generation is preflighted from
+ * arithmetic counts against the shared expansion budgets before anything
+ * is allocated.
  */
 export interface CreateShapeCommand {
   type: 'create-shape'
@@ -2543,29 +2574,53 @@ export interface CreateShapeCommand {
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
   scale?: Vec3
-  /** Optional display name; defaults to "Superellipsoid". */
+  /**
+   * Optional display name; defaults per variant ("Superellipsoid",
+   * "Rounded Box", "Corner Wedge").
+   */
   name?: string
   /** Optional solid RGBA base colour for every face. */
   baseColor?: Rgba
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
-  /** Strict shape discriminator; the only v1 value. */
-  shape: 'superellipsoid'
-  /** Full X extent: finite, > 0. */
+  /** Strict shape discriminator. */
+  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge'
+  /** Full X extent: finite, > 0; required for every variant. */
   width: number
-  /** Full pole-to-pole Y extent: finite, > 0. */
-  height: number
-  /** Full Z extent: finite, > 0. */
+  /**
+   * Full Y extent: finite, > 0. Required for `superellipsoid`
+   * (pole-to-pole) and `rounded-box` (outline height); forbidden for
+   * `corner-wedge`.
+   */
+  height?: number
+  /** Full Z extent: finite, > 0; required for every variant. */
   depth: number
   /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
   latitudeExponent?: number
   /** Horizontal signed-power roundness in [0.25, 4]; defaults to 1. */
   longitudeExponent?: number
-  /** Longitude intervals around +Y: integer 3..32. */
-  segments: number
-  /** Latitude intervals pole-to-pole: integer 2..64. */
-  rings: number
-  /** Smooth every face; defaults to flat. */
+  /** Longitude intervals around +Y: integer 3..32 (`superellipsoid` only). */
+  segments?: number
+  /** Latitude intervals pole-to-pole: integer 2..64 (`superellipsoid` only). */
+  rings?: number
+  /**
+   * Rounded-box corner radii: exactly four finite numbers >= 0, CCW from
+   * the bottom-left corner (`rounded-box` only).
+   */
+  cornerRadii?: number[]
+  /**
+   * Rounded-box arc intervals per corner: integer 1..6
+   * (`rounded-box` only).
+   */
+  cornerSteps?: number
+  /**
+   * Corner-wedge heights above the y = 0 base: exactly four finite
+   * numbers > 0, CCW in XZ from (-width/2, -depth/2) (`corner-wedge` only).
+   */
+  cornerHeights?: number[]
+  /**
+   * Smooth faces (every face; rounded-box sides only); defaults to flat.
+   */
   smoothShading?: boolean
 }
 
@@ -5442,6 +5497,8 @@ export type EditDslIssueCode =
   | 'invalid-arc-span'
   | 'invalid-arc-caps'
   | 'invalid-exponent'
+  | 'invalid-corner-radius'
+  | 'invalid-corner-height'
   | 'invalid-lathe-profile'
   | 'invalid-lathe-radius'
   | 'invalid-lathe-height'
@@ -12883,22 +12940,64 @@ function validateCreateShape(
     shape = command.shape
   }
 
-  if (shape === 'superellipsoid') {
-    for (const field of ['width', 'height', 'depth'] as const) {
-      if (!(field in command)) {
-        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
-      } else if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
-        issues.push(
-          issue(
-            'invalid-dimensions',
-            `${path}.${field}`,
-            commandIndex,
-            field,
-            `expected ${field} to be a finite number greater than 0`,
-          ),
-        )
+  // Cross-variant fields reject as unknown-field (the known-field union
+  // above only rejects names no variant declares).
+  const variantFields: Record<string, readonly string[]> = {
+    superellipsoid: ['height', 'latitudeExponent', 'longitudeExponent', 'segments', 'rings'],
+    'rounded-box': ['height', 'cornerRadii', 'cornerSteps'],
+    'corner-wedge': ['cornerHeights'],
+  }
+  if (shape !== null) {
+    for (const [otherShape, fields] of Object.entries(variantFields)) {
+      if (otherShape === shape) continue
+      for (const field of fields) {
+        if (field in command && !variantFields[shape].includes(field)) {
+          issues.push(
+            issue(
+              'unknown-field',
+              `${path}.${field}`,
+              commandIndex,
+              field,
+              `field ${field} does not belong to shape "${shape}"`,
+            ),
+          )
+        }
       }
     }
+  }
+
+  const dimension = (field: 'width' | 'height' | 'depth', required: boolean): boolean => {
+    if (!(field in command)) {
+      if (required) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+      }
+      return false
+    }
+    if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a finite number greater than 0`,
+        ),
+      )
+      return false
+    }
+    return true
+  }
+
+  if (shape === 'superellipsoid' || shape === 'rounded-box') {
+    dimension('width', true)
+    dimension('height', true)
+    dimension('depth', true)
+  } else if (shape === 'corner-wedge') {
+    dimension('width', true)
+    dimension('depth', true)
+  }
+
+  if (shape === 'superellipsoid') {
     for (const field of ['latitudeExponent', 'longitudeExponent'] as const) {
       if (field in command) {
         const value = command[field]
@@ -12941,6 +13040,124 @@ function validateCreateShape(
             `expected ${field} to be a safe integer in the ${minimum}-${maximum} range`,
           ),
         )
+      }
+    }
+  }
+
+  if (shape === 'rounded-box') {
+    let radii: number[] | null = null
+    if (!('cornerRadii' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.cornerRadii`, commandIndex, 'cornerRadii', 'missing cornerRadii'),
+      )
+    } else if (!Array.isArray(command.cornerRadii) || command.cornerRadii.length !== CORNER_COUNT) {
+      issues.push(
+        issue(
+          'invalid-corner-radius',
+          `${path}.cornerRadii`,
+          commandIndex,
+          'cornerRadii',
+          `expected cornerRadii to be an array of exactly ${CORNER_COUNT} finite numbers >= 0`,
+        ),
+      )
+    } else {
+      radii = command.cornerRadii as number[]
+      for (let i = 0; i < CORNER_COUNT; i += 1) {
+        const entry = radii[i]
+        if (!isFiniteNumber(entry) || entry < 0) {
+          issues.push(
+            issue(
+              'invalid-corner-radius',
+              `${path}.cornerRadii[${i}]`,
+              commandIndex,
+              'cornerRadii',
+              `expected cornerRadii[${i}] to be a finite number >= 0`,
+            ),
+          )
+          radii = null
+          break
+        }
+      }
+    }
+    if (!('cornerSteps' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.cornerSteps`, commandIndex, 'cornerSteps', 'missing cornerSteps'),
+      )
+    } else if (
+      typeof command.cornerSteps !== 'number' ||
+      !Number.isSafeInteger(command.cornerSteps) ||
+      (command.cornerSteps as number) < MIN_CORNER_STEPS ||
+      (command.cornerSteps as number) > MAX_CORNER_STEPS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.cornerSteps`,
+          commandIndex,
+          'cornerSteps',
+          `expected cornerSteps to be a safe integer in the ${MIN_CORNER_STEPS}-${MAX_CORNER_STEPS} range`,
+        ),
+      )
+    }
+    if (radii !== null) {
+      const width = command.width as number
+      const height = command.height as number
+      const edges: ReadonlyArray<readonly [number, number, number, string]> = [
+        [0, 1, width, 'bottom edge (width)'],
+        [1, 2, height, 'right edge (height)'],
+        [2, 3, width, 'top edge (width)'],
+        [3, 0, height, 'left edge (height)'],
+      ]
+      if (isFiniteNumber(width) && width > 0 && isFiniteNumber(height) && height > 0) {
+        for (const [a, b, length, edgeName] of edges) {
+          if (radii[a] + radii[b] > length) {
+            issues.push(
+              issue(
+                'invalid-corner-radius',
+                `${path}.cornerRadii`,
+                commandIndex,
+                'cornerRadii',
+                `cornerRadii ${a} and ${b} overlap on the ${edgeName}: ${radii[a]} + ${radii[b]} exceeds ${length}`,
+              ),
+            )
+            break
+          }
+        }
+      }
+    }
+  }
+
+  if (shape === 'corner-wedge') {
+    if (!('cornerHeights' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.cornerHeights`, commandIndex, 'cornerHeights', 'missing cornerHeights'),
+      )
+    } else if (!Array.isArray(command.cornerHeights) || command.cornerHeights.length !== CORNER_COUNT) {
+      issues.push(
+        issue(
+          'invalid-corner-height',
+          `${path}.cornerHeights`,
+          commandIndex,
+          'cornerHeights',
+          `expected cornerHeights to be an array of exactly ${CORNER_COUNT} finite numbers > 0`,
+        ),
+      )
+    } else {
+      const heights = command.cornerHeights as unknown[]
+      for (let i = 0; i < CORNER_COUNT; i += 1) {
+        const entry = heights[i]
+        if (!isFiniteNumber(entry) || (entry as number) <= 0) {
+          issues.push(
+            issue(
+              'invalid-corner-height',
+              `${path}.cornerHeights[${i}]`,
+              commandIndex,
+              'cornerHeights',
+              `expected cornerHeights[${i}] to be a finite number greater than 0`,
+            ),
+          )
+          break
+        }
       }
     }
   }

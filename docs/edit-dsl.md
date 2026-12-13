@@ -1500,14 +1500,16 @@ with `make-face-paintable` and paint with `fill-face` /
 ### `create-shape`
 
 Create one editable parametric solid through the strict `shape`
-discriminator (D03) — the extensible creation path for new primitive
-families, kept out of the Add menu and `add-part`. The only v1 variant
-is `superellipsoid`: a signed-power surface about local +Y whose
-horizontal and vertical roundness vary independently, which a stock
-`sphere` cannot express. Placement follows `add-part` exactly:
-`position` is required and `rotation` (identity), `scale` (unit),
-`name` (`Superellipsoid` for this variant), `baseColor` and
-`parentGroupId` are optional, and the part id is deterministic
+discriminator (D03, D05) — the extensible creation path for new primitive
+families, kept out of the Add menu and `add-part`. The v1 variants are
+`superellipsoid` (a signed-power surface about local +Y whose horizontal
+and vertical roundness vary independently, which a stock `sphere` cannot
+express), `rounded-box` (a variable-radius panel extruded along Z) and
+`corner-wedge` (a footprint rising to four corner heights). Placement
+follows `add-part` exactly: `position` is required and `rotation`
+(identity), `scale` (unit), `name` (`Superellipsoid`, `Rounded Box` or
+`Corner Wedge` per variant), `baseColor` and `parentGroupId` are
+optional, and the part id is deterministic
 (`part-shape-r{baseRevision}-{index}`, collision-suffixed
 deterministically) unless an optional caller-chosen `partId` is
 supplied (D01, see `add-mesh`). Element ids derive from the part id
@@ -1532,21 +1534,25 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | Field | Contract |
 | --- | --- |
 | `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
-| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name to `Superellipsoid` for the superellipsoid variant; a non-null parent must name an existing group). |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name defaults per variant; a non-null parent must name an existing group). |
 | `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
-| `shape` | Required strict discriminator. The only v1 value is `"superellipsoid"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant is `unknown-field`. |
-| `width` / `height` / `depth` | Required full extents along X / Y (pole to pole) / Z: finite and > 0, otherwise `invalid-dimensions` on the field. |
-| `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. |
-| `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. |
-| `segments` | Required longitude intervals around +Y: a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. |
-| `rings` | Required latitude intervals pole-to-pole: a safe integer from 2 to 64, otherwise `invalid-segments` on `rings`. |
-| `smoothShading` | Optional: when true, every face (pole fans included) is tagged smooth, the stock sphere convention. Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"` or `"corner-wedge"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`width`, `depth`) are schema-required; per-variant presence below is enforced at runtime. |
+| `width` / `depth` | Required full extents along X / Z for every variant: finite and > 0, otherwise `invalid-dimensions` on the field. |
+| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height: required (finite and > 0, otherwise `invalid-dimensions`) for those two variants; forbidden for `corner-wedge`. |
+| `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. (`superellipsoid` only.) |
+| `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. (`superellipsoid` only.) |
+| `segments` | Required for `superellipsoid`: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. |
+| `rings` | Required for `superellipsoid`: latitude intervals pole-to-pole, a safe integer from 2 to 64, otherwise `invalid-segments` on `rings`. |
+| `cornerRadii` | Required for `rounded-box`: exactly four finite numbers ≥ 0, counter-clockwise from the bottom-left corner (BL, BR, TR, TL) in the XY plane. Radius 0 emits one sharp corner. Wrong length / non-finite / negative entries are `invalid-corner-radius` on `cornerRadii` (per entry on `cornerRadii[i]`), as are adjacent radii overlapping their shared edge (sum beyond `width` for BL–BR and TR–TL, beyond `height` for BR–TR and TL–BL); a sum exactly equal to the edge length merges the shared tangent point once. |
+| `cornerSteps` | Required for `rounded-box`: arc intervals per rounded corner, a safe integer from 1 to 6, otherwise `invalid-segments` on `cornerSteps`. |
+| `cornerHeights` | Required for `corner-wedge`: exactly four finite numbers > 0, the heights above the base plane (local `y = 0`) counter-clockwise in the XZ plane from `(−width/2, −depth/2)`: (−,−), (+,−), (+,+), (−,+). Wrong length / non-finite / non-positive entries are `invalid-corner-height` on `cornerHeights` (per entry on `cornerHeights[i]`). |
+| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box` only the side faces (caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
-**Geometry.** Latitude φ runs over `rings` intervals from −90° to 90°;
-longitude θ wraps over `segments` intervals about +Y (θ = 0 at +Z,
-`x = sin θ`, `z = cos θ`, as the stock sphere). With half-dimensions
-`a = width/2`, `b = depth/2`, `c = height/2` and signed powers
-`sp(v, e) = sign(v)·|v|^e` over snapped trig values:
+**Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
+from −90° to 90°; longitude θ wraps over `segments` intervals about +Y
+(θ = 0 at +Z, `x = sin θ`, `z = cos θ`, as the stock sphere). With
+half-dimensions `a = width/2`, `b = depth/2`, `c = height/2` and signed
+powers `sp(v, e) = sign(v)·|v|^e` over snapped trig values:
 `x = a·sp(cos φ, latitudeExponent)·sp(sin θ, longitudeExponent)`,
 `z = b·sp(cos φ, latitudeExponent)·sp(cos θ, longitudeExponent)`,
 `y = c·sp(sin φ, latitudeExponent)`. Both exponents at 1 yield a plain
@@ -1557,15 +1563,75 @@ outward (positive signed volume); inspect pole incidence with
 `part-topology` (each pole vertex sits in exactly `segments` fan
 faces).
 
-**Counts (exact).** Vertices `2 + (rings − 1) * segments`; faces
-`rings * segments`; corners `segments * (4 * rings − 2)`.
+**Counts (superellipsoid, exact).** Vertices `2 + (rings − 1) * segments`;
+faces `rings * segments`; corners `segments * (4 * rings − 2)`.
+
+**Geometry (rounded-box, D05).** A `width × height` outline in the XY
+plane, centred on the origin, whose four corners carry the independent
+`cornerRadii` (counter-clockwise from the bottom-left corner). Each
+rounded corner is sampled in `cornerSteps` arc intervals between its
+two tangent points on the neighbouring edges; a radius of 0 emits the
+single sharp corner, and a tangent point shared by neighbouring corners
+(adjacent radii summing exactly to an edge length) is emitted once — the
+contour never duplicates an endpoint. The outline is extruded along Z
+by `depth` (centred): two contour rings, one side quad per contour edge
+and one ngon cap per end (at most 28 loop points — 4 × (6 + 1) at
+`cornerSteps` 6 — under the 32-corner native face cap). All-zero radii
+give a plain box. Faces wind outward. Example (one intentionally square
+corner):
+
+```json
+{
+  "type": "create-shape",
+  "shape": "rounded-box",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "width": 6,
+  "height": 4,
+  "depth": 2,
+  "cornerRadii": [0, 1, 1.5, 0.5],
+  "cornerSteps": 3
+}
+```
+
+**Counts (rounded-box, exact).** With `L` contour points (each rounded
+corner contributes `cornerSteps + 1`, each sharp corner 1, minus one per
+edge whose end radii sum exactly to the edge): vertices `2L`; faces
+`L + 2`; corners `6L`.
+
+**Geometry (corner-wedge, D05).** A `width × depth` footprint centred
+on the origin on the base plane `y = 0`; each footprint corner rises
+to its `cornerHeights` entry (counter-clockwise in the XZ plane from
+`(−width/2, −depth/2)`). Sides are planar trapezoid quads and the
+bottom is one quad. The top is one quad when all four heights are
+equal (planar); when they differ it is warped and splits
+deterministically along the first-to-third diagonal (corners 0–2)
+into two triangles. Faces wind outward. Example (four distinct
+heights):
+
+```json
+{
+  "type": "create-shape",
+  "shape": "corner-wedge",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "width": 6,
+  "depth": 4,
+  "cornerHeights": [1, 2, 4, 3]
+}
+```
+
+**Counts (corner-wedge, exact).** Vertices 8; faces 6 with equal heights
+(bottom quad + 4 sides + top quad) or 7 with unequal heights (two top
+triangles); corners 24 or 26. The existing `wedge` primitive preset
+(and `chamfered-box`) are unchanged — `corner-wedge` is a distinct
+variant, not a replacement.
 
 **Budgets.** Counts are arithmetic-only and preflighted before any
 vertex or face array is allocated, against the shared expansion
 budgets: this command's faces against the per-command cap (4,096),
 and generated parts (512), faces (8,192) and work (32,768), summed
 with every earlier command in the batch. Over-budget input rejects
-with `expansion-budget-exceeded` on `segments` and publishes nothing
+with `expansion-budget-exceeded` on the variant resolution field
+(`segments` / `cornerSteps` / `cornerHeights`) and publishes nothing
 — document, revision and undo history untouched. The shape is built
 through the generated-mesh validation gate, commits as one undo step,
 and is previewable via `previewBatch` on the same terms as the profile
