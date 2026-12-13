@@ -1308,6 +1308,47 @@ lies beyond `maxDistance`, rejects `no-hit` on `targetPartId`
 leaving positions and paint untouched. A result collapsing or
 inverting a face rejects `collapsed-geometry` on `maxDistance`.
 
+### `bridge-loops`
+
+Bridge two open boundary loops within one part (M08). `loopA` and
+`loopB` are ordered vertex-id cycles paired index-wise
+(`loopA[i]` stitches to `loopB[i]`) and traversed in opposite
+boundary senses: one loop follows the directed walks of its
+adjacent faces, the other opposes them. Strips then walk every
+boundary edge opposite its existing face, so adjacent winding
+never flips. Existing faces, vertices and paint are preserved
+verbatim; solid bridge faces are appended — planar strips stay
+quads, warped strips split along the first-to-third diagonal
+(corners 0–2, the S01 rule). Ids are
+`${loopA[i]}-bridge-${loopB[i]}` (split second triangles
+`${base}-b`). One undo step reports the part and bridge faces.
+The command is previewable (`previewBatch`).
+
+```json
+{
+  "type": "bridge-loops",
+  "partId": "tube",
+  "loopA": ["a0", "a1", "a2", "a3"],
+  "loopB": ["b0", "b1", "b2", "b3"]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of the existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `loopA` | Required: 3–32 distinct stored vertex ids on the part forming an open boundary cycle (`invalid-vertex-ids` at shape validation). |
+| `loopB` | Required: same contract, equal in length to `loopA` and disjoint from it, traversed in the opposite boundary sense. |
+| `baseColor` | Optional solid RGBA for the new faces; omitted inherits the face owning the first `loopA` edge. |
+
+Every loop edge must be an open boundary edge incident to exactly
+one face and every loop vertex must touch exactly two boundary
+edges: closed loops, occupied stitch edges, nonmanifold input and
+pinch vertices reject `unsupported-geometry` on the loop field, as
+do same-sense traversals (reverse one loop). Coincident corners
+and collapsed or reversed strips reject `collapsed-geometry`.
+Replacement counts preflight the generated-mesh caps and the batch
+ledger (`expansion-budget-exceeded` on `loopA`).
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same

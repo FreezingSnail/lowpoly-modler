@@ -239,6 +239,7 @@ import {
   validateConformDirection,
   validateConformMaxDistance,
 } from '../editor/procedural/conformPart'
+import { MAX_BRIDGE_LOOP, MIN_BRIDGE_LOOP } from '../editor/procedural/bridgeLoops'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -440,6 +441,7 @@ import {
   SUBDIVIDE_PART_DECLARATION,
   SHELL_PART_DECLARATION,
   CONFORM_PART_DECLARATION,
+  BRIDGE_LOOPS_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -2066,6 +2068,25 @@ export interface ConformPartCommand {
   direction: number
   /** Maximum hit distance in source-local units; finite and > 0. */
   maxDistance: number
+}
+
+/**
+ * Bridge two open boundary loops within one part (M08). `loopA` and
+ * `loopB` are ordered equal-length (3..32) disjoint vertex-id cycles
+ * on the part, paired index-wise and traversed in opposite boundary
+ * senses. Existing faces and adjacent paint are preserved; solid
+ * bridge strips are appended without flipping adjacent winding.
+ */
+export interface BridgeLoopsCommand {
+  type: 'bridge-loops'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Ordered vertex ids of the first open boundary cycle. */
+  loopA: string[]
+  /** Ordered vertex ids of the second cycle, index-paired with loopA. */
+  loopB: string[]
+  /** Optional solid colour for the bridge faces. */
+  baseColor?: Rgba
 }
 
 /**
@@ -3983,6 +4004,7 @@ export type EditCommand =
   | SubdividePartCommand
   | ShellPartCommand
   | ConformPartCommand
+  | BridgeLoopsCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
   | PullFaceCommand
@@ -6389,6 +6411,9 @@ const SHELL_PART_FIELDS = SHELL_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CONFORM_PART_FIELDS = CONFORM_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BRIDGE_LOOPS_FIELDS = BRIDGE_LOOPS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
@@ -12394,6 +12419,95 @@ function validateConformPart(
   }
 }
 
+/** One bridge loop: 3..32 distinct stored vertex ids (M08 shape). */
+function validateBridgeLoopList(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: 'loopA' | 'loopB',
+  issues: EditDslIssue[],
+): void {
+  if (!(field in command)) {
+    issues.push(
+      issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+    )
+    return
+  }
+  const value = command[field]
+  if (
+    !Array.isArray(value) ||
+    value.length < MIN_BRIDGE_LOOP ||
+    value.length > MAX_BRIDGE_LOOP
+  ) {
+    issues.push(
+      issue(
+        'invalid-vertex-ids',
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        `expected ${field} to hold ${MIN_BRIDGE_LOOP}..${MAX_BRIDGE_LOOP} vertex ids`,
+      ),
+    )
+    return
+  }
+  const seen = new Set<string>()
+  value.forEach((vertexId, vertexIndex) => {
+    validateReferenceId(
+      vertexId,
+      `${path}.${field}[${vertexIndex}]`,
+      commandIndex,
+      field,
+      issues,
+    )
+    if (typeof vertexId === 'string') {
+      if (seen.has(vertexId)) {
+        issues.push(
+          issue(
+            'invalid-vertex-ids',
+            `${path}.${field}[${vertexIndex}]`,
+            commandIndex,
+            field,
+            `duplicate vertex id "${vertexId}"`,
+          ),
+        )
+      }
+      seen.add(vertexId)
+    }
+  })
+}
+
+function validateBridgeLoopsCommand(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BRIDGE_LOOPS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateBridgeLoopList(command, path, commandIndex, 'loopA', issues)
+  validateBridgeLoopList(command, path, commandIndex, 'loopB', issues)
+  if (
+    Array.isArray(command.loopA) &&
+    Array.isArray(command.loopB) &&
+    command.loopA.length >= MIN_BRIDGE_LOOP &&
+    command.loopB.length >= MIN_BRIDGE_LOOP &&
+    command.loopA.length !== command.loopB.length
+  ) {
+    issues.push(
+      issue(
+        'invalid-vertex-ids',
+        `${path}.loopB`,
+        commandIndex,
+        'loopB',
+        `loopB must have the same length as loopA (${command.loopA.length})`,
+      ),
+    )
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+}
+
 function validateTaperPart(
   command: Record<string, unknown>,
   path: string,
@@ -18375,6 +18489,9 @@ function validateCommand(
       return
     case 'conform-part':
       validateConformPart(value, path, index, issues)
+      return
+    case 'bridge-loops':
+      validateBridgeLoopsCommand(value, path, index, issues)
       return
     case 'connect-points':
       validateConnectPoints(value, path, index, issues)

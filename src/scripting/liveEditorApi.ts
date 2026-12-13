@@ -361,6 +361,11 @@ import {
   validateConformMaxDistance,
   type ConformTriangle,
 } from '../editor/procedural/conformPart'
+import {
+  BridgeLoopsError,
+  countBridgeLoops,
+  planBridgeLoops,
+} from '../editor/procedural/bridgeLoops'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -17934,6 +17939,149 @@ function applyShellPart(
 }
 
 /**
+ * `bridge-loops` (M08): join two open boundary loops within one part
+ * with solid strips through the pure `planBridgeLoops` pass. Loop
+ * shape, opposite traversal, open-boundary and stitch-occupancy
+ * checks, the S01 strip splits and the full replacement recount
+ * (generated-mesh caps) preflight before anything is built:
+ * ineligible loops reject `unsupported-geometry` on the offending
+ * loop field, a collapsed/reversed strip rejects
+ * `collapsed-geometry`, and caps reject
+ * `expansion-budget-exceeded` on loopA (plus the batch ledger).
+ * Existing faces/vertices are retained by reference — adjacent paint
+ * and winding are never flipped; only solid bridge faces are
+ * appended. Only the target part's mesh faces change.
+ */
+function applyBridgeLoops(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bridge-loops' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const spec = {
+    loopA: command.loopA,
+    loopB: command.loopB,
+    ...(command.baseColor !== undefined ? { baseColor: command.baseColor } : {}),
+  }
+  const meshLike = { vertices: part.mesh.vertices, faces: part.mesh.faces }
+  const mapBridgeError = (error: BridgeLoopsError): never => {
+    if (error.code === 'expansion-budget-exceeded') {
+      fail(
+        issue(
+          'expansion-budget-exceeded',
+          `${commandPath}.loopA`,
+          index,
+          'loopA',
+          error.message,
+        ),
+      )
+    }
+    if (error.code === 'collapsed-bridge') {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.${error.path}`,
+          index,
+          error.path,
+          error.message,
+        ),
+      )
+    }
+    return fail(
+      issue(
+        'unsupported-geometry',
+        `${commandPath}.${error.path}`,
+        index,
+        error.path,
+        error.message,
+      ),
+    )
+  }
+  let counts
+  try {
+    counts = countBridgeLoops(meshLike, spec)
+  } catch (error) {
+    if (error instanceof BridgeLoopsError) mapBridgeError(error)
+    throw error
+  }
+
+  // Batch ledger preflight (the generic post-command accounting
+  // remains the backstop): new bridge faces charge against the
+  // shared totals before construction.
+  const ledger = affected.expansion
+  const batchFaces = ledger.generatedFaces + counts.newFaces
+  const batchWork =
+    ledger.generatedParts + batchFaces + ledger.generatedVertices + counts.insertedVertices
+  if (batchFaces > MAX_GENERATED_FACES_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.loopA`,
+        index,
+        'loopA',
+        `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      ),
+    )
+  }
+  if (batchWork > MAX_EXPANSION_WORK_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.loopA`,
+        index,
+        'loopA',
+        `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      ),
+    )
+  }
+
+  const occupiedVertexIds = new Set<string>()
+  const occupiedFaceIds = new Set<string>()
+  for (const candidate of working.parts) {
+    for (const vertex of candidate.mesh.vertices) occupiedVertexIds.add(vertex.id)
+    for (const face of candidate.mesh.faces) occupiedFaceIds.add(face.id)
+  }
+
+  let plan
+  try {
+    plan = planBridgeLoops(meshLike, spec, {
+      vertexIds: occupiedVertexIds,
+      faceIds: occupiedFaceIds,
+    })
+  } catch (error) {
+    if (error instanceof BridgeLoopsError) mapBridgeError(error)
+    throw error
+  }
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? {
+            ...candidate,
+            mesh: { ...candidate.mesh, vertices: plan.vertices, faces: plan.faces },
+          }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const faceId of plan.changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * A world matrix is singular when its determinant vanishes against
  * its column norms (the `weldOperands` convention) or any element is
  * non-finite.
@@ -21084,6 +21232,7 @@ function linkedInstanceGuard(
     case 'subdivide-part':
     case 'shell-part':
     case 'conform-part':
+    case 'bridge-loops':
     case 'duplicate-part':
     case 'set-edge-length':
     case 'set-face-shading':
@@ -22170,6 +22319,8 @@ function applyPlannedCommand(
       return applyShellPart(working, command, index, viewState, affected)
     case 'conform-part':
       return applyConformPart(working, command, index, viewState, affected)
+    case 'bridge-loops':
+      return applyBridgeLoops(working, command, index, viewState, affected)
     case 'connect-points':
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
@@ -22288,6 +22439,8 @@ function accountGeneratedExpansion(
                   ? 'segments'
                 : command.type === 'shell-part'
                   ? 'thickness'
+                : command.type === 'bridge-loops'
+                  ? 'loopA'
                 : command.type === 'add-mesh'
                   ? 'faces'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
@@ -22628,7 +22781,11 @@ type PreviewOutcome =
  * no-hit staging all run on the working copy, only moved source
  * vertex objects are rebuilt there, and the target part record is
  * never touched — so a preview can never leak conformed positions
- * into the session. S06 audit:
+ * into the session. M08 audit:
+ * `bridge-loops` likewise plans through the pure `planBridgeLoops`
+ * pass — loop eligibility, replacement recount and ledger preflight
+ * run on the working copy, solid bridge strips are built only there —
+ * so a preview can never leak topology into the session. S06 audit:
  * `bend-part` likewise plans through the existing copy-on-write
  * `applyBendPart` pass — lock check, current radius / strictly-positive
  * inner-radius and zero-span checks, finite and Newell collapse checks
@@ -22677,6 +22834,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'subdivide-part',
   'shell-part',
   'conform-part',
+  'bridge-loops',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -22743,7 +22901,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, paint and key commands only)`,
       )
     }
   }

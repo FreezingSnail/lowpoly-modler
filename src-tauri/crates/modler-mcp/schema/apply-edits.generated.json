@@ -97,6 +97,7 @@
     "subdivide-part",
     "shell-part",
     "conform-part",
+    "bridge-loops",
     "connect-points",
     "distribute-details",
     "extrude-profile",
@@ -436,6 +437,9 @@
             },
             {
               "$ref": "#/$defs/conformPart"
+            },
+            {
+              "$ref": "#/$defs/bridgeLoops"
             },
             {
               "$ref": "#/$defs/connectPoints"
@@ -6457,6 +6461,47 @@
           }
         },
         "description": "Conform one part onto a different target part along a signed source-local axis (M07): target triangles are transformed through the relative world matrix into source space (source and target may sit in different transformed groups), and every source vertex moves along axis x direction to its closest nonnegative hit within maxDistance, breaking ties by stored target face order then triangle order. partId (source) and targetPartId must name distinct existing parts (unknown-part; invalid-target when equal); the source must be unlocked (part-locked), the target is read-only and never modified. Singular source or target world transforms reject singular-transform; search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap (expansion-budget-exceeded on targetPartId) before any ray runs. Any missed vertex (no hit, or nearest hit beyond maxDistance) rejects no-hit on targetPartId with positions and paint untouched. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source part-local positions change, and a collapsed/inverted face rejects collapsed-geometry on maxDistance. One undo step; previewable."
+      },
+      "bridgeLoops": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "loopA",
+          "loopB"
+        ],
+        "properties": {
+          "type": {
+            "const": "bridge-loops"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "loopA": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Ordered vertex ids of the first open boundary cycle (3-32 distinct ids on the part). Correspondence is index-wise: loopA[i] stitches to loopB[i]."
+          },
+          "loopB": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Ordered vertex ids of the second open boundary cycle, equal in length to loopA, disjoint from it, and traversed in the opposite boundary sense (one loop follows its adjacent face walks, the other opposes them)."
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color",
+            "description": "Optional solid RGBA colour for the new bridge faces; omitted inherits the colour of the face owning the first loopA edge."
+          }
+        },
+        "description": "Bridge two open boundary loops within one part (M08): loopA and loopB are ordered equal-length (3-32) disjoint vertex-id cycles on the part, paired index-wise, traversing their boundaries in opposite senses (wrong-direction otherwise). Every cyclic edge must be an open boundary edge incident to exactly one face and every loop vertex must touch exactly two boundary edges; closed/shared loops, occupied stitch edges, nonmanifold input, coincident corners and collapsed or reversed strips reject before anything is built. Existing faces, vertices and adjacent paint are preserved verbatim; one solid strip per pair is appended (planar quads kept, warped quads split along the first-to-third diagonal corners 0-2), walking each boundary edge opposite its existing face so adjacent winding never flips. Bridge ids are `${loopA[i]}-bridge-${loopB[i]}` (split second triangles `${base}-b`), claimed collision-safely. Replacement counts preflight the generated-mesh caps (8192/4096/16384) and the batch ledger (expansion-budget-exceeded on loopA). partId must name an existing unlocked part (unknown-part/part-locked). Previewable; one undo step; affected reports the part and bridge faces."
       },
       "connectPoints": {
         "type": "object",

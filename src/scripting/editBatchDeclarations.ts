@@ -632,6 +632,7 @@ export type EditFieldSchemaKind =
   | 'rigNamespace'
   | 'vertexIdPair'
   | 'vertexIdList'
+  | 'bridgeLoopIdList'
   | 'alignPartIdList'
   | 'partDimensions'
   | 'projectFaceIdList'
@@ -3894,6 +3895,11 @@ export const MAX_TWIST_ANGLE_DEGREES = 360
 export const MIN_SUBDIVIDE_SEGMENTS = 2
 export const MAX_SUBDIVIDE_SEGMENTS = 64
 
+/** Loop-size bounds for `bridge-loops` (design M08; mirror
+ * `MIN/MAX_BRIDGE_LOOP` in `src/editor/procedural/bridgeLoops.ts`). */
+export const MIN_BRIDGE_LOOP = 3
+export const MAX_BRIDGE_LOOP = 32
+
 /** `subdivide-part`: slice a straight extrusion at shared axial planes (M02). */
 export const SUBDIVIDE_PART_DECLARATION: EditCommandDeclaration = {
   type: 'subdivide-part',
@@ -3977,6 +3983,39 @@ export const CONFORM_PART_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Conform one part onto a different target part along a signed source-local axis (M07): target triangles are transformed through the relative world matrix into source space (source and target may sit in different transformed groups), and every source vertex moves along axis x direction to its closest nonnegative hit within maxDistance, breaking ties by stored target face order then triangle order. partId (source) and targetPartId must name distinct existing parts (unknown-part; invalid-target when equal); the source must be unlocked (part-locked), the target is read-only and never modified. Singular source or target world transforms reject singular-transform; search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap (expansion-budget-exceeded on targetPartId) before any ray runs. Any missed vertex (no hit, or nearest hit beyond maxDistance) rejects no-hit on targetPartId with positions and paint untouched. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source part-local positions change, and a collapsed/inverted face rejects collapsed-geometry on maxDistance. One undo step; previewable.',
+}
+
+/** `bridge-loops`: join two open boundary loops in one part with solid strips (M08). */
+export const BRIDGE_LOOPS_DECLARATION: EditCommandDeclaration = {
+  type: 'bridge-loops',
+  schemaName: 'bridgeLoops',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bridge-loops' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'loopA',
+      required: true,
+      kind: 'bridgeLoopIdList',
+      description:
+        'Ordered vertex ids of the first open boundary cycle (3-32 distinct ids on the part). Correspondence is index-wise: loopA[i] stitches to loopB[i].',
+    },
+    {
+      name: 'loopB',
+      required: true,
+      kind: 'bridgeLoopIdList',
+      description:
+        'Ordered vertex ids of the second open boundary cycle, equal in length to loopA, disjoint from it, and traversed in the opposite boundary sense (one loop follows its adjacent face walks, the other opposes them).',
+    },
+    {
+      name: 'baseColor',
+      required: false,
+      kind: 'color',
+      description:
+        'Optional solid RGBA colour for the new bridge faces; omitted inherits the colour of the face owning the first loopA edge.',
+    },
+  ],
+  description:
+    'Bridge two open boundary loops within one part (M08): loopA and loopB are ordered equal-length (3-32) disjoint vertex-id cycles on the part, paired index-wise, traversing their boundaries in opposite senses (wrong-direction otherwise). Every cyclic edge must be an open boundary edge incident to exactly one face and every loop vertex must touch exactly two boundary edges; closed/shared loops, occupied stitch edges, nonmanifold input, coincident corners and collapsed or reversed strips reject before anything is built. Existing faces, vertices and adjacent paint are preserved verbatim; one solid strip per pair is appended (planar quads kept, warped quads split along the first-to-third diagonal corners 0-2), walking each boundary edge opposite its existing face so adjacent winding never flips. Bridge ids are `${loopA[i]}-bridge-${loopB[i]}` (split second triangles `${base}-b`), claimed collision-safely. Replacement counts preflight the generated-mesh caps (8192/4096/16384) and the batch ledger (expansion-budget-exceeded on loopA). partId must name an existing unlocked part (unknown-part/part-locked). Previewable; one undo step; affected reports the part and bridge faces.',
 }
 
 /** `twist-part`: rotate transverse planes about an axis with bounded local falloff (S05). */
@@ -4919,6 +4958,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SUBDIVIDE_PART_DECLARATION,
   SHELL_PART_DECLARATION,
   CONFORM_PART_DECLARATION,
+  BRIDGE_LOOPS_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   EXTRUDE_PROFILE_DECLARATION,
@@ -5366,6 +5406,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'conform-part',
     rule: 'partId (source) and targetPartId must name distinct existing parts (unknown-part on the offending field, a group id is the wrong kind; invalid-target on targetPartId when equal). The source must be unlocked (part-locked on partId); the target is read-only, never modified, and may be locked. axis is x|y|z (invalid-axis); direction is exactly 1 or -1 (invalid-direction; the schema integer bound admits 0, rejected here); maxDistance must be finite and > 0 in source-local units (invalid-max-distance). Target triangles (stored face order, then triangulateFace order) are transformed into source space through the relative world matrix inverse(sourceWorld) x targetWorld, composing each part parent chain, so nested transformed groups align exactly; a singular source or target world matrix (determinant vanishing against column norms, or non-finite) rejects singular-transform on the offending partId/targetPartId. Search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap before any ray runs (expansion-budget-exceeded on targetPartId). Each source vertex moves along the signed axis to its closest nonnegative hit (ties keep the earliest triangle); any vertex with no hit, or whose nearest hit exceeds maxDistance, rejects no-hit on targetPartId leaving positions and paint untouched. Duplicate source/target vertex ids and target faces referencing unknown vertices reject invalid-topology on the offending part. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source positions change. A face whose normal collapses or inverts against its source normal, or a non-finite result, rejects collapsed-geometry on maxDistance. Affected reports the source part, moved vertices in mesh order and incident faces in mesh order (never the target). One undo step; previewable.',
+  },
+  {
+    command: 'bridge-loops',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked on partId). loopA and loopB must each hold 3-32 distinct stored vertex ids on that part, equal in length and disjoint (invalid-vertex-ids at shape validation; unknown ids and cross-loop repeats reject unsupported-geometry on the offending loop field). Each loop must be an open boundary cycle: every cyclic edge incident to exactly one face, every loop vertex touching exactly two boundary edges; closed loops, occupied stitch edges (loopA[i]-loopB[i] already an edge), nonmanifold input (an edge on more than two faces or walked twice in one direction) and ambiguous pinch vertices reject unsupported-geometry on the loop field. The loops must traverse in opposite senses against their adjacent face walks (wrong-direction rejects unsupported-geometry on loopB); strips then walk each boundary edge opposite its existing face, so no adjacent winding flips. Coincident loop corners and collapsed/reversed strips reject collapsed-geometry on loopA. Planar strips stay quads; warped strips split along corners 0-2 (S01 rule). Existing faces/vertices/paint are retained verbatim; bridge faces are solid with `${loopA[i]}-bridge-${loopB[i]}` ids (split seconds `${base}-b`), colour from baseColor or the first loopA edge owner. Counts preflight the generated-mesh caps and batch ledger (expansion-budget-exceeded on loopA). Affected reports the part and bridge faces in strip order. One undo step; previewable.',
   },
   {
     command: 'allocate-face-region',
@@ -6345,6 +6389,14 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           type: 'array',
           minItems: 1,
           maxItems: MAX_MOVE_VERTICES,
+          items: refSchema('referenceId'),
+        }
+        break
+      case 'bridgeLoopIdList':
+        schema = {
+          type: 'array',
+          minItems: MIN_BRIDGE_LOOP,
+          maxItems: MAX_BRIDGE_LOOP,
           items: refSchema('referenceId'),
         }
         break

@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 116 defs', () => {
+  it('is the full published apply schema, envelope and all 117 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 103 command defs, in declaration order after the shared set.
+    // 12 shared defs + 105 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -388,6 +388,7 @@ describe('generated MCP apply_edits schema', () => {
       'subdivide-part',
       'shell-part',
       'conform-part',
+      'bridge-loops',
       'connect-points',
       'distribute-details',
       'extrude-profile',
@@ -1675,6 +1676,12 @@ describe('generated MCP apply_edits schema', () => {
           axis: 'z',
           direction: -1,
           maxDistance: 5,
+        },
+        {
+          type: 'bridge-loops',
+          partId: 'part-wall',
+          loopA: ['v0', 'v1', 'v2'],
+          loopB: ['v3', 'v4', 'v5'],
         },
         {
           type: 'connect-points',

@@ -1195,6 +1195,7 @@ describe('MCP scene tool schema', () => {
       'subdividePart',
       'shellPart',
       'conformPart',
+      'bridgeLoops',
       'connectPoints',
       'distributeDetails',
       'extrudeProfile',
